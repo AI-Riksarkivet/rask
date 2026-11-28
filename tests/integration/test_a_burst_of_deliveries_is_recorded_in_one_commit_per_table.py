@@ -214,9 +214,9 @@ def test_an_event_whose_edges_the_catalog_refuses_is_answered_at_the_http_door_a
         "type": "https://lance.org/problems/cataloganswerederror",
         "title": "CatalogAnsweredError",
         "status": 503,
-        "detail": "Internal Server Error",
+        "detail": "Service Unavailable",
         "code": ErrorCode.SERVICE_UNAVAILABLE,
-        "error": "Internal Server Error",
+        "error": "Service Unavailable",
     }
     refused_with = {getattr(record, "status", None) for record in caplog.records if record.name == catalog_reader.__name__}
     assert refused_with == {400}

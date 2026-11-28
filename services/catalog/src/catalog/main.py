@@ -36,9 +36,9 @@ from catalog.api.timers import start_timers
 from catalog.api.v1.router import api_router
 from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_ids
-from catalog.core.config import CatalogReadBounds, CatalogStore, Settings, get_settings
+from catalog.core.config import CatalogReadBounds, Settings, get_settings
 from catalog.core.control_signing import control_sign
-from catalog.core.database import open_database
+from catalog.core.database import database_dependency, open_database
 from catalog.core.lineage_emit import make_emitter
 from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
@@ -273,10 +273,11 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     loops.start("estate-namespaces", partial(_ensure_estate_namespaces, app))
     _follow_control_events(app, settings, bus, loops=loops)
     # What `/readyz` answers, read in the background so the probe never waits on a dependency or a request thread
-    # (`lakehouse.process.health`, ADR 0203). The store and OpenFGA gate: no door serves without them. The bus is reported only,
-    # since every announcement it carries is staged in an outbox first. The namespace this catalog serves is a fact
-    # read once here: a backend that cannot answer `namespace_id()` is no readiness fault, and per-request resolution
-    # surfaces that as a domain error.
+    # (`lakehouse.process.health`, ADR 0203). The store and OpenFGA gate: no door serves without them. The bus is reported
+    # only, since every announcement it carries is staged in an outbox first, and so is the database: only the doors that
+    # read a governance record need it, and each answers its outage itself (ADR 0230 §12). The namespace this catalog
+    # serves is a fact read once here: a backend that cannot answer `namespace_id()` is no readiness fault, and per-request
+    # resolution surfaces that as a domain error.
     with suppress(LanceNamespaceError):
         app.state.readiness_facts = {"namespace": str(namespace.namespace_id())}
     app.state.health = HealthWatch(_dependencies(app, settings, bus, secrets=secrets, threads=loops.threads))
@@ -448,13 +449,14 @@ def _follow_control_events(app: FastAPI, settings: Settings, bus: Bus | None, *,
     loops.keep("catalog-control-lane", partial(bus.follow, CONTROL_STREAM, CONTROL_TOPIC, ControlLane(app, settings).handle))
 
 
-def _dependencies(app: FastAPI, settings: CatalogStore, bus: Bus | None, *, secrets: SecretStore | None, threads: ThreadSet) -> list[Dependency]:
+def _dependencies(app: FastAPI, settings: Settings, bus: Bus | None, *, secrets: SecretStore | None, threads: ThreadSet) -> list[Dependency]:
     """What the catalog reads to know it can serve: its store under its own session (the control root's listing), OpenFGA
-    under its own credential, the bus where the chart names one, and ``secrets``, the secret store its keys are read
-    from. The blocking reads run on ``threads``, the process's own."""
+    under its own credential, its database, the bus where the chart names one, and ``secrets``, the secret store its keys
+    are read from. The blocking reads run on ``threads``, the process's own."""
     dependencies = [
         store_dependency(settings.registry_root, settings.storage_options, required=True, threads=threads),
         *openfga_dependency(app, required=True),
+        database_dependency(settings, threads=threads),
         *bus_dependency(bus),
     ]
     if secrets is not None:

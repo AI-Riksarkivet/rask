@@ -3,8 +3,8 @@
 The envelope is RFC 9457 plus the two spec-0.9 keys, and the code is an integer on the wire: ``ErrorCode`` is an
 ``IntEnum``, so a caller passes its member unchanged. ``lakehouse.problems.ns_errors`` maps the Lance Namespace errors
 onto it; the sites that must BUILD a response rather than raise (a request layer that answers before the app's handlers,
-a refusal that sets ``Retry-After``) build it here, with :func:`problem_response`, or :func:`send_problem` for a pure-ASGI
-layer, and every problem response names its media type by ``PROBLEM_JSON``.
+a refusal that sets a ``Retry-After`` window of its own) build it here, with :func:`problem_response`, or
+:func:`send_problem` for a pure-ASGI layer, and every problem response names its media type by ``PROBLEM_JSON``.
 """
 
 import json
@@ -59,9 +59,9 @@ def problem_body(
     WHY THIS EXISTS INSTEAD OF THOSE SITES SIMPLY RAISING. Some are pure-ASGI layers that sit outside
     ``ExceptionMiddleware`` and must answer before the body is buffered (the body cap, the deadline, the write
     shed), so they cannot raise at all. The others answer before the app's handlers run (the escaped-slash refusal)
-    or set ``Retry-After`` (catalog maintenance, the signing gate), which no raised error carries and whose window
-    no generic handler can know. So the SHAPE lives here and the STATUS and HEADERS stay with the site that knows
-    them.
+    or set a ``Retry-After`` window of their own (catalog maintenance, the signing gate), which no generic handler can
+    know: a raised error's 503 carries only the generic hint. So the SHAPE lives here and the STATUS and HEADERS stay
+    with the site that knows them.
 
     ``detail`` doubles as the spec's ``error``: one message, so a problem-details client and a spec
     client cannot be told two different things. ``ns_errors.error_response`` builds a raised domain
@@ -100,9 +100,9 @@ def problem_response(
 ) -> JSONResponse:
     """:func:`problem_body` at ``status`` as a response, for every handler and every layer that builds its answer.
 
-    ``headers`` carry what only the building site knows, ``Retry-After`` above all: no raised error carries a header, so a
-    refusal that says when to come back is built, never raised (`spec.yaml`: a 503 "may additionally send a Retry-After
-    header").
+    ``headers`` carry what only the building site knows, ``Retry-After`` above all: a raised error's 503 says only how soon
+    any outage's caller retries (`lakehouse.problems.ns_errors`), so a refusal that knows its own window is built, never
+    raised (`spec.yaml`: a 503 "may additionally send a Retry-After header").
     """
     body = problem_body(code, status=status, title=title, detail=detail, slug=slug, extensions=extensions)
     return JSONResponse(status_code=status, content=body, media_type=PROBLEM_JSON, headers=dict(headers) if headers else None)

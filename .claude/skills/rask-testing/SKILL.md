@@ -163,9 +163,14 @@ catalog's role goes on the credential (`ALTER ROLE <catalog_credential.username>
 `pg_stat_activity.usename` names the credential too: a role's settings apply at login, not to the base role the session
 then acts as. A race between two requests is staged on the database, never with sleeps: the test holds a lock on its own
 connection (`LOCK TABLE rask.<table> IN SHARE MODE`), sends both requests from two threads with a pool of two, waits until
-`pg_stat_activity` shows both of the catalog's sessions (`application_name = 'rask-catalog'`) waiting on a lock, then
-commits and asserts both answers (`services/catalog/tests/test_a_departed_principal_holds_no_grant.py`,
-`test_two_offboardings_at_once_record_one_deletion`). A test of the schema command itself (two migrations at once, a
+`pg_stat_activity` shows both of the catalog's sessions waiting on a lock (`services/catalog/tests/catalog_sessions.py`,
+`until_waiting_on_a_lock`, which names them by the pool's `APPLICATION_NAME`), then commits and asserts both answers
+(`services/catalog/tests/test_a_departed_principal_holds_no_grant.py`, `test_two_offboardings_at_once_record_one_deletion`).
+The governed catalog with `root` its estate admin and a control-emitter double is the catalog conftest's `administered`.
+An outage of the catalog's database is a server of the test's own that the test stops (`stoppable_catalog_database`, which
+points a catalog built after it at a database there and returns the server, whose `stop()` is a fast shutdown, never
+started again; `services/catalog/tests/test_an_outage_of_the_catalogs_database_is_answered_and_named.py`): the worker's
+shared server is never stopped. A test of the schema command itself (two migrations at once, a
 schema behind or ahead) stages the schema it needs on the test's own database as the server's superuser (`DROP SCHEMA
 rask CASCADE`, a stamped revision) and runs the command on a migrator credential `issue_credential` issued
 (`services/catalog/tests/test_the_release_migrates_the_catalogs_schema_once.py`). `secret_store` configures the test's process for a

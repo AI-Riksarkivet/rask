@@ -170,6 +170,42 @@ tests:
         alertname: CatalogWritesShedSustained
         exp_alerts: []
 
+  # [[LH-615]] The catalog's database pool timing out waits every minute pages once the timeouts have lasted the 10m `for:`
+  # past the first one, and not before; the series exists at 0 from the pool's opening.
+  - interval: 1m
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+        values: "0+1x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CatalogDatabasePoolExhausted
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CatalogDatabasePoolExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: catalog
+            exp_annotations:
+              summary: "Catalog requests have waited out their database connection for 10m"
+              description: "The catalog's database pool has given requests no connection within its acquire timeout for 10 minutes, and each was answered 503 (code 17): every door that reads a governance record fails while it lasts. db_client_connection_count by state against db_client_connection_max says whether every connection is held; the database's pg_stat_activity, for application_name rask-catalog, says by what. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted"
+
+  # [[LH-615]] A burst of timeouts that stops inside one 5-minute window pages nothing, and neither does another
+  # service's pool timing out.
+  - interval: 1m
+    input_series:
+      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+        values: "0 0 4 9 9+0x26"
+      - series: 'db_client_connection_timeouts_total{service_name="maintenance", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+        values: "0+1x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CatalogDatabasePoolExhausted
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CatalogDatabasePoolExhausted
+        exp_alerts: []
+
   # 7. A lane asking for its deliveries again on every scrape for >15m → BusConsumerRetrying fires. sum by
   #    (lance_bus_consumer) keeps the consumer on the alert, so it names the lane that is not draining.
   - interval: 1m

@@ -246,19 +246,22 @@ class PostgresServer:
             connection.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database.name)))
 
     def stop(self) -> None:
-        """Fast shutdown (SIGINT): open sessions are ended. A data directory under ``root`` stays for a kept database to
-        be read; one of the server's own is removed with it."""
-        self._process.send_signal(signal.SIGINT)
-        try:
-            self._process.wait(timeout=_STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
+        """Fast shutdown (SIGINT), as an operator stops the database: open sessions are ended and new connections refused.
+        A data directory under ``root`` stays for a kept database to be read; one of the server's own is removed with it.
+        A server already stopped is left as it is, so a test that stops its own server leaves its teardown nothing to do."""
+        if self._process.poll() is None:
+            self._process.send_signal(signal.SIGINT)
+            try:
+                self._process.wait(timeout=_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
         self._remove_own_directory()
 
     def _remove_own_directory(self) -> None:
         if self._own_directory is not None:
             shutil.rmtree(self._own_directory)
+            self._own_directory = None
 
 
 def _directory_owned_by(account: str) -> pathlib.Path:

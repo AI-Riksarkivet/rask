@@ -11,11 +11,14 @@ from typing import Any
 import boto3
 import lance
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from moto.server import ThreadedMotoServer
 from pydantic import BaseModel
 
+from catalog.api.dependencies import get_control_emitter
 from catalog.services.erasure import ErasureReport, ref_heads
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import GovernedCatalog, governed_catalog_app
 from tests.moto_iam import iam_enforced
 from tests.postgres_server import PostgresDatabase
@@ -283,3 +286,15 @@ def governed_catalog(openfga_store: Any, dex_issuer: Any, tmp_path: Path, monkey
     """The catalog on a real ``dir`` namespace, signed-in callers only, each decision OpenFGA's on a store of this test's own."""
     with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch) as catalog:
         yield catalog
+
+
+@pytest.fixture
+def administered(governed_catalog: GovernedCatalog) -> tuple[GovernedCatalog, ControlEmitterDouble]:
+    """The governed catalog with ``root`` its estate admin, as the catalog's declaration grants it, and every control event
+    it announces kept by a double rather than published."""
+    recorder = ControlEmitterDouble()
+    app = governed_catalog.client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[get_control_emitter] = lambda: recorder
+    governed_catalog.store.write((governed_catalog.person("root"), "admin", "estate:rask"))
+    return governed_catalog, recorder

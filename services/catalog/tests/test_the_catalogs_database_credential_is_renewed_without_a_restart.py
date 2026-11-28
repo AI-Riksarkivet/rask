@@ -23,10 +23,8 @@ from typing import LiteralString
 import httpx2
 import psycopg
 import pytest
-from fastapi import FastAPI
 from psycopg import sql
 
-from catalog.api.dependencies import get_control_emitter
 from catalog.core.schema import migrate
 from tests import database_credentials
 from tests.control_emitter_double import ControlEmitterDouble
@@ -53,16 +51,12 @@ def recycled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def renewing(catalog_credential: IssuedCredential, governed_catalog: GovernedCatalog) -> tuple[GovernedCatalog, IssuedCredential]:
+def renewing(catalog_credential: IssuedCredential, administered: tuple[GovernedCatalog, ControlEmitterDouble]) -> tuple[GovernedCatalog, IssuedCredential]:
     """The catalog on the credential the store issued it, with carol's offboarding recorded for the reads to answer."""
-    recorder = ControlEmitterDouble()
-    app = governed_catalog.client.app
-    assert isinstance(app, FastAPI)
-    app.dependency_overrides[get_control_emitter] = lambda: recorder
-    governed_catalog.store.write((governed_catalog.person("root"), "admin", "estate:rask"))
-    recorded = governed_catalog.client.delete(f"{PRINCIPALS}/{CAROL}", headers=governed_catalog.bearer("root"))
+    catalog, _ = administered
+    recorded = catalog.client.delete(f"{PRINCIPALS}/{CAROL}", headers=catalog.bearer("root"))
     assert recorded.status_code == 200, recorded.text
-    return governed_catalog, catalog_credential
+    return catalog, catalog_credential
 
 
 def _read(catalog: GovernedCatalog) -> httpx2.Response:

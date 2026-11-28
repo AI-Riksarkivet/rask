@@ -205,3 +205,14 @@ forbids, and tells its caller whether a commit had begun. Pinned by
 and `services/catalog/tests/test_a_departed_principal_holds_no_grant.py` (the real offboarding door held at its commit,
 answered 500 and recorded once let through; held before it, answered 503 and never recorded; a read after a commit,
 answered 503).
+
+## Amendment (2026-11-28): the catalog reports its database
+
+The catalog's database (ADR 0230) is a reported dependency of the catalog's, never a gating one, as OpenFGA is of
+lineage's: only the doors that read a governance record need it, and each answers its outage itself, the spec's 503
+(code 17) with `Retry-After`, which a replica out of rotation could not answer at all; every other door of a running
+replica serves on. A replica that starts while the database is down waits in its init step for the schema and serves
+nothing until the database is back (ADR 0230 §11), so readiness cannot keep it in rotation meanwhile. The
+read is a new login with the credential's current files that answers `SELECT 1`, outside the pool, on the process's own
+threads (`catalog.core.database.database_dependency`), so a credential the server refuses reads as the outage it is to
+the doors, and the read takes no connection a door waits for ([[LH-615]], ADR 0230 §12).

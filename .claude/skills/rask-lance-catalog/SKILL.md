@@ -315,12 +315,16 @@ every call it makes as itself (its provenance tables) and for any answer that is
 (code 0 among them); only a describe asked under the caller's own bearer (`lineage.services.names`) relays what the
 catalog refuses the caller's name with (codes 13, 14 and 19, at the status the code maps to), with the catalog's status,
 `code` and `detail`. It is deliberately not a `PermissionDeniedError`, which lineage's lanes park.
-A refusal that sets `Retry-After` (maintenance mode, the signing gate, the write shed) is built, with
-`envelope.problem_response` or, in a pure-ASGI layer, `envelope.send_problem`, never raised. The probes are not error
-bodies: `/livez` answers `Liveness` (`stalled` at 503) and `/readyz` `Readiness`.
+Every raised 503 (code 17) is answered with `Retry-After: 5` and the detail "Service Unavailable" (a 5xx's redacted detail
+is its status in words), the catalog's database's outage among them ([[LH-615]], ADR 0230 §12). A refusal that sets a
+`Retry-After` window of its own (maintenance mode, the signing gate, the write shed) is built, with
+`envelope.problem_response` or, in a pure-ASGI layer, `envelope.send_problem`, never raised; a request past its deadline is
+answered 503 with none. The probes are not error bodies: `/livez` answers `Liveness` (`stalled` at 503) and `/readyz`
+`Readiness`, whose `components` name the catalog's database, a reported dependency (`degraded` while it is down).
 The published OpenAPI declares on every spec operation the error statuses `spec.yaml` lists for it, with the problem
 body, and 406, which any of them may answer (`lakehouse.problems.spec_routes.UNSUPPORTED_STATUS`, ADR 0020 row 11);
-every other operation's 422 names the same `ProblemDetails`, and every operation's `default` does.
+every other operation's 422 names the same `ProblemDetails`, every operation's 503 names the optional `Retry-After` it
+carries (a probe's own 503 is kept), and every operation's `default` names the problem body.
 The branch codes were MISSING until 2026-08-04 — a missing branch answered 500 on endpoints rask
 ships. `packages/lakehouse/tests/test_ns_errors_contract.py` now pins the map against the ENUM, so the next
 spec-added code fails a test instead of a client.

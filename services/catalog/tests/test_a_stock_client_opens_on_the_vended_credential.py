@@ -36,7 +36,7 @@ import lance_namespace
 import pyarrow as pa
 import pytest
 from moto.sts.models import sts_backends
-from pydantic import BaseModel
+from vending_catalog import REGION, VendingStore, refused_key, vending_catalog_env, vending_store
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.lancekit.base_refs import decoded_path
@@ -45,54 +45,20 @@ from tests.iam_verdict import permits
 from tests.live_server import serve
 
 
-_REGION = "us-east-1"
 #: The account moto files every role and session under.
 _ACCOUNT = "123456789012"
 
 
-class _Store(BaseModel):
-    url: str
-    bucket: str
-    role_arn: str
-    token_file: str
-
-
 @pytest.fixture
-def store(two_stores: Any, tmp_path: Path) -> _Store:  # noqa: ANN401 — conftest.TwoStores
+def store(two_stores: Any, tmp_path: Path) -> VendingStore:  # noqa: ANN401 — conftest.TwoStores
     """The estate bucket, a role allowed it that this test's catalog's token is exchanged for, and the projected token."""
-    token = tmp_path / "projected-rask-object-store-token"
-    token.write_text("projected-for-rask-object-store")
-    return _Store(url=two_stores.url, bucket=two_stores.estate_bucket, role_arn=two_stores.role_on(two_stores.estate_bucket), token_file=str(token))
-
-
-def _catalog_env(store: _Store, monkeypatch: pytest.MonkeyPatch, **extra: str) -> None:
-    for key, value in {
-        "LANCE_REST_IMPL": "dir",
-        "LANCE_REST_ROOT": f"s3://{store.bucket}",
-        "LANCE_CONTROL_ROOT": f"s3://{store.bucket}",
-        "LANCE_S3_ENDPOINT": store.url,
-        "LANCE_S3_WEB_IDENTITY_TOKEN_FILE": store.token_file,
-        "LANCE_S3_STS_ENDPOINT": store.url,
-        "LANCE_S3_ASSUME_ROLE_ARN": store.role_arn,
-        "LANCE_VENDING_MODE": "web_identity",
-        "LANCE_CONTROL_EMIT_ENABLED": "false",
-        "RASK_OIDC_ENABLED": "false",
-        "RASK_FGA_ENABLED": "false",
-        "AWS_EC2_METADATA_DISABLED": "true",
-        **extra,
-    }.items():
-        monkeypatch.setenv(key, value)
-    for ambient in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "LANCE_S3_ACCESS_KEY_ID", "LANCE_S3_SECRET_ACCESS_KEY"):
-        monkeypatch.delenv(ambient, raising=False)
-    from catalog.core.config import get_settings
-
-    get_settings.cache_clear()
+    return vending_store(two_stores, tmp_path)
 
 
 @pytest.fixture
-def catalog_url(store: _Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+def catalog_url(store: VendingStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """The real catalog on its token's session, served by uvicorn, vending through moto's STS; the environment holds no key."""
-    _catalog_env(store, monkeypatch)
+    vending_catalog_env(store, monkeypatch)
     from catalog.core.config import get_settings
     from catalog.main import app
 
@@ -172,12 +138,12 @@ def _catalog_only(upstream: str, admits: Callable[[str], bool]) -> ThreadingHTTP
 
 
 @pytest.fixture
-def off_cluster_catalog_url(store: _Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+def off_cluster_catalog_url(store: VendingStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """The real catalog reaching the store through an address only its own session passes, vending the store's own, and
     addressed under its public prefix, as the platform's Gateway forwards an off-cluster client's request unrewritten."""
     proxy = _catalog_only(store.url, _catalogs_own(store.role_arn))
     internal = f"http://127.0.0.1:{proxy.server_address[1]}"
-    _catalog_env(store, monkeypatch, LANCE_S3_ENDPOINT=internal, LANCE_S3_VENDED_ENDPOINT=store.url, LANCE_PUBLIC_PATH_PREFIX="/api/catalog")
+    vending_catalog_env(store, monkeypatch, LANCE_S3_ENDPOINT=internal, LANCE_S3_VENDED_ENDPOINT=store.url, LANCE_PUBLIC_PATH_PREFIX="/api/catalog")
     from catalog.core.config import get_settings
     from catalog.main import app
 
@@ -187,7 +153,7 @@ def off_cluster_catalog_url(store: _Store, monkeypatch: pytest.MonkeyPatch) -> I
     proxy.shutdown()
 
 
-def test_a_stock_client_opens_a_table_on_the_vended_credential_and_not_its_environment(store: _Store, catalog_url: str) -> None:
+def test_a_stock_client_opens_a_table_on_the_vended_credential_and_not_its_environment(store: VendingStore, catalog_url: str) -> None:
     namespace = f"lance_catalog$db{uuid.uuid4().hex[:8]}"
     with httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
@@ -197,7 +163,7 @@ def test_a_stock_client_opens_a_table_on_the_vended_credential_and_not_its_envir
         location = created.json()["location"]
 
     # The client's own credential is one the store refuses, as an ambient key outside the governed estate is.
-    own = {"aws_endpoint": store.url, "aws_region": _REGION, "allow_http": "true", "aws_access_key_id": "AKIAUNKNOWN", "aws_secret_access_key": "unknown"}
+    own = refused_key(store)
     with pytest.raises(ValueError, match="InvalidAccessKeyId"):
         lance.dataset(location, storage_options=own).count_rows()
 
@@ -207,7 +173,7 @@ def test_a_stock_client_opens_a_table_on_the_vended_credential_and_not_its_envir
     assert dataset.count_rows() == 3
 
 
-def test_a_stock_client_off_the_cluster_creates_and_appends_through_the_endpoint_vended_for_it(store: _Store, off_cluster_catalog_url: str) -> None:
+def test_a_stock_client_off_the_cluster_creates_and_appends_through_the_endpoint_vended_for_it(store: VendingStore, off_cluster_catalog_url: str) -> None:
     """The table is named `sp ace`, which pylance's Rust client sends as `sp+ace` ([[LH-526]], ADR 0173 §4): it creates,
     appends to and reads the table the name names, the one another client finds sending the space as `%20`. Both reach
     the catalog under its public prefix, which the catalog strips from the bytes as sent."""
@@ -229,11 +195,6 @@ def test_a_stock_client_off_the_cluster_creates_and_appends_through_the_endpoint
     assert described["location"] == f"s3://{store.bucket}/{described['properties'][UUID_PROPERTY]}", described
 
 
-#: A key the store refuses, as an ambient key outside the governed estate is: a client holding it reads only on what is vended.
-def _refused_key(store: _Store) -> dict[str, str]:
-    return {"aws_endpoint": store.url, "aws_region": _REGION, "allow_http": "true", "aws_access_key_id": "AKIAUNKNOWN", "aws_secret_access_key": "unknown"}
-
-
 def _rows(*ids: int) -> pa.Table:
     return pa.table({"id": pa.array(list(ids), pa.int64())})
 
@@ -249,7 +210,7 @@ def _created(catalog: httpx.Client, _two_stores: Any, namespace: str, name: str)
 
 def _registered(catalog: httpx.Client, two_stores: Any, namespace: str, name: str) -> None:  # noqa: ANN401 — conftest.TwoStores
     """Bytes a pipeline wrote outside the catalog's doors, in a directory named after the table, then registered under that spelling."""
-    options = {"endpoint": two_stores.url, "allow_http": "true", "region": _REGION, **two_stores.estate.model_dump()}
+    options = {"endpoint": two_stores.url, "allow_http": "true", "region": REGION, **two_stores.estate.model_dump()}
     written = f"s3://{two_stores.estate_bucket}/{namespace}-registered/{quote(name)}"
     lance.write_dataset(_rows(1, 2, 3), written, storage_options=options, data_storage_version="2.2", enable_stable_row_ids=True)
     made = catalog.post(f"/v1/table/{quote(f'{namespace}${name}', safe='$')}/register", json={"location": f"{namespace}-registered/{name}"})
@@ -259,7 +220,7 @@ def _registered(catalog: httpx.Client, two_stores: Any, namespace: str, name: st
 def _keys_held(two_stores: Any, location: str) -> list[str]:  # noqa: ANN401 — conftest.TwoStores
     """Every key the store holds under the table at ``location``: the path pylance opens, its location decoded once."""
     bucket, _, prefix = decoded_path(location).partition("/")
-    s3 = boto3.client("s3", endpoint_url=two_stores.url, region_name=_REGION, **two_stores.estate.model_dump())  # noqa: TID251 — a test reading moto
+    s3 = boto3.client("s3", endpoint_url=two_stores.url, region_name=REGION, **two_stores.estate.model_dump())  # noqa: TID251 — a test reading moto
     return [str(item["Key"]) for item in s3.list_objects_v2(Bucket=bucket, Prefix=f"{prefix}/").get("Contents", [])]
 
 
@@ -273,7 +234,7 @@ def _keys_held(two_stores: Any, location: str) -> list[str]:  # noqa: ANN401 —
 )
 def test_every_vend_reaches_the_keys_the_store_keeps_for_the_table(
     two_stores: Any,  # noqa: ANN401 — conftest.TwoStores
-    store: _Store,
+    store: VendingStore,
     catalog_url: str,
     make: Callable[[httpx.Client, Any, str, str], None],
     name: str,
@@ -299,10 +260,8 @@ def test_every_vend_reaches_the_keys_the_store_keeps_for_the_table(
     issued = len(sts_backends[_ACCOUNT]["aws"].assumed_roles)
 
     stock = lance_namespace.connect("rest", {"uri": catalog_url})
-    lance.write_dataset(_rows(4), namespace_client=stock, table_id=[*namespace.split("$"), name], mode="append", storage_options=_refused_key(store))
-    read = (
-        lance.dataset(namespace_client=stock, table_id=[*namespace.split("$"), name], storage_options=_refused_key(store)).to_table().column("id").to_pylist()
-    )
+    lance.write_dataset(_rows(4), namespace_client=stock, table_id=[*namespace.split("$"), name], mode="append", storage_options=refused_key(store))
+    read = lance.dataset(namespace_client=stock, table_id=[*namespace.split("$"), name], storage_options=refused_key(store)).to_table().column("id").to_pylist()
 
     assert sorted(read) == [1, 2, 3, 4]
     vended = [json.loads(role.policy) for role in sts_backends[_ACCOUNT]["aws"].assumed_roles[issued:] if role.policy and role.session_name != "catalog"]

@@ -50,6 +50,7 @@ fixture's) or a user report — not a page.
 | Catalog reads/writes fail, Lance data unreachable | [Object store down](#object-store-down--data-plane) |
 | `LanceObjectStoreThrottled` or `LanceObjectStoreRetriesHigh` firing: writes and passes slow, nothing failing yet | [The object store throttles or retries](#the-object-store-throttles-or-retries) |
 | FGA failing across the estate | [Postgres down](#openfgas-postgres-down--fga) |
+| A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
 | `BusConsumerRetrying` or `MaintenanceArrivalLaneRetrying` firing: a service asking for its bus deliveries again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
 | `HttpServerMetricsMissing` firing | [No app reports HTTP metrics](#no-app-reports-http-metrics) |
 | `HttpServerErrorRatioHigh` or `HttpServerLatencyHigh` firing | [A service answers 5xx or slowly](#a-service-answers-5xx-or-slowly) |
@@ -434,6 +435,32 @@ In production, the platform's Postgres status.
 **Act.** Recover the server; OpenFGA reconnects on its own. A restore of its data is the platform's
 ([RUNBOOK-restore.md](RUNBOOK-restore.md)).
 
+## The catalog's database unavailable or its pool exhausted
+
+**Symptom.** A door that reads a governance record from the catalog's database (the principal doors, and each kind ADR
+0230 moves there) answers 503 code 17 with `Retry-After: 5`. Either the catalog's `/readyz` answers 200 `degraded` with
+`"database": "unavailable"` in `components` and the catalog logs `dependency_unavailable` naming `database`, or
+`CatalogDatabasePoolExhausted` fires. Every other door serves, and a client on the credentials the catalog vended keeps
+reading and writing its tables.
+
+**Cause.** Readiness names a database that refuses the catalog's connections: down, failing over, or refusing its login
+(a credential expired or revoked before the secret store's next one reached the pod). The alert names a pool whose every
+connection is held: `db_client_connection_count{db_client_connection_state="used"}` at `db_client_connection_max`, by
+transactions that do not end (a lock a session holds, a slow statement) or by more requests than the pool serves, so
+waits for a connection time out (`db_client_connection_timeouts_total`).
+
+**Diagnose.** The `dependency_unavailable` line's `error` says which: a refused connection, a timeout, or an
+authentication failure. In development, `kubectl exec rask-postgres-0 -- pg_isready`. For a login,
+`kubectl describe externalsecret rask-database-catalog` (its last refresh) and the issued role's `VALID UNTIL` in
+`pg_roles`. `db_client_connection_wait_time_seconds` by `error_type` shows how long the catalog's waits for a connection
+ended without one, and as what. For the pool, the catalog's sessions: `SELECT pid, usename, state, wait_event_type, now() - xact_start FROM
+pg_stat_activity WHERE application_name = 'rask-catalog'` (the readiness read logs in as `rask-catalog-health`).
+
+**Act.** Recover the database (the platform's in production; the `postgres` fixture in development): the catalog
+reconnects on its own and is never restarted for it, since liveness does not read the database. A refused login heals
+with the next credential ESO writes. An exhausted pool: end the session holding connections (`pg_terminate_backend`),
+then raise `postgres.catalog.pool.size` or the catalog's replicas when the load is the cause.
+
 ## A subscriber retries without end
 
 **Symptom.** `BusConsumerRetrying` (`bus.deliveries` at outcome `again`, by consumer) or
@@ -605,6 +632,9 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 
 **Catalog:**
 
+- `CatalogDatabasePoolExhausted` (critical): the catalog's database pool has given requests no connection within its
+  acquire timeout for 10 minutes, each answered 503. First check:
+  [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted).
 - `CatalogWritesShedSustained` (warning): bulk Arrow-IPC writes answered 429 for 15 minutes. First check: the catalog's
   write load; then scale its replicas or raise `LANCE_MAX_CONCURRENT_WRITES`, watching pod memory.
 - `CatalogListingLoadReachedInteractiveFrequency` (warning): namespace, table or warehouse listing above 1 request/s for

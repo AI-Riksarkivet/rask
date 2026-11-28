@@ -5,6 +5,7 @@ A plugin rather than root-conftest code, so a test can run a pytest session of i
 """
 
 from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from typing import Final
 
@@ -15,11 +16,11 @@ from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.postgres_server import POSTGRES_INSTALL, ROLES, PostgresDatabase, PostgresInstallMissingError, PostgresServer
 
 
-@pytest.fixture(scope="session")
-def postgres(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PostgresServer]:
-    """One Postgres per worker, holding the template each test's database is cloned from (`postgres_database`).
+@contextmanager
+def _serving(tmp_path_factory: pytest.TempPathFactory) -> Generator[PostgresServer]:
+    """A Postgres holding the template a test's database is cloned from, stopped when the block ends.
 
-    Missing, the fixture fails rather than skips, so a lane without the server reports the gap.
+    Missing, the server fails the test rather than skips it, so a lane without the server reports the gap.
     """
     try:
         server = PostgresServer(POSTGRES_INSTALL, tmp_path_factory.mktemp("postgres"))
@@ -30,6 +31,13 @@ def postgres(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PostgresServe
         yield server
     finally:
         server.stop()
+
+
+@pytest.fixture(scope="session")
+def postgres(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PostgresServer]:
+    """One Postgres per worker, holding the template each test's database is cloned from (`postgres_database`)."""
+    with _serving(tmp_path_factory) as server:
+        yield server
 
 
 #: The database a test was given, read by the report hook below to name it when the test fails.
@@ -114,16 +122,40 @@ def catalog_database(
     a second connection while its transaction holds the first waits out the acquire timeout and fails. A test that sends
     two requests at once raises ``RASK_DATABASE_POOL_SIZE`` itself.
     """
+    _point_the_catalog_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
+    return postgres_database
+
+
+@pytest.fixture
+def stoppable_catalog_database(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Iterator[PostgresServer]:
+    """The catalog's database on a server of this test's own, which the test stops (:meth:`PostgresServer.stop`) to take
+    the database away, as an operator or a failover does: every session ends and every new connection is refused.
+
+    A catalog app built after it reaches that database as `catalog_database` points one at the worker's, on a credential
+    the store's engine issued. The server is never started again, so no other test meets a server a test stopped, and
+    one stopped mid-test leaves its teardown nothing to do.
+    """
+    with _serving(tmp_path_factory) as server:
+        database = server.create_database()
+        credential = database_credentials.issue(database.issuer_url, base=ROLES.catalog)
+        _point_the_catalog_at(server, database, credential, tmp_path_factory, monkeypatch)
+        yield server
+
+
+def _point_the_catalog_at(
+    server: PostgresServer, database: PostgresDatabase, credential: IssuedCredential, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set the ``RASK_DATABASE_*`` environment a catalog app reads to ``database`` on ``server``, on ``credential`` rendered
+    as the kubelet writes a mounted Secret, acting as the catalog's base role, with a pool of ONE connection."""
     credentials = tmp_path_factory.mktemp("catalog-credential")
-    database_credentials.render(credentials, catalog_credential)
+    database_credentials.render(credentials, credential)
     for name, value in {
         "RASK_DATABASE_HOST": "127.0.0.1",
-        "RASK_DATABASE_PORT": str(postgres.port),
-        "RASK_DATABASE_NAME": postgres_database.name,
+        "RASK_DATABASE_PORT": str(server.port),
+        "RASK_DATABASE_NAME": database.name,
         "RASK_DATABASE_CREDENTIALS_DIR": str(credentials),
         "RASK_DATABASE_ROLE": ROLES.catalog,
         "RASK_DATABASE_POOL_SIZE": "1",
         "RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS": str(_ACQUIRE_TIMEOUT_SECONDS),
     }.items():
         monkeypatch.setenv(name, value)
-    return postgres_database

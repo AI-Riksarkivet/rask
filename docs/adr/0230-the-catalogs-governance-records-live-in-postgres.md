@@ -114,6 +114,24 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     would deadlock `--wait --wait-for-jobs` (`docs/chart/templates/_helpers.tpl.md`, "BOOTSTRAP JOBS").
 12. **With the database unavailable the catalog answers unavailable**, and its readiness says why. A client holding a
     vended credential keeps reading and writing a table's bytes until it expires.
+    *Amended 2026-11-28 ([[LH-615]]):* how. (a) A door that reads the database answers its outage with the spec's 503
+    (code 17), `Retry-After: 5` and the status's own words, never a 500: a connection refused, a session ended before
+    its commit and a wait the pool gave up on alike. Every raised 503 carries that hint, the store's and OpenFGA's
+    included (`lakehouse.problems.ns_errors`), and every door's 503 in the published documents names it; a refusal with
+    a window of its own (maintenance mode, the signing gate) keeps it, and a request past its deadline gets none, since
+    its outcome may be unknown. (b) Readiness reads the database every round as a door's next connection needs it, a new
+    login with the credential's current files, outside the pool, and names it in `components`. It is reported and never
+    gates (ADR 0203 §3's reported dependency): only the doors that read a governance record need it, and a replica out
+    of rotation answers nothing at all, so `/readyz` answers 200 `degraded` while it is down; liveness never reads it, so
+    no running pod is restarted for it. A pod that starts while the database is down waits in its init step for the
+    schema (decision 11) and serves nothing until the database is back; the replicas already running serve on. (c) The
+    pool's connections in use and idle, its limit, each transaction's wait for a connection (one that ended without a
+    connection under the `error.type` it ended with) and each wait the pool gives up on are OpenTelemetry's database
+    client connection metrics (`db.client.connection.*`), and `CatalogDatabasePoolExhausted`
+    (critical, `deploy/alerting/rules.yml`, proven by promtool) pages on timeouts that keep coming for 10 minutes. (d) A
+    stock client keeps opening, appending to and reading its table on the credentials the catalog vends throughout,
+    since no door on its path reads the database. Pinned by
+    `services/catalog/tests/test_an_outage_of_the_catalogs_database_is_answered_and_named.py`.
 13. **Nothing is migrated.** The estate is pre-production: the records are rebuilt (projects, warehouses and grants
     from the git declaration), and each kind's object-store code, its repairer and their tests are deleted in the
     change that replaces it. The move goes kind by kind, each change deployed and read back before the next.

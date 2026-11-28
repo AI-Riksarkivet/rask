@@ -34,8 +34,8 @@ def test_a_lance_error_extension_cannot_name_a_reserved_member() -> None:
         "type": "https://lance.org/problems/partiallyappliederror",
         "title": "PartiallyAppliedError",
         "status": 503,
-        "detail": "Internal Server Error",
+        "detail": "Service Unavailable",
         "code": 17,
-        "error": "Internal Server Error",
+        "error": "Service Unavailable",
         "table": "a",
     }

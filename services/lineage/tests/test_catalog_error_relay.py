@@ -130,9 +130,9 @@ def test_lineages_door_answers_anything_but_a_catalog_refusal_as_the_outage_and_
         "type": "https://lance.org/problems/cataloganswerederror",
         "title": "CatalogAnsweredError",
         "status": 503,
-        "detail": "Internal Server Error",
+        "detail": "Service Unavailable",
         "code": ErrorCode.SERVICE_UNAVAILABLE,
-        "error": "Internal Server Error",
+        "error": "Service Unavailable",
     }
     kept = [(record.levelname, getattr(record, "body", None)) for record in caplog.records if record.name == catalog_reader.__name__]
     assert kept == [("WARNING", answer[:512])]

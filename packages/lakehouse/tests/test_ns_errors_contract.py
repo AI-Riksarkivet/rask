@@ -14,6 +14,7 @@ of failing a client with a 500.
 import json
 from typing import Any
 
+import pytest
 from lance_namespace import ErrorCode, LanceNamespaceError, ServiceUnavailableError, UnsupportedOperationError
 from lance_namespace.errors import InternalError
 
@@ -51,11 +52,16 @@ def test_an_unsupported_answer_keeps_its_message_because_it_is_a_capability_answ
     assert body["error"] == body["detail"]  # the spec-0.9 twin field carries the same text
 
 
-def test_every_other_5xx_is_still_redacted() -> None:
+@pytest.mark.parametrize(
+    ("exc", "words"),
+    [
+        pytest.param(InternalError("psycopg: connection to 10.0.0.4:5432 failed"), "Internal Server Error", id="a-fault"),
+        pytest.param(ServiceUnavailableError("s3://rask-work unreachable"), "Service Unavailable", id="an-outage"),
+    ],
+)
+def test_every_other_5xx_is_still_redacted(exc: LanceNamespaceError, words: str) -> None:
     """The negative twin. Unsupported is 4xx since Q3, so its detail survives by the ordinary 4xx rule and
-    needs no exemption at all — but a genuine 5xx fault's message carries paths, DSNs and driver text,
-    and that redaction is what this pins."""
-    for exc in (InternalError("psycopg: connection to 10.0.0.4:5432 failed"), ServiceUnavailableError("s3://rask-work unreachable")):
-        _, body = _answered(exc)
-        assert body["detail"] == "Internal Server Error", body
-        assert body["error"] == "Internal Server Error", body
+    needs no exemption at all — but a genuine 5xx's message carries paths, DSNs and driver text, so it answers its
+    status in words, which tell an outage a retry may clear from a fault, and that redaction is what this pins."""
+    _, body = _answered(exc)
+    assert (body["detail"], body["error"]) == (words, words), body

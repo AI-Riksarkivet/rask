@@ -98,7 +98,7 @@ _PROBES = frozenset({"/livez", "/readyz"})
 
 def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
     """Each operation whose published errors do not name the problem body: a 4xx or 5xx carrying another body (but a
-    probe's 503), or no ``default`` for the statuses the operation does not list."""
+    probe's 503), no ``default`` for the statuses the operation does not list, or no 503 saying when to retry."""
     offenders: list[str] = []
     for path, item in schema.get("paths", {}).items():
         for method, operation in item.items():
@@ -115,13 +115,15 @@ def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
             ]
             if "default" not in responses:
                 offenders.append(f"{method.upper()} {path}: no default")
+            if path not in _PROBES and "Retry-After" not in responses.get("503", {}).get("headers", {}):
+                offenders.append(f"{method.upper()} {path}: no 503 naming Retry-After")
     return offenders
 
 
 def test_every_error_both_documents_publish_is_the_problem_body(client: TestClient) -> None:
     """Every door of the catalog and lineage answers a failure in the one body (`install_problem_handlers`), so the
-    published documents say so: a rask-only door's 422 is the problem body with its ``errors``, and every operation's
-    ``default`` names it."""
+    published documents say so: a rask-only door's 422 is the problem body with its ``errors``, every operation's
+    ``default`` names it, and every door's 503, the outage a retry may clear, names the ``Retry-After`` it carries."""
     from lineage.main import app as lineage
 
     documents = {"catalog": app_of(client).openapi(), "lineage": lineage.openapi()}

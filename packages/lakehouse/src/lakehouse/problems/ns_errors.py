@@ -37,9 +37,13 @@ __all__ = [
     "store_unavailable",
 ]
 
-#: The ``detail`` every 5xx answers, whatever raised it: the message names paths, URLs and driver text, so it reaches the
-#: log only.
-_REDACTED: Final = "Internal Server Error"
+#: How long a caller answered the spec's ServiceUnavailable for a raised outage waits before it retries: a few seconds, so a
+#: dependency back within them (a restarted pod, a failover, the store's next credential) serves the retry, while the
+#: retries do not land on a dependency still failing. The spec leaves the value to the service (`spec.yaml`,
+#: ServiceUnavailableErrorResponse); a refusal that knows its own window (the signing gate, maintenance mode) builds its
+#: answer with that window instead.
+_RETRY_AFTER_SECONDS: Final = 5
+_RETRY: Final = frozendict({"Retry-After": str(_RETRY_AFTER_SECONDS)})
 
 _STATUS: Final[frozendict[ErrorCode, int]] = frozendict(
     {
@@ -153,19 +157,25 @@ def error_response(exc: LanceNamespaceError) -> JSONResponse:
     reach the log only. A client (4xx) error keeps its message: it is actionable and self-authored, not an internal
     leak. The app's handler answers with this, and so does a request layer that answers before or outside the app's
     handlers, since an exception raised from a layer passes none of them. A 401 names the scheme a caller must present
-    (RFC 6750 § 3), and nothing about why its bearer was refused.
+    (RFC 6750 § 3), and nothing about why its bearer was refused; a 503 says when to retry.
     """
     status = status_for(int(exc.code))
-    headers = _CHALLENGE if status == HTTPStatus.UNAUTHORIZED else None
-    return problem_response(exc.code, status=status, title=type(exc).__name__, detail=_detail(exc, status), headers=headers, extensions=_extensions(exc))
+    return problem_response(
+        exc.code, status=status, title=type(exc).__name__, detail=_detail(exc, status), headers=_HEADERS.get(status), extensions=_extensions(exc)
+    )
 
 
-#: The challenge a 401 carries: the one scheme every governed door admits.
-_CHALLENGE: Final = frozendict({"WWW-Authenticate": "Bearer"})
+#: The headers a raised error's answer carries for its status: a 401 the one scheme every governed door admits, and a 503,
+#: which every raised error a retry may clear is answered with, how soon to retry.
+_HEADERS: Final[frozendict[int, frozendict[str, str]]] = frozendict(
+    {HTTPStatus.UNAUTHORIZED: frozendict({"WWW-Authenticate": "Bearer"}), HTTPStatus.SERVICE_UNAVAILABLE: _RETRY}
+)
 
 
 def _detail(exc: LanceNamespaceError, status: int) -> str:
-    return str(exc) if status < 500 else _REDACTED
+    """A 4xx error's own message, and a 5xx's status in words: its message names paths, URLs and driver text, so it
+    reaches the log only, and the status's own phrase tells an outage a retry may clear from a fault."""
+    return str(exc) if status < 500 else HTTPStatus(status).phrase
 
 
 def _extensions(exc: LanceNamespaceError) -> Mapping[str, object] | None:
@@ -193,10 +203,10 @@ _STATUS_CODE_FALLBACK: Final[frozendict[int, ErrorCode]] = frozendict(
 
 def store_unavailable(exc: BaseException, scope: Scope, *, log: logging.Logger) -> JSONResponse:
     """The spec's answer to a request the object store did not answer (``exc``): 503 with code 17, which a retry may
-    clear, after one WARN record under ``log`` that names the request (``scope``). The store's own text reaches the log
-    only."""
+    clear, saying when to retry, after one WARN record under ``log`` that names the request (``scope``). The store's own
+    text reaches the log only."""
     log.warning("object_store_unavailable", extra={"method": scope.get("method"), "path": scope.get("path"), "error": str(exc)[:300]})
-    return problem_response(ErrorCode.SERVICE_UNAVAILABLE, status=503, title="ServiceUnavailable", detail="Service Unavailable")
+    return problem_response(ErrorCode.SERVICE_UNAVAILABLE, status=503, title="ServiceUnavailable", detail="Service Unavailable", headers=_RETRY)
 
 
 def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
@@ -289,7 +299,7 @@ def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
             return store_unavailable(exc, request.scope, log=log)
         # Internals (native/Arrow/S3 error text, paths) leak via logs only — never the body.
         log.exception("unhandled_error", extra={"method": request.method, "path": request.scope["path"]})
-        return problem_response(ErrorCode.INTERNAL, status=500, title="InternalError", detail=_REDACTED)
+        return problem_response(ErrorCode.INTERNAL, status=500, title="InternalError", detail=HTTPStatus.INTERNAL_SERVER_ERROR.phrase)
 
     _declare_problem_responses(app)
 
@@ -350,6 +360,11 @@ _PROBLEM_CONTENT: Final = frozendict(
 )
 #: FastAPI's own validation schemas, which no operation names once every 422 names the problem body.
 _FRAMEWORK_VALIDATION_SCHEMAS: Final = ("HTTPValidationError", "ValidationError")
+#: The header a door's 503 carries (:data:`_RETRY`) as the published schema names it: optional, since a request past its
+#: deadline is answered 503 without one, its outcome perhaps unknown.
+_RETRY_AFTER_HEADER: Final = frozendict(
+    {"Retry-After": frozendict({"description": "How many seconds to wait before retrying.", "schema": frozendict({"type": "integer"})})}
+)
 
 
 def _declare_problem_responses(app: FastAPI) -> None:
@@ -358,8 +373,9 @@ def _declare_problem_responses(app: FastAPI) -> None:
     A spec operation declares each error status ``spec.yaml`` lists for it and the 406 any of them may answer
     (:data:`lakehouse.problems.spec_routes.SPEC_ERROR_STATUSES`, :data:`UNSUPPORTED_STATUS`), and no 422, which a spec
     operation answers 400. Any other operation's 422 is the problem body with its ``errors``, which
-    `handle_validation_error` serves, not FastAPI's validation schema. Every operation declares a ``default`` naming the
-    problem body for the statuses it does not list. A status an operation declares itself (a probe's 503) is kept.
+    `handle_validation_error` serves, not FastAPI's validation schema. Every operation declares a 503 naming the
+    ``Retry-After`` it carries, since every door may meet an outage, and a ``default`` naming the problem body for the
+    statuses it does not list. A status an operation declares itself (a probe's 503) is kept.
     """
     generate = app.openapi
     declared: list[dict[str, Any]] = []
@@ -393,7 +409,14 @@ def _declare(method: str, path: str, responses: dict[str, Any]) -> None:
     if is_spec_route(method, path):
         responses.pop("422", None)
         for status in sorted(SPEC_ERROR_STATUSES.get((method.upper(), structural(path)), frozenset()) | {UNSUPPORTED_STATUS}):
-            responses[status] = {"description": _SPEC_ERROR_DESCRIPTIONS[status], "content": _PROBLEM_CONTENT}
+            responses[status] = _problem(status)
     elif "422" in responses:
         responses["422"] = {"description": "Validation Error", "content": _PROBLEM_CONTENT}
+    responses.setdefault("503", _problem("503"))
     responses["default"] = {"description": "Error", "content": _PROBLEM_CONTENT}
+
+
+def _problem(status: str) -> dict[str, Any]:
+    """The problem body under the spec's name for ``status``; a 503 names the ``Retry-After`` it carries."""
+    response = {"description": _SPEC_ERROR_DESCRIPTIONS[status], "content": _PROBLEM_CONTENT}
+    return response | {"headers": _RETRY_AFTER_HEADER} if status == "503" else response

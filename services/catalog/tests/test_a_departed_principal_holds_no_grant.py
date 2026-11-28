@@ -30,13 +30,13 @@ from typing import Any, LiteralString
 import httpx
 import psycopg
 import pytest
+from catalog_sessions import until_waiting_on_a_lock
 from lance_namespace import ServiceUnavailableError
 from psycopg import sql
 
-from catalog.api.dependencies import get_control_emitter
 from catalog.core.config import get_settings
 from catalog.core.database import DatabaseSettings, open_database
-from catalog.services import principals
+from catalog.services import announcement_intents, principals
 from lakehouse.governed import fga_ids, fga_reads
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.database_credentials import IssuedCredential
@@ -55,12 +55,9 @@ def _ok(response: httpx.Response) -> httpx.Response:
 
 
 @pytest.fixture
-def estate(governed_catalog: Any) -> tuple[Any, ControlEmitterDouble]:  # noqa: ANN401 — the conftest's GovernedCatalog
+def estate(administered: tuple[Any, ControlEmitterDouble]) -> tuple[Any, ControlEmitterDouble]:  # noqa: ANN401 — the conftest's GovernedCatalog
     """root owns the estate and creates ``acme``; alice holds tuples through three doors, and bob is acme's second admin."""
-    catalog = governed_catalog
-    recorder = ControlEmitterDouble()
-    catalog.client.app.dependency_overrides[get_control_emitter] = lambda: recorder
-    catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
+    catalog, recorder = administered
     _ok(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root")))
     for user, relation in (("dex~alice", "admin"), ("dex~bob", "admin"), ("dex~gina", "member")):
         _ok(catalog.client.put("/management/v1/projects/acme/members", json={"user": user, "relation": relation}, headers=catalog.bearer("root")))
@@ -157,20 +154,6 @@ def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.Monk
     return catalog_database
 
 
-def _waiting_on_a_lock(database: PostgresDatabase, count: int) -> None:
-    """Return once ``count`` of the catalog's sessions wait on a lock, or fail after 20 s."""
-    deadline = time.monotonic() + 20
-    with psycopg.connect(database.url, autocommit=True) as watcher:
-        while time.monotonic() < deadline:
-            row = watcher.execute(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'rask-catalog' AND wait_event_type = 'Lock'"
-            ).fetchone()
-            if row is not None and row[0] == count:
-                return
-            time.sleep(0.05)
-    pytest.fail(f"{count} offboardings never waited on the held lock together")
-
-
 def test_two_offboardings_at_once_record_one_deletion(two_connections: PostgresDatabase, estate: tuple[Any, ControlEmitterDouble]) -> None:
     catalog, _ = estate
     headers = catalog.bearer("root")
@@ -184,7 +167,7 @@ def test_two_offboardings_at_once_record_one_deletion(two_connections: PostgresD
             return catalog.client.delete(f"{PRINCIPALS}/{ALICE}", headers=headers)
 
         answers = [pool.submit(offboard) for _ in range(2)]
-        _waiting_on_a_lock(two_connections, 2)
+        until_waiting_on_a_lock(two_connections, 2)
         holder.commit()
         first, second = (answer.result(timeout=30) for answer in answers)
 
@@ -229,20 +212,28 @@ def test_an_offboarding_the_database_stops_answering_is_retryable_only_before_it
 ) -> None:
     # The catalog's session waits on what the test holds, at its insert or at the commit's deferred check, and is ended
     # there as an operator or a failover ends one. Ended before its commit, the write applied nothing, so a retry is what
-    # heals it; ended at its commit, the write may have applied, which a retry could apply twice (ADR 0230 §6).
+    # heals it; ended at its commit, the write may have applied, which a retry could apply twice (ADR 0230 §6). Either way
+    # nothing is undone after it: the grants it revoked stay revoked and its filed announcement stands, for the finish to
+    # send once the store shows the deletion landed, so a deletion that applied is announced and one that did not is not.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _WAITS)
     statement, params = held
     with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=1) as pool:
         holder.execute(statement, params)
         offboarding = pool.submit(catalog.client.delete, f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root"))
-        _waiting_on_a_lock(catalog_database, 1)
+        until_waiting_on_a_lock(catalog_database, 1)
         holder.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'rask-catalog'")
         holder.commit()
         answered = offboarding.result(timeout=30)
+    settings = get_settings()
+    standing = announcement_intents.standing(settings.registry_root, settings.storage_options(), target=fga_ids.user_object(ALICE))
 
     body = answered.json()
-    assert (answered.headers["content-type"], (answered.status_code, body["code"], body["title"])) == ("application/problem+json", answer)
+    assert (
+        (answered.headers["content-type"], (answered.status_code, body["code"], body["title"])),
+        _naming(catalog, ALICE),
+        [filing.intent.door for filing in standing.filings],
+    ) == (("application/problem+json", answer), set(), ["delete_principal"])
 
 
 def test_an_offboarding_whose_commit_the_database_refuses_applies_nothing(estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase) -> None:
