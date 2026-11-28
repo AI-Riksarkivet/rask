@@ -12,7 +12,9 @@ RBAC-bound SA in its template. The list (`lance.saComponents`) names each compon
 none, so a release's values cannot render an identity for a service the chart does not run, such as a client's key a
 release kept. A pod names its SA with this file's prefix (lance.fullname), which follows the release name where
 rask.fullname does not. Pinned by tests/chart/test_a_first_party_pod_cannot_read_a_secret_through_the_kube_api.py, and
-the stale client key by tests/chart/test_the_product_chart_renders_no_client.py.
+the stale client key by tests/chart/test_the_product_chart_renders_no_client.py. The migration Job's `catalog-migrate`
+is an account of its own, not the one-shot Jobs' `jobs`, because the store issues the migrator's database credential to
+it and to no other Job ([[LH-614]], catalog-migrate.yaml).
 
 ## `name: {{ .Release.Name }}-openfga`
 

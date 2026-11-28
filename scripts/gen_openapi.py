@@ -25,6 +25,7 @@ os.environ.setdefault("LANCE_S3_SECRET_ACCESS_KEY", "spec")
 os.environ.setdefault("RASK_DATABASE_HOST", "spec")
 os.environ.setdefault("RASK_DATABASE_NAME", "spec")
 os.environ.setdefault("RASK_DATABASE_CREDENTIALS_DIR", "spec")
+os.environ.setdefault("RASK_DATABASE_ROLE", "rask_catalog")
 
 _DOCS = _ROOT / "docs"
 

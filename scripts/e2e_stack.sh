@@ -158,6 +158,7 @@ HELM_SET+=(--set-string openbao.identity.tokenTtl=2m)
 # tag this script builds and the tag it looks for.
 SIDE_LOADED="$("$(dirname "$0")/helm.sh" template "$RELEASE" ./chart "${HELM_SET[@]}" \
   --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/Password \
+  --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret \
   | uv run python "$(dirname "$0")/side_loaded_images.py" --tag "$TAG")"
 # AN EXPLICIT CHECK, because an empty set is not an empty amount of work — it means this script is
 # about to deploy images it never built, and every pod that needs one sits in ImagePullBackOff.

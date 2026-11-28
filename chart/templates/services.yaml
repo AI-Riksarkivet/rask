@@ -35,7 +35,7 @@ spec:
           {{- include "lance.securityContext" . | nindent 10 }}
           args: ["python", "-m", "catalog.schema", "wait"]
           env:
-            {{- include "lance.databaseEnv" (list $root) | nindent 12 }}
+            {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}
             - { name: RASK_DATABASE_SCHEMA_WAIT_SECONDS, value: {{ required "postgres.catalog.schemaWaitSeconds is required" .Values.postgres.catalog.schemaWaitSeconds | quote }} }
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
@@ -91,7 +91,7 @@ spec:
             - { name: LANCE_RESERVED_BUCKETS, value: {{ include "lance.platformBuckets" . | quote }} }
             - { name: LANCE_MULTIBASE_DATA_BASES, value: {{ .Values.catalog.multibase.dataBases | default (list) | join "," | quote }} }
 
-            {{- include "lance.databaseEnv" (list $root) | nindent 12 }}
+            {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}
             {{- with .Values.postgres.catalog.pool }}
             - { name: RASK_DATABASE_POOL_SIZE, value: {{ required "postgres.catalog.pool.size is required" .size | quote }} }
             - { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }

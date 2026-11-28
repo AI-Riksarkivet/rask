@@ -146,8 +146,9 @@ once by ESO's Password generator and kept. ESO generates a Secret's whole key se
 every password the stores were initialised with, so a key added to one shared Secret would never reach it. As its own
 Secret a new credential is a new object, generated on the next reconcile, and the ones the stores hold are never
 generated again. The dev OpenBao fixture mounts them as one directory (its `devCredentials`), and the seed reads the
-keys this lists. The catalog's three database roles have one each (`database-<role>-password`), which the seed writes at
-the store names `postgres.catalog.secrets` gives.
+keys this lists. The catalog's database has one, the issuer's (`database-issuer-password`), which the seed writes at
+`postgres.catalog.issuer.secret` and into the store's database engine's connection; the base roles have no password
+([[LH-614]]).
 
 ## `{{- define "lance.replicaBounds" -}}`
 
@@ -199,20 +200,59 @@ refused whichever OpenFGA it runs, and one that names both is refused as ambiguo
 ## `{{- define "lance.postgresClients" -}}`
 
 The components whose pods dial the development Postgres, which its ingress policy admits (`network-policy.yaml`, (3c)):
-the catalog, its migration Job, the fixture's own provisioning Job, and OpenFGA's migrate Job while the chart runs
-OpenFGA. OpenFGA's server pods carry no component of rask's and are admitted by their name label.
+the catalog, its migration Job, the fixture's own provisioning Job, OpenFGA's migrate Job while the chart runs
+OpenFGA, and the development store while the estate uses it, whose database engine connects as the issuer to issue and
+revoke each credential ([[LH-614]]). OpenFGA's server pods carry no component of rask's and are admitted by their name
+label.
 
 ## `{{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}`
 
-Where a pod finds its database role's credential, the files `username` and `password` (ADR 0230 §8). The process reads
-both at every new connection (`catalog.core.database.connector`), so a credential the store replaces, which the kubelet
-refreshes in the mounted Secret, is the next connection's with no restart.
+Where a pod finds its database credential, the files `username` and `password` (ADR 0230 §8): a login role the store's
+database engine issued, which expires. The process reads both at every new connection (`catalog.core.database.connector`),
+so the credential ESO issues next, which the kubelet refreshes in the mounted Secret, is the next connection's with no
+restart.
+
+## `{{- define "lance.databaseConsumers" -}}`
+
+WHO CONNECTS TO THE CATALOG'S DATABASE, ONE TABLE ([[LH-614]]): consumer -> its app id and its ServiceAccount's
+component. Each consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`), an engine role
+(`lance.databaseEngineRole`), a store role that reads only that engine role's credentials (`lance.storeReads`), and a
+generator and ExternalSecret that log in as its ServiceAccount (`external-secrets.yaml`); every one of those reads this
+table, so a consumer is added in one place. The migration Job is `catalog-migrate`, an app with a store role and no
+secret of its own, so its pod never logs in to the store. Maintenance joins when it opens the database ([[LH-625]]); its
+base role exists already, since the revisions grant to it.
 
 ## `{{- define "lance.databaseEnv" -}}`
 
 The catalog database's address, read by the catalog, its init step and its migration Job (`RASK_DATABASE_*`,
-`catalog.core.database.DatabaseSettings`): the host (`lance.postgresHost`), the port, the database and the credential
-directory. No credential is here: it is the mounted file `lance.databaseCredential` gives.
+`catalog.core.database.DatabaseSettings`): the host (`lance.postgresHost`), the port, the database, the credential
+directory, and the base role every connection acts as (`RASK_DATABASE_ROLE`, `postgres.catalog.roles.<consumer>`), called
+with `(list $root <consumer>)` for a consumer `lance.databaseConsumers` names. Acting as the base role makes `current_user` the base role whichever credential
+opened the session, so what the migrator creates belongs to its base role and an issued role owns nothing when the store
+drops it ([[LH-614]]). No credential is here: it is the mounted file `lance.databaseCredential` gives.
+
+## `{{- define "lance.databaseEngineRole" -}}`
+
+`<release>-<consumer>`: the name of a consumer's role on the store's database engine (`lance.databaseConsumers`), and,
+for `catalog`, of the engine's one connection. The release prefix keeps two releases apart in one
+platform store, as `lance.storeRole` does.
+
+## `{{- define "lance.databaseCredentials" -}}`
+
+THE ENGINE ROLES, AND THE GUARDS ON A CREDENTIAL'S LIFE ([[LH-614]], ADR 0230 §8): engine role -> its document, one per
+consumer of `lance.databaseConsumers`, rendered from `files/database-credential.json` (OpenBao's `{{name}}`,
+`{{password}}` and `{{expiration}}` left for the engine, the chart's `{{base}}` filled with the consumer's base role), with `db_name` the connection and `default_ttl` = `max_ttl`
+= `postgres.catalog.credentials.ttlSeconds`, so no lease is renewed and each refresh is a new credential. The same
+statements are what the offline tests and the Dagger lane issue with, so the estate and the suite make one kind of role.
+
+The render refuses `pool.recycleSeconds + credentials.refreshSeconds + 120 + catalog.requestDeadlineSeconds >=
+credentials.ttlSeconds`, naming all four. A connection opened at t uses a credential issued no earlier than t - refresh
+- 120 (the kubelet updates a mounted Secret within about two minutes), and it is last used before t + recycle + the
+catalog's request deadline, so it stays inside its credential's life only under that bound. It refuses a refresh under a
+minute, a mount that is no single path segment (a path or a wildcard would widen every policy that reads a credential),
+and a role name (`postgres.catalog.roles`, the issuer's among them) outside lowercase letters, digits and `_`: the base
+role is spliced into the engine's SQL here, and every name reaches the migration Job's environment and each revision's
+grants exactly as written.
 
 ## `{{- define "lance.databaseCredential" -}}`
 
@@ -735,7 +775,8 @@ authenticate as. Call: include "lance.saSubject" (list $root <name>).
 
 ## `{{- define "lance.saComponents" -}}`
 
-The first-party services each given a ServiceAccount of their own, `<release>-sa-<component>` (security-sa.yaml):
+The first-party services each given a ServiceAccount of their own, `<release>-sa-<component>` (security-sa.yaml), the
+migration Job's `catalog-migrate` among them, the identity its database credential is issued to:
 one list, so the accounts the chart renders and the accounts an external store reader may not bind
 (`lance.serviceAccounts`) cannot drift apart.
 
@@ -1012,9 +1053,14 @@ there would let lineage read every secret in the store: refused at the render, b
 ## `{{- define "lance.storeReads" -}}`
 
 WHO READS WHAT FROM THE STORE, ONE TABLE ([[XC-165]], ADR 0169): app id -> {its ServiceAccount, `api` (the secrets its
-code reads under its own login to the store, `lakehouse.governed.secrets`)}. Every place that decides a read is a view of it: its store role's policy grants
-`api` (the seed's `policy-<release>-<app>.json`), its environment names that role (`lance.secretStoreEnv`), and an app
-with no read gets no store at all (`lance.secretScopes`). Two lists that agreed when written are how a read gets
+code reads under its own login to the store, `lakehouse.governed.secrets`), `creds` (the store's database engine roles
+whose credentials are issued to it, [[LH-614]])}. Every place that decides a read is a view of it: its store role's policy grants
+`api` and each `<mount>/creds/<engine role>` (the seed's `policy-<release>-<app>.json`), its environment names that role
+(`lance.secretStoreEnv`), ESO's database generators log in to that role as its ServiceAccount (`external-secrets.yaml`),
+and an app with no `api` read gets no store at all (`lance.secretScopes`). An app's `creds` are the engine roles of the
+consumers `lance.databaseConsumers` gives it, and a consumer whose app is no service of the lakehouse gets an entry of
+its own: the migration Job, `catalog-migrate`, has a role for its credential and no `api`, so its pod never logs in to
+the store. Two lists that agreed when written are how a read gets
 refused at runtime, or granted past its owner, so nothing restates it.
 
 No lakehouse service reads a bus credential: each is a session user that presents its ServiceAccount token to the bus
@@ -1041,12 +1087,12 @@ non-name secret list. Pinned by tests/chart/test_every_secret_in_the_dev_store_h
 ## `{{- define "lance.esoReads" -}}`
 
 What ESO's role reads: exactly the secrets the chart's ExternalSecrets (and the NATS and postgres fixtures', through
-rask's SecretStore, `lance.natsFiles`) name, under the same conditions that render them. No app's secret is here. The
-catalog's and the migrator's database passwords in every mode (the chart's own credential files); the superuser's
+rask's SecretStore, `lance.natsFiles`) name, under the same conditions that render them. No app's secret is here, and no
+database credential: each is issued to its consumer's own identity (`external-secrets.yaml`). The superuser's
 `postgres` while the chart runs OpenFGA (its connection string) or the estate uses the development Postgres, whose
-server and provisioning Job read it; and the maintenance role's password with the development Postgres, whose
-provisioning Job sets it. Each name `postgres.catalog.secrets` supplies is held to `lance.secretNamePattern` first, since
-it becomes a path of ESO's policy.
+server and provisioning Job read it; and the issuer's password with the development Postgres, whose provisioning Job
+sets it. The name `postgres.catalog.issuer.secret` supplies is held to `lance.secretNamePattern` first, since it becomes
+a path of ESO's policy.
 
 ## `{{- define "lance.storeRole" -}}`
 
@@ -1055,8 +1101,9 @@ release prefix keeps two releases apart in one platform store.
 
 ## `{{- define "lance.storePolicy" -}}`
 
-A store policy as JSON, which OpenBao reads as HCL: read on each secret's KV v2 data path, and the token's own
-lookup and renewal, which a role with no default policy does not otherwise grant: a service asks about its own token
+A store policy as JSON, which OpenBao reads as HCL: read on each secret's KV v2 data path, read on each
+`<postgres.catalog.credentials.mount>/creds/<engine role>` it is given (the fourth argument, a credential the engine
+issues at each read), and the token's own lookup and renewal, which a role with no default policy does not otherwise grant: a service asks about its own token
 to learn the store dropped it. Nothing else: no list,
 no metadata, no write.
 
@@ -1125,7 +1172,8 @@ ServiceAccount, so a token projected for another door would log in to the store.
 
 ## `{{- define "lance.secretScopes" -}}`
 
-The app-ids that read the secret store: every app with a read in `lance.storeReads`. It has several readers that
+The app-ids that read the secret store: every app with an `api` read in `lance.storeReads` (an app whose only grant is
+a database credential, which ESO reads as it, logs in from no pod of its own). It has several readers that
 must not drift: the
 store token's volume and the service's own store settings (`lance.secretStoreEnv`) follow it, and the NetworkPolicy
 admits exactly these apps' pods to the store (`lance.secretReaderComponents`). One membership decides them all, so no

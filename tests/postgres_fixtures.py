@@ -5,11 +5,14 @@ A plugin rather than root-conftest code, so a test can run a pytest session of i
 """
 
 from collections.abc import Generator, Iterator
+from datetime import timedelta
 from typing import Final
 
 import pytest
 
-from tests.postgres_server import POSTGRES_INSTALL, ROLES, PostgresDatabase, PostgresInstallMissingError, PostgresServer, write_credential
+from tests import database_credentials
+from tests.database_credentials import CredentialIssuer, IssuedCredential
+from tests.postgres_server import POSTGRES_INSTALL, ROLES, PostgresDatabase, PostgresInstallMissingError, PostgresServer
 
 
 @pytest.fixture(scope="session")
@@ -23,7 +26,7 @@ def postgres(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PostgresServe
     except PostgresInstallMissingError as missing:
         pytest.fail(str(missing))
     try:
-        server.build_template(tmp_path_factory.mktemp("migrator-credential"))
+        server.build_template(tmp_path_factory.mktemp("provisioning"))
         yield server
     finally:
         server.stop()
@@ -68,22 +71,57 @@ _ACQUIRE_TIMEOUT_SECONDS: Final = 2
 
 
 @pytest.fixture
+def issue_credential(postgres_database: PostgresDatabase) -> Iterator[CredentialIssuer]:
+    """Issue a credential in a base role as the store's database engine does, logged in as the issuer on this test's
+    database; each still held when the test ends is revoked then, as its lease's end would."""
+    issued: list[IssuedCredential] = []
+
+    def _issue(base: str, *, lifetime: timedelta = timedelta(hours=1)) -> IssuedCredential:
+        credential = database_credentials.issue(postgres_database.issuer_url, base=base, lifetime=lifetime)
+        issued.append(credential)
+        return credential
+
+    yield _issue
+    for credential in issued:
+        database_credentials.revoke(postgres_database.issuer_url, credential)
+
+
+@pytest.fixture
+def catalog_lease() -> timedelta:
+    """How long the catalog's credential lives: the chart's default lease, which a test of its end overrides."""
+    return timedelta(hours=1)
+
+
+@pytest.fixture
+def catalog_credential(issue_credential: CredentialIssuer, catalog_lease: timedelta) -> IssuedCredential:
+    """The credential the store's engine issued the catalog for this test, the one `catalog_database` renders."""
+    return issue_credential(ROLES.catalog, lifetime=catalog_lease)
+
+
+@pytest.fixture
 def catalog_database(
-    postgres: PostgresServer, postgres_database: PostgresDatabase, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+    postgres: PostgresServer,
+    postgres_database: PostgresDatabase,
+    catalog_credential: IssuedCredential,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> PostgresDatabase:
     """This test's database as the catalog reaches it: the ``RASK_DATABASE_*`` environment a catalog app built in the test
-    reads, as the catalog's own role, with a pool of ONE connection.
+    reads, on the credential the store's engine issued it (`catalog_credential`), acting as the catalog's base role, with
+    a pool of ONE connection.
 
     So every door test runs on rows under the role's grants (a missing GRANT fails offline), and a request path that takes
     a second connection while its transaction holds the first waits out the acquire timeout and fails. A test that sends
     two requests at once raises ``RASK_DATABASE_POOL_SIZE`` itself.
     """
-    credentials = write_credential(tmp_path_factory.mktemp("catalog-credential"), ROLES.catalog)
+    credentials = tmp_path_factory.mktemp("catalog-credential")
+    database_credentials.render(credentials, catalog_credential)
     for name, value in {
         "RASK_DATABASE_HOST": "127.0.0.1",
         "RASK_DATABASE_PORT": str(postgres.port),
         "RASK_DATABASE_NAME": postgres_database.name,
         "RASK_DATABASE_CREDENTIALS_DIR": str(credentials),
+        "RASK_DATABASE_ROLE": ROLES.catalog,
         "RASK_DATABASE_POOL_SIZE": "1",
         "RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS": str(_ACQUIRE_TIMEOUT_SECONDS),
     }.items():

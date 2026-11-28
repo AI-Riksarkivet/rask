@@ -1263,9 +1263,37 @@
                 "catalog": {
                     "type": "object",
                     "properties": {
+                        "credentials": {
+                            "type": "object",
+                            "properties": {
+                                "mount": {
+                                    "description": "Mount of the store's database secrets engine, which issues the catalog's and the migration Job's credentials (`\u003cmount\u003e/creds/\u003crelease\u003e-\u003ccatalog|migrator\u003e`).",
+                                    "type": "string"
+                                },
+                                "refreshSeconds": {
+                                    "description": "Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds \u003e= ttlSeconds`.",
+                                    "type": "integer"
+                                },
+                                "ttlSeconds": {
+                                    "description": "Seconds a credential the engine issues lives (each engine role's `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end.",
+                                    "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
                         "database": {
                             "description": "Name of the catalog's own database, owned by the migrator role; its schema `rask` holds the catalog's records.",
                             "type": "string"
+                        },
+                        "issuer": {
+                            "type": "object",
+                            "properties": {
+                                "secret": {
+                                    "description": "Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it.",
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "pool": {
                             "type": "object",
@@ -1275,7 +1303,7 @@
                                     "type": "integer"
                                 },
                                 "recycleSeconds": {
-                                    "description": "Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with.",
+                                    "description": "Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with (`credentials`).",
                                     "type": "integer"
                                 },
                                 "size": {
@@ -1289,15 +1317,19 @@
                             "type": "object",
                             "properties": {
                                 "catalog": {
-                                    "description": "Role the catalog connects as: what each revision grants it, and no more.",
+                                    "description": "Base role the catalog acts as: what each revision grants it, and no more; it logs in as nobody.",
+                                    "type": "string"
+                                },
+                                "issuer": {
+                                    "description": "Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `pg_signal_backend` to end a revoked credential's sessions; nothing else.",
                                     "type": "string"
                                 },
                                 "maintenance": {
-                                    "description": "Role maintenance connects as: what each revision grants it, and no more.",
+                                    "description": "Base role maintenance acts as: what each revision grants it, and no more; it logs in as nobody.",
                                     "type": "string"
                                 },
                                 "migrator": {
-                                    "description": "Role the migration Job connects as: it owns the database and every object of schema `rask`.",
+                                    "description": "Base role the migration Job acts as (`SET ROLE` at each connection): it owns the database and every object of schema `rask`; it logs in as nobody.",
                                     "type": "string"
                                 }
                             },
@@ -1306,24 +1338,6 @@
                         "schemaWaitSeconds": {
                             "description": "Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.",
                             "type": "integer"
-                        },
-                        "secrets": {
-                            "type": "object",
-                            "properties": {
-                                "catalog": {
-                                    "description": "Secret in the store holding the catalog role's password (field `password`), mounted into the catalog's pods as a file.",
-                                    "type": "string"
-                                },
-                                "maintenance": {
-                                    "description": "Secret in the store holding the maintenance role's password (field `password`).",
-                                    "type": "string"
-                                },
-                                "migrator": {
-                                    "description": "Secret in the store holding the migrator role's password (field `password`), mounted into the migration Job as a file.",
-                                    "type": "string"
-                                }
-                            },
-                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false

@@ -68,6 +68,7 @@ GRAPH_CIDR = "203.0.113.40/32"
 PREREQ_ARGS: tuple[str, ...] = (
     "--api-versions", "external-secrets.io/v1/ExternalSecret",
     "--api-versions", "generators.external-secrets.io/v1alpha1/Password",
+    "--api-versions", "generators.external-secrets.io/v1alpha1/VaultDynamicSecret",
     "--set-string", f"nats.url={NATS_URL}",
     "--set-json", 'route.parentRefs=[{"name":"edge","namespace":"edge-system"}]',
     "--set-json", f'networkPolicy.apiServerEgress=[{{"to":[{{"ipBlock":{{"cidr":"{API_SERVER_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":6443}}]}}]',

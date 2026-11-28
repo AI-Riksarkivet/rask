@@ -1730,8 +1730,8 @@ openfga: # @schema skipProperties: true; additionalProperties: true
 # The chart runs no Postgres (ADR 0228, ADR 0230). The catalog keeps its own records in the database `catalog.database`
 # on it, always, so every render names one. The chart's OpenFGA (`openfga.enabled`) keeps its store in `database` on
 # the same server, its connection string assembled by the ExternalSecret from this host and the store's `postgres` secret.
-# The platform's DBA creates the catalog's database and its three roles (docs/OPERATORS.md); in development the fixture's
-# provisioning Job does.
+# The platform's DBA creates the catalog's database, its three base roles and the issuer (docs/OPERATORS.md § 9); in
+# development the fixture's provisioning Job does.
 postgres:
   # -- This estate uses the development Postgres (deploy/fixtures/postgres, Service `<release>-postgres`), and a real deployment refuses it. The chart renders no Postgres. False reads the platform's at `externalHost`.
   enabled: true
@@ -1746,27 +1746,35 @@ postgres:
   catalog:
     # -- Name of the catalog's own database, owned by the migrator role; its schema `rask` holds the catalog's records.
     database: catalog
+    # Every session is a credential the store's database engine issues (ADR 0230 §8): a login role of its own that
+    # expires, a member of one of the three base roles, which hold the grants and log in as nobody. The issuer is the one
+    # role with a password, which only the store's engine holds.
     roles:
-      # -- Role the migration Job connects as: it owns the database and every object of schema `rask`.
+      # -- Base role the migration Job acts as (`SET ROLE` at each connection): it owns the database and every object of schema `rask`; it logs in as nobody.
       migrator: rask_migrator
-      # -- Role the catalog connects as: what each revision grants it, and no more.
+      # -- Base role the catalog acts as: what each revision grants it, and no more; it logs in as nobody.
       catalog: rask_catalog
-      # -- Role maintenance connects as: what each revision grants it, and no more.
+      # -- Base role maintenance acts as: what each revision grants it, and no more; it logs in as nobody.
       maintenance: rask_maintenance
-    secrets:
-      # -- Secret in the store holding the migrator role's password (field `password`), mounted into the migration Job as a file.
-      migrator: database-migrator
-      # -- Secret in the store holding the catalog role's password (field `password`), mounted into the catalog's pods as a file.
-      catalog: database-catalog
-      # -- Secret in the store holding the maintenance role's password (field `password`).
-      maintenance: database-maintenance
+      # -- Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `pg_signal_backend` to end a revoked credential's sessions; nothing else.
+      issuer: rask_issuer
+    issuer:
+      # -- Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it.
+      secret: database-issuer
+    credentials:
+      # -- Mount of the store's database secrets engine, which issues the catalog's and the migration Job's credentials (`<mount>/creds/<release>-<catalog|migrator>`).
+      mount: database
+      # -- Seconds a credential the engine issues lives (each engine role's `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end.
+      ttlSeconds: 3600
+      # -- Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`.
+      refreshSeconds: 900
     pool:
       # -- Connections each catalog replica holds open at most to its database; the server's connection limit must cover every replica's.
       size: 4
       # -- Seconds a request waits for a pooled connection before its door answers unavailable.
       acquireTimeoutSeconds: 5
-      # -- Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with.
-      recycleSeconds: 1800
+      # -- Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with (`credentials`).
+      recycleSeconds: 900
     # -- Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.
     schemaWaitSeconds: 600
   # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.

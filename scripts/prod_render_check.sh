@@ -39,6 +39,7 @@ PROD_VALUES="${PROD_VALUES:-deploy/values-prod.yaml}"
 # Postgres, its S3, its bus and its IdP, which no URL can derive ([[XC-143]], [[XC-202]]). image.tags is the pin a released chart carries for each first-party image: the `dev`
 # default names no build, which a real deployment refuses (templates/prod-credentials.yaml, [[XC-164]]).
 COMMON=(--api-versions external-secrets.io/v1/ExternalSecret
+        --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret
         --set auth.oidc.issuer=https://auth.example.com/dex
         --set auth.oidc.idpId=corp
         --set-json 'auth.oidc.connectors={"ldap":"corp"}'

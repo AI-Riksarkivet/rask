@@ -40,9 +40,7 @@ def test_a_cluster_less_render_mints_no_credential(overlay: str) -> None:
     assert generators == {
         "rask-dev-credential-object-store-secret-key",
         "rask-dev-credential-postgres-password",
-        "rask-dev-credential-database-migrator-password",
-        "rask-dev-credential-database-catalog-password",
-        "rask-dev-credential-database-maintenance-password",
+        "rask-dev-credential-database-issuer-password",
     }, f"{overlay}: the dev credentials are not generated, so this would pass vacuously"
     assert first == second, f"{overlay}: two renders differ, so the render minted something the release then stores"
 

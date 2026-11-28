@@ -48,6 +48,7 @@ from lineage.api import security as lineage_security
 from lineage.core.config import LineageSettings
 from lineage.services.catalog_client import CatalogClients
 from lineage.services.provenance import ProvenanceStore
+from tests.catalog_settings import DATABASE
 
 
 AUDIENCE = "rask"
@@ -73,7 +74,7 @@ def _credentials(bearer: str) -> HTTPAuthorizationCredentials:
 
 
 async def _catalog(request: Request, issuer: str, bearer: str) -> object:
-    settings = CatalogSettings.model_validate({"LANCE_S3_ACCESS_KEY_ID": "x", "LANCE_S3_SECRET_ACCESS_KEY": "y", **_oidc_on(issuer)})
+    settings = CatalogSettings.model_validate({"LANCE_S3_ACCESS_KEY_ID": "x", "LANCE_S3_SECRET_ACCESS_KEY": "y", **DATABASE, **_oidc_on(issuer)})
     return catalog_security.authenticate(request, settings, _credentials(bearer))
 
 

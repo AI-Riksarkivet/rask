@@ -2,25 +2,32 @@
 identity, or hand its token to the wrong STS, refuses to boot, and one the chart named a secret store is handed no key
 pair to sign with."""
 
+from collections.abc import Mapping
+
 import pytest
 
 from catalog.core.config import Settings
 from lakehouse.storage.credential import StoreCredentialUnavailableError
 from lineage.core.config import LineageSettings
 from maintenance.core.config import MaintenanceSettings
+from tests.catalog_settings import DATABASE
 
 
 @pytest.mark.usefixtures("secret_store")
 @pytest.mark.parametrize(
-    "settings",
-    [pytest.param(Settings, id="catalog"), pytest.param(LineageSettings, id="lineage"), pytest.param(MaintenanceSettings, id="maintenance")],
+    ("settings", "required"),
+    [
+        pytest.param(Settings, DATABASE, id="catalog"),
+        pytest.param(LineageSettings, {}, id="lineage"),
+        pytest.param(MaintenanceSettings, {}, id="maintenance"),
+    ],
 )
 def test_a_service_the_chart_named_a_secret_store_is_handed_no_key_pair(
-    settings: type[Settings] | type[LineageSettings] | type[MaintenanceSettings],
+    settings: type[Settings] | type[LineageSettings] | type[MaintenanceSettings], required: Mapping[str, object]
 ) -> None:
     """On the estate every service has a secret store, and its store identity is then its ServiceAccount token: a key
     pair in its environment signs nothing, whatever acknowledgement stands beside it."""
-    built = settings.model_validate({"s3_access_key_id": "x", "s3_secret_access_key": "x"})
+    built = settings.model_validate({**required, "s3_access_key_id": "x", "s3_secret_access_key": "x"})
 
     with pytest.raises(StoreCredentialUnavailableError, match="signs with its ServiceAccount token alone"):
         built.s3_key_pair()
@@ -57,4 +64,4 @@ def test_the_catalogs_store_identity_fails_closed_at_boot(given: dict[str, objec
     only by its ARN ([[LH-262]]).
     """
     with pytest.raises(ValueError, match=refusal):
-        Settings.model_validate(given)
+        Settings.model_validate({**DATABASE, **given})

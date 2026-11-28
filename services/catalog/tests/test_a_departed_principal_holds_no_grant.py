@@ -39,7 +39,8 @@ from catalog.core.database import DatabaseSettings, open_database
 from catalog.services import principals
 from lakehouse.governed import fga_ids, fga_reads
 from tests.control_emitter_double import ControlEmitterDouble
-from tests.postgres_server import ROLES, PostgresDatabase
+from tests.database_credentials import IssuedCredential
+from tests.postgres_server import PostgresDatabase
 
 
 #: The Lance Namespace spec's error codes a stock client reads (`spec.yaml`).
@@ -352,14 +353,17 @@ async def _until_its_session_ends(database: PostgresDatabase) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_commit_whose_session_the_database_ended_while_it_idled_is_the_outage(catalog_database: PostgresDatabase) -> None:
+async def test_a_commit_whose_session_the_database_ended_while_it_idled_is_the_outage(
+    catalog_database: PostgresDatabase, catalog_credential: IssuedCredential
+) -> None:
     # The server ends a session idle in its transaction before the commit reaches it (FATAL 25P03), so nothing applied: the
     # commit answers the outage a retry may heal, never an outcome it cannot tell. A second of idleness, far above the gap
-    # between the write's own statements, so the session ends between the block and its commit.
+    # between the write's own statements, so the session ends between the block and its commit. The setting is the login
+    # role's, the credential the catalog connects with: a role's settings apply at login, not to the role it then acts as.
     with psycopg.connect(catalog_database.url, autocommit=True) as owner:
         owner.execute(
             sql.SQL("ALTER ROLE {} IN DATABASE {} SET idle_in_transaction_session_timeout = '1s'").format(
-                sql.Identifier(ROLES.catalog), sql.Identifier(catalog_database.name)
+                sql.Identifier(catalog_credential.username), sql.Identifier(catalog_database.name)
             )
         )
     database = open_database(DatabaseSettings())

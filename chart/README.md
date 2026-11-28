@@ -233,17 +233,19 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | openfga.telemetry | object | `{"trace":{"enabled":false,"otlp":{"endpoint":""},"sampleRatio":0.001}}` | Subchart passthrough: OpenFGA OTLP tracing to the platform's gateway; off by default, ratio 0.001 because each Check emits ~1,900 spans. |
 | podDisruptionBudget.enabled | bool | `false` | Renders a PodDisruptionBudget for each service running more than one replica. |
 | podDisruptionBudget.minAvailable | int | `1` | minAvailable of every rendered PodDisruptionBudget. |
+| postgres.catalog.credentials.mount | string | `"database"` | Mount of the store's database secrets engine, which issues the catalog's and the migration Job's credentials (`<mount>/creds/<release>-<catalog|migrator>`). |
+| postgres.catalog.credentials.refreshSeconds | int | `900` | Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`. |
+| postgres.catalog.credentials.ttlSeconds | int | `3600` | Seconds a credential the engine issues lives (each engine role's `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end. |
 | postgres.catalog.database | string | `"catalog"` | Name of the catalog's own database, owned by the migrator role; its schema `rask` holds the catalog's records. |
+| postgres.catalog.issuer.secret | string | `"database-issuer"` | Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it. |
 | postgres.catalog.pool.acquireTimeoutSeconds | int | `5` | Seconds a request waits for a pooled connection before its door answers unavailable. |
-| postgres.catalog.pool.recycleSeconds | int | `1800` | Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with. |
+| postgres.catalog.pool.recycleSeconds | int | `900` | Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with (`credentials`). |
 | postgres.catalog.pool.size | int | `4` | Connections each catalog replica holds open at most to its database; the server's connection limit must cover every replica's. |
-| postgres.catalog.roles.catalog | string | `"rask_catalog"` | Role the catalog connects as: what each revision grants it, and no more. |
-| postgres.catalog.roles.maintenance | string | `"rask_maintenance"` | Role maintenance connects as: what each revision grants it, and no more. |
-| postgres.catalog.roles.migrator | string | `"rask_migrator"` | Role the migration Job connects as: it owns the database and every object of schema `rask`. |
+| postgres.catalog.roles.catalog | string | `"rask_catalog"` | Base role the catalog acts as: what each revision grants it, and no more; it logs in as nobody. |
+| postgres.catalog.roles.issuer | string | `"rask_issuer"` | Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `pg_signal_backend` to end a revoked credential's sessions; nothing else. |
+| postgres.catalog.roles.maintenance | string | `"rask_maintenance"` | Base role maintenance acts as: what each revision grants it, and no more; it logs in as nobody. |
+| postgres.catalog.roles.migrator | string | `"rask_migrator"` | Base role the migration Job acts as (`SET ROLE` at each connection): it owns the database and every object of schema `rask`; it logs in as nobody. |
 | postgres.catalog.schemaWaitSeconds | int | `600` | Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout. |
-| postgres.catalog.secrets.catalog | string | `"database-catalog"` | Secret in the store holding the catalog role's password (field `password`), mounted into the catalog's pods as a file. |
-| postgres.catalog.secrets.maintenance | string | `"database-maintenance"` | Secret in the store holding the maintenance role's password (field `password`). |
-| postgres.catalog.secrets.migrator | string | `"database-migrator"` | Secret in the store holding the migrator role's password (field `password`), mounted into the migration Job as a file. |
 | postgres.database | string | `"openfga"` | Name of the database OpenFGA keeps its store in. |
 | postgres.egress | list | `[]` | NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false. |
 | postgres.enabled | bool | `true` | This estate uses the development Postgres (deploy/fixtures/postgres, Service `<release>-postgres`), and a real deployment refuses it. The chart renders no Postgres. False reads the platform's at `externalHost`. |

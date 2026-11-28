@@ -433,12 +433,13 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
 (XC-165). A real-deployment render refuses both the bundled Dex and the dev OpenBao.
 
 - **Dev (the openbao fixture).** Each generated credential is a Secret of its own, `<release>-dev-credential-<key>`
-  for `object-store-secret-key`, `postgres-password` and the catalog's database roles' `database-migrator-password`,
-  `database-catalog-password` and `database-maintenance-password` (`lance.devCredentials`, § 9). On a fresh install ESO's
+  for `object-store-secret-key`, `postgres-password` and the catalog database's issuer, `database-issuer-password`
+  (`lance.devCredentials`, § 9). On a fresh install ESO's
   Password generator creates each once (`refreshPolicy: CreatedOnce`, `helm.sh/resource-policy: keep`), so a credential
   the chart adds later is generated on the next reconcile and the others never again. The OpenBao
   pod mounts them as one directory, and its seed writes the root to `secret/object-store-root` and each other generated field to its own
-  secret (`postgres`, `database-migrator`, `database-catalog`, `database-maintenance`) as `@file`. No workload's object-store identity is a secret: each signs with
+  secret (`postgres`, `database-issuer`) as `@file`, and the issuer's into its database engine's connection. No database
+  role but the issuer has a password: each consumer's credential is issued by the store's engine (§ 9). No workload's object-store identity is a secret: each signs with
   sessions its own ServiceAccount token is exchanged for (ADR 0197). The Secret outlives an
   OpenBao replacement, so the development Postgres and the object store, which keep what they were initialised with, see
   the same values after a re-seed. The seed re-reads the mounted Secret every 5 s and re-seeds when it changes,
@@ -493,19 +494,43 @@ are its first table, `rask.principals`. The chart creates no database, no role a
 applies the schema, and the platform's DBA creates the database and its roles once. In development the `postgres`
 fixture's provisioning Job (`rask-postgres-provision-r<n>`) runs the same statements on every install of the fixture,
 from `deploy/fixtures/postgres/chart/files/provision.sql`, which a DBA can run as it is (`psql -v migrator=... -v
-catalog=... -v maintenance=... -v database=... -v passwords=<a directory of three password files> -f provision.sql`).
+catalog=... -v maintenance=... -v issuer=... -v database=... -v issuer_password_file=<the issuer's password file> -f
+provision.sql`).
 
-**The database and its three roles**, as the server's superuser, with the chart's default names
-(`postgres.catalog.database`, `postgres.catalog.roles`) and each password the one the store holds:
+**Every session is a credential the store issues** ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)
+§8, [[LH-614]]). Nobody logs in as the three base roles: they hold the grants, and each consumer connects with a login role
+of its own that the store's database secrets engine creates as a member of one of them, with a password and a `VALID UNTIL`
+of its own, and drops at its lease's end (`postgres.catalog.credentials.ttlSeconds`, an hour). The engine logs in as the
+issuer, the one role with a password, which only the store holds.
+
+**The database, its three base roles and the issuer**, as the server's superuser, with the chart's default names
+(`postgres.catalog.database`, `postgres.catalog.roles`) and the issuer's password the one the store's engine holds:
 
 ```sql
-CREATE ROLE rask_migrator    LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<store: database-migrator>';
-CREATE ROLE rask_catalog     LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<store: database-catalog>';
-CREATE ROLE rask_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<store: database-maintenance>';
+CREATE ROLE rask_migrator    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+CREATE ROLE rask_catalog     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+CREATE ROLE rask_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+CREATE ROLE rask_issuer      LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<the engine connection's password>';
+GRANT rask_migrator, rask_catalog, rask_maintenance TO rask_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+GRANT pg_signal_backend TO rask_issuer;
 CREATE DATABASE catalog OWNER rask_migrator;
 REVOKE ALL ON DATABASE catalog FROM PUBLIC;
-GRANT CONNECT ON DATABASE catalog TO rask_catalog, rask_maintenance;
+GRANT CONNECT ON DATABASE catalog TO rask_catalog, rask_maintenance, rask_issuer;
+-- for each other database on the server, unless a role of another tenant relies on PUBLIC's CONNECT there:
+REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
 ```
+
+The issuer may grant the base roles (`ADMIN`) but neither acts as one (`SET FALSE`) nor holds what one may do (`INHERIT
+FALSE`), and it is a member of no role it creates (leave `createrole_self_grant` unset for it), so its own login is
+refused schema `rask`. The engine's revocation ends a credential's sessions before it drops its role, and ending another
+role's session takes `pg_signal_backend`: without it the revocation is refused and the role and its session outlive the
+lease (measured 2026-11-28 on postgres 16.13 and OpenBao 2.2.0). `pg_signal_backend` lets the issuer end any session on
+the server but a superuser's, and reach no data; on a server other tenants share, that is the issuer's whole reach beyond
+the catalog's roles. The `ADMIN` it needs to issue credentials is the one strong right it holds: it could make itself a
+login in a base role, which is why its password is the store's alone (rotate it into the store, below). The `REVOKE
+CONNECT ... FROM PUBLIC` keeps a credential inside the catalog's database: PUBLIC holds `CONNECT` on every database by
+default, and an issued role reached `postgres` through it in the same measurement. On a server whose other databases
+other tenants' roles reach through PUBLIC, grant those roles `CONNECT` by name before revoking it from PUBLIC.
 
 That is all the DBA grants. The migrator owns the database, creates schema `rask` and owns every object in it; every
 other grant is made by the revision that creates the table, so least privilege is reviewed in git with the table
@@ -515,14 +540,48 @@ changed), and maintenance's role `USAGE` and `SELECT` on `rask.alembic_version` 
 update or delete anything. Size the server's connection limit for `postgres.catalog.pool.size` connections a catalog
 replica, plus one for each running migration Job.
 
-**The three secrets.** The platform's store holds one secret a role, each with the field `password`, at the names
-`postgres.catalog.secrets` gives (default `database-migrator`, `database-catalog`, `database-maintenance`). ESO reads
-the first two into the ExternalSecrets `<release>-database-migrator` and `<release>-database-catalog`, whose Secrets
-hold `username` (the role's name) and `password`; the migration Job and the catalog's pods mount them as files at
-`/var/run/secrets/rask/database`, never as environment. A catalog pod reads both files at every new connection, so a
-password the store replaces is used by the next connection with no restart, once ESO has refreshed the Secret
-(`externalSecrets.refreshInterval`, or its `force-sync` annotation). `database-maintenance` is read by no rask pod yet:
-maintenance opens the database when a table it reads moves there.
+**The store's database engine** (the store operator's, once). Enable the database secrets engine at
+`postgres.catalog.credentials.mount` (default `database`), write its connection to the catalog's database as the issuer,
+and write each engine role the release renders, from the ConfigMap `<release>-secret-store-identities`:
+
+```sh
+bao secrets enable -path=database database
+bao write database/config/<release>-catalog plugin_name=postgresql-database-plugin \
+  connection_url='postgresql://{{username}}:{{password}}@<postgres.externalHost>:5432/catalog?sslmode=verify-full' \
+  username=rask_issuer password=@<the issuer's password file> \
+  allowed_roles=<release>-catalog,<release>-migrator password_authentication=scram-sha-256
+bao write database/roles/<release>-catalog @database-role-<release>-catalog.json      # and -migrator
+bao write -f database/rotate-root/<release>-catalog                                    # then only the store knows the issuer's password
+```
+
+The last line replaces the issuer's password with one only the store holds. Run the provisioning statements again after
+it without the issuer's `PASSWORD`, or rotate again, since setting the old one breaks every issue. The development store
+does not rotate: it is re-seeded from the generated `database-issuer-password` at every start, and the fixture's Job sets
+the issuer's password from the same credential. It also keeps its leases in memory, so a replaced development store
+forgets them and never revokes the roles they issued: those stay in Postgres, and none logs in past its `VALID UNTIL`.
+
+Each `database-role-<engine role>.json` holds the engine's creation and revocation statements (the chart's
+`files/database-credential.json`, its base role filled in), `db_name` (the connection), and `default_ttl` and `max_ttl`
+(`postgres.catalog.credentials.ttlSeconds`). The same ConfigMap holds each identity's store role and policy
+(`role-*.json`, `policy-*.json`): the catalog's role `<release>-catalog` (bound to `<release>-sa-catalog`) reads
+`database/creds/<release>-catalog`, and the migration Job's `<release>-catalog-migrate` (bound to
+`<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator` and nothing else. Maintenance has no engine
+role yet: it gets one, and a store role that reads it, when it opens the database ([[LH-625]]).
+
+**How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog` and
+`<release>-database-migrator` log in to the store AS the consumer (Kubernetes auth with a token for that consumer's own
+ServiceAccount and `openbao.identity.audience`) and read its `creds` path, and the ExternalSecrets of the same names write
+the answer's `username` and `password` into Secrets the migration Job and the catalog's pods mount as files at
+`/var/run/secrets/rask/database`, never as environment. ESO issues a new credential every
+`postgres.catalog.credentials.refreshSeconds` (900 s) and never renews or revokes one: each lives its lease out. The
+kubelet updates the mounted files, and a catalog pod reads both from one snapshot of the mount at every new connection
+and replaces a pooled connection after `postgres.catalog.pool.recycleSeconds` (900 s), so each connection is used inside
+its credential's life with no restart; the render refuses `recycleSeconds + refreshSeconds + 120 +
+catalog.requestDeadlineSeconds >= ttlSeconds`. Every connection acts as its base role
+(`-c role=`, `RASK_DATABASE_ROLE`), so what the migrator creates belongs to `rask_migrator` and a dropped credential owns
+nothing. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its
+sessions end, its role is dropped, and the catalog answers 503 until ESO writes the next one (its `force-sync`
+annotation issues one at once).
 
 **The migration Job**, `<release>-catalog-migrate-<revision>` (component `catalog-migrate`), runs with every release
 (an Argo CD `Sync` hook under Argo CD) as the migrator: `python -m catalog.schema migrate`. It applies every pending
@@ -532,8 +591,8 @@ appears only once the fixture's provisioning Job has run). Its log ends in one l
 
 - `the catalog's database schema is at revision 0001`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
-- a connection error (`password authentication failed for user "rask_migrator"`, `connection refused`): the role, its
-  password in the store, or the network path (`postgres.egress`) is not in place.
+- a connection error (`password authentication failed for user "v-..."`, `connection refused`): the issuer, the store's
+  engine connection or roles, the credential's Secret, or the network path (`postgres.egress`) is not in place.
 
 There are no down migrations: rolling a release back to an image older than the schema leaves its catalog pods
 refusing to start, as below, until a release at least as new is applied.

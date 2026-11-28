@@ -442,8 +442,8 @@ data:
     seen=$(fingerprint)
     require_generated
     bao kv put secret/postgres password=@"$G/postgres-password" >/dev/null
-    {{- range $role, $secret := $.Values.postgres.catalog.secrets }}
-    bao kv put secret/{{ $secret }} password=@"$G/database-{{ $role }}-password" >/dev/null
+    {{- if $.Values.postgres.enabled }}
+    bao kv put secret/{{ $.Values.postgres.catalog.issuer.secret }} password=@"$G/database-issuer-password" >/dev/null
     {{- end }}
     echo "seeded the estate's credentials into OpenBao"
     {{- if $.Values.objectStore.enabled }}
@@ -491,6 +491,27 @@ data:
       bao policy delete "$r" >/dev/null; echo "deleted the store policy $r, which rask no longer renders"
     done
     echo "provisioned the store's kubernetes auth: a role and a policy for each identity that reads it"
+    {{- if $.Values.postgres.enabled }}
+    {{- $c := $.Values.postgres.catalog }}
+    {{- $mount := $c.credentials.mount }}
+    {{- $engineRoles := include "lance.databaseCredentials" $ | fromJson | keys | sortAlpha }}
+    bao secrets list -format=json | grep -q '"{{ $mount }}/"' || bao secrets enable -path={{ $mount }} database >/dev/null
+    bao write {{ $mount }}/config/{{ include "lance.databaseEngineRole" (list $ "catalog") }} plugin_name=postgresql-database-plugin \
+      connection_url='postgresql://{{ "{{" }}username{{ "}}" }}:{{ "{{" }}password{{ "}}" }}@{{ include "lance.postgresHost" $ }}:{{ $.Values.postgres.port }}/{{ $c.database }}?sslmode=disable' \
+      username={{ $c.roles.issuer }} password=@"$G/database-issuer-password" allowed_roles={{ join "," $engineRoles }} \
+      password_authentication=scram-sha-256 verify_connection=false >/dev/null
+    for doc in "$STORE_IDENTITIES"/database-role-*.json; do
+      name=${doc##*/database-role-}; bao write "{{ $mount }}/roles/${name%.json}" @"$doc" >/dev/null
+    done
+    engine_kept=" "
+    for doc in "$STORE_IDENTITIES"/database-role-*.json; do name=${doc##*/database-role-}; engine_kept="$engine_kept${name%.json} "; done
+    store_list "$BAO_ADDR" list -format=json {{ $mount }}/roles; engine_roles=$listed
+    for r in $engine_roles; do
+      case "$engine_kept" in *" $r "*) continue ;; esac
+      bao delete "{{ $mount }}/roles/$r" >/dev/null; echo "deleted the database role $r, which rask no longer renders"
+    done
+    echo "provisioned the store's database engine: the catalog's connection and a role for each consumer"
+    {{- end }}
     bao kv put secret/openbao-seeded pod="$HOSTNAME" >/dev/null
     (umask 077; printf '%s' "$seen" > "$HOME/seed/fingerprint")
     echo "seeded this pod's store"

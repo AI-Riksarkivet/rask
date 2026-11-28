@@ -175,12 +175,12 @@ ONE SECRET PER READER SET ([[XC-165]]): the store grants by secret name, so a fi
 by everyone who may read the bundle. Each secret here has exactly the readers `lance.storeReads` and `lance.esoReads`
 give it, and two readers of one value read one secret, never a copy.
 
-## `bao kv put secret/{{ $secret }} password=@"$G/database-{{ $role }}-password" >/dev/null`
+## `bao kv put secret/{{ $.Values.postgres.catalog.issuer.secret }} password=@"$G/database-issuer-password" >/dev/null`
 
-The catalog's three database roles' passwords, each at the store name `postgres.catalog.secrets` gives it (field
-`password`), from the dev credential generated for that role. ESO reads them for the catalog's and the migration Job's
-credential files (`external-secrets.yaml`) and for the postgres fixture's provisioning Job, which sets each role's
-password from them. A platform's store holds them at the same names, written by its operator.
+The issuer's password, the one database password ([[LH-614]]), at the store name `postgres.catalog.issuer.secret`
+(field `password`), from the dev credential generated for it, and only while the estate uses the development Postgres.
+ESO reads it for the postgres fixture's provisioning Job alone, which sets the issuer's password from it; no rask pod
+reads it. A platform's store holds none: its operator gives the engine's connection the issuer's password directly.
 
 ## `bao kv put secret/object-store-root object-store-access-key={{ $.Values.objectStore.accessKey }} \`
 
@@ -229,6 +229,26 @@ entry dropped) would keep logging in and reading. After the writes the seed list
 its policies and deletes every one no rendered `role-*.json` or `policy-*.json` names, keeping the store's built-in
 `default` and `root` policies. The store is the development one, whose only writer of roles and policies is this seed,
 so everything it holds outside the documents is what git stopped declaring.
+
+## `bao secrets list -format=json | grep -q '"{{ $mount }}/"' || bao secrets enable -path={{ $mount }} database >/dev/null`
+
+THE STORE'S DATABASE ENGINE ([[LH-614]], ADR 0230 §8), configured while the estate uses the development Postgres: the
+engine at `postgres.catalog.credentials.mount`, enabled where absent, and its one connection, `<mount>/config/<release>-catalog`
+(`lance.databaseEngineRole`), to the catalog's database as the issuer (`postgres.catalog.roles.issuer`). Its password
+is the generated dev credential's file (`password=@`), so it reaches no argument list or output; OpenBao's own
+`{{username}}`/`{{password}}` in `connection_url` stay literal for the plugin to fill. `allowed_roles` names the engine
+roles the release renders, `password_authentication=scram-sha-256` hashes each credential's password before it reaches
+Postgres, and `verify_connection=false` lets the write land before the fixture's provisioning Job has made the issuer
+(the server, the Job and this seed start in any order; the first issue connects). The development server serves no TLS,
+hence `sslmode=disable` inside the namespace, as OpenFGA's DSN does.
+
+## `for doc in "$STORE_IDENTITIES"/database-role-*.json; do`
+
+EACH ENGINE ROLE IS A RENDERED DOCUMENT: `database-role-<engine role>.json` of `<release>-secret-store-identities`
+(`lance.databaseCredentials`), the creation and revocation statements of the chart's `files/database-credential.json`
+with the consumer's base role filled in, `db_name`, and `default_ttl` = `max_ttl` = `postgres.catalog.credentials.ttlSeconds`.
+A platform store's operator writes the same documents. As with the store roles, an engine role the release no longer
+renders is deleted after the writes, so a consumer git stopped declaring gets no credential issued.
 
 ## `bao kv put secret/openbao-seeded pod="$HOSTNAME" >/dev/null`
 

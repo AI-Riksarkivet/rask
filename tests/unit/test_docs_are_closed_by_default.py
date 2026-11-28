@@ -89,6 +89,7 @@ def _docs(module: str, expr: str, flags: dict[str, str]) -> dict[str, dict[str, 
         "RASK_DATABASE_HOST": "gate",
         "RASK_DATABASE_NAME": "gate",
         "RASK_DATABASE_CREDENTIALS_DIR": "gate",
+        "RASK_DATABASE_ROLE": "rask_catalog",
     }
     proc = subprocess.run(
         [sys.executable, "-c", _PROBE.format(module=module, expr=expr)],

@@ -132,6 +132,7 @@ def test_the_catalog_twin_refuses_it_too() -> None:
         "RASK_DATABASE_HOST": "db",
         "RASK_DATABASE_NAME": "catalog",
         "RASK_DATABASE_CREDENTIALS_DIR": "/var/run/secrets/rask/database",
+        "RASK_DATABASE_ROLE": "rask_catalog",
     }
     with pytest.raises(ValueError, match="HTTPS"):
         CatalogSettings.model_validate({**base, "RASK_OIDC_ISSUER": "http://issuer.test"})

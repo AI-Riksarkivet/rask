@@ -18,7 +18,7 @@ spec:
     spec:
       restartPolicy: OnFailure
       {{- include "lance.databasePodSecurityContext" . | nindent 6 }}
-      serviceAccountName: {{ include "lance.fullname" . }}-sa-jobs
+      serviceAccountName: {{ include "lance.fullname" . }}-sa-catalog-migrate
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -33,7 +33,7 @@ spec:
           {{- include "lance.securityContext" . | nindent 10 }}
           args: ["python", "-m", "catalog.schema", "migrate"]
           env:
-            {{- include "lance.databaseEnv" (list .) | nindent 12 }}
+            {{- include "lance.databaseEnv" (list . "migrator") | nindent 12 }}
             - { name: RASK_DATABASE_CATALOG_ROLE, value: {{ $c.roles.catalog | quote }} }
             - { name: RASK_DATABASE_MAINTENANCE_ROLE, value: {{ $c.roles.maintenance | quote }} }
           resources:

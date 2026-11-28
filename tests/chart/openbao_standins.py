@@ -14,7 +14,10 @@ from pathlib import Path
 #: stores the file's content, as the CLI does, and a subcommand the scripts have no business calling fails loudly. A list prints
 #: a JSON array of names, or `{}` with exit 2 when it names none, and a delete of an absent name succeeds (openbao 2.2.0's
 #: `kv list`, `kv metadata delete`, `list auth/<path>/role`, `delete auth/<path>/role/<name>`, `policy list`, `policy delete`,
-#: measured 2026-11-07); the policy list always holds the built-in `default` and `root`.
+#: measured 2026-11-07); the policy list always holds the built-in `default` and `root`. The database secrets engine is
+#: kept as `<name>.database` once enabled at `database`: a connection written to `database/config/<name>` is stored like a
+#: kv secret (`key=@file` read), and a role written from `@file` to `database/roles/<name>` is listed and deleted as an
+#: auth role is.
 #:
 #: The pod's own server starts uninitialized, as `server` with an in-memory store does (measured on openbao 2.2.0 2026-10-18:
 #: `bao status` exits 2 and prints `"initialized": false`): `$STORES/local.state` holds `sealed` or `unsealed` once the seed
@@ -64,8 +67,10 @@ case "$*" in
     body=$(cat); id=${body#*\\"id\\":\\"}; id=${id%%\\"*}
     case "$body" in *'"policies":["root"]'*'"no_parent":true'*) ;; *) echo "bao stand-in: unexpected token request: $body" >&2; exit 99 ;; esac
     echo "$id" >> "$store.tokens"; exit 0 ;;
-  "secrets list -format=json") [ -e "$store.kv" ] && printf '{\\n  "secret/": {}\\n}\\n' || printf '{\\n  "cubbyhole/": {}\\n}\\n'; exit 0 ;;
+  "secrets list -format=json")
+    printf '{\\n  "cubbyhole/": {}'; [ -e "$store.kv" ] && printf ',\\n  "secret/": {}'; [ -d "$store.database" ] && printf ',\\n  "database/": {}'; printf '\\n}\\n'; exit 0 ;;
   "secrets enable -path=secret -version=2 kv") : > "$store.kv"; exit 0 ;;
+  "secrets enable -path=database database") [ ! -d "$store.database" ] || { printf 'Error enabling: path is already in use at database/\\n' >&2; exit 2; }; mkdir -p "$store.database/roles"; exit 0 ;;
 esac
 if [ "$1" = kv ] && [ "$name" = local ] && [ ! -e "$store.kv" ]; then printf 'Error making API request.\\n\\nCode: 404. Errors:\\n\\n* no handler for route "secret/data"\\n' >&2; exit 2; fi
 if [ "$1 $2" = "policy write" ]; then mkdir -p "$store.policies"; cp "$4" "$store.policies/$3"; exit 0; fi
@@ -81,7 +86,24 @@ case "$*" in
   "delete auth/"*"/role/"*) rm -f "$store.roles/${2##*/}"; exit 0 ;;
   "policy list -format=json") { printf 'default\\nroot\\n'; [ -d "$store.policies" ] && ls "$store.policies"; } | sort | listing; exit ;;
   "policy delete "*) rm -f "$store.policies/$3"; exit 0 ;;
+  "list -format=json database/roles") { [ -d "$store.database/roles" ] && ls "$store.database/roles"; } | listing; exit ;;
+  "delete database/roles/"*) rm -f "$store.database/roles/${2##*/}"; exit 0 ;;
 esac
+if [ "${1%% *} ${2%%/*}" = "write database" ]; then
+  [ -d "$store.database" ] || { printf 'Error writing data to %s: Code: 404. Errors:\\n\\n* no handler for route "%s"\\n' "$2" "$2" >&2; exit 2; }
+  case "$2" in
+    database/roles/*) [ "$#" -eq 3 ] && [ "${3#@}" != "$3" ] || { echo "bao stand-in: a database role is written from one file: $*" >&2; exit 99; }; cp "${3#@}" "$store.database/roles/${2##*/}"; exit 0 ;;
+    database/config/*)
+      key=$2; shift 2; mkdir -p "$store.database/config"
+      for arg in "$@"; do
+        case "$arg" in
+          *=@*) printf '%s=%s\\n' "${arg%%=@*}" "$(cat "${arg#*=@}")" ;;
+          *) printf '%s\\n' "$arg" ;;
+        esac
+      done > "$store.database/config/${key##*/}"
+      exit 0 ;;
+  esac
+fi
 if [ "$1" = write ] && [ "${2#auth/*/role/}" != "$2" ] && [ "${3#@}" != "$3" ]; then mkdir -p "$store.roles"; cp "${3#@}" "$store.roles/${2##*/}"; exit 0; fi
 if [ "$1 $2" = "kv put" ]; then
   [ -e "$store.readonly" ] && { echo "Error writing data to $3" >&2; exit 2; }

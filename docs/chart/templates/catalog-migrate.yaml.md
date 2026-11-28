@@ -29,18 +29,23 @@ A failed run is retried, and `lance.bootstrapJobDeadline` bounds them all: the m
 creates it once the release has seeded its password), so the deadline, not the retry count, ends a run that will never
 succeed.
 
-## `serviceAccountName: {{ include "lance.fullname" . }}-sa-jobs`
+## `serviceAccountName: {{ include "lance.fullname" . }}-sa-catalog-migrate`
 
-The one-shot Jobs' tokenless account (`security-sa.yaml`): the migration calls no Kubernetes API and holds no projected
-token. Its only credential is the migrator role's, below.
+THE MIGRATION'S OWN IDENTITY ([[LH-614]]), tokenless (`security-sa.yaml`): the migration calls no Kubernetes API and
+mounts no projected token. It is an account of its own rather than the one-shot Jobs' `sa-jobs` because the store issues
+the migrator's database credential to it: ESO's generator `<release>-database-migrator` logs in to the store role
+`<release>-catalog-migrate`, bound to this account alone, whose policy reads `<mount>/creds/<release>-migrator` and
+nothing else. A Job sharing `sa-jobs` would have been able to have the migrator's credential issued to it.
 
 ## `{{- include "lance.databaseCredential" (list . "volumes" "migrator") | nindent 8 }}`
 
-THE MIGRATOR'S CREDENTIAL IS A FILE (ADR 0230 §8): the Secret `<release>-database-migrator`, which ESO writes from the
-store's `postgres.catalog.secrets.migrator` (`external-secrets.yaml`), mounted at `lance.databaseCredentialDir` with the
-files `username` and `password`, which the command reads at each connection it opens. Nothing of it is env or an
-argument. The migrator owns the database and every object of schema `rask`, so only this Job holds it; the catalog's
-pods hold the catalog role's.
+THE MIGRATOR'S CREDENTIAL IS A FILE (ADR 0230 §8): the Secret `<release>-database-migrator`, which ESO writes from a
+credential the store's database engine issues to this Job's identity (`external-secrets.yaml`), mounted at
+`lance.databaseCredentialDir` with the files `username` (the issued login role) and `password`, which the command reads
+at each connection it opens. Nothing of it is env or an argument. Each connection acts as the migrator's base role
+(`RASK_DATABASE_ROLE`, `lance.databaseEnv`), so every object the migration makes belongs to `postgres.catalog.roles.migrator`
+and the issued role owns nothing when the engine drops it at its lease's end. The migrator owns the database and every
+object of schema `rask`, so only this Job holds its credential; the catalog's pods hold the catalog's.
 
 ## `- { name: RASK_DATABASE_CATALOG_ROLE, value: {{ $c.roles.catalog | quote }} }`
 

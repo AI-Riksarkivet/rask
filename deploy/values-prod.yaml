@@ -50,9 +50,11 @@ podDisruptionBudget:
 openfga:
   enabled: false
 # The catalog keeps its own records on the platform's Postgres (ADR 0230), in the database `postgres.catalog.database`,
-# which the platform's DBA creates with its three roles (docs/OPERATORS.md). The deployer names the server in
-# `externalHost` and the NetworkPolicy rule reaching it in `egress`; the render refuses either empty. Each role's
-# password is the store's secret `postgres.catalog.secrets` names, mounted as a file, never a value.
+# which the platform's DBA creates with its three base roles and the issuer (docs/OPERATORS.md § 9). The deployer names
+# the server in `externalHost` and the NetworkPolicy rule reaching it in `egress`; the render refuses either empty. No
+# role's password is a value or a store secret a pod reads: the store's database engine, which the platform's store
+# operator connects as the issuer, issues the catalog and its migration Job each an expiring login role, delivered as a
+# file (`postgres.catalog.credentials`).
 postgres:
   enabled: false
   externalHost: "" # e.g. pg.internal

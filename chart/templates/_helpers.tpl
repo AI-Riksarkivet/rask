@@ -116,17 +116,46 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "lance.postgresClients" -}}
 {{- $out := list "catalog" "catalog-migrate" "postgres-provision" -}}
 {{- if .Values.openfga.enabled }}{{- $out = append $out "openfga-migrate" }}{{- end -}}
+{{- if .Values.openbao.enabled }}{{- $out = append $out "openbao" }}{{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}
 
+{{- define "lance.databaseConsumers" -}}
+{{- toJson (dict "catalog" (dict "app" .Values.services.catalog.appId "sa" "catalog") "migrator" (dict "app" "catalog-migrate" "sa" "catalog-migrate")) -}}
+{{- end -}}
+
 {{- define "lance.databaseEnv" -}}
-{{- $root := index . 0 -}}{{- $c := $root.Values.postgres.catalog -}}
+{{- $root := index . 0 -}}{{- $c := $root.Values.postgres.catalog -}}{{- $consumer := index . 1 -}}
+{{- if not (hasKey (include "lance.databaseConsumers" $root | fromJson) $consumer) }}{{- fail (printf "lance.databaseEnv: %q is no consumer of the catalog's database this chart delivers a credential to" $consumer) }}{{- end -}}
 - { name: RASK_DATABASE_HOST, value: {{ include "lance.postgresHost" $root | quote }} }
 - { name: RASK_DATABASE_PORT, value: {{ $root.Values.postgres.port | quote }} }
 - { name: RASK_DATABASE_NAME, value: {{ required "postgres.catalog.database names the catalog's database" $c.database | quote }} }
 - { name: RASK_DATABASE_CREDENTIALS_DIR, value: {{ include "lance.databaseCredentialDir" $root | quote }} }
+- { name: RASK_DATABASE_ROLE, value: {{ required (printf "postgres.catalog.roles.%s names the base role the %s acts as" $consumer $consumer) (index $c.roles $consumer) | quote }} }
+{{- end -}}
+
+{{- define "lance.databaseEngineRole" -}}
+{{- printf "%s-%s" (include "lance.fullname" (index . 0)) (index . 1) -}}
+{{- end -}}
+
+{{- define "lance.databaseCredentials" -}}
+{{- $c := .Values.postgres.catalog -}}{{- $cred := $c.credentials -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9_-]{0,62}$" (toString $cred.mount)) }}{{- fail (printf "postgres.catalog.credentials.mount: %q is no mount path this chart writes: a path or a wildcard would widen every store policy that reads a credential" (toString $cred.mount)) }}{{- end -}}
+{{- range $role, $name := $c.roles }}{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" (toString $name)) }}{{- fail (printf "postgres.catalog.roles.%s: %q is no role name this chart writes: lowercase letters, digits and _, starting with a letter or _, at most 63" $role (toString $name)) }}{{- end }}{{- end -}}
+{{- $ttl := $cred.ttlSeconds | int -}}{{- $refresh := $cred.refreshSeconds | int -}}{{- $recycle := $c.pool.recycleSeconds | int -}}{{- $deadline := .Values.catalog.requestDeadlineSeconds | int -}}
+{{- if or (lt $refresh 60) (lt $recycle 1) }}{{- fail (printf "postgres.catalog.credentials.refreshSeconds is %d and pool.recycleSeconds %d: a credential is issued at most once a minute, and a connection is replaced inside its credential's life" $refresh $recycle) }}{{- end -}}
+{{- if ge (add $recycle $refresh 120 $deadline) $ttl }}{{- fail (printf "postgres.catalog.pool.recycleSeconds (%d) + credentials.refreshSeconds (%d) + 120 + catalog.requestDeadlineSeconds (%d) is not under credentials.ttlSeconds (%d): a connection opened on a credential the kubelet delivered up to 120 s late could serve a request past the credential's end" $recycle $refresh $deadline $ttl) }}{{- end -}}
+{{- $file := $.Files.Get "files/database-credential.json" | fromJson -}}
+{{- if not (and $file.creation_statements $file.revocation_statements) }}{{- fail "chart/files/database-credential.json holds no creation_statements and revocation_statements" }}{{- end -}}
+{{- $out := dict -}}
+{{- range $consumer, $_ := include "lance.databaseConsumers" . | fromJson -}}
+{{- $base := index $c.roles $consumer -}}
+{{- $creation := list -}}{{- range $file.creation_statements }}{{- $creation = append $creation (replace "{{base}}" $base .) }}{{- end -}}
+{{- $_ := set $out (include "lance.databaseEngineRole" (list $ $consumer)) (dict "db_name" (include "lance.databaseEngineRole" (list $ "catalog")) "creation_statements" $creation "revocation_statements" $file.revocation_statements "default_ttl" $ttl "max_ttl" $ttl) -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.databaseCredential" -}}
@@ -473,7 +502,7 @@ spec:
 {{- define "lance.devCredentials" -}}
 {{- $root := . -}}
 {{- $out := dict -}}
-{{- range $key := list "object-store-secret-key" "postgres-password" "database-migrator-password" "database-catalog-password" "database-maintenance-password" -}}
+{{- range $key := list "object-store-secret-key" "postgres-password" "database-issuer-password" -}}
 {{- $_ := set $out $key (printf "%s-dev-credential-%s" (include "lance.fullname" $root) $key) -}}
 {{- end -}}
 {{- $out | toJson -}}
@@ -710,7 +739,7 @@ securityContext:
 {{- end -}}
 
 {{- define "lance.saComponents" -}}
-{{- $components := list "catalog" "lineage" "maintenance" "jobs" "issuer-mirror" "hooks" -}}
+{{- $components := list "catalog" "catalog-migrate" "lineage" "maintenance" "jobs" "issuer-mirror" "hooks" -}}
 {{- if .Values.backups.controlRoot.enabled }}{{- $components = append $components "backup-control-root" }}{{- end -}}
 {{- toJson $components -}}
 {{- end -}}
@@ -1130,15 +1159,21 @@ activeDeadlineSeconds: 1800
 {{- if $v.maintenance.enabled -}}
 {{- $apps = append $apps (dict "app" $v.maintenance.appId "sa" "maintenance" "api" (ternary $everySigner list (and $v.auth.enabled $doors $v.maintenance.arrivalEnabled))) -}}
 {{- end -}}
+{{- $consumers := include "lance.databaseConsumers" . | fromJson -}}
+{{- $services := list -}}{{- range $apps }}{{- $services = append $services .app }}{{- end -}}
+{{- range $consumers }}{{- if not (has .app $services) }}{{- $apps = append $apps (dict "app" .app "sa" .sa "api" list) }}{{- end }}{{- end -}}
 {{- range $apps -}}
+{{- $app := .app -}}
 {{- $api := concat .api (get $own .app | default list) | compact | uniq | sortAlpha -}}
-{{- if $api -}}
-{{- $_ := set $reads .app (dict "sa" (printf "%s%s" $sa .sa) "api" $api) -}}
+{{- $creds := list -}}{{- range $consumer, $c := $consumers }}{{- if eq $c.app $app }}{{- $creds = append $creds (include "lance.databaseEngineRole" (list $root $consumer)) }}{{- end }}{{- end -}}
+{{- if or $api $creds -}}
+{{- $_ := set $reads .app (dict "sa" (printf "%s%s" $sa .sa) "api" $api "creds" $creds) -}}
 {{- end -}}
 {{- end -}}
-{{- $held := concat (include "lance.esoReads" . | fromJsonArray) (list "nats-root" "nats-route" "nats-server" "nats-callout" "openbao-seeded" "commit-id-key" "object-store-root" "postgres" .Values.postgres.catalog.secrets.maintenance) -}}
+{{- $held := concat (include "lance.esoReads" . | fromJsonArray) (list "nats-root" "nats-route" "nats-server" "nats-callout" "openbao-seeded" "commit-id-key" "object-store-root" "postgres" .Values.postgres.catalog.issuer.secret) -}}
 {{- range $reads }}{{- $held = concat $held .api }}{{- end -}}
 {{- $lakehouseApps := list $v.services.catalog.appId $v.services.lineage.appId $v.maintenance.appId -}}
+{{- range $consumers }}{{- $lakehouseApps = append $lakehouseApps .app }}{{- end -}}
 {{- $external := $v.openbao.externalReaders | default dict -}}
 {{- $sessions := include "lance.natsSessions" . | fromJson -}}
 {{- range $app, $reader := $external -}}
@@ -1160,7 +1195,7 @@ activeDeadlineSeconds: 1800
 {{- if not (or (eq . (printf "nats-user-%s" $app)) (hasPrefix $own .) (hasPrefix "signing-public-" .)) }}{{- fail (printf "openbao.externalReaders.%s.secrets: %q is not the reader's own: a reader holds only nats-user-%s, names of its own (%s<name>) and signing-public-<name>" $app . $app $own) }}{{- end -}}
 {{- if and (eq . (printf "nats-user-%s" $app)) (hasKey $sessions $app) }}{{- fail (printf "openbao.externalReaders.%s.secrets: %s is a session user, which presents its ServiceAccount token to the bus and holds no nats-user-%s" $app $app $app) }}{{- end -}}
 {{- end -}}
-{{- $_ := set $reads $app (dict "sa" $reader.serviceAccount "api" ($reader.secrets | uniq | sortAlpha)) -}}
+{{- $_ := set $reads $app (dict "sa" $reader.serviceAccount "api" ($reader.secrets | uniq | sortAlpha) "creds" list) -}}
 {{- end -}}
 {{- toJson $reads -}}
 {{- end -}}
@@ -1168,11 +1203,10 @@ activeDeadlineSeconds: 1800
 {{- define "lance.esoReads" -}}
 {{- $v := .Values -}}
 {{- $reads := list -}}
-{{- $db := $v.postgres.catalog.secrets -}}
-{{- range $role, $name := $db }}{{- if not (regexMatch (include "lance.secretNamePattern" $) (toString $name)) }}{{- fail (printf "postgres.catalog.secrets.%s: %q is no secret name (a path or a wildcard would widen ESO's store policy)" $role (toString $name)) }}{{- end }}{{- end -}}
-{{- $reads = concat $reads (list $db.catalog $db.migrator) -}}
+{{- $issuer := $v.postgres.catalog.issuer.secret -}}
+{{- if not (regexMatch (include "lance.secretNamePattern" $) (toString $issuer)) }}{{- fail (printf "postgres.catalog.issuer.secret: %q is no secret name (a path or a wildcard would widen ESO's store policy)" (toString $issuer)) }}{{- end -}}
 {{- if or $v.openfga.enabled $v.postgres.enabled }}{{- $reads = append $reads "postgres" }}{{- end -}}
-{{- if $v.postgres.enabled }}{{- $reads = append $reads $db.maintenance }}{{- end -}}
+{{- if $v.postgres.enabled }}{{- $reads = append $reads $issuer }}{{- end -}}
 {{- if $v.objectStore.enabled }}{{- $reads = append $reads "object-store-root" }}{{- end -}}
 {{- range $files := include "lance.natsFiles" . | fromJson }}{{- $reads = concat $reads $files }}{{- end -}}
 {{- toJson ($reads | uniq | sortAlpha) -}}
@@ -1187,6 +1221,7 @@ activeDeadlineSeconds: 1800
 {{- $paths := dict "auth/token/lookup-self" (dict "capabilities" (list "read")) -}}
 {{- if index . 2 }}{{- $_ := set $paths "auth/token/renew-self" (dict "capabilities" (list "update")) }}{{- end -}}
 {{- range (index . 1) }}{{- $_ := set $paths (printf "%s/data/%s" $mount .) (dict "capabilities" (list "read")) }}{{- end -}}
+{{- if gt (len .) 3 }}{{- range (index . 3) }}{{- $_ := set $paths (printf "%s/creds/%s" (index $ 0).Values.postgres.catalog.credentials.mount .) (dict "capabilities" (list "read")) }}{{- end }}{{- end -}}
 {{- toJson (dict "path" $paths) -}}
 {{- end -}}
 
@@ -1256,7 +1291,9 @@ activeDeadlineSeconds: 1800
 {{- end -}}
 
 {{- define "lance.secretScopes" -}}
-{{- keys (include "lance.storeReads" . | fromJson) | sortAlpha | join "," -}}
+{{- $scopes := list -}}
+{{- range $app, $reads := include "lance.storeReads" . | fromJson }}{{- if $reads.api }}{{- $scopes = append $scopes $app }}{{- end }}{{- end -}}
+{{- $scopes | sortAlpha | join "," -}}
 {{- end -}}
 
 {{- define "lance.secretReaderComponents" -}}

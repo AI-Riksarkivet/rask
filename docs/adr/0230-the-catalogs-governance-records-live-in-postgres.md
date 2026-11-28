@@ -78,6 +78,26 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    each with a role of its own. The chart renders none and names it by host; development gets it from the `postgres`
    fixture. Each service's credential comes from the secret store, is short-lived, and reaches the process as a file,
    never through the environment; connections are recycled within the credential's life.
+   *Amended 2026-11-28 ([[LH-614]]):* the mechanism. (D1) The store's database secrets engine
+   (`postgres.catalog.credentials.mount`) issues each consumer a login role of its own, one engine role a consumer
+   (`<release>-catalog`, `-migrator`; maintenance's when it opens the database, LH-625), from the statements in `chart/files/database-credential.json`:
+   `CREATE ROLE ... LOGIN PASSWORD ... VALID UNTIL <lease end> IN ROLE <base>`, and at revocation the role's sessions
+   ended and the role dropped. `default_ttl` = `max_ttl` (an hour): no lease is renewed. (D2) The engine logs in as an
+   issuer role, `LOGIN CREATEROLE` with `ADMIN` on the three base roles but neither `INHERIT` nor `SET`, no
+   `createrole_self_grant`, and `pg_signal_backend` for the revocation to end the role's sessions (measured on postgres
+   16.13 and OpenBao 2.2.0: with neither that nor a membership in the issued role the revocation is refused and the role
+   and its session survive; with it the issuer's own login is refused schema `rask` and `SET ROLE`). The base roles are
+   `NOLOGIN` with no password, and PUBLIC's `CONNECT` on the server's other databases is revoked, so a credential reaches
+   only the catalog's database. The issuer's password is the one database secret, held by the store, which a platform
+   rotates so only the store knows it.
+   (D3) The file stays: `<release>-database-catalog` and `<release>-database-migrator` are ExternalSecrets fed by ESO's
+   `VaultDynamicSecret` generator, which logs in to the store as the consumer's own ServiceAccount (the migration Job's
+   is `<release>-sa-catalog-migrate`, of its own) and reads that consumer's `creds` path, which its store role alone
+   grants. (D4) Nothing is renewed: ESO issues a new credential every `credentials.refreshSeconds`, the kubelet updates
+   the files, the pool reads them at each new connection and replaces a connection after `pool.recycleSeconds`, and the
+   render refuses `recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds` (120 s for the
+   kubelet, then the longest a request may run). Every connection acts as its base role (`-c role=`), so a dropped credential owns nothing, and a connect the
+   server refuses for authentication is the catalog's 503 until the next credential arrives.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and
    the due list, insert on events owed. Lineage holds none.
 10. **The stack is psycopg 3, SQLModel and Alembic.** Transactions run at the default isolation level; a race is

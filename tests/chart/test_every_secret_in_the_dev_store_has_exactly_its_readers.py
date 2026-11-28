@@ -6,7 +6,11 @@ estate as `make k3s-up` renders it, with every plane that holds a credential swi
 1. the store: an identity logs in to OpenBao and reads what its role's policy grants. An app logs in with the Kubernetes
    auth method as its pod's ServiceAccount, presenting a token projected for the role's audience into its own container,
    to the role its environment names (`lakehouse.governed.secrets`). ESO logs in as its own account;
-2. a Kubernetes Secret ESO writes from the store, as a pod mounts it or references it in env.
+2. a Kubernetes Secret ESO writes from the store, as a pod mounts it or references it in env;
+3. a credential the store's database engine issues at each read of `database/creds/<engine role>` ([[LH-614]]), which ESO's
+   `VaultDynamicSecret` generator reads by logging in AS the consumer's own ServiceAccount, and writes into the Secret
+   that consumer mounts. The gate counts such a login as the generator's for the path it reads, under the account it
+   presents, and requires that account to be the one every pod reading the Secret runs as.
 
 The store's own pod holds every secret it serves and is not counted. What it holds the generated credentials and its own
 root token in may reach no other pod, and no store token is published: none rides a component, an env value, an argument
@@ -51,6 +55,8 @@ ESO: Final = ("external-secrets", "external-secrets")
 STORE_POD: Final = "Deployment/rask-openbao"
 #: The KV v2 data path a policy grants a secret by.
 _DATA_PATH: Final = re.compile(r"^secret/data/([^/*]+)$")
+#: The path a policy grants a database credential by, at the engine's default mount (`postgres.catalog.credentials.mount`).
+_CREDS_PATH: Final = re.compile(r"^database/creds/[^/*]+$")
 
 #: The development Postgres's own provisioning Job, which sets each catalog role's password as the server's superuser.
 _PROVISION: Final = "Job/rask-postgres-provision-r1"
@@ -75,10 +81,13 @@ EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     # reads a bus credential: each presents its ServiceAccount token to the bus.
     "nats-callout": {"store": frozenset({"eso"}), "pods": frozenset({"Deployment/rask-nats-signer"})},
     "postgres": {"store": frozenset({"eso"}), "pods": _POSTGRES_CLIENTS},
-    # Each catalog database role's password: the pod that connects as the role, and the provisioning Job that sets it.
-    "database-catalog": {"store": frozenset({"eso"}), "pods": frozenset({"Deployment/rask-catalog", _PROVISION})},
-    "database-migrator": {"store": frozenset({"eso"}), "pods": frozenset({"Job/rask-catalog-migrate-r1", _PROVISION})},
-    "database-maintenance": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
+    # The issuer's password, the one database password: the store's engine connects with it (the store's own pod), and the
+    # provisioning Job sets it. No pod that connects to the catalog's database holds it.
+    "database-issuer": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
+    # Each consumer's database credential, issued by the store's engine to the consumer's own identity at each read and
+    # mounted by that consumer alone; the catalog's role may issue its own too, as it logs in to the store as itself.
+    "database/creds/rask-catalog": {"store": frozenset({"catalog", "ESO as rask-sa-catalog"}), "pods": frozenset({"Deployment/rask-catalog"})},
+    "database/creds/rask-migrator": {"store": frozenset({"ESO as rask-sa-catalog-migrate"}), "pods": frozenset({"Job/rask-catalog-migrate-r1"})},
     "object-store-root": {
         "store": frozenset({"eso"}),
         # The store itself, rask's provisioning hook, and the dev store's own operator stand-in that puts the event
@@ -121,14 +130,21 @@ def _documents(chart: tuple[dict, ...], prefix: str) -> dict[str, dict]:
 
 
 def _granted(policy: dict) -> set[str]:
-    """The secrets a policy lets its holder read: KV v2 data paths with `read`."""
+    """The secrets a policy lets its holder read: KV v2 data paths with `read`, by name, and database credentials by path."""
     granted = set()
     for path, rule in (policy.get("path") or {}).items():
         match = _DATA_PATH.match(path)
+        creds = _CREDS_PATH.match(path)
         assert match or not path.startswith("secret/"), f"the gate reads only exact KV v2 data paths, not {path!r}"
-        if match and "read" in rule.get("capabilities", []):
-            granted.add(match.group(1))
+        assert creds or not path.startswith("database/"), f"the gate reads only exact database credential paths, not {path!r}"
+        if "read" in rule.get("capabilities", []):
+            granted |= {match.group(1)} if match else {path} if creds else set()
     return granted
+
+
+def _generators(estate: tuple[dict, ...]) -> dict[str, dict]:
+    """Each `VaultDynamicSecret` generator by name: the store path it reads and the login it reads it under."""
+    return {doc["metadata"]["name"]: doc["spec"] for doc in estate if doc.get("kind") == "VaultDynamicSecret"}
 
 
 def _audiences(pod: dict) -> dict[str, str]:
@@ -170,10 +186,23 @@ def _store_readers(estate: tuple[dict, ...], chart: tuple[dict, ...], namespace:
                 holders.add(_app(pod) or workload)
         if not audience and holders - {"eso"}:
             problems.append(f"role {name} takes a token of any audience, so any token its accounts hold logs in")
+        granted: set[str] = set()
         for policy in role.get("token_policies") or []:
             assert policy in policies, f"role {name} grants policy {policy}, which rask does not render"
+            granted |= policies[policy]
             for secret in policies[policy]:
                 readers[secret] |= holders
+        for generator, spec in _generators(estate).items():
+            login = spec["provider"]["auth"]["kubernetes"]
+            if login["role"] != name:
+                continue
+            account = login.get("serviceAccountRef") or {}
+            if (namespace, account.get("name")) not in bound or audience not in (account.get("audiences") or []):
+                problems.append(f"generator {generator} logs in to role {name} as {account}, which the role does not bind for its audience {audience}")
+            elif spec["path"] not in granted:
+                problems.append(f"generator {generator} reads {spec['path']}, which role {name}'s policies do not grant")
+            else:
+                readers[spec["path"]].add(f"ESO as {account['name']}")
     return readers, problems
 
 
@@ -225,6 +254,7 @@ def _carriers(estate: tuple[dict, ...]) -> tuple[dict[str, dict[str, set[str]]],
     """Each Kubernetes Secret ESO writes from the store -> its keys -> the store secrets they carry; and the Secrets it fills from a generator."""
     carriers: dict[str, dict[str, set[str]]] = {}
     generated: set[str] = set()
+    issued = _generators(estate)
     for doc in estate:
         if doc.get("kind") != "ExternalSecret":
             continue
@@ -233,8 +263,11 @@ def _carriers(estate: tuple[dict, ...]) -> tuple[dict[str, dict[str, set[str]]],
         fields: dict[str, set[str]] = {}
         for source in spec.get("dataFrom") or []:
             assert not {"find", "rewrite"} & source.keys(), f"{target}: this gate does not model `dataFrom` {sorted(source)}"
-            if (source.get("sourceRef") or {}).get("generatorRef"):
-                generated.add(target)
+            if ref := (source.get("sourceRef") or {}).get("generatorRef"):
+                if ref["kind"] == "VaultDynamicSecret":
+                    fields["*"] = {issued[ref["name"]]["path"]}
+                else:
+                    generated.add(target)
             elif key := (source.get("extract") or {}).get("key"):
                 fields["*"] = {key}
         for entry in spec.get("data") or []:
@@ -338,7 +371,14 @@ def test_every_secret_in_the_dev_store_has_exactly_its_readers_and_no_published_
     }
     presenters = {f"{workload}/{name}" for workload, name, container in containers(estate) if _names_the_root_id(container, _root_id(chart))}
 
+    consumers = {
+        spec["path"]: {pod.get("serviceAccountName") for workload, _, pod in _pods(estate) if workload in pods.get(spec["path"], set())}
+        for spec in _generators(estate).values()
+    }
+    presented = {spec["path"]: {spec["provider"]["auth"]["kubernetes"]["serviceAccountRef"]["name"]} for spec in _generators(estate).values()}
+
     assert not unbound, unbound
+    assert consumers == presented, f"a database credential is issued under {presented}, not the identity of each pod that mounts it: {consumers}"
     assert actual == EXPECTED, {
         secret: {"actual": {k: sorted(v) for k, v in actual.get(secret, {}).items()}, "expected": {k: sorted(v) for k, v in EXPECTED.get(secret, {}).items()}}
         for secret in sorted(set(actual) | set(EXPECTED))

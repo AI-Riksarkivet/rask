@@ -249,7 +249,7 @@ trust.
 | `env: valueFrom: secretKeyRef` marked ✅ "secrets from secretKeyRef" | **Not approved.** Whether an ESO-written Secret delivered this way satisfies the rule is backlog XC-002, awaiting a ruling. Default: a working secret never enters process env. |
 | `helm-secrets` / SOPS: encrypted secrets in a values file | **No.** A chart value never carries a secret, encrypted or not. A record NAMES a secret. |
 | `templates/secret.yaml` rendering a Secret from `.Values` | **No.** Credentials come from the secret store (the platform's Vault or OpenBao; the dev OpenBao fixture): a service reads its own under its own login, and every other pod gets an ExternalSecret. |
-| a database DSN with its password in env | **No.** The catalog's database credential is the rule's one exception, by ADR 0230 §8: it reaches the process as a FILE, through the ExternalSecret `<release>-database-catalog` (the migration Job's `<release>-database-migrator`; keys `username`, the role named in `postgres.catalog.roles`, and `password`, the store's secret `postgres.catalog.secrets` names, field `password`) mounted at `/var/run/secrets/rask/database` (`lance.databaseCredential`), as OpenFGA's datastore password reaches it (`<release>-infra-credentials`). Why a file and not the service's own login: the pool opens connections outside any request and re-reads both files at every new connection, so a credential the store replaces is the next connection's with no restart, the Dagger lanes that boot a catalog run no secret store, and a short-lived credential replaces the ExternalSecret's source (ESO's dynamic-secret generator over the store's database engine) with no change to the process. Only `RASK_DATABASE_HOST`, `_PORT`, `_NAME` and `_CREDENTIALS_DIR` are env (`lance.databaseEnv`). |
+| a database DSN with its password in env | **No.** The catalog's database credential is the rule's one exception, by ADR 0230 §8: it reaches the process as a FILE, through the ExternalSecret `<release>-database-catalog` (the migration Job's `<release>-database-migrator`; keys `username` and `password`) mounted at `/var/run/secrets/rask/database` (`lance.databaseCredential`), as OpenFGA's datastore password reaches it (`<release>-infra-credentials`). The credential is short-lived ([[LH-614]]): each ExternalSecret's source is ESO's `VaultDynamicSecret` generator of the same name, which logs in to the store AS the consumer's own ServiceAccount (`<release>-sa-catalog`, `<release>-sa-catalog-migrate`) and reads `<postgres.catalog.credentials.mount>/creds/<release>-<catalog\|migrator>`; the store's database engine answers with a login role of its own that expires (`credentials.ttlSeconds`, never renewed), ESO issues the next every `credentials.refreshSeconds`, and the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds` (the kubelet's delivery and the longest request). The engine roles render as `database-role-*.json` in `<release>-secret-store-identities`, from `chart/files/database-credential.json`. Why a file and not the service's own login: the pool opens connections outside any request and re-reads both files at every new connection, so the next credential is the next connection's with no restart, and the Dagger lanes that boot a catalog run no secret store (they issue a credential with the same statements as the issuer). Only `RASK_DATABASE_HOST`, `_PORT`, `_NAME`, `_CREDENTIALS_DIR` and `_ROLE` (the base role every connection acts as) are env (`lance.databaseEnv`). |
 | a literal `value:` in a Job's env for a credential | **No** — readable by anyone with `get jobs`; a pod mounts a secret as a file ([[XC-004]]), and a workload's object-store identity is no secret at all but its projected ServiceAccount token ([[XC-084]]). |
 | Docker-based chart tooling | **Dagger.** `dagger call charts` runs the chart gate. |
 
@@ -263,7 +263,8 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
 
 - **Every first-party pod names its own SA**, and the NATS fixture's server and nats-box run as their own
   (`serviceAccount` values in deploy/fixtures/nats). A shared SA is allowed only where the sharers are one identity
-  (`sa-maintenance` for the maintenance service); one-shot Jobs share `sa-jobs`.
+  (`sa-maintenance` for the maintenance service); one-shot Jobs share `sa-jobs`, but the migration Job, whose
+  database credential the store issues to its identity, runs as its own `sa-catalog-migrate`.
 - **OpenFGA's pod runs as a tokenless account rask renders** ([[XC-156]]): the subchart's own ServiceAccount mounts an
   API token and binds a Job-status reader with no switch for either, so `openfga.serviceAccount` is `create: false`,
   `name: <release>-openfga`, and `security-sa.yaml` renders that account with `automountServiceAccountToken: false`.
@@ -367,19 +368,26 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
 - **The development Postgres serves OpenFGA and the catalog** (ADR 0228, ADR 0230): the `postgres` fixture's server
   holds OpenFGA's database (`postgres.database`, role `postgres.user`) and the catalog's (`postgres.catalog.database`).
   The fixture's provisioning Job (`rask-postgres-provision-r<fixture revision>`, component `postgres-provision`, the
-  fixture's own image as uid 999) runs `files/provision.sql` on every install of the fixture, so the database and its
-  three roles (`postgres.catalog.roles`: the migrator owns the database and schema `rask`, the catalog and maintenance
-  roles get `CONNECT` and what each revision grants) converge on a volume initdb will never touch again; the platform's
-  DBA runs the same statements in production (docs/OPERATORS.md § 9). Its passwords are three dev credentials
-  (`lance.devCredentials`: `database-migrator-password`, `database-catalog-password`, `database-maintenance-password`,
-  ESO Password generators made once and kept), which the seed writes to `secret/database-*` (field `password`); the
-  fixture's ExternalSecrets read them through rask's SecretStore, so ESO's policy grants them (`lance.esoReads`), and the
-  Job, like the server, waits until rask's release has seeded them.
+  fixture's own image as uid 999) runs `files/provision.sql` on every install of the fixture, so the database, its
+  three base roles and the issuer (`postgres.catalog.roles`: the migrator owns the database and schema `rask`, the
+  catalog and maintenance roles get `CONNECT` and what each revision grants, all three `NOLOGIN` with no password; the
+  issuer `LOGIN CREATEROLE` with `ADMIN` on them but neither `INHERIT` nor `SET`, and `pg_signal_backend` to end a revoked
+  credential's sessions; PUBLIC's `CONNECT`
+  taken from every other database) converge on a volume initdb will never touch again; the platform's DBA runs the
+  same statements in production (docs/OPERATORS.md § 9). The one password is the issuer's, a dev credential
+  (`lance.devCredentials`: `database-issuer-password`, an ESO Password generator made once and kept), which the seed
+  writes to `secret/<postgres.catalog.issuer.secret>` (field `password`) for the fixture's ExternalSecret (so ESO's
+  policy grants it, `lance.esoReads`) and into the dev store's database engine: the seed enables the engine at
+  `postgres.catalog.credentials.mount`, writes its connection `<mount>/config/<release>-catalog` as the issuer, writes
+  each `database-role-*.json` and deletes an engine role the release no longer renders ([[LH-614]]). The Postgres
+  ingress admits the dev store's pod (`lance.postgresClients`). The Job, like the server, waits until rask's release
+  has seeded the issuer's secret.
 - **The catalog's migration Job is a bootstrap Job, not a Helm hook** (ADR 0230 §11, `chart/templates/catalog-migrate.yaml`):
   a plain Job named `<release>-catalog-migrate-<rask.bootstrapRev>`, applied with the release so `--wait-for-jobs`
   waits for it beside the pods (a post-upgrade hook would deadlock `--wait`: docs/chart/templates/_helpers.tpl.md,
   "BOOTSTRAP JOBS"), and an Argo CD `Sync` hook (`lance.reconciledJob "Sync"`). It runs `python -m catalog.schema
-  migrate` in the catalog image as `sa-jobs`, with the migrator's credential file. Each catalog pod's init container
+  migrate` in the catalog image as its own tokenless `sa-catalog-migrate`, the identity the store issues the migrator's
+  credential to, with that credential's file. Each catalog pod's init container
   `schema` runs `python -m catalog.schema wait` until the database holds the image's revision
   (`postgres.catalog.schemaWaitSeconds`), and the app checks again before it serves.
 - **The chart renders no secret store; production names the platform's** ([[XC-149]]): `openbao.enabled` means the

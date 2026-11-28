@@ -9,12 +9,19 @@ for, libsystemd's, read with objdump on 2026-11-26 from the image's arm64 build)
 
 Running the suite as root is supported only in the CI lane's container (`dagger call test`): the server refuses root, so
 it runs there as `nobody`, in a directory of its own (:class:`PostgresServer`).
+
+The server holds the catalog's roles as the platform's DBA provisions them, by the development fixture's own
+`provision.sql`: three base roles nobody logs in as, and the issuer the store's database engine logs in as. Every session
+opened for the catalog or its migration is a credential issued and revoked as the engine does it
+(:mod:`tests.database_credentials`), whose password and expiry the server checks, so a grant the issuer lacks or a
+credential used past its lease fails offline as it would on the estate.
 """
 
 import asyncio
 import os
 import pathlib
 import pwd
+import secrets
 import shutil
 import signal
 import subprocess
@@ -28,6 +35,7 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core.schema import MigrateSettings, migrate
+from tests import database_credentials
 from tests.loopback import free_ports
 
 
@@ -37,8 +45,15 @@ POSTGRES_INSTALL: Final = pathlib.Path(__file__).resolve().parent.parent / ".loc
 #: The superuser initdb creates; local trust authentication, so it has no password.
 SUPERUSER: Final = "rask"
 
+#: Every login role the store's engine issues is named `v-...`, and the suite's server checks its password and its
+#: `VALID UNTIL` as the estate's does (SCRAM), ahead of the loopback trust every other role keeps.
+_ISSUED_CREDENTIALS_AUTHENTICATE: Final = "host all /^v- 127.0.0.1/32 scram-sha-256\n"
+
 #: The database each test's own is cloned from (`CREATE DATABASE … TEMPLATE`).
 TEMPLATE: Final = "rask_template"
+
+#: The statements the platform's DBA provisions the catalog's database and roles with, as the fixture's Job runs them.
+PROVISION_SQL: Final = pathlib.Path(__file__).resolve().parent.parent / "deploy" / "fixtures" / "postgres" / "chart" / "files" / "provision.sql"
 
 #: Durability buys a throwaway server nothing: no fsync, no full-page writes, commits acknowledged before the WAL flush.
 _THROWAWAY_SETTINGS: Final = ("fsync=off", "full_page_writes=off", "synchronous_commit=off", "jit=off")
@@ -55,35 +70,29 @@ class PostgresInstallMissingError(FileNotFoundError):
 
 
 class CatalogRoles(BaseModel):
-    """The catalog's three roles, as the platform's provisioning names them by default."""
+    """The catalog's three base roles and the issuer, as the platform's provisioning names them by default."""
 
     model_config = ConfigDict(frozen=True)
 
     migrator: str = "rask_migrator"
     catalog: str = "rask_catalog"
     maintenance: str = "rask_maintenance"
+    issuer: str = "rask_issuer"
 
 
 #: The roles every worker's server holds, cluster-wide.
 ROLES: Final = CatalogRoles()
 
 
-def write_credential(directory: pathlib.Path, role: str) -> pathlib.Path:
-    """Write ``role``'s credential into ``directory`` as the secret store renders one, and return it: the server trusts
-    loopback, so the password is empty."""
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "username").write_text(role, encoding="utf-8")
-    (directory / "password").write_text("", encoding="utf-8")
-    return directory
-
-
 class PostgresDatabase(BaseModel):
-    """A database of one test's own on the worker's server."""
+    """A database of one test's own on the worker's server: reached as the superuser (``url``) and as the issuer the store's
+    database engine logs in as (``issuer_url``)."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str
     url: str
+    issuer_url: str
 
 
 class PostgresServer:
@@ -114,6 +123,8 @@ class PostgresServer:
         self._data = (root if self._own_directory is None else self._own_directory) / "data"
         try:
             self._run("initdb", "-D", str(self._data), "-U", SUPERUSER, "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions")
+            hba = self._data / "pg_hba.conf"
+            hba.write_text(_ISSUED_CREDENTIALS_AUTHENTICATE + hba.read_text(encoding="utf-8"), encoding="utf-8")
             self._process, self.port = self._start(root)
         except BaseException:
             self._remove_own_directory()
@@ -151,6 +162,10 @@ class PostgresServer:
     def _conninfo(port: int, database: str) -> str:
         return f"postgresql://{SUPERUSER}@127.0.0.1:{port}/{database}"
 
+    @staticmethod
+    def _issuer_conninfo(port: int, database: str) -> str:
+        return f"postgresql://{ROLES.issuer}@127.0.0.1:{port}/{database}"
+
     def _serves(self, process: subprocess.Popen[bytes], port: int) -> bool:
         """Whether this server answers on ``port`` within 30 s; False as soon as it exits.
 
@@ -168,19 +183,41 @@ class PostgresServer:
             return process.poll() is None and row is not None and pathlib.Path(str(row[0])).resolve() == self._data.resolve()
         return False
 
-    def build_template(self, credentials: pathlib.Path) -> None:
-        """Create the catalog's three roles and the template every test's database is cloned from, migrated as the
-        migrator by the migration Job's own code (:func:`catalog.core.schema.migrate`), its credential written under
-        ``credentials``.
+    def build_template(self, scratch: pathlib.Path) -> None:
+        """Provision the catalog's roles and the template every test's database is cloned from as the platform's DBA does,
+        and migrate the template as the migration Job does (:func:`catalog.core.schema.migrate`), on a migrator credential
+        issued as the store's database engine issues one, its files under ``scratch``.
 
         The template lives as long as the worker's server, one session, so its fixed name is enough: every session builds
         it again from the revisions it finds.
         """
-        with psycopg.connect(self._conninfo(self.port, "postgres"), autocommit=True) as connection:
-            for role in ROLES.model_dump().values():
-                connection.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
-            connection.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(TEMPLATE), sql.Identifier(ROLES.migrator)))
-        asyncio.run(migrate(self.migrate_settings(TEMPLATE, write_credential(credentials, ROLES.migrator))))
+        self._provision(TEMPLATE, scratch)
+        migrator = database_credentials.issue(self._issuer_conninfo(self.port, TEMPLATE), base=ROLES.migrator)
+        credentials = scratch / "migrator"
+        credentials.mkdir()
+        database_credentials.render(credentials, migrator)
+        asyncio.run(migrate(self.migrate_settings(TEMPLATE, credentials)))
+
+    def _provision(self, database: str, scratch: pathlib.Path) -> None:
+        """Run the development fixture's `provision.sql` against this server as its superuser, as the platform's DBA runs it
+        (docs/OPERATORS.md § 9), for the catalog's database ``database``. The issuer's password is a file of this run's
+        own: the server trusts loopback, so no login reads it."""
+        issuer_password = scratch / "issuer-password"
+        issuer_password.write_text(secrets.token_hex(16), encoding="utf-8")
+        variables = [arg for name, role in ROLES.model_dump().items() for arg in ("-v", f"{name}={role}")]
+        done = subprocess.run(
+            [
+                str(self._bin / "psql"),
+                *("-X", "-q", "-h", "127.0.0.1", "-p", str(self.port), "-U", SUPERUSER, "-d", "postgres"),
+                *variables,
+                *("-v", f"database={database}", "-v", f"issuer_password_file={issuer_password}", "-f", str(PROVISION_SQL)),
+            ],
+            env=self._env,
+            check=False,
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(f"provision.sql exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
 
     def migrate_settings(self, database: str, credentials: pathlib.Path) -> MigrateSettings:
         """What the migration Job is given, against ``database`` on this server with the credential in ``credentials``."""
@@ -190,6 +227,7 @@ class PostgresServer:
                 "database_port": self.port,
                 "database_name": database,
                 "database_credentials_dir": credentials,
+                "database_role": ROLES.migrator,
                 "database_catalog_role": ROLES.catalog,
                 "database_maintenance_role": ROLES.maintenance,
             }
@@ -200,7 +238,7 @@ class PostgresServer:
         name = f"test_{uuid.uuid4().hex[:16]}"
         with psycopg.connect(self._conninfo(self.port, "postgres"), autocommit=True) as connection:
             connection.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(sql.Identifier(name), sql.Identifier(TEMPLATE)))
-        return PostgresDatabase(name=name, url=self._conninfo(self.port, name))
+        return PostgresDatabase(name=name, url=self._conninfo(self.port, name), issuer_url=self._issuer_conninfo(self.port, name))
 
     def drop_database(self, database: PostgresDatabase) -> None:
         """Drop a test's database, closing any connection the test left open."""

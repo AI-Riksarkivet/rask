@@ -21,18 +21,16 @@ data:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: {{ .Values.name }}-provision-roles
+  name: {{ .Values.name }}-provision-issuer
   labels: {{- toYaml $labels | nindent 4 }}
 spec:
   refreshInterval: {{ .Values.rask.refreshInterval | quote }}
   secretStoreRef: { name: {{ .Values.rask.release }}-vault, kind: SecretStore }
   target:
-    name: {{ .Values.name }}-provision-roles
+    name: {{ .Values.name }}-provision-issuer
     creationPolicy: Owner
   data:
-    {{- range $role := list "migrator" "catalog" "maintenance" }}
-    - { secretKey: {{ $role }}, remoteRef: { key: {{ index $c.secrets $role }}, property: password } }
-    {{- end }}
+    - { secretKey: password, remoteRef: { key: {{ $c.issuer.secret }}, property: password } }
 ---
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
@@ -71,7 +69,7 @@ spec:
       containers:
         - name: provision
           image: {{ .Values.image }}
-          command: ["sh", "/etc/rask/provision/provision.sh", {{ $c.roles.migrator | quote }}, {{ $c.roles.catalog | quote }}, {{ $c.roles.maintenance | quote }}, {{ $c.database | quote }}]
+          args: ["sh", "/etc/rask/provision/provision.sh", {{ $c.roles.migrator | quote }}, {{ $c.roles.catalog | quote }}, {{ $c.roles.maintenance | quote }}, {{ $c.roles.issuer | quote }}, {{ $c.database | quote }}]
           env:
             - { name: PGHOST, value: {{ .Values.name | quote }} }
             - { name: PGPORT, value: {{ .Values.port | quote }} }
@@ -87,7 +85,7 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: sql, mountPath: /etc/rask/provision, readOnly: true }
-            - { name: roles, mountPath: /run/secrets/database-roles, readOnly: true }
+            - { name: issuer, mountPath: /run/secrets/database-issuer, readOnly: true }
             - { name: superuser, mountPath: /run/secrets/postgres-superuser, readOnly: true }
           resources:
             requests: { cpu: 10m, memory: 32Mi }
@@ -97,7 +95,7 @@ spec:
           emptyDir: { sizeLimit: 16Mi }
         - name: sql
           configMap: { name: {{ .Values.name }}-provision }
-        - name: roles
-          secret: { secretName: {{ .Values.name }}-provision-roles, defaultMode: 0440 }
+        - name: issuer
+          secret: { secretName: {{ .Values.name }}-provision-issuer, defaultMode: 0440 }
         - name: superuser
           secret: { secretName: {{ .Values.name }}-provision-superuser, defaultMode: 0440 }

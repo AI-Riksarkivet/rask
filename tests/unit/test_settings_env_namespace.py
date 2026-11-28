@@ -54,6 +54,7 @@ _REQUIRED: Final[frozendict[str, str]] = frozendict(
         "RASK_DATABASE_HOST": "x",
         "RASK_DATABASE_NAME": "x",
         "RASK_DATABASE_CREDENTIALS_DIR": "x",
+        "RASK_DATABASE_ROLE": "rask_catalog",
     }
 )
 

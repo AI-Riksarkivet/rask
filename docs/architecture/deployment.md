@@ -17,9 +17,10 @@ Install it on its own release first, at the version `deploy/fixtures/external-se
 rask is tested against; that fixture is also the development install `make k3s-up` runs).
 
 Without it, `helm upgrade` and `make k3s-up` fail at render time with a message naming the operator. A
-cluster-less `helm template` states the API it targets: `--api-versions external-secrets.io/v1/ExternalSecret`
-(plus `--api-versions generators.external-secrets.io/v1alpha1/Password` for the dev OpenBao, whose
-credentials ESO's Password generator creates in-cluster). A credential passed as a value is refused.
+cluster-less `helm template` states the APIs it targets: `--api-versions external-secrets.io/v1/ExternalSecret` and
+`--api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret` (the generator that issues the catalog's database credentials, in every mode), plus
+`--api-versions generators.external-secrets.io/v1alpha1/Password` for the dev OpenBao, whose credentials ESO's Password
+generator creates in-cluster. A credential passed as a value is refused.
 
 ## Prerequisite in production: the secret store
 
@@ -65,9 +66,14 @@ unprovisioned secret is a fail-closed outage at first use, not a fallback. Each 
   ConfigMap's document.
 - `postgres` (field `password`), read by ESO for OpenFGA's connection string while the chart runs OpenFGA, and in
   development for the `postgres` fixture's server.
-- `database-migrator` and `database-catalog` (field `password`, the names `postgres.catalog.secrets` gives), read by ESO
-  into the migration Job's and the catalog's credential files; `database-maintenance` for maintenance's role. The roles
-  and the database are the platform DBA's ([OPERATORS.md](../OPERATORS.md) § 9).
+- No database password is a secret a pod reads (ADR 0230 §8, [[LH-614]]). The store's database secrets engine at
+  `postgres.catalog.credentials.mount` holds a connection to the catalog's database as the issuer role
+  (`postgres.catalog.roles.issuer`) and one engine role per consumer, `<release>-catalog` and `<release>-migrator`
+  (maintenance's comes when it opens the database, [[LH-625]]), each the document `database-role-<engine role>.json` of the ConfigMap
+  `<release>-secret-store-identities`; ESO's `VaultDynamicSecret` generators read `<mount>/creds/<release>-catalog` as
+  the catalog's identity and `<mount>/creds/<release>-migrator` as the migration Job's, into their credential files. The
+  base roles, the issuer and the database are the platform DBA's, the engine's connection the store operator's
+  ([OPERATORS.md](../OPERATORS.md) § 9).
 - `commit-id-key` (field `key`, 32 random bytes as hex), read by the catalog alone: the key it derives every
   announcement's run id under (LH-497). It is never rotated, and the catalog is not Ready until it reads one.
 - For every identity in `lance.signingIdentities`, `signing-public-<identity>` (field `keys`, read by that signer and
@@ -133,7 +139,8 @@ release is `https://` or `tls://`, and the render refuses a real deployment that
 The chart runs no Postgres (ADR 0228) and always names one: **the catalog keeps its governance records in a database
 of its own on the platform's Postgres** (ADR 0230), at `postgres.externalHost` (`postgres.port`), or in development the
 `postgres` fixture (`postgres.enabled`). The platform's DBA creates the database `postgres.catalog.database` (`catalog`)
-and its three roles `postgres.catalog.roles` (`rask_migrator`, `rask_catalog`, `rask_maintenance`) with the statements
+and its three base roles and the issuer `postgres.catalog.roles` (`rask_migrator`, `rask_catalog`, `rask_maintenance`,
+`rask_issuer`) with the statements
 [OPERATORS.md](../OPERATORS.md) § 9 lists; the release's migration Job applies the schema, and a catalog pod refuses to
 start against a schema behind or ahead of its image. Under the production NetworkPolicy, `postgres.egress` admits the
 pods that dial it (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). Its
@@ -197,10 +204,10 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
   fixture's pod runs the scripts beside the server and applies the documents.
 - **Postgres** (`deploy/fixtures/postgres`, release `postgres`, StatefulSet and Service `rask-postgres`): stock
   `postgres:16.13` pinned by digest, holding OpenFGA's database `openfga` (owned by the role `lance`) and the catalog's
-  `catalog` with its three roles, which the fixture's provisioning Job (`rask-postgres-provision-r<n>`,
+  `catalog` with its three base roles and the issuer, which the fixture's provisioning Job (`rask-postgres-provision-r<n>`,
   `files/provision.sql`) converges on every install of the fixture. The superuser's password is the dev store's
-  `postgres` secret, delivered by its own ExternalSecret `rask-postgres-auth`, and the roles' are its `database-*`
-  secrets. `postgres.enabled` says the estate uses it, and a real deployment's render refuses it. It has no backup.
+  `postgres` secret, delivered by its own ExternalSecret `rask-postgres-auth`, and the issuer's is its `database-issuer`
+  secret; the base roles have none. `postgres.enabled` says the estate uses it, and a real deployment's render refuses it. It has no backup.
 - **Marquez** (`deploy/fixtures/marquez`, release `marquez`, Service `rask-marquez:5000`): the graph backend, with its
   own Postgres. The lineage graph is bring-your-own (ADR 0158), and `deploy/values-local.yaml` points lineage's
   forwarder (`services.lineage.forward.url`) at it, as a platform would point it at its own Marquez, DataHub or

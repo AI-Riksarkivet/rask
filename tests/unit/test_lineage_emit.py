@@ -38,6 +38,7 @@ from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
 from lakehouse.storage.options import StorageOptions
 from lineage.models import RunEvent
 from tests.bus_double import BusDouble
+from tests.catalog_settings import DATABASE
 from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.undelivered_counts import counting, undelivered_counts
 from tests.unit.no_store_session import no_store_session
@@ -310,7 +311,7 @@ def test_an_emission_the_catalog_is_named_no_bus_for_is_refused_at_boot(monkeypa
     monkeypatch.delenv("RASK_BUS_URL", raising=False)
 
     with pytest.raises(ValueError, match="RASK_BUS_URL"):
-        Settings()
+        Settings.model_validate(dict(DATABASE))
 
 
 def test_the_catalog_emits_on_the_bus_or_not_at_all() -> None:

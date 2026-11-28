@@ -43,6 +43,10 @@ missing a generated credential is never Ready. A rotated key of the mounted Secr
 store through the seed's loop, keeping the signing pairs and the bus root, because replacing the pod to re-seed
 would re-mint them.
 
+[[LH-614]] puts the catalog's database credentials through the store's database engine: the seed enables it, writes its
+connection to the catalog's database as the issuer role from the generated issuer password, writes each engine role rask
+renders and deletes one it no longer renders, so no database role but the issuer has a password anywhere.
+
 [[XC-131]] makes the dev store a fixture (deploy/fixtures/openbao) and keeps what to seed rask's: the chart renders the
 two scripts into `<release>-openbao-seed`, and the fixture's pod runs them, the mint as its init container and the seed
 beside the server. So the pod read here is the fixture's, running the scripts rask renders. A seed whose script rask
@@ -92,13 +96,12 @@ _WRITES = ("kv put ", "kv metadata delete ", "auth ", "write ", "delete ", "poli
 
 #: What ESO's Password generators write, one Secret each (templates/external-secrets.yaml, `lance.devCredentials`), and the
 #: store secret each lands in: the store's root at a path of its own, which no service's store policy names (ADR 0168).
+#: The issuer's password is also the store's database engine's connection, which no store secret a pod reads carries.
 _GENERATED: Final = frozendict(
     {
         "object-store-secret-key": ("secret/object-store-root", "object-store-secret-key"),
         "postgres-password": ("secret/postgres", "password"),
-        "database-migrator-password": ("secret/database-migrator", "password"),
-        "database-catalog-password": ("secret/database-catalog", "password"),
-        "database-maintenance-password": ("secret/database-maintenance", "password"),
+        "database-issuer-password": ("secret/database-issuer", "password"),
     }
 )
 
@@ -302,8 +305,8 @@ def _arrange_undeclared(case: str, stores: Path, event_signer: Any) -> dict[str,
         claim = json.dumps({"iss": "A-an-earlier-account", "sub": pair.public, "pub": f"dlq.{user}", "subscribe": "_INBOX.>"}, separators=(",", ":"))
         (store / "secret").mkdir(parents=True, exist_ok=True)
         (store / "secret" / f"nats-user-{user}").write_text(f"jwt=eyJ.{base64.b64encode(claim.encode()).decode().rstrip('=')}\nseed={pair.seed}\n")
-    for kind in ("roles", "policies"):
-        (stores / f"local.{kind}").mkdir()
+    for kind in ("roles", "policies", "database/roles"):
+        (stores / f"local.{kind}").mkdir(parents=True)
         (stores / f"local.{kind}" / "rask-gone").write_text("{}")
     return {user: pair for user, (_, pair) in left.items()}
 
@@ -590,11 +593,19 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
     documents = {name: (identities / name).read_text() for name in os.listdir(identities)}
     applied = {
         f"{kind}-{p.name}.json": p.read_text()
-        for kind, held in (("policy", stores / "local.policies"), ("role", stores / "local.roles"))
+        for kind, held in (("policy", stores / "local.policies"), ("role", stores / "local.roles"), ("database-role", stores / "local.database" / "roles"))
         if held.is_dir()
         for p in held.iterdir()
     }
     assert documents and applied == documents, f"the store holds {sorted(applied)}, not the policies and roles rask renders: {sorted(documents)}"
+    engine = _store(stores, "local.database", "config/rask-catalog")
+    assert (engine.get("username"), engine.get("password"), set(engine.get("allowed_roles", "").split(","))) == (
+        "rask_issuer",
+        generated["database-issuer-password"],
+        {name.removeprefix("database-role-").removesuffix(".json") for name in documents if name.startswith("database-role-")},
+    ), (
+        f"the store's database engine connects as {engine.get('username')} for {engine.get('allowed_roles')}, not as the issuer with its generated password for the roles rask renders"
+    )
     assert len(seeded) == (2 if local in {"restart", "rotate", "change"} else 1), f"seeds that completed: {len(seeded)}"
 
     root = _store(stores, "local", "secret/nats-server")
@@ -640,7 +651,16 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
     assert sorted(line.split(",")[0] for line in told) == sorted(
         [
             *(f"revoked NATS user {user} ({pair.public})" for user, pair in undeclared.items()),
-            *(["deleted secret/nats-user-catalog", "deleted the store policy rask-gone", "deleted the store role rask-gone"] if undeclared else []),
+            *(
+                [
+                    "deleted secret/nats-user-catalog",
+                    "deleted the database role rask-gone",
+                    "deleted the store policy rask-gone",
+                    "deleted the store role rask-gone",
+                ]
+                if undeclared
+                else []
+            ),
         ]
     ), f"the seed logs {told}, not each revocation and deletion by name"
     assert _store(stores, "local", "secret/nats-root").get("nsc"), (

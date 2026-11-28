@@ -14,20 +14,10 @@ The ``make openapi-check`` CI gate catches the same drift from the other directi
 
 import importlib
 import json
-import os
 from pathlib import Path
 
+import pytest
 
-# Just enough env to CONSTRUCT the catalog Settings at import (mirrors scripts/gen_openapi.py) — the
-# placeholders are inert (no lifespan runs for schema generation) and setdefault never overrides a real
-# value. Without this the guard only passed when the integration fixtures had already monkeypatched the
-# env and left catalog.main cached in sys.modules — `pytest tests/unit` alone was red (import-order
-# pollution); the guard must be self-sufficient in any filtered run.
-os.environ.setdefault("LANCE_S3_ACCESS_KEY_ID", "spec")
-os.environ.setdefault("LANCE_S3_SECRET_ACCESS_KEY", "spec")
-os.environ.setdefault("RASK_DATABASE_HOST", "spec")
-os.environ.setdefault("RASK_DATABASE_NAME", "spec")
-os.environ.setdefault("RASK_DATABASE_CREDENTIALS_DIR", "spec")
 
 _DOCS = Path(__file__).resolve().parents[2] / "docs"
 _TS_CLIENT = Path(__file__).resolve().parents[2] / "frontend" / "packages" / "api" / "src" / "generated"
@@ -60,6 +50,18 @@ def _string_enums(spec: dict) -> dict[str, list[str]]:
 _SPECS = [("catalog.main", "catalog-openapi.json", "catalog.ts"), ("lineage.main", "lineage-openapi.json", "lineage.ts")]
 
 
+@pytest.fixture
+def importable_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Just enough environment to construct each app's settings at its import, as `scripts/gen_openapi.py` gives it: the
+    placeholders are inert, since no lifespan runs for schema generation. They are this test's alone, restored when it
+    ends: written into the process at the module's import, they would reach every test the worker runs after collecting
+    this module, and a test that needs them would pass only beside it."""
+    for name in ("LANCE_S3_ACCESS_KEY_ID", "LANCE_S3_SECRET_ACCESS_KEY", "RASK_DATABASE_HOST", "RASK_DATABASE_NAME", "RASK_DATABASE_CREDENTIALS_DIR"):
+        monkeypatch.setenv(name, "spec")
+    monkeypatch.setenv("RASK_DATABASE_ROLE", "rask_catalog")
+
+
+@pytest.mark.usefixtures("importable_apps")
 def test_committed_openapi_contract_covers_every_live_enum_member() -> None:
     """A schema keeps its name while its enum gains a member, which no comparison of schema names can see.
 

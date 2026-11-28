@@ -1,0 +1,119 @@
+"""A database credential as the secret store's database engine issues one, issued here with the chart's own statements.
+
+The engine fills the statements of `chart/files/database-credential.json` as text (`{{name}}`, `{{password}}`,
+`{{expiration}}`) and runs each set in one transaction as its issuer; the chart fills `{{base}}` with the base role the
+credential acts as. This helper does the same, logged in as the issuer `provision.sql` makes, so a test's credential is
+made and ended exactly as the store makes and ends the catalog's: a login role in its base role, valid until its lease
+ends, whose sessions the revocation ends before it drops the role. A revocation the server refuses changes nothing, as
+on the estate, where the role and its sessions then outlive the lease. A credential reaches the process as the two files
+the kubelet writes from the secret store's Secret, `username` and `password`, laid out as the kubelet lays them out.
+"""
+
+import json
+import pathlib
+import secrets
+import shutil
+import time
+from datetime import UTC, datetime, timedelta
+from typing import Final, LiteralString, Protocol, cast
+
+import psycopg
+from pydantic import BaseModel, ConfigDict
+
+
+#: The chart's issuance statements, the one definition the chart, the Dagger lane and these tests read.
+STATEMENTS: Final = pathlib.Path(__file__).resolve().parents[1] / "chart" / "files" / "database-credential.json"
+
+#: The kubelet's name for the link to a mounted Secret's current version (`pkg/volume/util/atomic_writer.go`).
+_CURRENT_VERSION: Final = "..data"
+
+
+class IssuedCredential(BaseModel):
+    """One credential the engine issued: its login role, its password, the base role it acts in, and when it expires."""
+
+    model_config = ConfigDict(frozen=True)
+
+    username: str
+    password: str
+    base: str
+    valid_until: datetime
+
+
+class CredentialIssuer(Protocol):
+    """Issues a credential in ``base`` that lives ``lifetime`` (an hour unless given)."""
+
+    def __call__(self, base: str, *, lifetime: timedelta = ...) -> IssuedCredential: ...
+
+
+def _filled(statement: str, credential: IssuedCredential) -> LiteralString:
+    filled = (
+        statement.replace("{{name}}", credential.username)
+        .replace("{{password}}", credential.password)
+        .replace("{{expiration}}", credential.valid_until.strftime("%Y-%m-%d %H:%M:%S%z"))
+        .replace("{{base}}", credential.base)
+    )
+    # The statement is the chart's, from git, and every value is one this module minted: a hex token, a role name the
+    # suite's roles fix, a timestamp. The engine fills the same text the same way.
+    return cast("LiteralString", filled)
+
+
+def _run(conninfo: str, kind: str, credential: IssuedCredential) -> None:
+    """Run the ``kind`` statements for ``credential`` in one transaction, which a refused statement rolls back whole."""
+    statements = json.loads(STATEMENTS.read_text(encoding="utf-8"))[kind]
+    with psycopg.connect(conninfo) as connection:
+        for statement in statements:
+            connection.execute(_filled(statement, credential))
+
+
+def issue(conninfo: str, *, base: str, lifetime: timedelta = timedelta(hours=1)) -> IssuedCredential:
+    """Issue a credential in ``base``, logged in as the issuer ``conninfo`` names, valid for ``lifetime``."""
+    credential = IssuedCredential(
+        username=f"v-test-{base}-{secrets.token_hex(6)}", password=secrets.token_hex(16), base=base, valid_until=datetime.now(UTC) + lifetime
+    )
+    _run(conninfo, "creation_statements", credential)
+    return credential
+
+
+def revoke(conninfo: str, credential: IssuedCredential) -> bool:
+    """End ``credential``'s lease as the engine does, logged in as the issuer ``conninfo`` names: its sessions are ended
+    and its role dropped. False when the server refuses it, which leaves both as they were: the issuer may not end another
+    role's session (measured 2026-11-28 on postgres 16.13: an issuer without `pg_signal_backend` is refused it), or the
+    role still owns something its drop would orphan."""
+    try:
+        _run(conninfo, "revocation_statements", credential)
+    except psycopg.errors.InsufficientPrivilege, psycopg.errors.DependentObjectsStillExist:
+        return False
+    return True
+
+
+def render(directory: pathlib.Path, credential: IssuedCredential) -> None:
+    """Write ``credential`` into ``directory`` as the kubelet writes a mounted Secret's new version: its files in a
+    directory of their own, the link to the current version swapped to it with one rename, each file a link through that,
+    and the old version removed."""
+    current = directory / _CURRENT_VERSION
+    previous = current.resolve() if current.is_symlink() else None
+    version = directory / f"..{time.time_ns()}"
+    version.mkdir()
+    (version / "username").write_text(credential.username, encoding="utf-8")
+    (version / "password").write_text(credential.password, encoding="utf-8")
+    staged = directory / f"{_CURRENT_VERSION}_tmp"
+    staged.symlink_to(version.name)
+    staged.rename(current)
+    for name in ("username", "password"):
+        if not (directory / name).is_symlink():
+            (directory / name).symlink_to(f"{_CURRENT_VERSION}/{name}")
+    if previous is not None:
+        shutil.rmtree(previous)
+
+
+def sessions_of(conninfo: str, username: str) -> int:
+    """How many sessions the server holds open for ``username`` now."""
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        row = connection.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = %s", (username,)).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def role_exists(conninfo: str, username: str) -> bool:
+    """Whether the server still holds the login role ``username``."""
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        return connection.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (username,)).fetchone() is not None

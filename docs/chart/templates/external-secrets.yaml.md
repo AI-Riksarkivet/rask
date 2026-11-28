@@ -25,11 +25,10 @@ rotated in place afterwards (docs/OPERATORS.md 8). A credential no store holds (
 generated when absent. `lookup` answers only against a cluster, so a cluster-less render and a fresh install, where no
 store exists yet, generate.
 
-The catalog's three database roles' passwords (`database-migrator-password`, `database-catalog-password`,
-`database-maintenance-password`) take no such guard: no store is initialised with them. The postgres fixture's
-provisioning Job sets each role's password from the store on every run (`ALTER ROLE ... PASSWORD`, its
-`files/provision.sql`), so a regenerated one is applied at the next install of the fixture, which `make k3s-up` runs
-before rask's release.
+The catalog database's issuer password (`database-issuer-password`) takes no such guard: no store is initialised with
+it. The postgres fixture's provisioning Job sets the issuer's password from the store on every run (`ALTER ROLE ...
+PASSWORD`, its `files/provision.sql`) and the dev store's seed rewrites its database engine's connection with it, so a
+regenerated one is applied at the next install of the fixture, which `make k3s-up` runs before rask's release.
 
 ## `{{- if or (not $held) (dig "metadata" "ownerReferences" list $held) }}`
 
@@ -45,18 +44,29 @@ A Secret that exists with no owner was carried forward by the operator from the 
 hold, so nothing here generates beside it; one ESO created (owned by this ExternalSecret) keeps it rendered,
 since removing the owner would garbage-collect the Secret.
 
-## `{{- range $role := list "catalog" "migrator" }}`
+## `{{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson }}`
 
-THE CATALOG'S DATABASE CREDENTIALS, one Secret per role that holds one: `<release>-database-catalog`, mounted into the
-catalog's pods, and `<release>-database-migrator`, mounted into the migration Job (ADR 0230 §8). Each carries the files
-`username` (the role's name, `postgres.catalog.roles.<role>`, a literal of the template) and `password` (the store's
-`postgres.catalog.secrets.<role>`), which the process reads at each new connection, never through env. Rendered in every
-mode, since the catalog always keeps its database: in development the dev store holds the passwords the seed wrote from
-the generated dev credentials, and in production the platform's store holds them at the same names. The maintenance
-role's password has no Secret of the chart's yet, since maintenance opens no connection; the postgres fixture's
-provisioning Job reads it to set the role's password. A role name the template writes is held to lowercase letters,
-digits and `_`, so the name reaches the Secret, the migration Job's environment and each revision's grants exactly as
-written.
+THE CATALOG'S DATABASE CREDENTIALS, one Secret per consumer that holds one: `<release>-database-catalog`, mounted into
+the catalog's pods, and `<release>-database-migrator`, mounted into the migration Job (ADR 0230 §8, [[LH-614]]). Each is
+written by an ExternalSecret whose only source is a `VaultDynamicSecret` generator of the same name: the generator reads
+`<postgres.catalog.credentials.mount>/creds/<release>-<consumer>` (`lance.databaseEngineRole`), and the store's database
+engine answers each read with a new login role of its own, a member of the consumer's base role, which expires at its
+lease's end (`postgres.catalog.credentials.ttlSeconds`) and is never renewed. `resultType: Data` hands the answer's
+`username` and `password` to the Secret as its two keys, the two files the process reads at each new connection, never
+through env, so the Secret takes no template. `refreshInterval` is `postgres.catalog.credentials.refreshSeconds`: every
+refresh is a new credential, and ESO revokes none (the generator's cleanup is a no-op in ESO v2.10.0), so each lives its
+lease out.
+
+THE GENERATOR LOGS IN AS ITS CONSUMER, never as ESO: Kubernetes auth (`externalSecrets.kubernetesAuthPath`) to the
+consumer's own store role (`lance.storeRole` of the catalog's app id, or `catalog-migrate`) with a token ESO requests for
+the consumer's ServiceAccount (`serviceAccountRef`, from `lance.storeReads`) and `openbao.identity.audience`. The role is
+bound to that account alone and its policy grants that one `creds` path (`lance.storePolicy`), so the store issues the
+catalog's credential to the catalog's identity and the migrator's to the migration Job's, and ESO's own role reads no
+database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
+development the dev store's seed configures the engine, and in production the store's operator does
+(docs/OPERATORS.md § 9). One per consumer of `lance.databaseConsumers`: maintenance gets its own when it opens the
+database ([[LH-625]]). The role names they act as are held to their shape where the engine's statements are rendered
+(`lance.databaseCredentials`).
 
 ## `name: {{ include "lance.fullname" . }}-infra-credentials`
 

@@ -30,8 +30,10 @@ render the policies below, so the requirement and the policy cannot drift.
 ## `values: {{- toYaml (include "lance.postgresClients" . | fromJsonArray) | nindent 18 }}`
 
 The development Postgres's clients (`lance.postgresClients`): the catalog and its migration Job, which use the catalog's
-database, the postgres fixture's provisioning Job, which creates that database and its roles, and while the chart runs
-OpenFGA its migrate Job (OpenFGA's own pods are admitted by their subchart's name label below). The policy renders
+database, the postgres fixture's provisioning Job, which creates that database and its roles, while the chart runs
+OpenFGA its migrate Job (OpenFGA's own pods are admitted by their subchart's name label below), and while the estate uses
+the development store its pod, whose database engine connects as the issuer to create and drop each credential
+([[LH-614]]). The policy renders
 whenever the estate uses the development Postgres, since the catalog always keeps its database there. The platform's
 Postgres is reached through the `postgres` row of `lance.platformEgress`, for the same pods.
 

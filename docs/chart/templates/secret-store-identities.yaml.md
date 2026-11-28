@@ -16,7 +16,10 @@ platform's store needs them most.
 ## `policy-{{ $role }}.json: {{ include "lance.storePolicy" (list $ $reads.api (hasKey ($.Values.openbao.externalReaders | default d...`
 
 EXACTLY THE APP'S READS: the secrets its code reads under its own login (`lakehouse.governed.secrets`), each a named
-KV v2 data path with `read` and nothing else: no list, no other path, no write. The policy also lets the token look itself up
+KV v2 data path with `read` and nothing else: no list, no other path, no write. The database credential issued to the
+app's identity is one more `read`, on `<mount>/creds/<engine role>` (`$reads.creds`, [[LH-614]]): the catalog's role
+reads `<release>-catalog`'s, the migration Job's role `<release>-catalog-migrate` reads `<release>-migrator`'s alone, and
+ESO's generators log in to these roles as the consumer's account to read them (external-secrets.yaml). The policy also lets the token look itself up
 (`auth/token/lookup-self`), which a service's question about its own token needs once the role drops the default
 policy. A lakehouse service's policy grants no renewal, since a service logs in again and never renews; an external
 reader's does (`auth/token/renew-self`), for a client whose own agent keeps one token alive. Zero trust applies to the thing fetching the secrets too.
@@ -45,3 +48,12 @@ themselves: OpenFGA and the development Postgres (the `postgres` secret, while t
 object store's root and the NATS fixture. Its SecretStore logs in with ESO's own pod token
 (it names no `serviceAccountRef`), so the role binds ESO's account and names no audience. ESO stays one identity for
 every pod it writes for, a residual ADR 0169 names.
+
+## `database-role-{{ $name }}.json: {{ $role | toJson | quote }}`
+
+THE STORE'S DATABASE ENGINE ROLES, AS DOCUMENTS, IN EVERY MODE ([[LH-614]], ADR 0230 §8): one per consumer of the
+catalog's database (`<release>-catalog`, `<release>-migrator`: `lance.databaseConsumers`, `lance.databaseCredentials`), the
+body of `<mount>/roles/<engine role>`. The dev store's seed writes them as they are (openbao-seed.yaml), and a platform
+store's operator writes the same documents from a production render (docs/OPERATORS.md § 9). They sit beside the
+roles and policies that say who may read each one's credentials, so one ConfigMap is the whole of what the store must
+hold for the lakehouse.

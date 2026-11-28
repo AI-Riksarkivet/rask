@@ -15,9 +15,13 @@ server's answer; without it the write may have applied, which is an error of its
 request just before it begins (:func:`~lakehouse.process.request_commits.commit_begins`): a request deadline passing from
 then on answers the same, and a request its deadline already answered 503 refuses the commit, so the write rolls back.
 
-Each NEW connection reads the role's ``username`` and ``password`` from the credential directory the secret store
-renders, so a credential replaced there is the next connection's, with no restart; a connection is recycled within the
-credential's life (``pool_recycle``).
+Each NEW connection reads its ``username`` and ``password`` from the credential directory the secret store renders, both
+from one version of it, so a credential replaced there is the next connection's, with no restart; a connection is
+recycled within the credential's life (``pool_recycle``). The secret store's database engine issues each credential as a login role of its own in the
+base role, which it drops when the lease ends ([[LH-614]]), so every session acts as the base role
+(``RASK_DATABASE_ROLE``): what it may do is that role's grants, and what it creates is that role's, so the credential's
+own role owns nothing when it is dropped. A login the server refuses (a revoked or expired credential; psycopg 3.3.9
+reports it with no SQLSTATE, measured 2026-11-28) is the outage the store's next credential heals.
 """
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
@@ -64,11 +68,13 @@ class DatabaseSettings(BaseSettings):
     database_name: str = Field(alias="RASK_DATABASE_NAME")
     #: Holds the files ``username`` and ``password``, read at every new connection.
     database_credentials_dir: Path = Field(alias="RASK_DATABASE_CREDENTIALS_DIR")
+    #: The base role every session acts as, whichever credential opened it: a role name the chart writes.
+    database_role: str = Field(alias="RASK_DATABASE_ROLE", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
     database_pool_size: int = Field(default=4, ge=1, alias="RASK_DATABASE_POOL_SIZE")
     #: How long a transaction waits for a pooled connection before the door answers unavailable.
     database_acquire_timeout_seconds: float = Field(default=5, gt=0, alias="RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS")
     #: A connection older than this is replaced at its next checkout, inside the credential's life.
-    database_recycle_seconds: int = Field(default=1800, gt=0, alias="RASK_DATABASE_RECYCLE_SECONDS")
+    database_recycle_seconds: int = Field(default=900, gt=0, alias="RASK_DATABASE_RECYCLE_SECONDS")
     database_connect_timeout_seconds: int = Field(default=5, gt=0, alias="RASK_DATABASE_CONNECT_TIMEOUT_SECONDS")
 
 
@@ -79,10 +85,29 @@ class _Credential(BaseModel):
     password: str
 
 
+#: The kubelet keeps each version of a mounted Secret in a directory of its own and points ``..data`` at the current one,
+#: swapping it with one rename and then removing the old version (`pkg/volume/util/atomic_writer.go`): both files read
+#: through one resolved ``..data`` are one credential, where two files read by their own links can straddle a swap and
+#: pair one credential's name with the next one's password.
+_CURRENT_VERSION: Final = "..data"
+
+
 def _read_credential(directory: Path) -> _Credential:
+    """``directory``'s credential, both files of one version when the kubelet writes them, and as they are otherwise."""
+    current = directory / _CURRENT_VERSION
+    if not current.is_symlink():
+        return _read_version(directory)
+    try:
+        return _read_version(current.resolve(strict=True))
+    except FileNotFoundError:
+        # Resolved just before a swap: the kubelet removed that version, so the one ``..data`` names now is read.
+        return _read_version(current.resolve(strict=True))
+
+
+def _read_version(version: Path) -> _Credential:
     return _Credential(
-        username=(directory / "username").read_text(encoding="utf-8").strip(),
-        password=(directory / "password").read_text(encoding="utf-8").strip(),
+        username=(version / "username").read_text(encoding="utf-8").strip(),
+        password=(version / "password").read_text(encoding="utf-8").strip(),
     )
 
 
@@ -230,8 +255,8 @@ class Database:
 
 
 def connector(settings: DatabaseSettings, *, application_name: str = APPLICATION_NAME) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
-    """What opens one connection as the role whose credential ``settings`` names, reading it from its files each time, and
-    reporting ``application_name`` to the server."""
+    """What opens one connection with the credential ``settings`` names, read from its files each time, acting as the
+    base role ``settings`` names and reporting ``application_name`` to the server."""
 
     async def connect() -> psycopg.AsyncConnection:
         credential = await run_in_threadpool(_read_credential, settings.database_credentials_dir)
@@ -244,7 +269,7 @@ def connector(settings: DatabaseSettings, *, application_name: str = APPLICATION
             connect_timeout=settings.database_connect_timeout_seconds,
             application_name=application_name,
             # A time the database stamps is read back in UTC, as every time the catalog answers is.
-            options="-c TimeZone=UTC",
+            options=f"-c TimeZone=UTC -c role={settings.database_role}",
         )
 
     return connect

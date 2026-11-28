@@ -56,7 +56,7 @@ they are attested in git in step 3, after the provisioning they stand for.
 ```bash
 bash scripts/helm.sh template rask oci://ghcr.io/ai-riksarkivet/charts/rask --version X.Y.Z -n <ns> \
   -f deploy/values-prod.yaml -f <env>.yaml \
-  --api-versions external-secrets.io/v1/ExternalSecret \
+  --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret \
   --set signing.provisioned=true --set nats.auth.provisioned=true --set objectStore.events.provisioned=true \
   --show-only templates/secret-store-identities.yaml \
   --show-only templates/object-store-identities.yaml \
@@ -147,7 +147,7 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
    ```bash
    bash scripts/helm.sh template rask oci://ghcr.io/ai-riksarkivet/charts/rask --version X.Y.Z -n <ns> \
      -f deploy/values-prod.yaml -f <env>.yaml \
-     --api-versions external-secrets.io/v1/ExternalSecret > render.yaml
+     --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret > render.yaml
    ```
 
    It exits 0 only with every guard in the table at the end satisfied.
