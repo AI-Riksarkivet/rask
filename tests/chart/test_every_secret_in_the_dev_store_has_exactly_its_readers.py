@@ -10,7 +10,10 @@ estate as `make k3s-up` renders it, with every plane that holds a credential swi
 3. a credential the store's database engine issues at each read of `database/creds/<engine role>` ([[LH-614]]), which ESO's
    `VaultDynamicSecret` generator reads by logging in AS the consumer's own ServiceAccount, and writes into the Secret
    that consumer mounts. The gate counts such a login as the generator's for the path it reads, under the account it
-   presents, and requires that account to be the one every pod reading the Secret runs as.
+   presents, and requires that account to be the one every pod reading the Secret runs as, and the login's token to live
+   as long as the credential: the store revokes a lease when the token that read it expires (measured live 2026-11-28,
+   helm rev 150: a 3600 s credential read under a 900 s token was dropped after 900 s, and the catalog answered 503
+   until the next one reached its files).
 
 The store's own pod holds every secret it serves and is not counted. What it holds the generated credentials and its own
 root token in may reach no other pod, and no store token is published: none rides a component, an env value, an argument
@@ -147,6 +150,18 @@ def _generators(estate: tuple[dict, ...]) -> dict[str, dict]:
     return {doc["metadata"]["name"]: doc["spec"] for doc in estate if doc.get("kind") == "VaultDynamicSecret"}
 
 
+def _seconds(ttl: object) -> int:
+    """A store role's token TTL in seconds, written as a number of seconds or a duration such as `15m`."""
+    text = str(ttl)
+    units = {"s": 1, "m": 60, "h": 3600}
+    return int(text[:-1]) * units[text[-1]] if text[-1] in units else int(text)
+
+
+def _lease(chart: tuple[dict, ...], path: str) -> int:
+    """How long a credential the store's database engine issues at ``path`` lives: its engine role's `default_ttl`."""
+    return int(json.loads(store_identities(chart)[f"database-role-{path.rsplit('/', 1)[1]}.json"])["default_ttl"])
+
+
 def _audiences(pod: dict) -> dict[str, str]:
     """Each projected ServiceAccount token the pod asks the kubelet for: volume name -> audience."""
     found = {}
@@ -203,6 +218,11 @@ def _store_readers(estate: tuple[dict, ...], chart: tuple[dict, ...], namespace:
                 problems.append(f"generator {generator} reads {spec['path']}, which role {name}'s policies do not grant")
             else:
                 readers[spec["path"]].add(f"ESO as {account['name']}")
+                if (lives := _seconds(role.get("token_ttl"))) < (lease := _lease(chart, spec["path"])):
+                    problems.append(
+                        f"generator {generator} logs in to role {name}, whose token lives {lives} s: the store revokes a lease with the token "
+                        f"that read it, so the {lease} s credential it issues would end with the token"
+                    )
     return readers, problems
 
 

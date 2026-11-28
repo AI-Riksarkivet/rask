@@ -214,13 +214,23 @@ restart.
 
 ## `{{- define "lance.databaseConsumers" -}}`
 
-WHO CONNECTS TO THE CATALOG'S DATABASE, ONE TABLE ([[LH-614]]): consumer -> its app id and its ServiceAccount's
-component. Each consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`), an engine role
-(`lance.databaseEngineRole`), a store role that reads only that engine role's credentials (`lance.storeReads`), and a
-generator and ExternalSecret that log in as its ServiceAccount (`external-secrets.yaml`); every one of those reads this
-table, so a consumer is added in one place. The migration Job is `catalog-migrate`, an app with a store role and no
-secret of its own, so its pod never logs in to the store. Maintenance joins when it opens the database ([[LH-625]]); its
+WHO CONNECTS TO THE CATALOG'S DATABASE, ONE TABLE ([[LH-614]]): consumer -> its ServiceAccount's component. Each
+consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`), an engine role
+(`lance.databaseEngineRole`), a store role that issues only that engine role's credentials (`lance.databaseStoreRoles`),
+and a generator and ExternalSecret that log in to it as the consumer's ServiceAccount (`external-secrets.yaml`); every
+one of those reads this table, so a consumer is added in one place. The migration Job's account, `catalog-migrate`, holds
+no store token, so its pod never logs in to the store. Maintenance joins when it opens the database ([[LH-625]]); its
 base role exists already, since the revisions grant to it.
+
+## `{{- define "lance.databaseStoreRoles" -}}`
+
+THE STORE ROLE THAT ISSUES A CONSUMER'S CREDENTIAL, one per consumer of `lance.databaseConsumers`: consumer -> {its
+store role `<release>-database-<consumer>`, the ServiceAccount it is bound to, the `<mount>/creds/<engine role>` path its
+policy reads}. Its own role, apart from the app's (`lance.storeReads`), because its tokens must live as long as the
+credential they read: the store revokes a lease when the token that read it expires, so a credential read under the
+app's 15-minute token ended after 15 minutes whatever its engine role's TTL (measured live 2026-11-28, helm rev 150:
+the catalog answered 503 at each such end until the next credential reached its files). Each token lives
+`postgres.catalog.credentials.ttlSeconds` and can read only that one path (`secret-store-identities.yaml`).
 
 ## `{{- define "lance.databaseEnv" -}}`
 
@@ -1053,14 +1063,9 @@ there would let lineage read every secret in the store: refused at the render, b
 ## `{{- define "lance.storeReads" -}}`
 
 WHO READS WHAT FROM THE STORE, ONE TABLE ([[XC-165]], ADR 0169): app id -> {its ServiceAccount, `api` (the secrets its
-code reads under its own login to the store, `lakehouse.governed.secrets`), `creds` (the store's database engine roles
-whose credentials are issued to it, [[LH-614]])}. Every place that decides a read is a view of it: its store role's policy grants
-`api` and each `<mount>/creds/<engine role>` (the seed's `policy-<release>-<app>.json`), its environment names that role
-(`lance.secretStoreEnv`), ESO's database generators log in to that role as its ServiceAccount (`external-secrets.yaml`),
-and an app with no `api` read gets no store at all (`lance.secretScopes`). An app's `creds` are the engine roles of the
-consumers `lance.databaseConsumers` gives it, and a consumer whose app is no service of the lakehouse gets an entry of
-its own: the migration Job, `catalog-migrate`, has a role for its credential and no `api`, so its pod never logs in to
-the store. Two lists that agreed when written are how a read gets
+code reads under its own login to the store, `lakehouse.governed.secrets`)}. Every place that decides a read is a view of it: its store role's policy grants
+`api` (the seed's `policy-<release>-<app>.json`), its environment names that role (`lance.secretStoreEnv`), and an app
+with no read gets no store at all (`lance.secretScopes`). Two lists that agreed when written are how a read gets
 refused at runtime, or granted past its owner, so nothing restates it.
 
 No lakehouse service reads a bus credential: each is a session user that presents its ServiceAccount token to the bus
@@ -1101,9 +1106,8 @@ release prefix keeps two releases apart in one platform store.
 
 ## `{{- define "lance.storePolicy" -}}`
 
-A store policy as JSON, which OpenBao reads as HCL: read on each secret's KV v2 data path, read on each
-`<postgres.catalog.credentials.mount>/creds/<engine role>` it is given (the fourth argument, a credential the engine
-issues at each read), and the token's own lookup and renewal, which a role with no default policy does not otherwise grant: a service asks about its own token
+A store policy as JSON, which OpenBao reads as HCL: read on each secret's KV v2 data path, and the token's own
+lookup and renewal, which a role with no default policy does not otherwise grant: a service asks about its own token
 to learn the store dropped it. Nothing else: no list,
 no metadata, no write.
 
@@ -1172,8 +1176,7 @@ ServiceAccount, so a token projected for another door would log in to the store.
 
 ## `{{- define "lance.secretScopes" -}}`
 
-The app-ids that read the secret store: every app with an `api` read in `lance.storeReads` (an app whose only grant is
-a database credential, which ESO reads as it, logs in from no pod of its own). It has several readers that
+The app-ids that read the secret store: every app with a read in `lance.storeReads`. It has several readers that
 must not drift: the
 store token's volume and the service's own store settings (`lance.secretStoreEnv`) follow it, and the NetworkPolicy
 admits exactly these apps' pods to the store (`lance.secretReaderComponents`). One membership decides them all, so no

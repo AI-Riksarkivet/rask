@@ -563,9 +563,11 @@ forgets them and never revokes the roles they issued: those stay in Postgres, an
 Each `database-role-<engine role>.json` holds the engine's creation and revocation statements (the chart's
 `files/database-credential.json`, its base role filled in), `db_name` (the connection), and `default_ttl` and `max_ttl`
 (`postgres.catalog.credentials.ttlSeconds`). The same ConfigMap holds each identity's store role and policy
-(`role-*.json`, `policy-*.json`): the catalog's role `<release>-catalog` (bound to `<release>-sa-catalog`) reads
-`database/creds/<release>-catalog`, and the migration Job's `<release>-catalog-migrate` (bound to
-`<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator` and nothing else. Maintenance has no engine
+(`role-*.json`, `policy-*.json`), the database credentials' among them: `<release>-database-catalog` (bound to
+`<release>-sa-catalog`) reads `database/creds/<release>-catalog`, and `<release>-database-migrator` (bound to
+`<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator` and nothing else. Each of their tokens lives
+`postgres.catalog.credentials.ttlSeconds`: the store revokes a lease when the token that read it expires, so a token
+shorter than the credential would end it early (measured live 2026-11-28 at 900 s against a 3600 s credential). Maintenance has no engine
 role yet: it gets one, and a store role that reads it, when it opens the database ([[LH-625]]).
 
 **How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog` and

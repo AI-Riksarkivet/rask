@@ -58,11 +58,11 @@ refresh is a new credential, and ESO revokes none (the generator's cleanup is a 
 lease out.
 
 THE GENERATOR LOGS IN AS ITS CONSUMER, never as ESO: Kubernetes auth (`externalSecrets.kubernetesAuthPath`) to the
-consumer's own store role (`lance.storeRole` of the catalog's app id, or `catalog-migrate`) with a token ESO requests for
-the consumer's ServiceAccount (`serviceAccountRef`, from `lance.storeReads`) and `openbao.identity.audience`. The role is
-bound to that account alone and its policy grants that one `creds` path (`lance.storePolicy`), so the store issues the
-catalog's credential to the catalog's identity and the migrator's to the migration Job's, and ESO's own role reads no
-database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
+consumer's database store role (`lance.databaseStoreRoles`, `<release>-database-<consumer>`) with a token ESO requests
+for the consumer's ServiceAccount (`serviceAccountRef`) and `openbao.identity.audience`. The role is bound to that account
+alone, its policy grants that one `creds` path, and its tokens live as long as the credential, since the store revokes a
+lease when the token that read it expires; so the store issues the catalog's credential to the catalog's identity and the
+migrator's to the migration Job's, each for its whole lease, and ESO's own role reads no database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
 development the dev store's seed configures the engine, and in production the store's operator does
 (docs/OPERATORS.md § 9). One per consumer of `lance.databaseConsumers`: maintenance gets its own when it opens the
 database ([[LH-625]]). The role names they act as are held to their shape where the engine's statements are rendered

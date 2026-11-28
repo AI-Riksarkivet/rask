@@ -34,7 +34,7 @@ succeed.
 THE MIGRATION'S OWN IDENTITY ([[LH-614]]), tokenless (`security-sa.yaml`): the migration calls no Kubernetes API and
 mounts no projected token. It is an account of its own rather than the one-shot Jobs' `sa-jobs` because the store issues
 the migrator's database credential to it: ESO's generator `<release>-database-migrator` logs in to the store role
-`<release>-catalog-migrate`, bound to this account alone, whose policy reads `<mount>/creds/<release>-migrator` and
+`<release>-database-migrator`, bound to this account alone, whose policy reads `<mount>/creds/<release>-migrator` and
 nothing else. A Job sharing `sa-jobs` would have been able to have the migrator's credential issued to it.
 
 ## `{{- include "lance.databaseCredential" (list . "volumes" "migrator") | nindent 8 }}`

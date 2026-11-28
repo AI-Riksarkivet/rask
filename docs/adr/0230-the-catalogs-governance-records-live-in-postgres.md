@@ -92,8 +92,10 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    rotates so only the store knows it.
    (D3) The file stays: `<release>-database-catalog` and `<release>-database-migrator` are ExternalSecrets fed by ESO's
    `VaultDynamicSecret` generator, which logs in to the store as the consumer's own ServiceAccount (the migration Job's
-   is `<release>-sa-catalog-migrate`, of its own) and reads that consumer's `creds` path, which its store role alone
-   grants. (D4) Nothing is renewed: ESO issues a new credential every `credentials.refreshSeconds`, the kubelet updates
+   is `<release>-sa-catalog-migrate`, of its own) through a store role of its own per consumer
+   (`<release>-database-<consumer>`), which alone grants that consumer's `creds` path and whose tokens live as long as
+   the credential: the store revokes a lease when the token that read it expires (measured live on rev 150, where a
+   900 s login token ended each 3600 s credential after 900 s). (D4) Nothing is renewed: ESO issues a new credential every `credentials.refreshSeconds`, the kubelet updates
    the files, the pool reads them at each new connection and replaces a connection after `pool.recycleSeconds`, and the
    render refuses `recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds` (120 s for the
    kubelet, then the longest a request may run). Every connection acts as its base role (`-c role=`), so a dropped credential owns nothing, and a connect the

@@ -16,10 +16,7 @@ platform's store needs them most.
 ## `policy-{{ $role }}.json: {{ include "lance.storePolicy" (list $ $reads.api (hasKey ($.Values.openbao.externalReaders | default d...`
 
 EXACTLY THE APP'S READS: the secrets its code reads under its own login (`lakehouse.governed.secrets`), each a named
-KV v2 data path with `read` and nothing else: no list, no other path, no write. The database credential issued to the
-app's identity is one more `read`, on `<mount>/creds/<engine role>` (`$reads.creds`, [[LH-614]]): the catalog's role
-reads `<release>-catalog`'s, the migration Job's role `<release>-catalog-migrate` reads `<release>-migrator`'s alone, and
-ESO's generators log in to these roles as the consumer's account to read them (external-secrets.yaml). The policy also lets the token look itself up
+KV v2 data path with `read` and nothing else: no list, no other path, no write. The policy also lets the token look itself up
 (`auth/token/lookup-self`), which a service's question about its own token needs once the role drops the default
 policy. A lakehouse service's policy grants no renewal, since a service logs in again and never renews; an external
 reader's does (`auth/token/renew-self`), for a client whose own agent keeps one token alive. Zero trust applies to the thing fetching the secrets too.
@@ -48,6 +45,15 @@ themselves: OpenFGA and the development Postgres (the `postgres` secret, while t
 object store's root and the NATS fixture. Its SecretStore logs in with ESO's own pod token
 (it names no `serviceAccountRef`), so the role binds ESO's account and names no audience. ESO stays one identity for
 every pod it writes for, a residual ADR 0169 names.
+
+## `policy-{{ $db.role }}.json: {{ dict "path" (dict $db.path (dict "capabilities" (list "read")) "auth/token/lookup-self" (dict "capabilities" (list "read"))) | toJson | quote }}`
+
+THE STORE ROLE THAT ISSUES EACH CONSUMER'S DATABASE CREDENTIAL ([[LH-614]], `lance.databaseStoreRoles`): its policy reads
+the consumer's one `<mount>/creds/<engine role>` path and lets the token look itself up; its role is bound to the
+consumer's ServiceAccount and the store's audience, and each token it issues lives `postgres.catalog.credentials.ttlSeconds`
+(`token_ttl` = `token_max_ttl`), as long as the credential it reads, since the store revokes a lease with the token that
+read it. ESO's generator logs in to it as the consumer (`external-secrets.yaml`). The catalog's pod holds a token for
+that audience too, so it could issue its own credential, which it already holds; the migration Job's pod holds none.
 
 ## `database-role-{{ $name }}.json: {{ $role | toJson | quote }}`
 
