@@ -9,13 +9,15 @@ first — its own root, or the catalog's record — and refuse the rest with
 ``InvalidTableStateError`` (code 19, 409): the caller holds the rung, the TABLE is in a state no read
 should serve. A 403 would send an operator to FGA tuples that are not what is wrong.
 
-THE JUDGE IS DEPLOYMENT CONFIGURATION, installed once by the lifespan: the control root the records live
-on. ``LANCE_EXTERNAL_BLOB_BASES`` approves each external base for named warehouses, which is asked where a base
-is admitted (a create naming one, a registration) and recorded there ([[LH-410]]); the doors that read or vend
-judge by the record alone, so a base inside an approved entry that no door admitted has no standing. A door that
-holds ``Settings`` builds its own through :meth:`BaseJudge.from_settings` — the same constructor, handed the warehouse
-records' bucket-claim read — and the dataset seam in :mod:`catalog.core.namespace`, which takes no settings, builds the installed one. A dataset
-declaring only bases inside its own root is answered without either.
+THE JUDGE IS DEPLOYMENT CONFIGURATION: the control root the records live on. ``LANCE_EXTERNAL_BLOB_BASES`` approves
+each external base for named warehouses, which is asked where a base is admitted (a create naming one, a registration)
+and recorded there ([[LH-410]]); the doors that read or vend judge by the record alone, so a base inside an approved entry
+that no door admitted has no standing. Whatever holds the catalog's ``Settings`` builds the judge through
+:meth:`BaseJudge.from_settings`, handed the warehouse records' bucket-claim read, and hands it on: a door to the table
+it acts on, and every caller of the dataset seam in :mod:`catalog.core.namespace` to that seam. A judge is built where it
+is asked, never once for the process, because it holds the storage options its record reads sign with, and a judge kept
+from boot would keep signing with a pair the store has since replaced ([[XC-082]]). A dataset declaring only bases inside
+its own root is answered without asking it.
 """
 
 import logging
@@ -145,57 +147,26 @@ class BaseJudge(BaseModel):
         ]
 
 
-class _Installed(BaseModel):
-    build: Callable[[], BaseJudge] | None = None
-
-
-#: How this process builds the judge it answers with. Written by the lifespan, cleared when it ends, so a
-#: later app in the same process — a test, a reload — never inherits the previous one's control root.
-_INSTALLED = _Installed()
-
-
-def install(build: Callable[[], BaseJudge] | None) -> None:
-    """Make ``build`` what :func:`installed_judge` answers with; ``None`` uninstalls it.
-
-    A builder rather than a judge, because a judge holds the storage options its record reads sign with:
-    one built once at boot would keep signing with a pair the store has since replaced ([[XC-082]]).
-    """
-    _INSTALLED.build = build
-
-
-def installed_judge() -> BaseJudge:
-    """The judge the lifespan installed, built now, with the key pair in force.
-
-    Raises:
-        ServiceUnavailableError: Nothing installed one, so no foreign base can be judged. Raised only when
-            a dataset declares a base outside its own root; a caller never meets it otherwise.
-    """
-    if _INSTALLED.build is None:
-        raise ServiceUnavailableError("the catalog's base judge is not installed, so a table declaring a foreign base cannot be read")
-    return _INSTALLED.build()
-
-
 def _foreign(location: str, refs: Sequence[BasePathRef]) -> list[BasePathRef]:
     return [ref for ref in refs if not base_registry.is_own(location, ref)]
 
 
-def require_sanctioned_bases(location: str, refs: Sequence[BasePathRef], *, judge: BaseJudge | None) -> list[base_registry.BaseJudgement]:
+def require_sanctioned_bases(location: str, refs: Sequence[BasePathRef], *, judge: BaseJudge) -> list[base_registry.BaseJudgement]:
     """Every declared base's standing; raises when one is sanctioned by nothing.
 
     ``location`` is the table's root — for a branch handle too, whose base on its parent is the table's
-    own. ``judge`` ``None`` means "the installed one", fetched only when a base lies outside the root.
+    own. ``judge`` is asked only when a base lies outside the root.
 
     Raises:
         InvalidTableStateError: A base is not the table's own and not in its record (nor, for a judge given approved
             entries, inside one). The
             message names the bases and the remedy: restore the table to a version before the base
             arrived (``Restore`` rolls the base list back), or drop it.
-        ServiceUnavailableError: The table's record exists and cannot be read, or no judge is installed.
+        ServiceUnavailableError: The table's record exists and cannot be read.
     """
     if not _foreign(location, refs):
         return [base_registry.BaseJudgement(ref=ref, standing=base_registry.BaseStanding.OWN) for ref in refs]
-    resolved = judge or installed_judge()
-    judged = resolved.judge(location, refs)
+    judged = judge.judge(location, refs)
     if refused := [judgement.ref.path for judgement in judged if judgement.standing is base_registry.BaseStanding.UNRECORDED]:
         log.warning("table_refused_unrecorded_bases", extra={"location": location, "bases": refused[:_NAMED_BASES]})
         raise InvalidTableStateError(

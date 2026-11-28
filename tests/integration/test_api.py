@@ -546,7 +546,7 @@ def test_create_exist_ok_reads_schema_back_instead_of_trusting_payload(real_ns_c
 
     seen: dict[str, object] = {}
 
-    def _readback(_ns: object, _so: object, _segments: object, pin_version: object = None, branch: object = None) -> object:
+    def _readback(_ns: object, _so: object, _segments: object, pin_version: object = None, branch: object = None, **_judged_by: object) -> object:
         seen["pin"] = pin_version
         return CommitReadback(version=cast(int, pin_version), schema_fields=[{"name": "true_col", "type": "int64"}], uri="s3://bucket/abc12345_db$t")
 

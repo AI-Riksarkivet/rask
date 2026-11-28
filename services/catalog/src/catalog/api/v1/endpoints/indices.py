@@ -181,6 +181,7 @@ async def drop_table_index(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=token,
         operation=DROP_INDEX,

@@ -46,6 +46,7 @@ from catalog.api.dependencies import (
     RunDep,
     SettingsDep,
     StorageOptionsDep,
+    TurnReadsDep,
 )
 from catalog.api.rask_params import RaskDataBase, RaskExternalBlobBase
 from catalog.api.security import Caller, CurrentToken
@@ -226,6 +227,7 @@ async def insert_into_table(
     uuids: ObjectUuidsDep,
     run: RunDep,
     resolver: ResolverDep,
+    turn_reads: TurnReadsDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     mode: str | None = None,
     branch: Annotated[str | None, Query(description="The ref to insert into. Omit for main.")] = None,
@@ -264,7 +266,7 @@ async def insert_into_table(
     await lineage_deps.record_declared_inputs(settings, resolver, run, table=table.resolved, segments=segments)
     # A held commit turn is waited out here, in the event loop, so a writer waiting on it holds no request thread
     # ([[LH-259]]); the insert asks again right before Lance commits it.
-    await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch))
+    await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch), reads=turn_reads)
     response: InsertIntoTableResponse = await run_in_threadpool(
         partial(
             writes.insert_into_table,
@@ -287,6 +289,7 @@ async def insert_into_table(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=token,
         operation=OVERWRITE_TABLE if insert_mode is InsertMode.OVERWRITE else INSERT,
@@ -427,6 +430,7 @@ async def merge_insert_into_table(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=token,
         operation=MERGE_INSERT,
@@ -477,6 +481,7 @@ async def update_table(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=context.token,
         operation=UPDATE,
@@ -522,6 +527,7 @@ async def delete_from_table(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=token,
         operation=DELETE,

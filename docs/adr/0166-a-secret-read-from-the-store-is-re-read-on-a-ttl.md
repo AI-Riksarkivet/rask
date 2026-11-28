@@ -50,8 +50,8 @@ at each use.
    beside the dataset opens that need it, is read on demand through the same cache.
 4. **Nothing built at boot keeps a pair.** The catalog's namespace connections are keyed on the pair they were built
    with, so the first request after a rotation builds anew; the STS vendor reads the pair at each vend and rebuilds
-   its client when it changed (Lakekeeper keys its STS cache on the credential's hash); the base judge is installed
-   as a builder; the outbox emitters take `storage_options` as a callable read at each stage; maintenance builds its
+   its client when it changed (Lakekeeper keys its STS cache on the credential's hash); the base judge is built from
+   the settings where it is asked, never kept; the outbox emitters take `storage_options` as a callable read at each stage; maintenance builds its
    bucket-listing client on each reconcile tick.
 5. **The Dapr app token accepts the current or the previous token, and rotates by restart.** daprd reads its token
    from the ESO-synced `<release>-dapr-app-token` once, when its pod starts, so a sidecar presents the old token

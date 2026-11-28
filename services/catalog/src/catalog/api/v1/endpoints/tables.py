@@ -1651,6 +1651,7 @@ async def restore_table(
         emitter,
         segments,
         location=table.location,
+        judge=table.judge,
         so=so,
         token=token,
         operation=RESTORE_TABLE,

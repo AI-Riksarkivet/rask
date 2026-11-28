@@ -138,6 +138,8 @@ class SessionCache:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._held: dict[WebIdentity, _Held] = {}
+        #: How many starts keep each identity's session renewed now (:meth:`keep`, :meth:`release`).
+        self._keepers: dict[WebIdentity, int] = {}
         self._lock = threading.Lock()
 
     def now(self) -> float:
@@ -145,10 +147,17 @@ class SessionCache:
         return self._clock()
 
     def hold(self, identity: WebIdentity, key_pair: S3KeyPair, *, asked_at: float, lifetime_seconds: float) -> None:
-        """Hold ``key_pair`` for ``lifetime_seconds`` from ``asked_at``, a reading of `now`."""
+        """Hold ``key_pair`` for ``lifetime_seconds`` from ``asked_at``, a reading of `now`, while a start keeps ``identity``'s
+        session (:meth:`keep`).
+
+        An exchange runs on a worker thread, which goes on after its start is cancelled or its renewal loop stopped, so it
+        can answer once the identity's last start has counted out; it then holds nothing, and no signer is handed a
+        session no start renews.
+        """
         held = _Held(key_pair=key_pair, issued_at=asked_at, expires_at=asked_at + lifetime_seconds)
         with self._lock:
-            self._held = {**self._held, identity: held}
+            if self._keepers.get(identity, 0) > 0:
+                self._held = {**self._held, identity: held}
 
     def peek(self, identity: WebIdentity) -> S3KeyPair | None:
         """The session ``identity`` holds, unless it is within `_EXPIRY_MARGIN_SECONDS` of expiring."""
@@ -162,13 +171,27 @@ class SessionCache:
         held = self._held.get(identity)
         return held is None or self._clock() >= (held.issued_at + held.expires_at) / 2
 
-    def forget(self, identity: WebIdentity) -> None:
-        """Drop the session ``identity`` holds; a signer that asks for it next finds none (:meth:`peek`)."""
+    def keep(self, identity: WebIdentity) -> None:
+        """Count one more start keeping ``identity``'s session renewed; the session stays held while any start does."""
         with self._lock:
+            self._keepers[identity] = self._keepers.get(identity, 0) + 1
+
+    def release(self, identity: WebIdentity) -> None:
+        """Count a start of ``identity`` out. The last one out drops the session, so a signer that asks for it next finds
+        none (:meth:`peek`)."""
+        with self._lock:
+            keepers = self._keepers.pop(identity, 0) - 1
+            if keepers > 0:
+                self._keepers[identity] = keepers
+                return
             self._held = {held: session for held, session in self._held.items() if held != identity}
 
 
-#: The process's sessions. A test that drives the expiry replaces it with one on its own clock.
+#: The process's sessions, one per identity. ONE PER PROCESS BY DESIGN: a pod projects one token, so its process holds
+#: one session per identity, and every signer reads it through the process's settings (`key_pair_in_force`, which each
+#: service's cached settings call), not through a start. Starts of one identity in one process share its session: each
+#: counts itself in and out (:meth:`SessionCache.keep`, :meth:`SessionCache.release`), and the last one out drops it. A
+#: test that drives the expiry replaces it with one on its own clock.
 SESSIONS = SessionCache()
 
 
@@ -327,6 +350,8 @@ class StoreSession:
         self._wake_seconds = wake_seconds
         self._expired = False
         self._task: asyncio.Task[None] | None = None
+        #: Whether this start counts among the identity's keepers (:meth:`SessionCache.keep`), from its boot exchange to `stop`.
+        self._kept = False
 
     def _exchange_and_hold(self) -> IssuedSession:
         asked_at = SESSIONS.now()
@@ -382,20 +407,32 @@ class StoreSession:
         """Exchange at boot, then keep the session renewed by a loop of ``loops`` until `stop`, each exchange on ``loops``'
         own threads.
 
+        Counted among the identity's keepers before its boot exchange begins, so another start's stop while this one
+        exchanges leaves the identity's session held, and counted out again when the exchange fails.
+
         Raises:
             RuntimeError: The boot exchange failed; see `exchange_at_boot`.
         """
-        await loops.threads.run(self.exchange_at_boot)
+        SESSIONS.keep(self._identity)
+        try:
+            await loops.threads.run(self.exchange_at_boot)
+        except BaseException:
+            SESSIONS.release(self._identity)
+            raise
+        self._kept = True
         self._task = loops.keep("store-session", partial(self._wake_forever, loops.threads))
 
     async def stop(self) -> None:
-        """End the background loop and forget the session. Safe to call when it never started."""
+        """End the background loop and count this start out of its identity's session, which the identity's last start to
+        stop drops. Safe to call when it never started."""
         task, self._task = self._task, None
         if task is not None:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        SESSIONS.forget(self._identity)
+        if self._kept:
+            self._kept = False
+            SESSIONS.release(self._identity)
 
     async def _wake_forever(self, threads: ThreadSet) -> None:
         while True:

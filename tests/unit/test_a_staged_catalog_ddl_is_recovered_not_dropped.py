@@ -127,6 +127,7 @@ def _settings(tmp_path: Path, *, fga_enabled: bool, signers: frozenset[str] = fr
     identity = settings.web_identity
     assert identity is not None, "lineage holds no web identity, so it would sign with no session"
     session = S3KeyPair(access_key_id="LINEAGESESSION", secret_access_key=SecretStr("test-only"), session_token=SecretStr("test-only"))
+    store_session.SESSIONS.keep(identity)  # as the service's start counts itself in before it holds a session
     store_session.SESSIONS.hold(identity, session, asked_at=store_session.SESSIONS.now(), lifetime_seconds=3600)
     return settings
 

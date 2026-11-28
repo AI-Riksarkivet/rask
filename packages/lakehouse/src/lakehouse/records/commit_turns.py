@@ -286,11 +286,6 @@ class _SharedReads:
 
 #: This process's shared reads of the tables' turn records.
 _SHARED_READS: Final = _SharedReads()
-#: The threads a door's wait for its turn reads the record on, a set of their own: a burst of writers waiting for one
-#: table holds no request thread, and queues none of the process's own work behind the read they share. As many
-#: waiters as the set seats, on one table whose read is slow, hold every seat until it answers, and another table's
-#: waiters then wait for one.
-_TURN_READS: Final = ThreadSet("commit-turn-reads")
 
 
 class TableTurns(BaseModel):
@@ -371,13 +366,18 @@ class TableTurns(BaseModel):
             if seated:
                 _THREAD_WAITER_SEATS.release()
 
-    async def wait_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
+    async def wait_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
         """:meth:`wait` from the event loop, holding no request thread: a fresh shared answer is taken in the loop itself
-        (:meth:`_SharedReads.peek`, no I/O and no lock); without one the waiter takes a thread of the turn reads' own set
-        (:data:`_TURN_READS`) until the record is read, by its own read or by the one in flight it queues behind; and the
-        pauses between polls are the loop's. So a door awaiting this holds none of the threads the doors run on, however
-        many writers wait, and stops waiting when its request is cancelled. Then answer whether the record keeps a turn
-        under ``mine`` (:meth:`keeps`), which the commit releases once it lands.
+        (:meth:`_SharedReads.peek`, no I/O and no lock); without one the waiter takes a thread of ``reads`` until the record
+        is read, by its own read or by the one in flight it queues behind; and the pauses between polls are the loop's. So a
+        door awaiting this holds none of the threads the doors run on, however many writers wait, and stops waiting when its
+        request is cancelled. Then answer whether the record keeps a turn under ``mine`` (:meth:`keeps`), which the commit
+        releases once it lands.
+
+        ``reads`` is the turn reads' own set, which the caller's start builds and ends: a burst of writers waiting for one
+        table holds no request thread, and queues none of the process's own work behind the read they share. As many
+        waiters as the set seats, on one table whose read is slow, hold every seat until it answers, and another table's
+        waiters then wait for one.
 
         Measured 2026-11-01 on a local control root: 53 waiters on one held turn cost the process 32-35 millicores of CPU
         this way, against 60-62 with each poll sent to a thread.
@@ -385,25 +385,27 @@ class TableTurns(BaseModel):
         Raises:
             StorageError: The store refused a read, or did not answer it.
         """
-        return await self._wait_out_in_loop(ref, mine=mine, held=_held)
+        return await self._wait_out_in_loop(ref, reads=reads, mine=mine, held=_held)
 
-    async def wait_doors_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
+    async def wait_doors_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
         """:meth:`wait_in_loop`, waiting out only a catalog door's turn, never one handed to a stock writer, which a stock
         writer's peers race.
 
         Raises:
             StorageError: The store refused a read, or did not answer it.
         """
-        return await self._wait_out_in_loop(ref, mine=mine, held=_held_by_a_door)
+        return await self._wait_out_in_loop(ref, reads=reads, mine=mine, held=_held_by_a_door)
 
-    async def _wait_out_in_loop(self, ref: str | None, *, mine: str | None, held: Callable[[list[Turn], str | None, str | None], bool]) -> bool:
+    async def _wait_out_in_loop(
+        self, ref: str | None, *, reads: ThreadSet, mine: str | None, held: Callable[[list[Turn], str | None, str | None], bool]
+    ) -> bool:
         read = self._shared
         deadline = time.monotonic() + HOLD.total_seconds()
         attempt = 0
         while True:
             turns = _SHARED_READS.peek(read)
             if turns is None:
-                turns = await _TURN_READS.run(_SHARED_READS.get, read, self._live_turns)
+                turns = await reads.run(_SHARED_READS.get, read, self._live_turns)
             if not held(turns, ref, mine):
                 break
             left = deadline - time.monotonic()
@@ -412,7 +414,7 @@ class TableTurns(BaseModel):
                 break
             await asyncio.sleep(min(backoff(attempt, first=_POLL_SECONDS, cap=_POLL_CAP_SECONDS), left))
             attempt += 1
-        return mine is not None and await _TURN_READS.run(self.keeps, mine)
+        return mine is not None and await reads.run(self.keeps, mine)
 
     def _take(self, ref: str | None, *, token: str, hold: timedelta, deadline: float, handed_to: str | None) -> str:
         for _ in range(_ATTEMPTS):

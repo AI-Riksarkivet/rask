@@ -17,7 +17,6 @@ rewrites every ref first (the conftest's ``ErasureJob``, [[LH-493]]); every clai
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -31,9 +30,7 @@ from lance.file import LanceFileReader
 from lance_namespace import CreateNamespaceRequest, LanceNamespace
 from tables_by_name import open_by_name
 
-from catalog.api.dependencies import declared_base_judge
 from catalog.api.v1.endpoints import erasure as door
-from catalog.core import base_judge
 from catalog.core.config import Settings
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.erasure import ErasureReport, ref_heads, verify
@@ -822,26 +819,22 @@ def test_no_object_under_the_table_root_holds_the_identifier_or_the_report_names
     ``version/create`` refuses (``maintenance.require_compactable``).
 
     The bases sit outside the table's location and are judged by the catalog's own base judge over the record
-    the create wrote, as the deployed lifespan installs it."""
+    the create wrote, as every door builds it from the catalog's settings."""
     root = tmp_path / "data"
     predicate = f"pii = '{_IDENTIFIER}'"
     settings = catalog_settings(LANCE_CONTROL_ROOT=str(_control(root)))
-    base_judge.install(partial(declared_base_judge, settings))
-    try:
-        namespace = build(root)
-        # Finding nothing after the erasure is evidence only where the oracle found the identifier before it.
-        assert _stored_under(root), "the byte oracle must find the identifier before the erasure"
-        with _door(namespace, settings) as client:
-            recorded = client.post("/management/v1/table/db$subjects/erasure", json={"predicate": predicate})
-            assert recorded.status_code == 202, recorded.text
-            job = erasure_job(open_by_name(namespace, StorageOptions(), _TABLE_ID).uri, predicate)
-            job.delete()
-            if compacts:
-                job.compact()
-            job.drop_indices()
-            response = client.post(f"/management/v1/table/db$subjects/erasure/{recorded.json()['obligation_id']}/verify", json={"predicate": predicate})
-    finally:
-        base_judge.install(None)
+    namespace = build(root)
+    # Finding nothing after the erasure is evidence only where the oracle found the identifier before it.
+    assert _stored_under(root), "the byte oracle must find the identifier before the erasure"
+    with _door(namespace, settings) as client:
+        recorded = client.post("/management/v1/table/db$subjects/erasure", json={"predicate": predicate})
+        assert recorded.status_code == 202, recorded.text
+        job = erasure_job(open_by_name(namespace, StorageOptions(), _TABLE_ID).uri, predicate)
+        job.delete()
+        if compacts:
+            job.compact()
+        job.drop_indices()
+        response = client.post(f"/management/v1/table/db$subjects/erasure/{recorded.json()['obligation_id']}/verify", json={"predicate": predicate})
 
     assert response.status_code == 200, response.text
     report = response.json()["report"]

@@ -64,6 +64,14 @@ def _turns(tmp_path: Path, signer: str, table_uuid: str = TABLE_UUID) -> TableTu
     return TableTurns(control_root=str(tmp_path / "control"), storage_options=StorageOptions(key_pair=key_pair), table_uuid=table_uuid)
 
 
+@pytest.fixture
+def turn_reads() -> Iterator[ThreadSet]:
+    """The turn reads' own threads, as the catalog's start builds them, ended after the test as its start ends them."""
+    reads = ThreadSet("commit-turn-reads")
+    yield reads
+    reads.close()
+
+
 def test_waiters_reading_as_one_identity_share_one_slow_read_while_another_table_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Twenty waiters ask at once, half signing as one identity and half as another, while each read of the record takes
     longer than an answer is shared for and another table's turn is taken and released over and over: the store is asked
@@ -134,7 +142,7 @@ def test_a_read_in_flight_across_the_processs_own_hand_leaves_its_waiters_no_vie
     assert turns.poll(None) is True, "a waiter passed on a view from before the process's own hand"
 
 
-def test_a_writer_handed_its_turn_by_another_replica_finds_it_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_writer_handed_its_turn_by_another_replica_finds_it_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_reads: ThreadSet) -> None:
     """Another replica hands a stock writer the turn while this process's view still holds an answer from before the
     hand: the writer's wait here answers that the record keeps its turn, so its commit releases it rather than leaving it
     held to its lapse."""
@@ -143,7 +151,7 @@ def test_a_writer_handed_its_turn_by_another_replica_finds_it_kept(tmp_path: Pat
     assert here.poll(None) is False
     elsewhere.hand(None, WRITER)
 
-    assert asyncio.run(here.wait_doors_in_loop(None, mine=WRITER.token)) is True
+    assert asyncio.run(here.wait_doors_in_loop(None, reads=turn_reads, mine=WRITER.token)) is True
 
 
 @pytest.mark.parametrize("beaten_to", [pytest.param("create_json", id="the-tables-first-turn"), pytest.param("replace_json", id="a-later-turn")])
@@ -220,14 +228,14 @@ async def _begun(in_flight: threading.Event) -> None:
 
 @pytest.mark.asyncio
 async def test_waiters_held_on_one_slow_read_hold_no_request_thread_and_none_of_the_processs_own(
-    tmp_path: Path, slow_read: tuple[threading.Event, threading.Event]
+    tmp_path: Path, slow_read: tuple[threading.Event, threading.Event], turn_reads: ThreadSet
 ) -> None:
     """As many writers as their thread set seats wait for one table's turn while a slow store holds the record's read in
     flight: they hold no thread of the request pool, and a call on the process's own set still answers, so neither a door
     nor the store session's renewal nor a readiness read queues behind them."""
     in_flight, answered = slow_read
     turns = _turns(tmp_path, "AKIDCATALOG")
-    waiters = [asyncio.create_task(turns.wait_in_loop(None)) for _ in range(ThreadSet.seats)]
+    waiters = [asyncio.create_task(turns.wait_in_loop(None, reads=turn_reads)) for _ in range(ThreadSet.seats)]
     process_own = ThreadSet("own")
     own: list[asyncio.Task[int]] = []
     try:
@@ -246,21 +254,21 @@ async def test_waiters_held_on_one_slow_read_hold_no_request_thread_and_none_of_
 
 @pytest.mark.asyncio
 async def test_writers_that_give_up_waiting_leave_their_set_no_thread_past_its_seats(
-    tmp_path: Path, slow_read: tuple[threading.Event, threading.Event]
+    tmp_path: Path, slow_read: tuple[threading.Event, threading.Event], turn_reads: ThreadSet
 ) -> None:
     """Writers waiting on a slow read give up, their requests cancelled, and as many more arrive: each that gave up stops
     waiting while the read is still in flight, and its thread keeps its seat until the read answers, so the waiters' set
     runs no more threads than it seats however many writers come and go against a store that is not answering."""
     in_flight, answered = slow_read
     turns = _turns(tmp_path, "AKIDCATALOG")
-    gave_up = [asyncio.create_task(turns.wait_in_loop(None)) for _ in range(ThreadSet.seats)]
+    gave_up = [asyncio.create_task(turns.wait_in_loop(None, reads=turn_reads)) for _ in range(ThreadSet.seats)]
     arrived_after: list[asyncio.Task[bool]] = []
     try:
         await _begun(in_flight)
         for waiter in gave_up:
             waiter.cancel()
         _, still_waiting = await asyncio.wait(gave_up, timeout=ANSWERED_WITHIN_SECONDS)
-        arrived_after = [asyncio.create_task(turns.wait_in_loop(None)) for _ in range(ThreadSet.seats)]
+        arrived_after = [asyncio.create_task(turns.wait_in_loop(None, reads=turn_reads)) for _ in range(ThreadSet.seats)]
         await asyncio.sleep(WATCHED_SECONDS)
         threads = [thread.name for thread in threading.enumerate() if thread.name.startswith(TURN_READ_THREADS)]
     finally:

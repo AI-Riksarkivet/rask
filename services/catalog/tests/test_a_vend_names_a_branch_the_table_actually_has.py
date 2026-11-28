@@ -42,6 +42,7 @@ from lakehouse.naming import ANONYMOUS
 from lakehouse.records import location_claims
 from lakehouse.records.location_claims import ClaimStore
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import record_judge
 from tests.vendor_double import RecordingVendor
 
 
@@ -72,7 +73,7 @@ def _door(location: str) -> DoorTable:
     store = ClaimStore(control_root=str(Path(location).parent / "control"))
     location_claims.take(store, location, "ns$t", segments=["ns", "t"], is_gone=lambda _claim: False, uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
     resolved = ResolvedTable(segments=["ns", "t"], location=location, claim=location_claims.read(store, location))
-    return DoorTable(cast("Any", _Namespace(location)), store, resolved, announces=lambda _operation: True, file_commit=None)
+    return DoorTable(cast("Any", _Namespace(location)), store, resolved, judge=record_judge(store), announces=lambda _operation: True, file_commit=None)
 
 
 @pytest.fixture

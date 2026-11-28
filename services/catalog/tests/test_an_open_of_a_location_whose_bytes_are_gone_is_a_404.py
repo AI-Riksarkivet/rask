@@ -25,7 +25,9 @@ from tables_by_name import open_by_name
 
 from catalog.core.namespace import open_resolved_dataset
 from catalog.services.tables.creation import create_table
+from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
+from tests.door_tables import record_judge
 
 
 TABLE_ID = ["db", "pages"]
@@ -52,4 +54,4 @@ def test_a_registration_whose_bytes_are_gone_is_a_404(ns, tmp_path: Path) -> Non
     versions.rmdir()
 
     with pytest.raises(TableNotFoundError, match=Path(urlparse(uri).path).name):
-        open_resolved_dataset(uri, StorageOptions(), TABLE_ID)
+        open_resolved_dataset(uri, StorageOptions(), TABLE_ID, judge=record_judge(ClaimStore(control_root=str(tmp_path / "control"))))

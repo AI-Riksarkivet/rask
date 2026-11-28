@@ -22,6 +22,7 @@ from catalog.api.authz import write_doors
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
 from catalog.core import run_context, version_retention
+from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event, run_inputs
 from catalog.core.run_context import RunContext
@@ -63,6 +64,7 @@ async def emit_measured_write(
     segments: list[str],
     *,
     location: str,
+    judge: BaseJudge,
     so: StorageOptions,
     token: Caller | None,
     operation: str,
@@ -72,7 +74,8 @@ async def emit_measured_write(
     run: RunContext | None = None,
     commits_rows: bool = False,
 ) -> None:
-    """Read back ``(version, schema)`` in one pinned open, then emit the best-effort write event.
+    """Read back ``(version, schema)`` in one pinned open, whose bases ``judge`` judges (the door's table's), then emit the
+    best-effort write event.
 
     ``pin_version`` is the version the write COMMITTED. REQUIRED, with no default, so every door states
     which commit it made: a reopen cannot answer that, because under concurrent writes the latest snapshot
@@ -98,7 +101,7 @@ async def emit_measured_write(
     """
     # A request may spell main by name; the event records main as no ref at all, as Lance does.
     ref = version_retention.recorded_branch(branch)
-    readback = await run_in_threadpool(versions.read_version_and_schema, location, so, segments, pin_version=pin_version, branch=ref)
+    readback = await run_in_threadpool(versions.read_version_and_schema, location, so, segments, judge=judge, pin_version=pin_version, branch=ref)
     identifier = await run_in_threadpool(versions.branch_identifier, location, so, segments, branch=ref) if ref is not None else None
     await emit_write_event(
         emitter,

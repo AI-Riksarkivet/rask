@@ -454,6 +454,7 @@ def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus
     identity = settings.web_identity
     assert identity is not None, "the service holds no web identity, so it would sign with no session"
     session = S3KeyPair(access_key_id="TESTSESSION", secret_access_key=SecretStr("test-only"), session_token=SecretStr("test-only"))
+    sessions.keep(identity)  # as the service's start counts itself in before it holds a session
     sessions.hold(identity, session, asked_at=sessions.now(), lifetime_seconds=3600)
     return settings, pod
 

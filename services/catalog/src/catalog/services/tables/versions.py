@@ -10,6 +10,7 @@ from lance_namespace import DescribeTransactionRequest, ServiceUnavailableError
 from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
+from catalog.core.base_judge import BaseJudge
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.schema_facet import SchemaFields, facet_fields
 from catalog.core.version_retention import recorded_branch
@@ -59,10 +60,12 @@ def read_version_and_schema(
     so: StorageOptions,
     table_id: list[str],
     *,
+    judge: BaseJudge,
     pin_version: int | None,
     branch: str | None,
 ) -> CommitReadback:
-    """The version, schema-facet fields, location and commit time for stamping lineage after a committed write.
+    """The version, schema-facet fields, location and commit time for stamping lineage after a committed write, read
+    through the checked open, whose bases ``judge`` judges.
 
     ``pin_version`` is the version the write COMMITTED, as the write itself reported it: a handle's
     ``version`` after the commit, a response's ``version``, or :func:`committed_version` for a response
@@ -80,7 +83,7 @@ def read_version_and_schema(
     enrichment (the pinned version alone), never fail the request.
     """
     try:
-        dataset = open_resolved_dataset(location, so, table_id, version=pin_version, branch=branch)
+        dataset = open_resolved_dataset(location, so, table_id, judge=judge, version=pin_version, branch=branch)
         # The physical URI rides the SAME handle, so the standard `dataSource` facet costs nothing
         # beyond this open. Without it #23 reconcile has no URI to read and reports every live table
         # `missing_on_storage`, and an event-driven consumer receives a table id it cannot resolve —

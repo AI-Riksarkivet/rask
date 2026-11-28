@@ -28,7 +28,7 @@ from lance_namespace import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from catalog.core import formats
-from catalog.core.base_judge import require_sanctioned_bases
+from catalog.core.base_judge import BaseJudge, require_sanctioned_bases
 from catalog.core.config import CatalogMaintenanceSettings, Settings, StorePlane, shared_lance_session
 from catalog.core.store_endpoint import require_estate_store
 from lakehouse.lancekit import auto_cleanup
@@ -207,13 +207,13 @@ def _branch_checkout_error(
 
 
 def open_resolved_dataset(
-    location: str, storage_options: StorageOptions, table_id: list[str], *, version: int | None = None, branch: str | None = None
+    location: str, storage_options: StorageOptions, table_id: list[str], *, judge: BaseJudge, version: int | None = None, branch: str | None = None
 ) -> lance.LanceDataset:
     """Open the table at the location a door resolved ``table_id`` to (ADR 0173 §7), on the ref named, refusing a base nothing sanctioned.
 
     THE CHECKED OPEN ([[LH-279]]): the handle's own ``base_paths`` — the ref actually opened, after the
-    version pin and the branch checkout, read in memory at no request — are judged by
-    :func:`catalog.core.base_judge.require_sanctioned_bases`, which raises ``InvalidTableStateError``
+    version pin and the branch checkout, read in memory at no request — are judged by ``judge``, the caller's
+    (:func:`catalog.core.base_judge.require_sanctioned_bases`), which raises ``InvalidTableStateError``
     (code 19) for a base that is not the table's own and not recorded. A branch is judged
     as well as main: a base planted on ``tree/<b>`` is invisible from main (lh279 m7).
 
@@ -225,7 +225,7 @@ def open_resolved_dataset(
         InvalidTableStateError: The opened ref declares a base the catalog did not sanction.
     """
     dataset = _open_ref(location, storage_options, table_id, version=version, branch=branch)
-    require_sanctioned_bases(location, manifest_base_path_refs(dataset), judge=None)
+    require_sanctioned_bases(location, manifest_base_path_refs(dataset), judge=judge)
     return dataset
 
 

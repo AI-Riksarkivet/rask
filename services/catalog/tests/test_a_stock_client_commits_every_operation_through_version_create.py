@@ -53,6 +53,7 @@ from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.lancekit import manifest_wire
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.process.own_threads import ThreadSet
 from lakehouse.records import commit_records, commit_turns, control_prefixes
 from lakehouse.records.record_store import put_record, record_key
 from lakehouse.storage import conditional_records
@@ -1469,7 +1470,7 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(served: 
     posted: list[str] = []
     twins: list[int] = []
 
-    async def _a_twin_while_waiting(table: table_claims.DoorTable, ref: str | None, *, mine: str | None = None) -> bool:
+    async def _a_twin_while_waiting(table: table_claims.DoorTable, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
         if posted:
             raise table_claims.TurnWaitRefusedError("every seat a commit waits in is taken")
         described = await asyncio.to_thread(httpx.post, f"{served.url}/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}, headers=_TOKEN)
@@ -1480,7 +1481,7 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(served: 
         twins.append(
             (await asyncio.to_thread(httpx.post, f"{served.url}/v1/table/lance_catalog$db$t/version/create", json=request, headers=_TOKEN)).status_code
         )
-        return await waited(table, ref, mine=mine)
+        return await waited(table, ref, reads=reads, mine=mine)
 
     stock = _created(served)
     monkeypatch.setattr(table_claims.DoorTable, "wait_for_doors_turn_in_loop", _a_twin_while_waiting)
@@ -1682,8 +1683,8 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(served
     beaten: list[str] = []
     at_the_retry: list[tuple[bool, bool]] = []
 
-    async def _waited_then_beaten(table: table_claims.DoorTable, ref: str | None, *, mine: str | None = None) -> bool:
-        kept = await waited(table, ref, mine=mine)
+    async def _waited_then_beaten(table: table_claims.DoorTable, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
+        kept = await waited(table, ref, reads=reads, mine=mine)
         if mine is not None and not beaten:
             beaten.append(mine)
             await asyncio.to_thread(

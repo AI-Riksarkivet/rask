@@ -174,9 +174,12 @@ It also guards the process-global state a test can leave behind. It makes bare
 service-account token files the catalog's and lineage's doors read and the one a process logs in to its secret store
 with, and sets `LANCE_AUTO_MIGRATION` to `false` as every app build does for its process (`lakehouse.service_app.factory`),
 restoring it after. A new fixture guarding such state goes there too, so every suite in the repository gets it. What a
-service's start builds (the process's own threads, its secret-store session, its OpenFGA client and that client's
-circuit) is the start's, never the process's, so a test that builds such a piece without a start takes the fixture that
-builds one for it: `own_threads` (a `ThreadSet`) or `secret_session`. The
+service's start builds (the process's own threads, the catalog's commit-turn read threads, its secret-store session, its
+OpenFGA client and that client's circuit, the base judge a door is built with) is the start's, never the process's, so
+a test that builds such a piece without a start takes the fixture that builds one for it: `own_threads` (a
+`ThreadSet`) or `secret_session`, and a door's table built without a request takes `tests.door_tables.record_judge`.
+The store-session cache (`lakehouse.storage.store_session.SESSIONS`) is the process's by design, one session per
+identity whichever start keeps it; a test that drives its expiry replaces it with one on its own clock. The
 repository root is on the import path through pytest's own `pythonpath` setting, so a helper the suites share
 (`tests.secret_store_double`, `tests.bus_double`, `tests.loopback`) resolves under one name from every member's tests and
 from the root conftest.

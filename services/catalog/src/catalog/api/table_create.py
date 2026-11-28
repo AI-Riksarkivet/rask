@@ -54,9 +54,10 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.api.authz import door_gates, hierarchy, object_grants, write_doors
 from catalog.api.authz.context import AuthzContext
-from catalog.api.dependencies import Resolver, door_commit_filer, governed_storage
+from catalog.api.dependencies import Resolver, declared_base_judge, door_commit_filer, governed_storage
 from catalog.api.security import Caller, actor_of
 from catalog.core import encoding, native, provenance_guard, run_context
+from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
 from catalog.core.formats import reject_unsupported_properties
 from catalog.core.identifiers import parse_identifier
@@ -233,6 +234,7 @@ async def create_governed_table(
             ns,
             table_claims.claim_store(context.settings),
             overwritten,
+            judge=declared_base_judge(context.settings),
             announces=provenance_namespace.announcer(segments, context.settings),
             file_commit=door_commit_filer(context.settings),
         )
@@ -308,7 +310,7 @@ async def create_governed_table(
         overwrote_existing=overwrote_existing,
         existok_kept_existing=existok_kept_existing,
     )
-    await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so)
+    await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings))
     await _announce_the_create_on_the_control_lane(created, control=control, token=context.token, table_uuid=table_uuid)
     return response
 
@@ -365,12 +367,15 @@ class _Created(BaseModel):
     existok_kept_existing: bool
 
 
-async def _announce_the_create_on_lineage(created: _Created, *, emitter: LineageEmitter, uuids: UuidReader, so: StorageOptions) -> None:
-    """Announce the create on lineage: as a write when it overwrote a table, else as the table's creation."""
+async def _announce_the_create_on_lineage(created: _Created, *, emitter: LineageEmitter, uuids: UuidReader, so: StorageOptions, judge: BaseJudge) -> None:
+    """Announce the create on lineage: as a write when it overwrote a table, else as the table's creation, from a read-back
+    whose bases ``judge`` judges."""
     response, table, segments, mode, run = created.response, created.table, created.segments, created.mode, created.run
     table_id, namespace, created_by = created.table_id, created.namespace, created.created_by
     overwrote_existing, existok_kept_existing = created.overwrote_existing, created.existok_kept_existing
-    readback = await run_in_threadpool(versions.read_version_and_schema, str(response.location), so, segments, pin_version=response.version, branch=None)
+    readback = await run_in_threadpool(
+        versions.read_version_and_schema, str(response.location), so, segments, judge=judge, pin_version=response.version, branch=None
+    )
     schema_fields = readback.schema_fields if mode is CreateMode.EXIST_OK or overwrote_existing else versions.payload_schema_fields(table.schema, segments)
     inputs = await input_refs(run_inputs(run), uuids=uuids)
     # Read through the location the write landed in, so a rename since cannot lend the event another table's uuid.

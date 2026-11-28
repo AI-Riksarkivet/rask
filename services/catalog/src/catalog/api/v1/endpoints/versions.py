@@ -40,6 +40,7 @@ from catalog.api.dependencies import (
     Resolver,
     ResolverDep,
     StorageOptionsDep,
+    TurnReadsDep,
     declared_base_judge,
 )
 from catalog.api.pagination import ListLimit, paginate_versions
@@ -54,6 +55,7 @@ from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit import branch_layout
+from lakehouse.process.own_threads import ThreadSet
 from lakehouse.records import commit_records
 from lakehouse.records.history_fences import HistoryWork
 from lakehouse.storage import stored_objects
@@ -240,6 +242,7 @@ async def create_table_version(
     emitter: LineageEmitterDep,
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
+    turn_reads: TurnReadsDep,
 ) -> CreateTableVersionResponse:
     """Finalize a client-staged manifest as the next version of the table or of one of its branches, after judging it
     ([[LH-471]], [[LH-490]], ADR 0157).
@@ -268,7 +271,7 @@ async def create_table_version(
         raise
     commit = _StagedCommit(staged=staged, table=table, so=so, segments=segments, location=location, ref=ref, canonical=canonical, caller=caller)
     judged = await _judge_the_staged_version(commit, context=context, resolver=resolver)
-    response = await _finalize_the_judged_version(commit, judged, body=body, settings=context.settings)
+    response = await _finalize_the_judged_version(commit, judged, body=body, settings=context.settings, turn_reads=turn_reads)
     audit(
         AuditAction.COMMIT_VERSION,
         AuditOutcome.SUCCESS,
@@ -282,6 +285,7 @@ async def create_table_version(
         emitter,
         segments,
         location=location,
+        judge=table.judge,
         so=so,
         token=context.token,
         operation=managed_versions.lineage_operation(staged),
@@ -390,9 +394,10 @@ class _JudgedVersion(BaseModel):
 
 
 async def _finalize_the_judged_version(
-    commit: _StagedCommit, judged: _JudgedVersion, *, body: CreateTableVersionRequest, settings: Settings
+    commit: _StagedCommit, judged: _JudgedVersion, *, body: CreateTableVersionRequest, settings: Settings, turn_reads: ThreadSet
 ) -> CreateTableVersionResponse:
-    """Record what the judged version adds and declares, wait for its writer's turn, and finalize it."""
+    """Record what the judged version adds and declares, wait for its writer's turn (its record read on ``turn_reads``),
+    and finalize it."""
     try:
         # BEFORE THE FINALIZE: each file the version adds is checked again from the moment it lands ([[LH-419]]).
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)
@@ -411,7 +416,7 @@ async def _finalize_the_judged_version(
         writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction_uuid, commit.staged.operation)
         # Waited out here, in the event loop, so a stock writer waiting holds no request thread; a turn handed to another stock
         # writer is not waited out, since this writer races it as Lance's own backoff spreads them ([[LH-259]]).
-        kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, mine=writer.token if writer is not None else None)
+        kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, reads=turn_reads, mine=writer.token if writer is not None else None)
         response = await run_in_threadpool(partial(managed_versions.finalize, writer=writer, kept=kept), commit.table, commit.staged, body, so=commit.so)
     except Exception:
         # Only the request that created the record deletes it: a retry sharing the transaction relies on its twin's. A

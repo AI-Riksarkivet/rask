@@ -5,8 +5,10 @@ from typing import Final
 
 from lance_namespace import LanceNamespace
 
+from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
 from catalog.services.table_claims import DoorTable, commit_filer, resolve
+from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.location_claims import ClaimStore
 
 
@@ -14,6 +16,12 @@ from lakehouse.records.location_claims import ClaimStore
 BODY_LIMIT: Final[int] = Settings.model_fields["max_body_bytes"].default
 
 
+def record_judge(store: ClaimStore) -> BaseJudge:
+    """The judge a door asks of a declared base, over the base records the catalog keeps on the control root beside the
+    claims ``store`` holds."""
+    return BaseJudge(registry=BaseRegistry(control_root=store.control_root, storage_options=store.storage_options), configured=[])
+
+
 def door_table(ns: LanceNamespace, store: ClaimStore, segments: list[str], *, announces: Callable[[str], bool]) -> DoorTable:
     """The table ``segments`` names now, whose writes the emitter judges by ``announces``."""
-    return DoorTable(ns, store, resolve(ns, store, segments), announces=announces, file_commit=commit_filer(store))
+    return DoorTable(ns, store, resolve(ns, store, segments), judge=record_judge(store), announces=announces, file_commit=commit_filer(store))

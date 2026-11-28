@@ -37,6 +37,7 @@ from lance_namespace import (
 from pydantic import BaseModel
 
 from catalog.core import branch_refs, native
+from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
@@ -44,6 +45,7 @@ from catalog.services import contracts
 from catalog.services.object_uuids import UnidentifiedObjectError
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.base_refs import decoded_path
+from lakehouse.process.own_threads import ThreadSet
 from lakehouse.records import branch_trash, commit_records, commit_turns, file_identities, history_fences, location_claims, trash
 from lakehouse.records.location_claims import ClaimRead, ClaimStore, LocationClaim
 from lakehouse.storage.options import StorageOptions
@@ -136,15 +138,24 @@ class DoorTable:
 
     A call to the native backend takes the name and no location, so around one the door asks whether the name still
     resolves to the location under that claim (:meth:`require_named`): after a read, discarding its answer when the name
-    moved (:meth:`read_natively`), and right before a write (:meth:`write_natively`).
+    moved (:meth:`read_natively`), and right before a write (:meth:`write_natively`). Every checked open judges the
+    bases the opened ref declares by the judge the door was built with (:meth:`open`).
     """
 
     def __init__(
-        self, ns: LanceNamespace, claims: ClaimStore, resolved: ResolvedTable, *, announces: Callable[[str], bool], file_commit: CommitFiler | None
+        self,
+        ns: LanceNamespace,
+        claims: ClaimStore,
+        resolved: ResolvedTable,
+        *,
+        judge: BaseJudge,
+        announces: Callable[[str], bool],
+        file_commit: CommitFiler | None,
     ) -> None:
         self._ns = ns
         self._claims = claims
         self._resolved = resolved
+        self._judge = judge
         self._announces = announces
         self._file_commit = file_commit
 
@@ -162,6 +173,11 @@ class DoorTable:
     def resolved(self) -> ResolvedTable:
         """The resolution the router authorized."""
         return self._resolved
+
+    @property
+    def judge(self) -> BaseJudge:
+        """What judges the bases a ref of this table declares: at every checked open, and at the read-back after a commit."""
+        return self._judge
 
     @property
     def location(self) -> str:
@@ -314,25 +330,26 @@ class DoorTable:
         except commit_turns.CommitTurnBusyError as exc:
             raise TurnWaitRefusedError(f"commit refused: {exc}; retry it") from exc
 
-    async def wait_for_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
+    async def wait_for_turn_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
         """:meth:`wait_for_turn` from the event loop, holding no request thread while it waits, so a door awaits it before
         it enters the thread pool ([[LH-259]]; measured 2026-10-31: 50 writers waiting in threads made a describe of another
         table wait 26.8 s); then whether the record keeps a turn under ``mine``, read from the store
-        (:meth:`commit_turns.TableTurns.keeps`).
+        (:meth:`commit_turns.TableTurns.keeps`). The record is read on ``reads``, the turn reads' own threads, which the
+        catalog's start builds and ends.
 
         Raises:
             UnidentifiedObjectError: The table's location carries no claim recording a uuid.
         """
-        return await self._turns().wait_in_loop(ref, mine=mine)
+        return await self._turns().wait_in_loop(ref, reads=reads, mine=mine)
 
-    async def wait_for_doors_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
+    async def wait_for_doors_turn_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
         """:meth:`wait_for_turn_in_loop`, waiting out only a catalog door's turn, never one handed to a stock writer, which a
         stock writer's peers race.
 
         Raises:
             UnidentifiedObjectError: The table's location carries no claim recording a uuid.
         """
-        return await self._turns().wait_doors_in_loop(ref, mine=mine)
+        return await self._turns().wait_doors_in_loop(ref, reads=reads, mine=mine)
 
     @contextmanager
     def commit_turn(self, ref: str | None) -> Generator[str]:
@@ -359,7 +376,7 @@ class DoorTable:
             TableChangedError: The table changed since the request's resolution.
             InvalidTableStateError: The opened ref declares a base the catalog did not sanction.
         """
-        return self._opened(open_resolved_dataset, so, version=version, branch=branch)
+        return self._opened(partial(open_resolved_dataset, judge=self._judge), so, version=version, branch=branch)
 
     def open_unchecked(self, so: StorageOptions, *, version: int | None = None, branch: str | None = None) -> lance.LanceDataset:
         """:meth:`open` without the base judge, for a door that reads no row through the handle.

@@ -41,7 +41,7 @@ from lance_namespace import DescribeTableRequest, LanceNamespace, NamespaceNotFo
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
-from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, estate_namespace, namespace_for_table
+from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, estate_namespace, namespace_for_table
 from catalog.api.signing_gate import commit_ids_of
 from catalog.api.ticks import Tick
 from catalog.core import native
@@ -220,7 +220,15 @@ async def _announce(
 ) -> None:
     """Announce ``commit`` as its door announced it, for the author the catalog recorded authorizing it, in the trace of the
     request that made it (ADR 0209), and audit the announcement."""
-    readback = await run_in_threadpool(versions.read_version_and_schema, table.location, so, table.segments, pin_version=commit.version, branch=commit.branch)
+    readback = await run_in_threadpool(
+        versions.read_version_and_schema,
+        table.location,
+        so,
+        table.segments,
+        judge=declared_base_judge(settings),
+        pin_version=commit.version,
+        branch=commit.branch,
+    )
     with continuing(commit.traceparent):
         await emit_write_event(
             emitter,

@@ -25,7 +25,7 @@ from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
 from catalog.api.control_lane import ControlLane, create_signature_refused_series
 from catalog.api.control_relay import attach_published_keys
-from catalog.api.dependencies import app_wire, declared_base_judge
+from catalog.api.dependencies import app_wire
 from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, is_bulk_write
 from catalog.api.maintenance_mode import maintenance_refusal
 from catalog.api.path_reading import PathReadingMiddleware
@@ -34,7 +34,6 @@ from catalog.api.security import authenticate, judge
 from catalog.api.signing_gate import commit_ids_ready_check, unsigned_refusal
 from catalog.api.timers import start_timers
 from catalog.api.v1.router import api_router
-from catalog.core import base_judge
 from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_ids
 from catalog.core.config import CatalogReadBounds, CatalogStore, Settings, get_settings
@@ -224,6 +223,11 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     and its background loops and tasks started on ``loops``."""
     await _open_the_database(app, settings, stack=stack)
     secrets, namespace = await _open_the_store(app, settings, stack=stack, loops=loops)
+    # THE THREADS A DOOR'S WAIT FOR A COMMIT TURN READS THE TURN RECORD ON ([[LH-259]]): a set of their own, so a burst of
+    # writers waiting for one table holds no request thread and queues none of this process's own work behind the read
+    # they share. Built per start and ended with it (`catalog.api.dependencies.get_turn_reads`).
+    app.state.turn_reads = ThreadSet("commit-turn-reads")
+    stack.push_async_callback(run_in_threadpool, app.state.turn_reads.close)
     await _attach_authorization_and_vending(app, settings, stack=stack, loops=loops)
     # THIS PROCESS'S ONE CONNECTION TO THE BUS ([[XC-199]]), as the catalog's own bus user, which both emitters and the
     # control relay publish on (`lakehouse.events.bus`). A loop of `loops` connects it behind the start and keeps it, so the
@@ -334,7 +338,7 @@ async def _open_the_store(app: FastAPI, settings: Settings, *, stack: AsyncExitS
 
 
 async def _attach_authorization_and_vending(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loops: Supervisor) -> None:
-    """Attach the authorization plane, the credential vendor and the base judge, each release pushed onto ``stack``."""
+    """Attach the authorization plane and the credential vendor, each release pushed onto ``stack``."""
     # `BootFailure.CRASH` KEEPS THIS SERVICE'S POSTURE: neither construction was wrapped in a `try`, so a
     # failed build has always crashed the pod. The catalog is the estate's authorization SOURCE — it
     # writes the grants every other service reads — so a boot that cannot reach OpenFGA must be
@@ -374,12 +378,6 @@ async def _attach_authorization_and_vending(app: FastAPI, settings: Settings, *,
         # granting one would hand every vend every object under it. Empty by default.
         sanctioned_bases=settings.multibase_data_base_list,
     )
-    # [[LH-279]] WHAT EVERY TABLE READ JUDGES A DECLARED BASE AGAINST: the control root the create and
-    # register doors write each table's base record to. Installed
-    # as the settings it is built from, so each read signs its record reads with the pair in force, and
-    # cleared at shutdown so nothing in this process outlives the app that configured it.
-    base_judge.install(partial(declared_base_judge, settings))
-    stack.callback(base_judge.install, None)
 
 
 def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signing: SigningKeyHolder[SigningKey] | None, commit_ids: CommitIds) -> None:
