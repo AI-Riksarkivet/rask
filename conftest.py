@@ -51,7 +51,7 @@ from tests.secret_store_double import SecretStoreDouble
 
 #: `tests.postgres_fixtures` serves `postgres` and `postgres_database` to every suite; `pytester` lets a test run a pytest
 #: session of its own against a fixture, as the Postgres fixture's own test does.
-pytest_plugins = ["pytester", "tests.postgres_fixtures"]
+pytest_plugins = ["pytester", "tests.postgres_fixtures", "tests.pool_metrics"]
 
 
 #: The OTLP variables a CI harness may inject. `OTEL_EXPORTER_OTLP_ENDPOINT` is the one Dagger sets

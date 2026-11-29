@@ -246,8 +246,10 @@ which ends its credential with it (`secret-store-identities.yaml`).
 
 The catalog database's address, read by the catalog, maintenance, their init steps and the migration Job
 (`RASK_DATABASE_*`, `lakehouse.database.DatabaseAddress`): the host (`lance.postgresHost`), the port, the database, where
-the credential comes from (the credential directory for a consumer that keeps a pool; for the migration Job, the
-engine's mount and the engine role it is issued its credential as), and the base role every connection acts as
+the credential comes from (the credential directory for a consumer that keeps a pool, with the refresh its credential is
+renewed at, `RASK_DATABASE_CREDENTIALS_REFRESH_SECONDS`, which its pool exports to judge the credential's age by; for the
+migration Job, the engine's mount and the engine role it is issued its credential as), and the base role every connection
+acts as
 (`RASK_DATABASE_ROLE`, `postgres.catalog.roles.<consumer>`), called with `(list $root <consumer>)` for a consumer
 `lance.databaseConsumers` names. Acting as the base role makes `current_user` the base role whichever credential
 opened the session, so what the migrator creates belongs to its base role and an issued role owns nothing when the store
@@ -281,7 +283,8 @@ grants exactly as written.
 ## `{{- define "lance.databaseCredential" -}}`
 
 The volume and the mount of one role's credential Secret, `<release>-database-<role>` (`external-secrets.yaml`), called
-with `(list $root "volumes"|"mounts" <role>)`. The files are `0440`, root's and the pod's fsGroup's
+with `(list $root "volumes"|"mounts" <role>)`. The volume projects its three keys: `username` and `password`, which the
+pool reads at each new connection, and `issued_at`, the issue time it exports (`lakehouse.database.CREDENTIAL_ISSUED_FILE`). The files are `0440`, root's and the pod's fsGroup's
 (`lance.databasePodSecurityContext`), so the image's user reads them through its group and no other account does.
 
 ## `{{- define "lance.databasePodSecurityContext" -}}`

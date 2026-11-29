@@ -751,6 +751,52 @@ groups:
             the database's pg_stat_activity, for application_name rask-catalog, says by what.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
 
+      # [[LH-614]] A pool's credential is files ESO writes from the store's database engine, a new one every refresh git
+      # declares, each ending with its lease. ESO stamps each with the time it issued it (`issued_at`), which the pool
+      # exports as `database.credential.issued` beside the refresh (`database.credential.refresh`); the exporter appends
+      # the unit, so the series are `database_credential_issued_seconds` and `database_credential_refresh_seconds`, one per
+      # replica's pool. The stamp travels with the credential, so a pod started during a stall reports the age the
+      # credential really has, where the files' own times would be its mount. Older than two refreshes, the renewal
+      # stopped: ESO, the store or the kubelet stopped delivering. The oldest replica's credential is judged, so one pod
+      # whose files stopped updating pages too. The pool keeps working until that credential's lease ends, when its logins
+      # are refused; at the chart's defaults (900 s refresh, 3600 s lease) the 5m `for:` pages about twenty-five minutes before.
+      - alert: DatabaseCredentialNotRenewed
+        expr: >-
+          (time() - min by (service_name, db_client_connection_pool_name) (database_credential_issued_seconds))
+          > 2 * max by (service_name, db_client_connection_pool_name) (database_credential_refresh_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          service: "{{ $labels.service_name }}"
+        annotations:
+          summary: "The {{ $labels.service_name }} pool's database credential has not been renewed for two refreshes"
+          description: >-
+            The credential the {{ $labels.service_name }} pool logs in with was issued {{ $value | humanizeDuration }} ago,
+            more than two of its refreshes: ESO, the secret store or the kubelet stopped delivering the next one. When its
+            lease ends the pool's logins are refused: the catalog then answers 503 at every door that reads its database, and
+            maintenance's passes fail. The ExternalSecret <release>-database-<consumer> says whether ESO renewed it, in its
+            status and events; if it did, the kubelet stopped updating the pod's files, and a new pod reads the current ones.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
+      # [[LH-614]] A pool that exports the refresh it is renewed at and no issue time holds no readable stamp in its files
+      # (`issued_at`), so DatabaseCredentialNotRenewed cannot judge it: the ExternalSecret writes none, or the pod's volume
+      # projects none. The 15m `for:` outlasts the release that brings the stamp, which ESO writes at the refresh a
+      # changed ExternalSecret starts.
+      - alert: DatabaseCredentialUndated
+        expr: >-
+          max by (service_name, db_client_connection_pool_name) (database_credential_refresh_seconds)
+          unless on (service_name, db_client_connection_pool_name) database_credential_issued_seconds
+        for: 15m
+        labels:
+          severity: warning
+          service: "{{ $labels.service_name }}"
+        annotations:
+          summary: "The {{ $labels.service_name }} pool's database credential carries no issue time"
+          description: >-
+            The {{ $labels.service_name }} pool exports the refresh its credential is renewed at but not when that credential
+            was issued: its files hold no readable `issued_at`, so DatabaseCredentialNotRenewed cannot page for it. The
+            chart's ExternalSecret <release>-database-<consumer> writes the stamp and the pod's credential volume projects it.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
+
       # THE CATALOG'S ESTATE-NAMESPACES TASK HOLDS INSTEAD OF ENDING THE REPLICA (ADR 0203, 2026-11-22): it keeps the
       # estate warehouse's row and the provenance namespace from the replica's start, retrying every failed try with a
       # doubling wait capped at 60 s, so a held task fails at least once a minute and the 5m rate stays above 0 while it

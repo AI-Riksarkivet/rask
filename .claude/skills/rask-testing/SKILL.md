@@ -163,7 +163,9 @@ maintenance's pool on the same database, acting as `rask_maintenance` on a crede
 loop of its own thread, so a pass the test runs on its thread reads its policy through it as the worker's does
 (`Database.read_blocking`). `catalog_pool` is the catalog's pool built the same way, for a test that drives a door's
 service without a request, whose commit judges the contract it keeps through it; `tests.postgres_fixtures.opened_pool`
-opens either for a module-scoped fixture. A
+opens either for a module-scoped fixture. What a pool exports (its connections, its waits, when its
+credential was issued and the refresh it is renewed at) is read through `pool_metrics`, the plugin `tests/pool_metrics.py`:
+the pools' instruments made on a meter provider of the test's own, read by pool name with `exported_pools`. A
 row a test arranges is written as the server's superuser (`tests.seeding.put_policy`, `read_policy`); a fault of the
 database is staged on it as an operator would (a revoked grant, `ALTER DATABASE ... ALLOW_CONNECTIONS false` from the
 server's own database). A setting a test puts on the

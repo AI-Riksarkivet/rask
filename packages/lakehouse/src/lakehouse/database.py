@@ -128,8 +128,12 @@ class DatabaseSettings(DatabaseAddress):
     The credential directory is required: a pool reads the credential from its files at every new connection.
     """
 
-    #: Holds the files ``username`` and ``password``, read at every new connection.
+    #: Holds the files ``username`` and ``password``, read at every new connection, and the credential's issue time
+    #: (:data:`CREDENTIAL_ISSUED_FILE`).
     database_credentials_dir: Path = Field(alias="RASK_DATABASE_CREDENTIALS_DIR")
+    #: The seconds between the credentials the store issues into those files, as git declares them: a credential older
+    #: than two of them stopped being renewed.
+    database_credentials_refresh_seconds: int = Field(default=900, gt=0, alias="RASK_DATABASE_CREDENTIALS_REFRESH_SECONDS")
     database_pool_size: int = Field(default=4, ge=1, alias="RASK_DATABASE_POOL_SIZE")
     #: How long a transaction waits for a pooled connection before the door answers unavailable.
     database_acquire_timeout_seconds: float = Field(default=5, gt=0, alias="RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS")
@@ -155,6 +159,10 @@ type CredentialSource = Callable[[], Awaitable[DatabaseCredential]]
 #: through one resolved ``..data`` are one credential, where two files read by their own links can straddle a swap and
 #: pair one credential's name with the next one's password.
 _CURRENT_VERSION: Final = "..data"
+#: The file beside ``username`` and ``password`` that holds when the credential was issued, as Unix seconds. The chart's
+#: ExternalSecret stamps it at each issue (ESO's ``now``), so it travels with the credential: a pod started later reads
+#: the time it was issued, where the files' own times are the kubelet's write at that pod's mount.
+CREDENTIAL_ISSUED_FILE: Final = "issued_at"
 
 
 def _read_credential(directory: Path) -> DatabaseCredential:
@@ -273,12 +281,15 @@ def _answered_as_the_spec(*, committing: bool = False) -> Generator[None]:
 
 
 class _MeasuredPool(BaseModel):
-    """A pool as its metrics read and name it: its connections, the most it opens, and the pool's name."""
+    """A pool as its metrics read and name it: its connections, the most it opens, the directory its logins come from and
+    how often git renews them, and the pool's name."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     connections: QueuePool
     limit: int
+    credentials_dir: Path
+    refresh_seconds: int
     attributes: dict[str, str]
 
 
@@ -305,6 +316,24 @@ def _limit(_options: metrics.CallbackOptions) -> list[metrics.Observation]:
     return [metrics.Observation(measured.limit, measured.attributes) for measured in tuple(_OPEN_POOLS)]
 
 
+def _credential_issued(_options: metrics.CallbackOptions) -> list[metrics.Observation]:
+    """When each open pool's credential was issued, as the stamp in its files says. A pool whose files carry no readable
+    stamp reports none."""
+    issued: list[metrics.Observation] = []
+    for measured in tuple(_OPEN_POOLS):
+        try:
+            stamp = int((measured.credentials_dir / CREDENTIAL_ISSUED_FILE).read_text(encoding="utf-8").strip())
+        except OSError, ValueError:
+            continue
+        issued.append(metrics.Observation(stamp, measured.attributes))
+    return issued
+
+
+def _credential_refresh(_options: metrics.CallbackOptions) -> list[metrics.Observation]:
+    """The seconds between the credentials git declares for each open pool."""
+    return [metrics.Observation(measured.refresh_seconds, measured.attributes) for measured in tuple(_OPEN_POOLS)]
+
+
 class _PoolInstruments(BaseModel):
     """What a transaction's wait for a connection is recorded on; what the pool holds is observed (:func:`_held`)."""
 
@@ -327,6 +356,24 @@ def _pool_instruments(meter: metrics.Meter) -> _PoolInstruments:
         callbacks=[_limit],
         unit="{connection}",
         description="The most connections the process's pool on the catalog's database opens.",
+    )
+    meter.create_observable_gauge(
+        "database.credential.issued",
+        callbacks=[_credential_issued],
+        unit="s",
+        description=(
+            "When the credential the process's pool on the catalog's database logs in with was issued, as Unix seconds stamped into "
+            "its files: a pod started later reads the same time. Older than two refreshes, its renewal stopped, and the pool loses "
+            "its logins when its lease ends."
+        ),
+    )
+    meter.create_observable_gauge(
+        "database.credential.refresh",
+        callbacks=[_credential_refresh],
+        unit="s",
+        description=(
+            "The seconds between the credentials git declares for the process's pool on the catalog's database, which its credential's age is judged by."
+        ),
     )
     return _PoolInstruments(
         wait_time=meter.create_histogram(
@@ -532,6 +579,8 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     measured = _MeasuredPool(
         connections=engine.pool,
         limit=settings.database_pool_size,
+        credentials_dir=settings.database_credentials_dir,
+        refresh_seconds=settings.database_credentials_refresh_seconds,
         attributes={_POOL_NAME: f"{application_name}@{settings.database_host}:{settings.database_port}/{settings.database_name}"},
     )
     # The series exists at 0 from the pool's opening, so the pool's first timeout is an increase the alert rule reads.

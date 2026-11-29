@@ -276,6 +276,15 @@ def _logins(chart: tuple[dict, ...], estate: tuple[dict, ...]) -> list[str]:
     return problems
 
 
+def _reads(value: str, field: str) -> bool:
+    """Whether a template value reads ``field`` of what ESO fetched. A field of ``*`` is every key of its source (a
+    generator's answer, an extracted secret), read by a value that reads any field; a value that reads none (ESO's
+    ``now``) carries no store secret."""
+    if field == "*":
+        return re.search(r"\.\w+(?:\s|}})", value) is not None
+    return f".{field} " in value or f".{field}}}" in value
+
+
 def _carriers(estate: tuple[dict, ...]) -> tuple[dict[str, dict[str, set[str]]], set[str]]:
     """Each Kubernetes Secret ESO writes from the store -> its keys -> the store secrets they carry; and the Secrets it fills from a generator."""
     carriers: dict[str, dict[str, set[str]]] = {}
@@ -300,10 +309,7 @@ def _carriers(estate: tuple[dict, ...]) -> tuple[dict[str, dict[str, set[str]]],
             fields[entry["secretKey"]] = {entry["remoteRef"]["key"]}
         template = (spec.get("target") or {}).get("template") or {}
         if template.get("data"):
-            rendered = {
-                key: {s for field, sources in fields.items() if f".{field} " in value or f".{field}}}" in value for s in sources}
-                for key, value in template["data"].items()
-            }
+            rendered = {key: {s for field, sources in fields.items() if _reads(value, field) for s in sources} for key, value in template["data"].items()}
             fields = rendered | (fields if template.get("mergePolicy") == "Merge" else {})
         if fields:
             carriers[target] = fields

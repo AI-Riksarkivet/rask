@@ -163,6 +163,14 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    killed outright leaves its credential, at most the deadline after its issue. The command still takes a credential as files (`RASK_DATABASE_CREDENTIALS_DIR`) for a run
    with no secret store, as the Dagger lanes and the suite run it; the chart's Job never does. (D3) and (D4) now hold for
    the catalog and maintenance, the consumers that keep a pool.
+   *Amended 2026-11-29 ([[LH-614]], change 3):* a stalled renewal pages on what the pod holds, not on ESO's own
+   metrics, so one signal covers ESO, the store and the kubelet alike. ESO stamps each credential with its issue time in
+   the Secret it writes (`issued_at`), and each pool exports that time and the refresh git declares;
+   `DatabaseCredentialNotRenewed` pages when a credential is older than two refreshes, about twenty-five minutes before
+   its lease ends, and `DatabaseCredentialUndated` warns when a pool exports no stamp. The stamp is the credential's own, where the files' times are the kubelet's write at a pod's mount, so a
+   pod restarted during a stall cannot reset the age. ESO's double issuance at one refresh (v2.10.0) is accepted
+   and documented: the extra credential is never delivered and lives its lease out, so a consumer holds at most twice the
+   live credentials its lease and refresh imply.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and
    the due list, insert on events owed. Lineage holds none.
 10. **The stack is psycopg 3, SQLModel and Alembic.** Transactions run at the default isolation level; a race is

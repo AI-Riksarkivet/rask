@@ -53,8 +53,12 @@ written by an ExternalSecret whose only source is a `VaultDynamicSecret` generat
 `<postgres.catalog.credentials.mount>/creds/<release>-<consumer>` (`lance.databaseEngineRole`), and the store's database
 engine answers each read with a new login role of its own, a member of the consumer's base role, which expires at its
 lease's end (`postgres.catalog.credentials.ttlSeconds`) and is never renewed. `resultType: Data` hands the answer's
-`username` and `password` to the Secret as its two keys, the two files the process reads at each new connection, never
-through env, so the Secret takes no template. `refreshInterval` is `postgres.catalog.credentials.refreshSeconds`: every
+`username` and `password` to the template, which writes them as the Secret's keys beside `issued_at`, ESO's `now` as Unix
+seconds at the render that called the generator: the files the process reads at each new connection, never through env,
+and the credential's issue time, which its pool exports (`lakehouse.database.CREDENTIAL_ISSUED_FILE`) and
+`DatabaseCredentialNotRenewed` judges. The stamp is the credential's own: a pod mounted later is written the same
+credential's files anew, so the files' times are that mount, not the issue. `refreshInterval` is
+`postgres.catalog.credentials.refreshSeconds`, which each pool is also given (`lance.databaseEnv`): every
 refresh is a new credential, and ESO revokes none (the generator's cleanup is a no-op in ESO v2.10.0), so each lives its
 lease out.
 

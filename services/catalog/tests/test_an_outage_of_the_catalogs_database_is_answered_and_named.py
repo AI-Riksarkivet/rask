@@ -32,17 +32,15 @@ import lance_namespace
 import psycopg
 import pyarrow as pa
 import pytest
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader, NumberDataPoint
-from pydantic import BaseModel, Field
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from vending_catalog import VendingStore, refused_key, vending_catalog_env, vending_store
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
-from lakehouse import database
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import GovernedCatalog
 from tests.live_server import serve
+from tests.pool_metrics import exported_pools
 from tests.postgres_server import PostgresDatabase, PostgresServer
 
 
@@ -184,43 +182,6 @@ def test_a_stock_client_opens_and_reads_a_table_and_its_commit_lands_nothing_whi
     assert answered == {("WARNING", "POST", f"/v1/table/{'$'.join(table)}/version/create")}, "a door that commits nothing read the database"
 
 
-class _Pool(BaseModel):
-    """One pool's metrics as a reader exports them; its waits counted by the ``error.type`` they ended with ("" for none)."""
-
-    connections: dict[str, int] = Field(default_factory=dict)
-    limit: int | None = None
-    timeouts: int = 0
-    waits: dict[str, int] = Field(default_factory=dict)
-
-
-@pytest.fixture
-def pool_metrics(monkeypatch: pytest.MonkeyPatch) -> InMemoryMetricReader:
-    """What the catalog's pool exports, its metrics made as the catalog makes them on a meter provider of the test's own."""
-    reader = InMemoryMetricReader()
-    monkeypatch.setattr(database, "_INSTRUMENTS", database._pool_instruments(MeterProvider(metric_readers=[reader]).get_meter("lance.database")))
-    return reader
-
-
-def _exported(reader: InMemoryMetricReader) -> dict[str, _Pool]:
-    """Each pool's metrics as ``reader`` collects them now, by the pool's name."""
-    pools: dict[str, _Pool] = {}
-    data = reader.get_metrics_data()
-    for metric in (metric for resource in (data.resource_metrics if data is not None else ()) for scope in resource.scope_metrics for metric in scope.metrics):
-        for point in metric.data.data_points:
-            attributes = point.attributes or {}
-            pool = pools.setdefault(str(attributes["db.client.connection.pool.name"]), _Pool())
-            match metric.name, point:
-                case "db.client.connection.count", NumberDataPoint():
-                    pool.connections[str(attributes["db.client.connection.state"])] = int(point.value)
-                case "db.client.connection.max", NumberDataPoint():
-                    pool.limit = int(point.value)
-                case "db.client.connection.timeouts", NumberDataPoint():
-                    pool.timeouts = int(point.value)
-                case "db.client.connection.wait_time", HistogramDataPoint():
-                    pool.waits[str(attributes.get("error.type", ""))] = point.count
-    return pools
-
-
 def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the_pool_is_exported(
     pool_metrics: InMemoryMetricReader, administered: tuple[GovernedCatalog, ControlEmitterDouble], postgres: PostgresServer, catalog_database: PostgresDatabase
 ) -> None:
@@ -228,18 +189,18 @@ def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the
     # insert holds it, so a read asks the pool for a connection it has not got, past the pool's acquire timeout.
     catalog, _ = administered
     pool = f"{DATABASE_APPLICATION_NAME}@127.0.0.1:{postgres.port}/{catalog_database.name}"
-    before = _exported(pool_metrics)[pool]
+    before = exported_pools(pool_metrics)[pool]
     with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=1) as waiting:
         holder.execute("LOCK TABLE rask.principals IN SHARE MODE")
         offboarding = waiting.submit(catalog.client.delete, f"{PRINCIPALS}/{DAVE}", headers=catalog.bearer("root"))
         until_waiting_on_a_lock(catalog_database, 1)
-        held = _exported(pool_metrics)[pool]
+        held = exported_pools(pool_metrics)[pool]
 
         refused = catalog.client.get(f"{PRINCIPALS}/{CAROL}", headers=catalog.bearer("root"))
 
         holder.commit()
         offboarded = offboarding.result(timeout=30)
-    after = _exported(pool_metrics)[pool]
+    after = exported_pools(pool_metrics)[pool]
     waited = {kind: count - before.waits.get(kind, 0) for kind, count in after.waits.items() if count != before.waits.get(kind, 0)}
     assert (
         (_answer(refused), offboarded.status_code),

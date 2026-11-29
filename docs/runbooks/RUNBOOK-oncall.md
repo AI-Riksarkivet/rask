@@ -50,7 +50,7 @@ fixture's) or a user report — not a page.
 | Catalog reads/writes fail, Lance data unreachable | [Object store down](#object-store-down--data-plane) |
 | `LanceObjectStoreThrottled` or `LanceObjectStoreRetriesHigh` firing: writes and passes slow, nothing failing yet | [The object store throttles or retries](#the-object-store-throttles-or-retries) |
 | FGA failing across the estate | [Postgres down](#openfgas-postgres-down--fga) |
-| A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
+| A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted`, `DatabaseCredentialNotRenewed` or `DatabaseCredentialUndated` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
 | `BusConsumerRetrying` or `MaintenanceArrivalLaneRetrying` firing: a service asking for its bus deliveries again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
 | `HttpServerMetricsMissing` firing | [No app reports HTTP metrics](#no-app-reports-http-metrics) |
 | `HttpServerErrorRatioHigh` or `HttpServerLatencyHigh` firing | [A service answers 5xx or slowly](#a-service-answers-5xx-or-slowly) |
@@ -459,6 +459,18 @@ authentication failure. In development, `kubectl exec rask-postgres-0 -- pg_isre
 `pg_roles`. `db_client_connection_wait_time_seconds` by `error_type` shows how long the catalog's waits for a connection
 ended without one, and as what. For the pool, the catalog's sessions: `SELECT pid, usename, state, wait_event_type, now() - xact_start FROM
 pg_stat_activity WHERE application_name = 'rask-catalog'` (the readiness read logs in as `rask-catalog-health`).
+
+**`DatabaseCredentialNotRenewed`** comes before any 503: the credential a pool logs in with was issued more than two
+refreshes ago (`database_credential_issued_seconds` against `database_credential_refresh_seconds`, by pool, the oldest
+replica's), so ESO, the store or the kubelet stopped delivering the next one, and the pool's logins are refused when that
+credential's lease ends, about twenty-five minutes after the alert at the chart's defaults. `kubectl describe externalsecret
+rask-database-<catalog|maintenance>` shows whether ESO renewed it, and the refresh that failed and why (the store
+unreachable, its role or policy refused, its engine not issuing); fix that, and `kubectl annotate externalsecret
+rask-database-<consumer> force-sync=$(date +%s) --overwrite` issues the next credential at once. If ESO renewed it and a
+pod still reports the old one, the kubelet stopped updating that pod's files: its events say why, and a new pod reads the
+current ones. **`DatabaseCredentialUndated`** warns that a pool exports no issue time, so the alert above cannot page
+for it: the Secret (`kubectl get secret rask-database-<consumer> -o json | jq '.data | keys'`) or the pod's credential
+volume lacks `issued_at`; a release of the chart writes and projects it.
 
 **Act.** Recover the database (the platform's in production; the `postgres` fixture in development): the catalog
 reconnects on its own and is never restarted for it, since liveness does not read the database. A refused login heals

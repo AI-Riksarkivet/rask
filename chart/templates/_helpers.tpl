@@ -154,6 +154,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 - { name: RASK_DATABASE_ENGINE_ROLE, value: {{ include "lance.databaseEngineRole" (list $root $consumer) | quote }} }
 {{- else }}
 - { name: RASK_DATABASE_CREDENTIALS_DIR, value: {{ include "lance.databaseCredentialDir" $root | quote }} }
+- { name: RASK_DATABASE_CREDENTIALS_REFRESH_SECONDS, value: {{ $c.credentials.refreshSeconds | int | quote }} }
 {{- end }}
 - { name: RASK_DATABASE_ROLE, value: {{ required (printf "postgres.catalog.roles.%s names the base role the %s acts as" $consumer $consumer) (index $c.roles $consumer) | quote }} }
 {{- end -}}
@@ -186,7 +187,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if ne (dig $role "delivery" "" (include "lance.databaseConsumers" $root | fromJson)) "files" }}{{- fail (printf "lance.databaseCredential: %q is no consumer whose credential a Secret holds (files in lance.databaseConsumers): the store issues it its credential in its own process" $role) }}{{- end -}}
 {{- if eq $part "volumes" -}}
 - name: database-credential
-  secret: { secretName: {{ include "lance.fullname" $root }}-database-{{ $role }}, items: [{ key: username, path: username }, { key: password, path: password }], defaultMode: 0440 }
+  secret: { secretName: {{ include "lance.fullname" $root }}-database-{{ $role }}, items: [{ key: username, path: username }, { key: password, path: password }, { key: issued_at, path: issued_at }], defaultMode: 0440 }
 {{- else -}}
 - { name: database-credential, mountPath: {{ include "lance.databaseCredentialDir" $root }}, readOnly: true }
 {{- end -}}
