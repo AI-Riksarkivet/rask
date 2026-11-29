@@ -21,8 +21,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from catalog.api.control_lane import TOPIC
-from catalog.api.control_relay import attach_published_keys
 from catalog.api.dependencies import request_settings
+from catalog.api.events_relay import attach_published_keys
 from catalog.core.config import get_settings
 from lakehouse.governed.secrets import SecretStore
 from lakehouse.governed.signing_key import signing_public_secret

@@ -26,8 +26,8 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from catalog.api import control_lane
 from catalog.api.control_lane import TOPIC, ControlLane, KeysUnavailableError
-from catalog.api.control_relay import attach_published_keys
 from catalog.api.dependencies import request_settings
+from catalog.api.events_relay import attach_published_keys
 from catalog.core.config import get_settings
 from lakehouse.events.bus_delivery import Delivery
 from lakehouse.governed.secrets import SecretStore

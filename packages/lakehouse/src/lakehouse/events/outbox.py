@@ -1,11 +1,11 @@
-"""Durable object-store outbox for the lineage and control lanes' events (#4) — narrows the loss window to commit→stage.
+"""Durable object-store outbox for the lineage lane's events (#4) — narrows the loss window to commit→stage.
 
 A producer commits its Lance write and then publishes its event on the bus. A crash between the commit and the
 stream's acknowledgement loses the lineage event: the data landed but the feed never learns of it. A consumer's park
 only catches events that were published *then* failed delivery.
 
 The outbox narrows it: the producer stages the event's whole envelope — a ``RunEvent``, the ``DatasetEvent``
-every catalog DDL change is, or a control event, as ``data``, and the trace of the request that made it (ADR 0209) —
+every catalog DDL change is, as ``data``, and the trace of the request that made it (ADR 0209) —
 under ``<outbox_uri>/<its envelope's id>.json`` BEFORE the publish,
 and deletes it once the publish returns. Because the stage happens AFTER the commit, every surviving object
 corresponds to a real committed write (no phantoms). If the process crashes before the delete — or the
@@ -375,10 +375,7 @@ async def publish_with_outbox(
 ) -> None:
     """Durably publish ANY bus event: stage → publish → drop-on-ack (#4).
 
-    Lane-agnostic on purpose: what a lane brings is its event's envelope (`lakehouse.events.cloud_events`). The
-    control lane needs the guarantee the lineage lane has — a dropped `table_tag_updated` cancels the next
-    hop of a pipeline that waits on it — and a SECOND implementation is how two mechanisms doing one job
-    drift apart (owner ruling 2026-08-25).
+    Lane-agnostic on purpose: what a lane brings is its event's envelope (`lakehouse.events.cloud_events`).
 
     The staged object is named by the envelope's ``id``, the one identity an event has on the bus, in the
     outbox and in lineage's feed: two events of one run are two objects, and one event staged again is the

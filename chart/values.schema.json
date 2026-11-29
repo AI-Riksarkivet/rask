@@ -230,21 +230,6 @@
                     "description": "Publish catalog control events (catalog.control.v1) on the catalog's own bus connection, where every replica follows them; declares the CATALOG_CONTROL stream. Best-effort.",
                     "type": "boolean"
                 },
-                "controlOutbox": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "description": "Stage control events in a durable S3 outbox and run the relay timer that drains it. Requires `controlEmit`.",
-                            "type": "boolean"
-                        },
-                        "periodSeconds": {
-                            "description": "Seconds between two ticks of the control outbox relay (`LANCE_CONTROL_RELAY_PERIOD_SECONDS`); bounds how long a control event stays undelivered after a bus outage.",
-                            "type": "integer",
-                            "minimum": 1
-                        }
-                    },
-                    "additionalProperties": false
-                },
                 "declarationConverge": {
                     "type": "object",
                     "properties": {
@@ -306,6 +291,22 @@
                         },
                         "releasePeriodSeconds": {
                             "description": "Seconds between two ticks of the timer that runs due erasure pin releases (`LANCE_ERASURE_RELEASE_PERIOD_SECONDS`); lateness only costs time.",
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "eventsRelay": {
+                    "type": "object",
+                    "properties": {
+                        "periodSeconds": {
+                            "description": "Seconds between two ticks of the relay of events owed (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`); bounds how long an event the bus did not take waits once the bus is back.",
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "sentRetentionDays": {
+                            "description": "Days a sent event's row is kept before the relay prunes it (`LANCE_EVENTS_SENT_RETENTION_DAYS`).",
                             "type": "integer",
                             "minimum": 1
                         }

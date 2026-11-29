@@ -637,30 +637,17 @@ catalog:
   # catalog Service balances every request across its replicas.
   # -- Publish catalog control events (catalog.control.v1) on the catalog's own bus connection, where every replica follows them; declares the CATALOG_CONTROL stream. Best-effort.
   controlEmit: true
-  # #4 transactional outbox on the CONTROL lane, and the RELAY that drains it — one switch for both,
-  # because half of this is worse than neither. Staging without a relay leaves a durable copy nothing
-  # reads; a relay without staging drains an empty prefix.
-  #
-  # Why the control lane needs durability at all, when the events are documented as refresh hints: most
-  # of them are, and a tag's move is not: a pipeline that starts its next step when a table's `stable` tag moves
-  # learns of it only from this lane, so a lost event is a version nobody downstream ever hears of. A 5s publish
-  # timeout during a NATS blip lost such an event outright with every pod green.
-  #
-  # THE PREFIX MUST DIFFER FROM `_lineage_outbox`. Lineage's relay parses every object in its
-  # own prefix as an OpenLineage RunEvent and DELETES what it cannot parse, so pointing this lane at
-  # that prefix destroys the staged control events instead of relaying them. The catalog refuses to boot
-  # on equal prefixes rather than trusting this comment.
-  #
-  # Cost is one S3 PUT + DELETE per catalog MUTATION (not per row) against the already-provisioned
-  # objectStore.bucket. Requires catalog.controlEmit (nothing stages when emission is off).
-  controlOutbox:
-    # -- Stage control events in a durable S3 outbox and run the relay timer that drains it. Requires `controlEmit`.
-    enabled: true
-    # Bounds how long a control event stays undelivered after a bus outage. Tighter than the commit reconcile
-    # because that one re-reads Lance manifests estate-wide while this one is a LIST over a prefix that
-    # is empty in the healthy case.
-    # -- Seconds between two ticks of the control outbox relay (`LANCE_CONTROL_RELAY_PERIOD_SECONDS`); bounds how long a control event stays undelivered after a bus outage.
-    periodSeconds: 60 # @schema type: integer; minimum: 1
+  # The events the catalog owes the bus (ADR 0230 §7): every control event is a row of the catalog's database, written in
+  # the transaction of the change it announces where that change is a row, and published by its door once that commits.
+  # The RELAY is the backstop, a catalog timer run by one replica a window: it publishes what the bus did not take, in the
+  # order the rows were written, under each event's id (the stream stores one message an id within its two-minute
+  # duplicate window, so the period stays well under it), keeps what the bus can never take for the refused events door,
+  # and prunes the rows it sent. Rendered with `controlEmit`: nothing is owed when emission is off.
+  eventsRelay:
+    # -- Seconds between two ticks of the relay of events owed (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`); bounds how long an event the bus did not take waits once the bus is back.
+    periodSeconds: 10 # @schema type: integer; minimum: 1
+    # -- Days a sent event's row is kept before the relay prunes it (`LANCE_EVENTS_SENT_RETENTION_DAYS`).
+    sentRetentionDays: 7 # @schema type: integer; minimum: 1
   # ADR 0163 (LH-493): an erasure is an obligation a bring-your-own job fulfils; the catalog records it with this
   # deadline and shows it overdue once the deadline passes, and nothing in the catalog acts on it. GDPR asks for
   # erasure "without undue delay and in any event within one month" (Art. 12(3)).

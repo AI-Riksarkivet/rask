@@ -21,7 +21,7 @@ bucket `purge_bucket` and `force` are three SEPARATE opt-ins that never share a 
 """
 
 import logging
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing, suppress
 from functools import partial
 from typing import Annotated, Final
@@ -76,6 +76,8 @@ from catalog.schemas import (
 from catalog.services import granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded
+from catalog.services.events_owed import OwedEvent
+from catalog.services.owed_control import CatalogControl, owe_control
 from catalog.services.registries import ListingKey, ProtectionChange
 from catalog.services.row_locks import waiting_at_most
 from catalog.services.vend_probe import (
@@ -90,7 +92,6 @@ from catalog.services.vend_probe import (
 )
 from catalog.services.warehouses import WantedWarehouse
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.door_caller import caller_subject
@@ -197,7 +198,7 @@ async def establish_warehouse(
     *,
     wanted: WantedWarehouse,
     database: Database,
-    control: ControlEmitter,
+    control: CatalogControl,
     vendor: CredentialVendor,
     author: Author | None,
 ) -> WarehouseRecord:
@@ -228,18 +229,25 @@ async def establish_warehouse(
     actor = author.actor if author is not None else None
     if body.protected is not None:
         wanted = wanted.model_copy(update={"protection": ProtectionChange(protected=body.protected, by=actor or ANONYMOUS)})
-    replaced, record = await _write(request, context, wanted, database=database, author=author, standing=standing)
+
+    async def owe(session: AsyncSession, replaced: WarehouseRecord | None, record: WarehouseRecord) -> list[OwedEvent | None]:
+        # Owed with the warehouse's row and its grants, so none is announced unless all commit.
+        created = await owe_control(
+            control,
+            session,
+            action="warehouse_created",
+            object_type="warehouse",
+            object_id=fga_ids.warehouse_object(warehouse_id),
+            actor=actor,
+            extra={"bucket": bucket, "project": project},
+        )
+        if (replaced.protected if replaced is not None else False) == record.protected:
+            return [created]
+        return [created, await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=record.protected)]
+
+    record, owed = await _write(request, context, wanted, database=database, author=author, standing=standing, owe=owe)
     log.info("warehouse_created", extra={"warehouse": warehouse_id, "bucket": bucket, "project": project})
-    await emit_control(
-        control,
-        action="warehouse_created",
-        object_type="warehouse",
-        object_id=fga_ids.warehouse_object(warehouse_id),
-        actor=actor,
-        extra={"bucket": bucket, "project": project},
-    )
-    if (replaced.protected if replaced is not None else False) != record.protected:
-        await _announce_protection(control, warehouse_id, actor, protected=record.protected)
+    await control.send(*owed)
     return record
 
 
@@ -361,11 +369,19 @@ async def _require_a_conforming_store(
         raise ServiceUnavailableError(f"warehouse {warehouse_id!r} was not registered: its object store could not be probed ({', '.join(failed)}); retry")
 
 
-async def _write(
-    request: Request, context: AuthzContext, wanted: WantedWarehouse, *, database: Database, author: Author | None, standing: WarehouseRecord | None
-) -> tuple[WarehouseRecord | None, WarehouseRecord]:
-    """Write the warehouse ``wanted`` names, give it its row in its own catalog and seed its grants, in one transaction;
-    the warehouse the write replaced (``None`` for a new one) and the warehouse as written.
+async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood, and what announces it
+    request: Request,
+    context: AuthzContext,
+    wanted: WantedWarehouse,
+    *,
+    database: Database,
+    author: Author | None,
+    standing: WarehouseRecord | None,
+    owe: Callable[[AsyncSession, WarehouseRecord | None, WarehouseRecord], Awaitable[list[OwedEvent | None]]],
+) -> tuple[WarehouseRecord, list[OwedEvent | None]]:
+    """Write the warehouse ``wanted`` names, give it its row in its own catalog, seed its grants and owe what announces
+    them (``owe``, given the warehouse the write replaced, ``None`` for a new one, and the warehouse as written), in one
+    transaction; the warehouse as written and the events owed.
 
     The row is written first, so the database decides a race before anything else is touched: of two creates naming one
     bucket the second waits on the first's row and is refused, having written no catalog row and no tuple (ADR 0230 §1,
@@ -399,10 +415,13 @@ async def _write(
         actor = author.subject if author is not None else ANONYMOUS
         await object_grants.take_back_created(context.settings, context.client, obj=obj, actor=actor)
 
-    (replaced, record), _new, _granted = await granted_creates.create_with_grants(
-        database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back
+    async def owing(session: AsyncSession, written: tuple[WarehouseRecord | None, WarehouseRecord], _granted: None) -> list[OwedEvent | None]:
+        return await owe(session, *written)
+
+    (_replaced, record), _new, _granted, owed = await granted_creates.create_with_grants(
+        database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back, owe=owing
     )
-    return replaced, record
+    return record, owed
 
 
 async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, standing: WarehouseRecord | None) -> tuple[WarehouseRecord | None, WarehouseRecord, bool]:
@@ -534,7 +553,7 @@ async def _set_warehouse_status(
     *,
     context: AuthzContext,
     database: Database,
-    control: ControlEmitter,
+    control: CatalogControl,
 ) -> WarehouseResponse:
     """Shared deactivate/activate: admin-gate on the warehouse's OWN project, flip ``status``, persist.
 
@@ -560,9 +579,9 @@ async def _set_warehouse_status(
 
 
 async def change_warehouse_status(
-    database: Database, control: ControlEmitter, warehouse_id: str, *, status: WarehouseStatus, actor: str | None
+    database: Database, control: CatalogControl, warehouse_id: str, *, status: WarehouseStatus, actor: str | None
 ) -> WarehouseRecord:
-    """Deactivate or activate warehouse ``warehouse_id`` and announce it; the warehouse as written.
+    """Deactivate or activate warehouse ``warehouse_id`` and announce it, in one transaction; the warehouse as written.
 
     What both status doors do once their caller is authorized, and what the catalog does for a warehouse whose status
     drifted from what git declares ([[XC-213]]).
@@ -572,17 +591,22 @@ async def change_warehouse_status(
     """
     async with database.writing() as session:
         updated = await warehouses.set_status(session, warehouse_id, status=status)
+        owed = (
+            await owe_control(
+                control,
+                session,
+                action="warehouse_deactivated" if status is WarehouseStatus.DEACTIVATED else "warehouse_activated",
+                object_type="warehouse",
+                object_id=fga_ids.warehouse_object(warehouse_id),
+                actor=actor,
+            )
+            if updated is not None
+            else None
+        )
     if updated is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_status_changed", extra={"warehouse": warehouse_id, "status": status})
-    await emit_control(
-        control,
-        action="warehouse_deactivated" if status is WarehouseStatus.DEACTIVATED else "warehouse_activated",
-        object_type="warehouse",
-        object_id=fga_ids.warehouse_object(warehouse_id),
-        actor=actor,
-        extra={},
-    )
+    await control.send(owed)
     return updated
 
 
@@ -716,9 +740,9 @@ async def set_warehouse_protection(
 
 
 async def protect_warehouse(
-    database: Database, control: ControlEmitter, warehouse_id: str, *, project: str, change: ProtectionChange, actor: str | None
+    database: Database, control: CatalogControl, warehouse_id: str, *, project: str, change: ProtectionChange, actor: str | None
 ) -> None:
-    """Arm or clear ``project``'s warehouse ``warehouse_id``'s deletion protection and announce it.
+    """Arm or clear ``project``'s warehouse ``warehouse_id``'s deletion protection and announce it, in one transaction.
 
     What the protection door does once its caller is authorized, and what the catalog does for a warehouse whose
     protection drifted from what git declares ([[XC-213]]).
@@ -728,21 +752,22 @@ async def protect_warehouse(
     """
     async with database.writing() as session:
         written = await warehouses.set_protection(session, warehouse_id, project=project, change=change)
+        owed = await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=change.protected) if written is not None else None
     if written is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_protection_set", extra={"warehouse": warehouse_id, "protected": change.protected})
-    await _announce_protection(control, warehouse_id, actor, protected=change.protected)
+    await control.send(owed)
 
 
-async def _announce_protection(control: ControlEmitter, warehouse_id: str, actor: str | None, *, protected: bool) -> None:
-    """Announce that ``actor`` armed or cleared the warehouse's deletion protection."""
-    await emit_control(
+async def _owe_protection(control: CatalogControl, session: AsyncSession, *, warehouse_id: str, actor: str | None, protected: bool) -> OwedEvent | None:
+    """Owe, in ``session``'s transaction, that ``actor`` armed or cleared the warehouse's deletion protection."""
+    return await owe_control(
         control,
+        session,
         action="warehouse_protected" if protected else "warehouse_unprotected",
         object_type="warehouse",
         object_id=fga_ids.warehouse_object(warehouse_id),
         actor=actor,
-        extra={},
     )
 
 
@@ -873,8 +898,8 @@ async def delete_warehouse(
     async with announcer.announcing(
         door="delete_warehouse", target=fga_ids.warehouse_object(warehouse_id), announcements=[*announced.detached.values(), announced.deleted]
     ) as filing:
-        steps = _cascade_the_delete(delete, ns_conn, context=context)
-        landed = await _run_the_cascade(steps, delete, announced=announced, filing=filing)
+        steps = _cascade_the_delete(delete, ns_conn, context=context, owe=partial(_owe_the_end, filing=filing, announced=announced))
+        landed, owed = await _run_the_cascade(steps, delete, announced=announced, filing=filing)
 
         log.info(
             "warehouse_deleted",
@@ -891,10 +916,8 @@ async def delete_warehouse(
                 "forced": force,
             },
         )
-        # Sent with what the delete dropped and purged, under the id the planned event was filed with.
-        planned = announced.planned
-        actual = planned.model_copy(update={"extra": {**planned.extra, "namespaces_dropped": landed.namespaces_dropped, "objects_purged": landed.purged}})
-        await filing.send(announced.deleted.model_copy(update={"message": ControlMessage(event=actual)}))
+        # Owed with the row's ending, with what the delete dropped and purged, under the id the planned event was filed with.
+        await filing.sent(owed)
     answer = DeleteWarehouseResponse(
         id=warehouse_id,
         bucket=delete.bucket,
@@ -935,14 +958,27 @@ async def _to_delete(warehouse_id: str, context: AuthzContext, database: Databas
     return warehouse_its_doors_manage(warehouse_id, await _administered(record, warehouse_id, context), context.token)
 
 
-async def _run_the_cascade(steps: AsyncGenerator[_Step], delete: _WarehouseDelete, *, announced: _DeleteAnnouncements, filing: Filing) -> _Landed:
-    """Run a warehouse delete's ``steps``, announcing each detached table: what landed, or the partial refusal."""
+async def _owe_the_end(session: AsyncSession, landed: _Landed, *, filing: Filing, announced: _DeleteAnnouncements) -> OwedEvent | None:
+    """Owe ``warehouse_deleted`` in the transaction that ends the warehouse's row, with what the delete dropped and purged,
+    under the id the planned event was filed with."""
+    planned = announced.planned
+    actual = planned.model_copy(update={"extra": {**planned.extra, "namespaces_dropped": landed.namespaces_dropped, "objects_purged": landed.purged}})
+    return await filing.owe(session, announced.deleted.model_copy(update={"message": ControlMessage(event=actual)}))
+
+
+async def _run_the_cascade(
+    steps: AsyncGenerator[_Step], delete: _WarehouseDelete, *, announced: _DeleteAnnouncements, filing: Filing
+) -> tuple[_Landed, OwedEvent | None]:
+    """Run a warehouse delete's ``steps``, announcing each detached table: what landed and the end it owed, or the partial
+    refusal."""
     landed = _Landed()
+    owed: OwedEvent | None = None
     try:
         # Each step is counted as it lands, so a failure part-way reports what landed before it.
         async with aclosing(steps):
             async for step in steps:
                 landed = landed.added(step.landed)
+                owed = step.owed or owed
                 await _announce_a_detached_table(step, announced=announced, filing=filing)
     except Exception as exc:
         # Partial-failure honesty (Decision 3), the half a raised error would otherwise erase: once the first
@@ -960,7 +996,7 @@ async def _run_the_cascade(steps: AsyncGenerator[_Step], delete: _WarehouseDelet
             # failed), and a re-issue is what finishes it.
             raise
         raise _partially_deleted(landed, delete) from exc
-    return landed
+    return landed, owed
 
 
 async def _announce_a_detached_table(step: _Step, *, announced: _DeleteAnnouncements, filing: Filing) -> None:
@@ -1038,6 +1074,8 @@ class _Step(BaseModel):
 
     landed: _Landed
     detached: tuple[str, ...] | None = None
+    #: The warehouse's end, owed in the transaction that ended its row: the last step's.
+    owed: OwedEvent | None = None
 
 
 class _DeletePlan(BaseModel):
@@ -1128,8 +1166,40 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
     return _DeleteAnnouncements(detached=detached, planned=planned, deleted=deleted)
 
 
-async def _cascade_the_delete(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:
-    """Remove what the warehouse holds in the order :func:`delete_warehouse` states, its record last, yielding each step as it lands."""
+async def _cascade_the_delete(
+    delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext, owe: Callable[[AsyncSession, _Landed], Awaitable[OwedEvent | None]]
+) -> AsyncGenerator[_Step]:
+    """Remove what the warehouse holds in the order :func:`delete_warehouse` states, its record last, yielding each step as
+    it lands; ``owe`` writes the warehouse's end, given what landed before it, in the transaction that ends its row."""
+    so_far = _Landed()
+    async with aclosing(_empty_the_warehouse(delete, ns_conn, context=context)) as emptying:
+        async for step in emptying:
+            so_far = so_far.added(step.landed)
+            yield step
+    # The warehouse's grants and its row end LAST, in one transaction holding the row. The row is what the door is
+    # addressed by, so a failure before it keeps the warehouse for the re-issue that finishes it; and a create converging
+    # onto the warehouse meanwhile waits on the row and then finds none standing, so no grant it would seed outlives the
+    # delete (ADR 0230 §6). A purge removes the row with the bytes; a delete keeping them keeps it as the bucket's claim.
+    revoked = 0
+    owed: OwedEvent | None = None
+    try:
+        async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
+            # A row no delete marks is no longer this one's: another delete ended it, and a create may stand there since.
+            if await warehouses.hold_for_ending(session, delete.warehouse_id):
+                revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
+                await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id)
+                owed = await owe(session, so_far)
+    except Exception:
+        # A row whose ending failed after its grants went: the partial answer counts what the store lost.
+        if revoked:
+            yield _Step(landed=_Landed(revoked=revoked))
+        raise
+    yield _Step(landed=_Landed(revoked=revoked), owed=owed)
+
+
+async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:
+    """Remove everything the warehouse holds and its catalog row, and purge its bucket where asked, yielding each step as
+    it lands: all a delete does before the warehouse's own grants and row end."""
     for entry in delete.trashed:
         async with aclosing(_end_trashed(entry, delete, context=context)) as ending:
             async for step in ending:
@@ -1151,23 +1221,6 @@ async def _cascade_the_delete(delete: _WarehouseDelete, ns_conn: LanceNamespace 
     if delete.purge_bucket:
         purged = await run_in_threadpool(warehouses.purge_bucket, delete.bucket, delete.so)
         yield _Step(landed=_Landed(purged=purged, bucket_purged=True))
-    # The warehouse's grants and its row end LAST, in one transaction holding the row. The row is what the door is
-    # addressed by, so a failure before it keeps the warehouse for the re-issue that finishes it; and a create converging
-    # onto the warehouse meanwhile waits on the row and then finds none standing, so no grant it would seed outlives the
-    # delete (ADR 0230 §6). A purge removes the row with the bytes; a delete keeping them keeps it as the bucket's claim.
-    revoked = 0
-    try:
-        async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
-            # A row no delete marks is no longer this one's: another delete ended it, and a create may stand there since.
-            if await warehouses.hold_for_ending(session, delete.warehouse_id):
-                revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
-                await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id)
-    except Exception:
-        # A row whose ending failed after its grants went: the partial answer counts what the store lost.
-        if revoked:
-            yield _Step(landed=_Landed(revoked=revoked))
-        raise
-    yield _Step(landed=_Landed(revoked=revoked))
 
 
 async def _remove_every_subtree(delete: _WarehouseDelete, ns_conn: LanceNamespace, *, context: AuthzContext) -> AsyncGenerator[_Step]:

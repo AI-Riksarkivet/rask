@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 
 from catalog.api.dependencies import ObjectUuids, Resolver, control_emitter_of
 from catalog.core.config import Settings
-from lakehouse.events.control_emit import ControlEmitter
+from catalog.services.owed_control import CatalogControl
 from lakehouse.storage.options import StorageOptions
 
 
@@ -32,7 +32,7 @@ class Tick:
         control: The control emitter the tick announces on; the app's own, naming each object by its uuids, unless given.
     """
 
-    def __init__(self, app: FastAPI, settings: Settings, *, clock: Callable[[], datetime] = _utc_now, control: ControlEmitter | None = None) -> None:
+    def __init__(self, app: FastAPI, settings: Settings, *, clock: Callable[[], datetime] = _utc_now, control: CatalogControl | None = None) -> None:
         self.app = app
         self.settings = settings
         self.clock = clock

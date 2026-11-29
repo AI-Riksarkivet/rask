@@ -157,7 +157,7 @@ _RELAY_CLAIM = claim_key(RELAY_TIMER)
     [
         pytest.param("true", "s3:GetObject", _RELAY_CLAIM, True, id="reads-its-own-claim"),
         pytest.param("true", "s3:PutObject", _RELAY_CLAIM, True, id="claims-its-own-windows"),
-        pytest.param("true", "s3:PutObject", claim_key("catalog-control-relay"), False, id="claims-no-catalog-timer"),
+        pytest.param("true", "s3:PutObject", claim_key("catalog-events-relay"), False, id="claims-no-catalog-timer"),
         pytest.param("true", "s3:PutObject", "_locations/table-x.json", False, id="writes-no-record"),
         pytest.param("true", "s3:DeleteObject", _RELAY_CLAIM, False, id="deletes-no-claim"),
         pytest.param("false", "s3:PutObject", _RELAY_CLAIM, False, id="claims-nothing-with-the-relay-off"),

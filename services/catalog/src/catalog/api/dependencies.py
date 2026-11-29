@@ -26,10 +26,11 @@ from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
 from catalog.core.run_context import RunContext
 from catalog.core.vending import CredentialVendor
 from catalog.services import object_uuids, provenance_namespace, table_claims, warehouses
+from catalog.services.events_owed import OwedEvent
+from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import versions
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
@@ -756,36 +757,57 @@ class UuidNamingControlEmitter:
     ``object_id`` when it names a uuid object, and the uuid of the namespace the object is in, read by name after the
     door acted. A door that ends its object or moves it (a drop, a deregister, a rename) reads that uuid before it acts
     and sets it, and it stands. An object no uuid identifies is named by its name ([[LH-534]]) and keeps no ``object_uuid``.
+
+    The namespace's uuid is read through the store, so an event owed in a door's transaction is :meth:`named` before
+    that transaction opens; :meth:`owe` fills only what the event's own ``object_id`` says.
     """
 
-    def __init__(self, inner: ControlEmitter, uuids: ObjectUuids) -> None:
+    def __init__(self, inner: CatalogControl, uuids: ObjectUuids) -> None:
         self._inner = inner
         self._uuids = uuids
 
     async def emit(self, event: CatalogControlEvent) -> None:
-        kind, _, key = event.object_id.partition(":")
-        if kind in ("table", "namespace") and event.object_name is not None:
-            update: dict[str, str | None] = {}
-            if event.object_uuid is None and is_spelled_as_a_uuid(key):
-                update["object_uuid"] = key
-            if event.namespace_uuid is None:
-                update["namespace_uuid"] = await self._uuids.namespace_of(event.object_name)
-            event = event.model_copy(update=update)
-        await self._inner.emit(event)
+        await self._inner.emit(await self.named(event))
+
+    async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
+        named = _with_own_uuid(event)
+        if _names_by_name(named) and named.namespace_uuid is None and named.object_name is not None:
+            named = named.model_copy(update={"namespace_uuid": await self._uuids.namespace_of(named.object_name)})
+        return named
+
+    async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
+        return await self._inner.owe(session, _with_own_uuid(event))
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        await self._inner.send(*owed)
 
 
-def control_emitter_of(request: Request, uuids: ObjectUuids) -> ControlEmitter:
-    """The control-plane change-event emitter built in the app lifespan, the no-op one where emission is off, naming each
+def _names_by_name(event: CatalogControlEvent) -> bool:
+    """Whether ``event`` names a table or a namespace, by its uuid object and its name."""
+    kind = event.object_id.partition(":")[0]
+    return kind in ("table", "namespace") and event.object_name is not None
+
+
+def _with_own_uuid(event: CatalogControlEvent) -> CatalogControlEvent:
+    """``event`` with the ``object_uuid`` its own ``object_id`` names, where it names a table or namespace by a uuid."""
+    key = event.object_id.partition(":")[2]
+    if _names_by_name(event) and event.object_uuid is None and is_spelled_as_a_uuid(key):
+        return event.model_copy(update={"object_uuid": key})
+    return event
+
+
+def control_emitter_of(request: Request, uuids: ObjectUuids) -> CatalogControl:
+    """The control-plane change-event emitter built in the app lifespan, the off one where emission is off, naming each
     object it announces by its uuid."""
-    return UuidNamingControlEmitter(app_wire(request, "control_emitter", ControlEmitter), uuids)
+    return UuidNamingControlEmitter(app_wire(request, "control_emitter", CatalogControl), uuids)
 
 
-async def get_control_emitter(request: Request, uuids: ObjectUuidsDep) -> ControlEmitter:
+async def get_control_emitter(request: Request, uuids: ObjectUuidsDep) -> CatalogControl:
     """:func:`control_emitter_of` the request, as a dependency."""
     return control_emitter_of(request, uuids)
 
 
-ControlEmitterDep = Annotated[ControlEmitter, Depends(get_control_emitter)]
+ControlEmitterDep = Annotated[CatalogControl, Depends(get_control_emitter)]
 
 
 def _utc_now() -> datetime:

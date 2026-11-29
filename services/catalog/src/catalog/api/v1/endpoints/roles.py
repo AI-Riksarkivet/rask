@@ -42,7 +42,7 @@ from catalog.core.identifiers import require_names
 from catalog.schemas import AssigneeRequest, Role, RoleCreateRequest, RoleDeleted, RoleList, RoleRecord
 from catalog.services import project_admins, role_grants, roles
 from catalog.services import projects as project_registry
-from lakehouse.events.control_emit import emit_control
+from catalog.services.owed_control import owe_control
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -126,6 +126,20 @@ async def create_role(
     try:
         async with database.writing() as session:
             record = await roles.create_role(session, role_id=role_id, project=project_id, name=body.name, description=body.description, created_by=actor)
+            # Owed with the role's row, so the role and its announcement commit together or not at all.
+            owed = (
+                await owe_control(
+                    control,
+                    session,
+                    action="role_created",
+                    object_type="role",
+                    object_id=obj,
+                    actor=actor_of(context.token),
+                    extra={"project": project_id, "name": record.name},
+                )
+                if record is not None
+                else None
+            )
     except CommitOutcomeUnknownError:
         raise
     except BaseException:
@@ -135,14 +149,7 @@ async def create_role(
         await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
         raise NamespaceAlreadyExistsError(f"project {project_id!r} already holds a role named {body.name!r}")
     audit(AuditAction.ROLE_CREATE, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, name=record.name)
-    await emit_control(
-        control,
-        action="role_created",
-        object_type="role",
-        object_id=obj,
-        actor=actor_of(context.token),
-        extra={"project": project_id, "name": record.name},
-    )
+    await control.send(owed)
     return Role(**record.model_dump(), assignees=[])
 
 
@@ -187,9 +194,11 @@ async def delete_role(
     actor, announced = caller_subject(context.token), actor_of(context.token)
     ending = await announcing.role_ending(wired, role, actor=announced, reason="role_deleted")
     async with announcer.announcing(door="delete_role", target=roles.role_object(role.id), announcements=ending.announcements()) as filing:
-        removed = await role_grants.end_role(wired, role, database=database, actor=actor, permit=_admin_grant(context=context, role=role))
+        removed, owed = await role_grants.end_role(
+            wired, role, database=database, actor=actor, permit=_admin_grant(context=context, role=role), owe=ending.owing(filing)
+        )
         audit(AuditAction.ROLE_DELETE, AuditOutcome.SUCCESS, subject=actor, resource=roles.role_object(role.id), project=project_id, removed=len(removed))
-        await ending.send(filing, removed, actor=announced, reason="role_deleted")
+        await ending.send(filing, removed, owed=owed, actor=announced, reason="role_deleted")
     return RoleDeleted(role=role, tuples_revoked=len(removed))
 
 

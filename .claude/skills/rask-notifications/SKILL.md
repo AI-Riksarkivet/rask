@@ -137,7 +137,19 @@ await emit_control(  # best-effort; never raises into a committed mutation
 Send it **after** the backend mutation and its audit succeed, so a change that did not happen is never announced, and
 in the catalog **file it before the mutation** (`catalog.api.announcing.Announcer.announcing`, ADR 0205): a door that
 fails between its change and its send then has the event sent by the catalog's finish, under the `event_id` it built,
-once the store shows the change landed. A
+once the store shows the change landed.
+
+**In the catalog every control event is a row it owes the bus** (`rask.events_owed`, ADR 0230 §7,
+`catalog.services.owed_control`). A door whose change is itself a row of the catalog's database (a principal's
+offboarding, a role, a data contract, a maintenance policy, a project, a warehouse) OWES the event in that change's
+transaction and sends it once the transaction committed: `owed = await control.owe(session, event)` (or
+`owe_control(control, session, ...)`, or `filing.owe(session, announcement)` for a filed one) inside the
+`database.writing()` block, then `await control.send(owed)` after it, so the change and its event commit together or not
+at all. An event naming a table or namespace by name is `await control.named(event)` BEFORE the block opens, since naming
+reads the store. Every other door keeps `emit_control`, which owes the row in a transaction of its own right after the
+change and publishes it; never call `emit` inside an open transaction (it is refused as a second connection, and the
+event falls back to one unowed publish). A publish the bus did not take leaves the row owed for the catalog's relay
+(`catalog.api.events_relay`). A
 table's or namespace's `object_id` is its uuid object (`table:<uuid>`, the object its grants are held by, [[LH-524]])
 with its name in `object_name`, and the typed `object_uuid` and `namespace_uuid` name it (or the one a grant or policy
 is scoped to) by its uuids (ADR 0173 §10). The catalog's control emitter fills `object_uuid` from `object_id` and the
@@ -155,12 +167,14 @@ missing subject, a bare `user:`, `*` and a service account's principal name nobo
 **The emitter signs, and `make_control_emitter(sign=...)` has no default** ([[XC-078]]). A producer passes
 `attach_control_signature` over its own `SigningKeyHolder` (the catalog's, `catalog/core/control_signing.py`, declares
 the `user:` actor it authenticated; maintenance signs as itself), or `None` when it holds no signing identity, which
-only a door verifying nothing acts on. A signer whose key is unresolved publishes and stages nothing: the event is
-withheld and counted under `reason="unsigned"`, outbox or not, and the signer reports itself not ready. The catalog
-therefore refuses every write it would announce while its key is unresolved, 503 code 17 before the commit
-(`catalog/api/signing_gate.py`, [[XC-095]]); a producer with no such gate loses what it emits while its key is
-unresolved. No relay signs: the catalog's control relay republishes a staged event verbatim only when it verifies as
-signed by the catalog's own identity and retires anything else as poison.
+only a door verifying nothing acts on. A signer whose key is unresolved publishes nothing unsigned and reports itself
+not ready. In the catalog an event owed with its change (`control.owe`) it cannot sign fails that change's transaction
+with a 503 code 17 (`ControlEventUnsignedError`), so the change is not made; one emitted after its change (`emit_control`)
+is withheld and counted under `reason="unsigned"`. The catalog also refuses every write it would announce while its key
+is unresolved, 503 code 17 before the commit (`catalog/api/signing_gate.py`, [[XC-095]]); a producer with no such gate
+loses what it emits while its key is unresolved. No relay signs: the catalog's relay of events owed publishes a row's
+own body (`publish_owed`) only when it verifies as signed by the catalog's own identity, and marks anything else
+refused, kept and listed at `/management/v1/events-owed/refused` until the estate admin asks for it again or ends it.
 
 **A notifier that enforces signatures hears an action only from the role that emits it.**
 `lakehouse.events.control_events.control_signer_role(action)` names that role; a notifier's door verifies the envelope's

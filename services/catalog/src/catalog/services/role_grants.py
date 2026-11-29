@@ -14,6 +14,7 @@ delete whose commit outcome is unknown removes nothing after it: the role may st
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from lance_namespace import ServiceUnavailableError
@@ -24,8 +25,10 @@ from lakehouse.governed import fga_reads, fga_writes
 
 if TYPE_CHECKING:
     from openfga_sdk.client import OpenFgaClient
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
     from catalog.schemas import RoleRecord
+    from catalog.services.events_owed import OwedEvent
     from lakehouse.database import Database
 
 
@@ -39,11 +42,12 @@ async def end_role(
     database: Database,
     actor: str,
     permit: project_admins.Permit | None = None,
-) -> list[fga_writes.ClientTuple]:
-    """End ``role``: every tuple naming it and on it, and its row; the tuples removed. With ``client`` ``None``
-    (authorization off) only the row is deleted. ``permit`` is asked with the projects whose ``admin`` reaches the role,
-    since ending it unmakes those administrators, before anything is revoked and again on the read each removal is
-    judged by.
+    owe: Callable[[AsyncSession], Awaitable[OwedEvent | None]] | None = None,
+) -> tuple[list[fga_writes.ClientTuple], OwedEvent | None]:
+    """End ``role``: every tuple naming it and on it, and its row; the tuples removed, and what ``owe`` wrote in the
+    transaction that deletes the row (the role's end, announced with it). With ``client`` ``None`` (authorization off)
+    only the row is deleted. ``permit`` is asked with the projects whose ``admin`` reaches the role, since ending it
+    unmakes those administrators, before anything is revoked and again on the read each removal is judged by.
 
     Raises:
         ConcurrentModificationError: Ending it would leave a project nobody administers; nothing was changed.
@@ -53,7 +57,8 @@ async def end_role(
     if client is None:
         async with database.writing() as session:
             await roles.end_role(session, role.id)
-        return []
+            owed = await owe(session) if owe is not None else None
+        return [], owed
     subject, obj = roles.assignees_of(role.id), roles.role_object(role.id)
     naming = await subject_tuples.tuples_naming(client, subject)
     await subject_tuples.refuse_stranding(client, subject, naming, who=f"role {role.name!r}", permit=permit)
@@ -63,9 +68,10 @@ async def end_role(
         removed.extend(await project_admins.withdraw(client, assigned, actor=actor, origin="lifecycle_delete", permit=permit))
     async with database.writing() as session:
         await roles.end_role(session, role.id)
+        owed = await owe(session) if owe is not None else None
     if edge := [t for t in on_it if t.relation == "project"]:
         try:
             removed.extend(await fga_writes.delete_tuples(client, edge, actor=actor, origin="lifecycle_delete"))  # noqa: TID251
         except ServiceUnavailableError:
             log.exception("role_edge_not_removed", extra={"role": obj})
-    return removed
+    return removed, owed

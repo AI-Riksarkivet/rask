@@ -365,7 +365,7 @@ a token.
 
 **Switching operator mode on (or after a trust-root change)** takes the bus down for a few minutes, because a reload
 cannot change the operator or the system account and a pod restarted alone into operator mode cannot join the others:
-quiesce (outboxes at depth 0); `kubectl scale statefulset/rask-nats --replicas=0` and wait until no NATS pod exists; run
+quiesce (the lineage outbox at depth 0 and `catalog_events_owed_owed` at 0); `kubectl scale statefulset/rask-nats --replicas=0` and wait until no NATS pod exists; run
 `make k3s-up`, whose `k3s-fixtures` installs the fixture with `nats.auth.server=true` and restores the three replicas
 together (each waits for ESO's `rask-nats-auth`) and whose stream Job runs as `admin` and recreates the streams and
 their durable consumers empty; each service's own connection opens again by itself, and its consumer is pulled again once
@@ -490,8 +490,10 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
 The catalog keeps its governance records in a Postgres database of its own on the platform's server, beside OpenFGA's
 database when the chart runs OpenFGA, each with roles of its own. The records move into it kind by kind
 ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)): the principals the estate admin offboarded,
-the projects' roles, the tables' data contracts and the maintenance policies are its tables (`rask.principals`,
-`rask.roles`, `rask.contracts`, `rask.maintenance_policies`). The chart creates no database, no role and no grant on a server: the release
+the projects' roles, the tables' data contracts, the maintenance policies, the projects, the warehouses and the grants
+git declares are its tables (`rask.principals`, `rask.roles`, `rask.contracts`, `rask.maintenance_policies`,
+`rask.projects`, `rask.warehouses`, `rask.declared_grants`), and so is every control event the catalog owes the bus,
+written with the change it announces and kept until the bus takes it (`rask.events_owed`). The chart creates no database, no role and no grant on a server: the release
 applies the schema, and the platform's DBA creates the database and its roles once. In development the `postgres`
 fixture's provisioning Job (`rask-postgres-provision-r<n>`) runs the same statements on every install of the fixture,
 from `deploy/fixtures/postgres/chart/files/provision.sql`, which a DBA can run as it is (`psql -v migrator=... -v
@@ -515,7 +517,7 @@ CREATE ROLE rask_issuer      LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATI
 GRANT rask_migrator, rask_catalog, rask_maintenance TO rask_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 CREATE ROLE rask_session_ender NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 GRANT pg_signal_backend TO rask_session_ender;
-CREATE DATABASE catalog OWNER rask_migrator;  -- any collation: every key column of the schema compares by code point (revision 0006)
+CREATE DATABASE catalog OWNER rask_migrator;  -- any collation: every key column of the schema compares by code point (revision 0006, and each key a later revision makes)
 REVOKE ALL ON DATABASE catalog FROM PUBLIC;
 GRANT CONNECT ON DATABASE catalog TO rask_catalog, rask_maintenance, rask_issuer;
 -- for each other database on the server, unless a role of another tenant relies on PUBLIC's CONNECT there:
@@ -549,8 +551,13 @@ other grant is made by the revision that creates the table, so least privilege i
 (`services/catalog/src/catalog/migrations/versions/`). At revision `0004` the catalog's role holds `USAGE` on `rask`,
 `SELECT` on `rask.alembic_version`, `SELECT, INSERT` on `rask.principals` (a record is written once and never changed),
 `SELECT, INSERT, DELETE` on `rask.roles`, and `SELECT, INSERT, UPDATE, DELETE` on `rask.contracts` and
-`rask.maintenance_policies`; maintenance's role holds `USAGE`, `SELECT` on `rask.alembic_version` and `SELECT` on
-`rask.maintenance_policies`, and changes nothing. Neither may create or alter anything. Size the server's connection
+`rask.maintenance_policies`; from revision `0007` it also holds `SELECT, INSERT, UPDATE, DELETE` on `rask.events_owed`,
+the rows it owes the bus, which it writes, marks sent or refused and prunes. Maintenance's role holds `USAGE`, `SELECT`
+on `rask.alembic_version` and `SELECT` on `rask.maintenance_policies`, and changes nothing; it holds no grant on
+`rask.events_owed`. A refused row an operator will not send again is ended at
+`DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
+list and clears `CatalogEventsRefused`. The catalog reads nothing under `s3://<objectStore.bucket>/_control_outbox/`: what
+an earlier image staged there is never delivered from it, and the prefix may be removed. Neither may create or alter anything. Size the server's connection
 limit for `postgres.catalog.pool.size` connections a catalog replica and `postgres.catalog.pool.maintenanceSize` (one) a
 maintenance replica, a readiness login of each pod beside them, and one for each running migration Job.
 
@@ -653,7 +660,7 @@ written its role, and the store issues it no credential while its engine cannot 
 development, until the fixture's provisioning Job has run): that run fails and the Job runs it again within its
 deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
-- `the catalog's database schema is at revision 0006`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision 0007`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
 - `the migration was issued no database credential: ...`: the store did not admit the Job's login (its role
   `<release>-database-migrator`, bound to `<release>-sa-catalog-migrate` for `openbao.identity.audience`, or the network
@@ -674,10 +681,10 @@ refusing to start, as below, until a release at least as new is applied.
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
 to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0006: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs 0007: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0006): a newer
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0007): a newer
   release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
   a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
 

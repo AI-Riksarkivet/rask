@@ -7,10 +7,39 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import cast
 
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from catalog.api.announcing import Announcer, Filing
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, LineageMarker, Message
+from catalog.services.events_owed import OwedEvent
 from lakehouse.events.control_emit import ControlEmitter
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
+
+
+class _EmittedWhenSent:
+    """``control`` as a filing owes through it: an event owed in a door's transaction is written nowhere and emitted when
+    the door sends it, after that transaction committed."""
+
+    def __init__(self, control: ControlEmitter) -> None:
+        self._control = control
+        self._owed: dict[str, CatalogControlEvent] = {}
+
+    async def emit(self, event: CatalogControlEvent) -> None:
+        await self._control.emit(event)
+
+    async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
+        return event
+
+    async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
+        del session
+        self._owed[event.event_id] = event
+        return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        for sent in owed:
+            if sent is not None and (event := self._owed.pop(sent.event_id, None)) is not None:
+                await self._control.emit(event)
 
 
 class _Unfiled:
@@ -40,7 +69,7 @@ class _Unfiled:
     @asynccontextmanager
     async def announcing(self, *, door: str, target: str, announcements: Sequence[Announcement]) -> AsyncGenerator[Filing]:
         del door, target, announcements
-        yield Filing(self._send, {})
+        yield Filing(self._send, {}, control=_EmittedWhenSent(self._control))
 
     async def landed(self, evidence: Evidence) -> bool:
         """Judged only on a keyed takeover, which no straight call of a door makes."""

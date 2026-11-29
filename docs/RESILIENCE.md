@@ -6,7 +6,7 @@ What happens when a service goes down, can we get corrupted state, and how do we
 > one dependency down at a time (the object store, OpenFGA, lineage, the bus, the issuer, the secret store) or kill the
 > catalog mid-commit, drive the doors a pipeline uses while it is gone, restore it, and hold the estate to criteria 1
 > and 4: every version a commit the pipeline made, one edge for each input it names, no delivery parked by lineage's
-> ingest lane, both outboxes drained. The e2e-stack kind lane runs them on every push, last, with `--chaos`; the deployed release runs
+> ingest lane, the lineage outbox drained. The e2e-stack kind lane runs them on every push, last, with `--chaos`; the deployed release runs
 > them only when invoked explicitly (`bash scripts/e2e_live.sh -m phase1 --require-live --chaos`), and a plain live
 > drive selects none. Their measured record is the next section; the table after it is the earlier point-in-time
 > record, each row run once by hand.

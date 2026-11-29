@@ -19,7 +19,8 @@ fixture's) or a user report — not a page.
   fixture in development; the platform's Vault or OpenBao in production), `greptimedb` (metrics), `dex` (OIDC).
 - **Signals**: Perses panels, `kubectl logs`, and the domain metrics —
   `lineage_events_processed_total{lance_lineage_outcome}` (incl. `dead_lettered`),
-  `outbox_depth` / `outbox_oldest_age_seconds` by `lance_outbox_lane` (`lineage`, `control`), the request thread pool
+  `outbox_depth` / `outbox_oldest_age_seconds` by `lance_outbox_lane` (`lineage`), what the catalog owes the bus
+  (`catalog_events_owed_owed`, `catalog_events_owed_oldest_age_seconds`, `catalog_events_owed_refused`), the request thread pool
   (`threadpool_busy`, `threadpool_limit`, `threadpool_waiting`), the catalog's bulk writes in flight
   (`catalog_writes_in_flight`), and each bus lane's own: `bus.deliveries` by `lance.bus.consumer` and
   `lance.bus.outcome` (`taken`, `again`, `parked` for a pulled consumer; `taken`, `failed` for the catalog's followed
@@ -228,9 +229,8 @@ refused to plan is picked up by its table's next scheduled pass.
 
 ## Outbox not draining
 
-**Symptom.** `outbox_depth` sustained > 0 and `outbox_oldest_age_seconds` climbing (the "alertable pair" panel), each
-under its lane: `lance_outbox_lane="lineage"` is the lineage outbox, which lineage's relay drains, and `"control"` the
-control outbox, which the catalog's control relay drains.
+**Symptom.** `outbox_depth` sustained > 0 and `outbox_oldest_age_seconds` climbing (the "alertable pair" panel), under
+`lance_outbox_lane="lineage"`: the lineage outbox, which lineage's relay drains.
 
 **Cause.** An outbox stages each event durably before publishing; its relay drains it. A sustained
 non-zero depth means the relay isn't draining — usually the lineage service or NATS is unhealthy. A relay tick that
@@ -239,13 +239,37 @@ cannot list its outbox reports no depth at all and fails its timer's turn (`Lake
 **Diagnose.** Lineage pod health + logs; NATS health. A healthy relay drives depth back toward 0. `outbox_drop_failed_total`
 rising with the depth means the store refuses a publisher's deletes of events it delivered: nothing is lost, since the
 relay re-delivers and drops each copy, but every staged event is delivered twice until the publisher's delete grant on
-the outbox prefix is mended. On the catalog's
-control lane (`service.name` catalog), `control_relay_keys_unavailable` lines mean the catalog cannot read
-`signing-public-<catalog identity>` from the secret store, so nothing staged is delivered until it can; `control_outbox_unverifiable` lines
-mean something other than the catalog wrote under `_control_outbox`: treat that as a forgery
-(§ A bus door refusing events).
+the outbox prefix is mended.
 
 **Act.** Restore lineage / the bus; the relay re-ingests staged survivors idempotently on recovery.
+
+## Events owed not sent
+
+**Symptom.** `CatalogEventsOwedAging` (critical): `catalog_events_owed_oldest_age_seconds` past 300 s, with
+`catalog_events_owed_owed` the rows waiting; or `CatalogEventsRefused` (warning): `catalog_events_owed_refused` above 0.
+
+**Cause.** Every control event is a row the catalog owes the bus (ADR 0230 §7), written with the change it announces and
+published by its door once that commits; the catalog's relay (`catalog-events-relay`, one replica a window) publishes
+what the bus did not take, in the order written, under each event's id. A row owed for minutes is a bus that takes
+nothing, a relay that does not run, or keys the relay cannot verify a row with. A refused row is one the bus can never
+take: too large for it (`oversize`), no control event (`invalid`), not signed by the catalog's own key (`signature`), or holding an event under another id than its row's (`identity`).
+
+**Diagnose.** The catalog's `events_relay_publish_failed` (the bus's answer), `events_relay_keys_unavailable` (the
+catalog cannot read `signing-public-<catalog identity>` from the secret store, so nothing owed is delivered until it
+can) and `events_relay_no_bus` logs; `LakehouseTimerStopped` for the relay's timer. A refused row is logged as
+`event_owed_refused` with its reason, and listed at `GET /management/v1/events-owed/refused` (the estate admin's
+`can_read_parked_events`). A `signature` refusal is a row the catalog did not write: treat it as a forgery
+(§ A bus door refusing events).
+
+**Act.** Restore the bus or the relay; it publishes every owed row once the bus takes it. A resend inside the stream's
+two-minute duplicate window is stored once; with the database away longer than that window, a row sent whose mark was
+lost is published again, and a reader keys on `event_id`. Events of one object are not delivered in order: one whose door
+publish failed arrives after a later one that went out at once. A door that announces after its change publishes once
+and holds no copy while the database is away. A refused row whose cause is fixed is asked for again at
+`POST /management/v1/events-owed/{event_id}/retry` (`can_replay_parked_events`), and the next tick sends it; one nobody
+will send is ended at `DELETE /management/v1/events-owed/{event_id}`. `CatalogEventsOwedAging` is critical because an
+owed row is a change nobody has been told of. An `invalid`, `signature`, `identity`, `oversize` or `duplicate` refusal names its
+cause; `duplicate` is an id the stream holds for another event within its window.
 
 ## Committed versions re-announced
 
@@ -323,7 +347,7 @@ there, and one made by hand before git declared it is taken over as it stands.
 
 ## A timer has stopped
 
-**Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-control-relay`, `catalog-erasure-release`,
+**Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-events-relay`, `catalog-erasure-release`,
 `catalog-commit-reconcile`, `catalog-commit-walk`, `catalog-branch-trash`, `catalog-manifest-reclaim`,
 `catalog-declaration-converge` or `lineage-relay`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
 the timer took in fifteen minutes found its claim unreadable.
@@ -601,15 +625,14 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   publishes fail and its events wait staged; the store refuses deletes of delivered events, which are delivered again;
   the relay fails on staged events tick after tick. First check: the bus, then the store, then the relay's log.
 - `OutboxPoisonDropped` (warning): a relay discarded a staged object it can never deliver. First check: the
-  `lineage_outbox_poison_dropped` or `control_outbox_unverifiable` log for the object and who wrote it.
-- `ControlOutboxNotDraining`, `ControlOutboxBacklogAging` (warnings): the control outbox holds events the catalog's
-  control relay is not republishing. First check: the catalog's `control_outbox_republish_failed` and
-  `control_relay_keys_unavailable` logs, then the bus.
-- `ControlEventsLost` (critical): a service could not publish control events that no outbox holds (it could not sign
-  them, or the bus refused them and it stages none). First check: the service's readiness (its signing key), the bus,
-  and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
-- `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait staged. First check:
-  the bus.
+  `lineage_outbox_poison_dropped` log for the object and who wrote it.
+- `CatalogEventsOwedAging` (critical), `CatalogEventsRefused` (warning): the catalog has owed an event to the bus for
+  five minutes, or holds events the bus refused. See [Events owed not sent](#events-owed-not-sent).
+- `ControlEventsLost` (critical): a service could not publish control events that nothing holds (it could not sign
+  them, or the bus refused them and no row of events owed holds them). First check: the service's readiness (its
+  signing key), the bus, and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
+- `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait as rows of events owed.
+  First check: the bus.
 - `MaintenanceLineageEventsLost` (critical): a maintenance pass's lineage event did not reach the bus and no outbox
   holds it (`lance.maintenance.staged=false`), so lineage's feed does not record that pass. First check: the worker's
   `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log, then the bus.

@@ -204,6 +204,12 @@ class BusUnavailableError(RuntimeError):
     """The bus did not take a publish: nothing counts as delivered, and the caller's event stays where it staged it."""
 
 
+class MessageIdTakenError(BusUnavailableError):
+    """The stream acknowledged a publish as a duplicate and holds another event under its id: this event is not
+    delivered, and no publish of it under that id is until the stream's duplicate window has passed. A caller that keeps
+    one event a row tells it from the bus being away, which every other event behind it does not share."""
+
+
 class BusSettings(BaseSettings):
     """The bus as the chart names it to a pod, and the bus user that pod's process connects as."""
 
@@ -518,8 +524,12 @@ class Bus:
             acknowledged = await stream.publish(
                 topic, body, timeout=timeout, headers={Header.MSG_ID.value: message_id, "Content-Type": STRUCTURED_CONTENT_TYPE}
             )
-            if acknowledged.duplicate and not await _stored_carries(stream, acknowledged, body):
-                raise BusUnavailableError(f"the bus holds another message under the id of {message_id} on {topic}: the event is not delivered")
+            if acknowledged.duplicate:
+                carried = await _stored_carries(stream, acknowledged, body)
+                if carried is None:
+                    raise BusUnavailableError(f"the bus no longer holds the message it kept under the id of {message_id} on {topic}: not known delivered")
+                if not carried:
+                    raise MessageIdTakenError(f"the bus holds another message under the id of {message_id} on {topic}: the event is not delivered")
         except TimeoutError:
             raise
         except NatsError as exc:
@@ -912,8 +922,9 @@ async def _stored_after(stream_reads: JetStreamContext, stream: str, subject: st
     return messages
 
 
-async def _stored_carries(stream: JetStreamContext, acknowledged: PubAck, body: bytes) -> bool:
-    """Whether the message the stream kept at the acknowledged sequence carries the event ``body`` does.
+async def _stored_carries(stream: JetStreamContext, acknowledged: PubAck, body: bytes) -> bool | None:
+    """Whether the message the stream kept at the acknowledged sequence carries the event ``body`` does, or ``None`` when
+    the stream no longer holds that message, which says nothing about what it carried.
 
     The two bodies differ in their trace, since each publish carries its own, so the events are compared: ``data``, the
     event as its producer signed it.
@@ -921,7 +932,7 @@ async def _stored_carries(stream: JetStreamContext, acknowledged: PubAck, body: 
     try:
         stored = await stream.get_msg(acknowledged.stream, acknowledged.seq)
     except NotFoundError:
-        return False
+        return None
     kept = _event(stored.data or b"")
     return kept is not None and kept == _event(body)
 
@@ -1051,6 +1062,7 @@ __all__ = [
     "BusSettings",
     "BusUnavailableError",
     "Follow",
+    "MessageIdTakenError",
     "PullEndedError",
     "StreamPage",
     "bus_dependency",

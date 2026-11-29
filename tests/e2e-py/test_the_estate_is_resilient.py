@@ -76,7 +76,7 @@ import pytest
 import requests
 from byo_scenario import CATALOG, Commit, NamedRun, Tenant
 from chaos import Workload
-from correctness import as_named, edges_named, history_of, parked_since, rask_properties, recorded_edges, settled_control_outbox_depth, settled_outbox_depth
+from correctness import as_named, edges_named, history_of, parked_since, rask_properties, recorded_edges, settled_outbox_depth
 from pydantic import BaseModel
 from refusals import body_of, problem_code
 
@@ -260,8 +260,8 @@ class Drills:
         deliveries opens.
 
         Lineage's is the one durable consumer the readings depend on. The control lane has none: each catalog replica
-        follows it by reading the stream by sequence, with no consumer on the bus, and the control outbox's depth is
-        read on its own."""
+        follows it by reading the stream by sequence, with no consumer on the bus, and what the catalog owes it is a row of
+        its database, which the relay of events owed measures."""
         bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), bus.last_seq(INGEST_STREAM), within=RECOVERY_SECONDS)
         return datetime.now(UTC)
 
@@ -290,7 +290,7 @@ class Drills:
 
         Lance holds exactly the commits the pipeline was told landed, plus any whose answer was lost, each at most once;
         the edge list holds one edge for each input an acknowledged commit names, and at most one for a commit whose
-        answer was lost (LH-497); nothing parked from ``since``; and both outboxes drained.
+        answer was lost (LH-497); nothing parked from ``since``; and the lineage outbox drained.
         """
         names = ["$".join(table) for table in tables]
         author = self.pipeline.principal
@@ -303,14 +303,14 @@ class Drills:
         edges = recorded_edges(self.tenant.admin, names, expected=owed, within=RECOVERY_SECONDS)
         unowed = [edge for edge in edges if (edge.out_table, edge.out_branch, edge.out_version) in landed]
         parked = parked_since(self.tenant.admin, since)
-        depths = (settled_outbox_depth(self.tenant.admin, within=RECOVERY_SECONDS), settled_control_outbox_depth(within=RECOVERY_SECONDS))
+        depth = settled_outbox_depth(self.tenant.admin, within=RECOVERY_SECONDS)
 
         assert history == acknowledged | landed, "Lance holds a version the pipeline did not commit, or lacks one it was told landed"
         assert all(properties == lost[str(properties["rask.run_id"])] for properties in landed.values())
         assert [run for run, count in runs.items() if count > 1] == []
         assert Counter(edge for edge in edges if edge not in unowed) == Counter(owed)
         assert Counter(unowed) <= Counter(edges_named(landed)), f"a commit whose answer was lost has an edge it does not name, or two: {unowed}"
-        assert (parked, depths) == ([], (0, 0))
+        assert (parked, depth) == ([], 0)
 
 
 def _outage_failure(error: Exception) -> Literal["lost", "refused"] | None:

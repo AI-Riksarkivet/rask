@@ -27,7 +27,6 @@ __all__ = [
     "COMMIT_MARKS",
     "COMMIT_PENDING",
     "COMMIT_TURNS",
-    "CONTROL_OUTBOX",
     "CONTROL_PREFIXES",
     "ERASURE_OBLIGATIONS",
     "ERASURE_RELEASES",
@@ -77,7 +76,6 @@ TABLE_INPUTS: Final = "_table_inputs"
 
 # The queues: events staged before they are published.
 LINEAGE_OUTBOX: Final = "_lineage_outbox"
-CONTROL_OUTBOX: Final = "_control_outbox"
 #: A door's announcements, filed before the change they announce and removed once announced ([[LH-576]]).
 ANNOUNCEMENT_INTENTS: Final = "_announcement_intents"
 
@@ -121,7 +119,7 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
 )
 """The records a control-root backup copies and a restore brings back."""
 
-QUEUE_PREFIXES: Final[frozenset[str]] = frozenset({LINEAGE_OUTBOX, CONTROL_OUTBOX, ANNOUNCEMENT_INTENTS})
+QUEUE_PREFIXES: Final[frozenset[str]] = frozenset({LINEAGE_OUTBOX, ANNOUNCEMENT_INTENTS})
 """The outboxes and the announcements filed for them: a restore would publish events the estate already acted on, so a
 queue's recovery is to be empty."""
 

@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.services.events_owed import OwedEvent
 from catalog.services.row_locks import hold_key, waiting_at_most
 from lakehouse.database import Database
 from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
@@ -29,9 +30,11 @@ async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, 
     grant: Callable[[T], Awaitable[G]],
     stands: Callable[[AsyncSession], Awaitable[bool]],
     take_back: Callable[[], Awaitable[None]],
-) -> tuple[T, bool, G]:
-    """Write a create's row with ``write`` and then its grants with ``grant``, in one transaction under the id's lock
-    ``key``; what ``write`` answered, whether its row is new, and what ``grant`` answered.
+    owe: Callable[[AsyncSession, T, G], Awaitable[list[OwedEvent | None]]],
+) -> tuple[T, bool, G, list[OwedEvent | None]]:
+    """Write a create's row with ``write``, then its grants with ``grant``, then what announces them with ``owe``, in one
+    transaction under the id's lock ``key``; what ``write`` answered, whether its row is new, what ``grant`` answered,
+    and the events owed, which commit with the row or not at all.
 
     ``write`` answers what it wrote and whether the row is new; ``stands`` says whether a row of the id stands;
     ``take_back`` revokes every grant on the object, as best effort.
@@ -47,13 +50,14 @@ async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, 
             written, new = await write(session)
             answered = await _granted(written, new=new, grant=grant, take_back=take_back)
             granted = True
+            owed = await owe(session, written, answered)
     except CommitOutcomeUnknownError:
         raise
     except Exception:
         if new and granted:
             await _take_back_unless_made(database, key=key, stands=stands, take_back=take_back)
         raise
-    return written, new, answered
+    return written, new, answered, owed
 
 
 async def _granted[T, G](written: T, *, new: bool, grant: Callable[[T], Awaitable[G]], take_back: Callable[[], Awaitable[None]]) -> G:

@@ -196,7 +196,7 @@ _OUTAGE_WITHIN = 30.0
 #: Who may publish each data subject; every other table user must be refused on it.
 #:
 #: lineage: catalog/core/lineage_emit.py, lineage/services/staged.py (recovered signed bytes), maintenance/core/
-#: lineage_emit.py. control: catalog's control_emit and control_relay.py, plus maintenance under its flag. maintenance's
+#: lineage_emit.py. control: the catalog's owed_control and events_relay.py, plus maintenance under its flag. maintenance's
 #: tasks, schedules and claims on tables: maintenance/services/queue.py, as the worker's own user. store.events: the
 #: development store's change notifications (deploy/fixtures/rustfs), as its own user. dlq.*: a subscriber outside the
 #: release parks there on its own name; nothing of the lakehouse's publishes there.

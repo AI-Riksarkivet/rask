@@ -20,6 +20,7 @@ from lance_namespace import ConcurrentModificationError, InvalidInputError, Serv
 from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.authz import decisions
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, FgaClientDep, ObjectUuidsDep, Resolver, ResolverDep, SettingsDep, app_wire, originator_hint
@@ -46,8 +47,9 @@ from catalog.services.announcement_intents import (
     Unregistered,
     WarehouseEnded,
 )
+from catalog.services.events_owed import OwedEvent
+from catalog.services.owed_control import CatalogControl
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
@@ -151,7 +153,7 @@ class Announcer:
         client: OpenFgaClient | None,
         database: Database,
         resolver: Resolver,
-        control: ControlEmitter,
+        control: CatalogControl,
         lineage: LineageEmitter,
         uuids: UuidReader,
         originator: str | None,
@@ -205,7 +207,7 @@ class Announcer:
             ConcurrentModificationError: A recoverable drop filed on ``target`` is not settled yet; nothing was changed.
         """
         if not announcements:
-            yield Filing(self._send, {})
+            yield Filing(self._send, {}, control=self._control)
             return
         root, so = self._settings.registry_root, self._settings.storage_options()
         try:
@@ -222,7 +224,7 @@ class Announcer:
             for announcement in landed:
                 await self._send(announcement.message)
             await self._settle(filing.key)
-        yield Filing(self._send, reused)
+        yield Filing(self._send, reused, control=self._control)
         # The change and its announcements went out; a filing left standing is sent again by the finish, as the same events.
         await self._settle(key)
 
@@ -513,11 +515,13 @@ class Announcer:
 
 class Filing:
     """What a door filed, which it sends through: each announcement as one event with what an earlier request filed of
-    the same change, where one did."""
+    the same change, where one did. A control announcement whose change is a row of the catalog's database is owed in
+    that change's transaction (:meth:`owe`) and sent once it committed (:meth:`sent`)."""
 
-    def __init__(self, send: Callable[[Message], Awaitable[None]], reused: Mapping[str, Announcement]) -> None:
+    def __init__(self, send: Callable[[Message], Awaitable[None]], reused: Mapping[str, Announcement], *, control: CatalogControl) -> None:
         self._send = send
         self._reused = reused
+        self._control = control
 
     def of(self, announcement: Announcement) -> Announcement:
         """``announcement`` as this filing sends it: under an earlier request's id where that request filed the same change.
@@ -527,6 +531,22 @@ class Filing:
     async def send(self, announcement: Announcement) -> None:
         """Send ``announcement`` as filed, with this request's bearer."""
         await self._send(self.of(announcement).message)
+
+    async def owe(self, session: AsyncSession, announcement: Announcement) -> OwedEvent | None:
+        """Owe the control event ``announcement`` files in ``session``'s transaction, the one that makes its change, as
+        filed; ``None`` where it is withheld or emission is off.
+
+        Raises:
+            TypeError: ``announcement`` files a lineage marker, which a row of this transaction does not carry.
+        """
+        message = self.of(announcement).message
+        if not isinstance(message, ControlMessage):
+            raise TypeError(f"only a control announcement is owed in its change's transaction, not a {type(message).__name__}")
+        return await self._control.owe(session, message.event)
+
+    async def sent(self, *owed: OwedEvent | None) -> None:
+        """Publish what :meth:`owe` wrote, once its transaction committed."""
+        await self._control.send(*owed)
 
     async def send_grant_changes(
         self, filed: Mapping[TupleKey, Announcement], changed: Iterable[fga_writes.ClientTuple], *, action: GrantAction, actor: str | None, reason: str
@@ -551,7 +571,8 @@ def grant_changes(tuples: Iterable[fga_writes.ClientTuple], *, action: GrantActi
 
 
 class RoleEnding(BaseModel):
-    """What a door files before it ends a role: the role's end, and each grant the end takes away."""
+    """What a door files before it ends a role: the role's end, owed with the delete of its row, and each grant the end
+    takes away."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -561,9 +582,13 @@ class RoleEnding(BaseModel):
     def announcements(self) -> list[Announcement]:
         return [self.ended, *self.grants.values()]
 
-    async def send(self, filing: Filing, removed: Iterable[fga_writes.ClientTuple], *, actor: str | None, reason: str) -> None:
-        """Announce the role ended and each grant ``removed`` took, as filed."""
-        await filing.send(self.ended)
+    def owing(self, filing: Filing) -> Callable[[AsyncSession], Awaitable[OwedEvent | None]]:
+        """What owes the role's end in the transaction that deletes its row (`role_grants.end_role`'s ``owe``)."""
+        return partial(filing.owe, announcement=self.ended)
+
+    async def send(self, filing: Filing, removed: Iterable[fga_writes.ClientTuple], *, owed: OwedEvent | None, actor: str | None, reason: str) -> None:
+        """Publish the role's end ``owed`` with its row's delete, and announce each grant ``removed`` took, as filed."""
+        await filing.sent(owed)
         await filing.send_grant_changes(self.grants, removed, action="grant_revoked", actor=actor, reason=reason)
 
 

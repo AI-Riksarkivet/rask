@@ -208,7 +208,7 @@ def _on(store: Any, call: Callable[[OpenFgaClient, Database], Awaitable[Any]]) -
 
 def _create_as(settings: Settings, name: str, body: Any, store: Any) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore
     from catalog.api.v1.endpoints import warehouses as wh_ep
-    from lakehouse.events.control_emit import NoopControlEmitter
+    from catalog.services.owed_control import NoControl
 
     return _on(
         store,
@@ -216,7 +216,7 @@ def _create_as(settings: Settings, name: str, body: Any, store: Any) -> Any:  # 
             context=AuthzContext(client=client, settings=settings, token=person(name)),
             database=database,
             request=_request(settings),
-            control=NoopControlEmitter(),
+            control=NoControl(),
             vendor=ModeBVendor(),  # the default `get_vendor` falls back to: no direct credentials, so the probe skips
             body=body,
         ),
@@ -225,12 +225,12 @@ def _create_as(settings: Settings, name: str, body: Any, store: Any) -> Any:  # 
 
 def _create_project_as(settings: Settings, token: Caller, body: Any, store: Any) -> Any:  # noqa: ANN401 — the request body and the root conftest's OpenFgaStore
     from catalog.api.v1.endpoints import projects as proj_ep
-    from lakehouse.events.control_emit import NoopControlEmitter
+    from catalog.services.owed_control import NoControl
 
     return _on(
         store,
         lambda client, database: proj_ep.create_project(
-            context=AuthzContext(client=client, settings=settings, token=token), database=database, announcer=unfiled(NoopControlEmitter()), body=body
+            context=AuthzContext(client=client, settings=settings, token=token), database=database, announcer=unfiled(NoControl()), body=body
         ),
     )
 

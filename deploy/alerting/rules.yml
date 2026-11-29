@@ -32,10 +32,10 @@ groups:
       # (`outbox_metrics.record_refused`), so in a running estate the series exists — this covers the
       # first tick after a fresh deploy, and a backend that drops an all-zero counter series.
       #
-      # EVERY OUTBOX SERIES NAMES ITS LANE (`lance_outbox_lane`: `lineage`, `control`), since one process can work both
-      # outboxes: the lineage rules select theirs, and the control outbox, which the catalog's control relay drains, has
-      # its own two rules below. A depth is reported only by the replica that measured it on the relay's last window, and
-      # not at all by a tick that could not list the outbox, which `LakehouseTimerFailing` says.
+      # EVERY OUTBOX SERIES NAMES ITS LANE (`lance_outbox_lane`: `lineage`), which the rules select. The catalog's control
+      # events are rows of its database, measured by its relay of events owed (the `catalog_events_owed_*` rules below).
+      # A depth is reported only by the replica that measured it on the relay's last window, and not at all by a tick that
+      # could not list the outbox, which `LakehouseTimerFailing` says.
       - alert: LineageOutboxNotDraining
         expr: >-
           max(outbox_depth{lance_outbox_lane="lineage"}) > 0
@@ -123,7 +123,7 @@ groups:
           description: >-
             Publishes on the {{ $labels.lance_outbox_lane }} lane have failed for 15m. Each event is staged and its relay
             delivers it once the bus takes it, so nothing is lost while the outbox is written; every consumer of the lane
-            hears late. Read the publisher's `lineage_publish_failed` or `control_publish_failed` log for the bus's answer
+            hears late. Read the publisher's `lineage_publish_failed` log for the bus's answer
             and `messaging_client_operation_duration_seconds_count` by `error_type`.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
@@ -139,8 +139,7 @@ groups:
           description: >-
             For 15m the object store has refused the delete of staged {{ $labels.lance_outbox_lane }} events that were
             delivered, so each stays staged and its relay delivers it again on every tick. Nothing is lost; consumers
-            see duplicates, and the outbox grows. Read the `outbox_drop_failed` and `control_outbox_left_staged` logs for
-            the store's error. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
+            see duplicates, and the outbox grows. Read the `outbox_drop_failed` log for the store's error. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
       # An event a relay tick failed on is left staged and tried again. Stranded on every tick for half an hour is an
       # event the feed cannot take, or a dependency of the relay that is down.
@@ -158,7 +157,7 @@ groups:
             `lineage_outbox_event_stranded` log for the run and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
-      # A staged object a relay discarded: one no parser reads, or on the control lane one the catalog did not sign.
+      # A staged object a relay discarded: one no parser reads.
       # No `for:`: a discard is final, and its log line is the only copy of what it was.
       - alert: OutboxPoisonDropped
         expr: sum by (lance_outbox_lane) (increase(outbox_events_poison_dropped_total[1h])) > 0
@@ -169,45 +168,48 @@ groups:
           summary: "A relay discarded staged {{ $labels.lance_outbox_lane }} objects it can never deliver"
           description: >-
             The {{ $labels.lance_outbox_lane }} relay dropped staged objects in the last hour: a producer staged an event
-            that does not parse, or something other than the catalog wrote under the control outbox. Read the
-            `lineage_outbox_poison_dropped`, `control_outbox_unverifiable` and `control_outbox_undeliverable` logs for
-            the object and its author. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # The control outbox, which each service's control emitter stages into and the catalog's control relay drains. A
-      # control event tells a pipeline that waits on it (a tag's move, a drop) to start its next hop.
-      - alert: ControlOutboxNotDraining
-        expr: >-
-          max(outbox_depth{lance_outbox_lane="control"}) > 0
-          and (sum(rate(outbox_events_drained_total{lance_outbox_lane="control"}[15m])) or vector(0)) == 0
-        for: 10m
-        labels:
-          severity: warning
-          service: catalog
-        annotations:
-          summary: "Control outbox not draining (depth > 0, nothing republished for 15m)"
-          description: >-
-            Control events are staged and the catalog's control relay has republished none for 15m: the bus takes
-            nothing, the keys a staged event is verified against cannot be read, or no bus is named. A pipeline waiting
-            on a control event has not been told. Read the catalog's `control_outbox_republish_failed`,
-            `control_relay_keys_unavailable` and `control_relay_no_publisher` logs.
+            that does not parse. Read the `lineage_outbox_poison_dropped` log for the object and its author.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
-      - alert: ControlOutboxBacklogAging
-        expr: max(outbox_oldest_age_seconds{lance_outbox_lane="control"}) > 300
+      # The events the catalog owes the bus (ADR 0230 §7): a change happened and its event has not reached the bus. The
+      # relay publishes what is owed every few seconds, so an event owed for five minutes is a bus that takes nothing, a
+      # relay that does not run, or keys it cannot verify with. Reported by the replica that ran the relay's last window.
+      # A control event tells a pipeline that waits on it (a tag's move, a drop) to start its next hop.
+      - alert: CatalogEventsOwedAging
+        expr: max(catalog_events_owed_oldest_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: critical
+          service: catalog
+        annotations:
+          summary: "The catalog has owed an event to the bus for more than 5 minutes"
+          description: >-
+            A change the catalog made has gone unannounced for more than 300s: its event is a row the catalog owes the
+            bus, and neither its door nor the relay got the bus to take it, so no subscriber of the control lane has been
+            told. Read the catalog's `events_relay_publish_failed`, `events_relay_keys_unavailable` and
+            `events_relay_no_bus` logs, `catalog_events_owed_owed` for how many wait, and `LakehouseTimerStopped` for the
+            relay's timer. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
+
+      # An event the bus can never take is kept, refused with its reason, until an operator asks for it again.
+      - alert: CatalogEventsRefused
+        expr: max(catalog_events_owed_refused) > 0
         for: 5m
         labels:
           severity: warning
           service: catalog
         annotations:
-          summary: "Control outbox oldest staged event > 5 min old"
+          summary: "The catalog holds events the bus refused"
           description: >-
-            The catalog's control relay is lagging; the oldest staged control event exceeds 300s.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
+            The catalog holds events it owes the bus that the bus can never take: too large for it, a row that is no
+            control event, one that does not verify as signed by the catalog's own key, or one whose id the stream holds
+            for another event. Each is kept with its reason: list them at `GET /management/v1/events-owed/refused`, ask for
+            one again at `POST /management/v1/events-owed/{event_id}/retry` once its cause is fixed, or end one nobody
+            will send at `DELETE /management/v1/events-owed/{event_id}`; the catalog's `event_owed_refused` log names each. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A control emit that did not reach the bus (`<service>_control_emit_failed_total`, by `reason` and by `staged`,
-      # every series at 0 from the emitter's start). One the outbox does not hold is lost, so any pages: an event
-      # withheld unsigned is never staged, and a failed publish is staged only where the service has a control outbox
-      # (maintenance has none). One that is staged waits for the catalog's control relay.
+      # A control emit that did not reach the bus when it was announced (`<service>_control_emit_failed_total`, by
+      # `reason` and by `staged`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an
+      # event withheld unsigned is never written, maintenance keeps no row of its emits, and a catalog event whose row could
+      # not be written either is published once and no more. One a row holds (`staged="true"`) waits for the relay.
       - alert: ControlEventsLost
         expr: >-
           (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false"}[15m])) or vector(0))
@@ -216,11 +218,11 @@ groups:
           severity: critical
           service: lakehouse
         annotations:
-          summary: "Control events were not published and no outbox holds them"
+          summary: "Control events were not published and nothing holds them"
           description: >-
-            In the last 15 minutes a service could not publish control events that no outbox holds: it could not sign
-            them (its signing key is unresolved, or the event has no canonical form), or the bus refused them and the
-            service stages none. Each change happened and is audited, and no subscriber is told. Read the
+            In the last 15 minutes a service could not publish control events that nothing holds: it could not sign
+            them (its signing key is unresolved, or the event has no canonical form), or the bus refused them and no row
+            of events owed holds them. Each change happened and is audited, and no subscriber is told. Read the
             `control_emit_withheld_unsigned` and `control_publish_failed` logs for the action and event id, and the
             service's readiness, which reports its signing key.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
@@ -234,11 +236,11 @@ groups:
           severity: warning
           service: lakehouse
         annotations:
-          summary: "Control events have failed to publish for 15m and wait in the outbox"
+          summary: "Control events have failed to publish for 15m and wait as events owed"
           description: >-
-            Control emits have failed at the bus for 15m. Each is staged, and the catalog's control relay delivers it
+            Control emits have failed at the bus for 15m. Each is a row the catalog owes the bus, and its relay delivers it
             once the bus takes it; subscribers hear late. Read the `control_publish_failed` log for the bus's answer.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
       # A CATALOG WRITE WHOSE PROVENANCE DID NOT GET RECORDED, which nothing else in this file can see.
       # The outbox rules above describe events that REACHED the outbox; this counts the emits that did not reach the bus,

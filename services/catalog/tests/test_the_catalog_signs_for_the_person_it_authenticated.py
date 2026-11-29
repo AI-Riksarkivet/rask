@@ -17,12 +17,14 @@ A SIGNER WITHOUT ITS KEY TAKES NO WRITE IT WOULD ANNOUNCE. A write's announcemen
 catalog that cannot sign refuses the write first, ServiceUnavailable, and commits nothing it could not announce
 ([[XC-095]], owner 2026-10-17); the pod reports not ready meanwhile. The one write it still takes is one it never
 announces: a data write under the provenance namespace, whose rows are lineage's record of the announcements
-(`catalog.services.provenance_namespace`). An unsigned control event would never leave the outbox either: the control
-relay delivers only staged bytes this catalog signed (`test_the_control_lane_has_a_relay.py`).
+(`catalog.services.provenance_namespace`). An event it cannot sign is owed nowhere either, so the relay finds nothing of
+it to deliver.
 
-A CONTROL EVENT THE BUS DID NOT TAKE IS DELIVERED BY THE RELAY AS THE CATALOG SIGNED IT. The catalog's start hands its
-relay the connection its emitters publish on and the identity they sign as, so the tick verifies the staged event
-against the keys the catalog publishes and sends it, as staged, on that connection ([[XC-199]]).
+A CONTROL EVENT THE BUS DID NOT TAKE IS DELIVERED BY THE RELAY AS THE CATALOG SIGNED IT. Every control event is a row the
+catalog owes the bus, signed when it is written: one whose change is a row of the catalog's database in that change's
+transaction, any other right after its change (ADR 0230 §7). The catalog's start hands the relay the connection its
+emitters publish on and the identity they sign as, so the tick verifies each owed row against the keys the catalog
+publishes and sends it, as written, on that connection ([[XC-199]]).
 """
 
 import json
@@ -35,6 +37,7 @@ from typing import Any, Final
 
 import httpx
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
@@ -49,8 +52,7 @@ from lance_namespace import (
 )
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.events import outbox
-from lakehouse.events.control_events import CONTROL_TOPIC
+from lakehouse.events.control_events import CONTROL_TOPIC, CatalogControlEvent
 from lakehouse.events.signing import SIGNATURE_FACET, RefusalReason, SignatureError, verify_control_signature, verify_signature
 from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.governed.machine_identity import ServicePrincipal
@@ -60,6 +62,7 @@ from lakehouse.governed.signing_key import signing_key_name
 from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests.bus_double import BusDouble, session_holding
+from tests.postgres_server import PostgresDatabase
 from tests.secret_store_double import SecretStoreDouble
 from tests.traces import trace_id_of
 
@@ -120,11 +123,6 @@ type Boot = Callable[[httpx.Response, httpx.Response | None, object], TestClient
 
 
 @pytest.fixture
-def control_outbox(tmp_path: Path) -> str:
-    return f"file://{tmp_path}/control-outbox"
-
-
-@pytest.fixture
 def bus() -> BusDouble:
     """The connection to the bus the booted catalog publishes on."""
     return BusDouble()
@@ -132,15 +130,15 @@ def bus() -> BusDouble:
 
 @pytest.fixture
 def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
-    tmp_path: Path, control_outbox: str, two_stores: Any, secret_store: SecretStoreDouble, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, two_stores: Any, secret_store: SecretStoreDouble, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Boot]:
     """Boot the real catalog with signing configured: `boot(seed, keys, token)` answers the running client. `keys` is
     None where the catalog reads no published list (it stops at a seed the store does not serve).
 
     The order is the one `tests/integration/conftest.py::real_ns_client` documents: env, then the settings cache, then
     the app imported inside the fixture. `token` is what the catalog's door resolves for the caller: a subject, or None
-    for a write nobody authenticated. Both lanes are on, and the control lane stages, as the chart deploys them; the
-    catalog's store identity is its projected token, exchanged on the module's moto STS.
+    for a write nobody authenticated. Both lanes are on, as the chart deploys them, and the relay publishes what is owed
+    at once; the catalog's store identity is its projected token, exchanged on the module's moto STS.
     """
     projected = tmp_path / "projected-rask-object-store-token"
     projected.write_text("projected-for-rask-object-store")
@@ -155,7 +153,7 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
         "LANCE_CONTROL_EMIT_ENABLED": "true",
         "RASK_BUS_URL": "nats://bus.test:4222",
         "RASK_BUS_USER": "catalog",
-        "LANCE_CONTROL_OUTBOX_URI": control_outbox,
+        "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
         "LANCE_PROVENANCE_NAMESPACE": PROVENANCE,
     }
     for name, value in env.items():
@@ -290,31 +288,131 @@ def test_every_event_and_commit_a_write_causes_carries_the_trace_of_the_request_
     assert {version: trace_id_of(traceparent) if traceparent else None for version, traceparent in commits.items()} == {1: _TRACE, 2: _TRACE}
 
 
-def test_a_control_event_the_bus_did_not_take_is_delivered_by_the_relay_as_the_catalog_signed_it(
-    boot: Boot, bus: BusDouble, control_outbox: str, event_signer: Any
-) -> None:
+def _relayed(client: TestClient) -> Any:
+    """One tick of the relay of events owed, on the catalog's own loop, as its timer runs it."""
     from catalog import main
-    from catalog.api import control_relay
+    from catalog.api import events_relay
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
 
+    assert client.portal is not None, "the catalog's lifespan is not running, so its relay has nothing to tick with"
+    return client.portal.call(events_relay.tick, Tick(main.app, get_settings()))
+
+
+def test_a_change_whose_event_the_bus_did_not_take_reaches_it_as_the_catalog_signed_it_when_the_relay_runs(
+    boot: Boot, bus: BusDouble, event_signer: Any
+) -> None:
+    """A namespace's policy is a row, its event owed in the set's transaction; the namespace is made in the store, its
+    event owed right after. Neither reaches the bus at its door, and the relay delivers both, in the order they were
+    written, each under its own id as its message id, signed for the person and in the request's trace."""
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
-
     bus.failing = TimeoutError("the bus did not answer")
     assert client.post("/v1/namespace/lance_catalog$db/create", json={}, headers=_TRACED).status_code == 200
-    envelopes = [json.loads(body) for _key, body in outbox.list_events(control_outbox, StorageOptions())]
-    staged = [envelope["data"] for envelope in envelopes]
+    assert client.post("/management/v1/namespace/lance_catalog$db/policy/set", json={"retain_versions": 3}, headers=_TRACED).status_code == 200
     bus.failing = None
-    assert client.portal is not None, "the catalog's lifespan is not running, so its relay has nothing to tick with"
-    tick = client.portal.call(control_relay.tick, Tick(main.app, get_settings()))
 
-    assert [(event["action"], _control_verdict(event, pair.public)) for event in staged] == [("namespace_created", (CATALOG, PERSON_USER))]
-    assert [(sent.topic, sent.message_id, sent.event) for sent in bus.sent] == [(CONTROL_TOPIC, staged[0]["event_id"], staged[0])]
-    assert (tick.republished, list(outbox.list_events(control_outbox, StorageOptions()))) == (1, []), tick
-    # Staged and delivered in the trace of the request that made it, not in the relay tick's own ([[XC-048]], ADR 0209).
-    assert [trace_id_of(envelope["traceparent"]) for envelope in envelopes] == [_TRACE]
-    assert [trace_id_of(sent.envelope["traceparent"]) for sent in bus.sent] == [_TRACE]
+    tick = _relayed(client)
+
+    assert [(event["action"], _control_verdict(event, pair.public)) for event in _on(bus, CONTROL_TOPIC)] == [
+        ("namespace_created", (CATALOG, PERSON_USER)),
+        ("policy_set", (CATALOG, PERSON_USER)),
+    ]
+    assert [sent.message_id for sent in bus.sent] == [sent.event["event_id"] for sent in bus.sent]
+    assert (tick.sent, tick.refused, tick.backlog.owed if tick.backlog else None) == (2, 0, 0), tick
+    # Written and delivered in the trace of the request that made it, not in the relay tick's own ([[XC-048]], ADR 0209).
+    assert [trace_id_of(sent.envelope["traceparent"]) for sent in bus.sent] == [_TRACE, _TRACE]
+
+
+#: Another identity the estate lists as a signer, whose signature is no authority over the catalog's own rows.
+MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
+
+
+def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None = None) -> str:
+    """Write ``event`` as a row owed past every door, as a writer of the table other than the catalog could, under its own
+    id or the id ``under``; the row's id."""
+    from catalog.services.owed_control import owed_body
+    from lakehouse.events.cloud_events import control_envelope
+
+    body = owed_body(control_envelope(event))
+    with psycopg.connect(database_url, autocommit=True) as superuser:
+        superuser.execute("INSERT INTO rask.events_owed (event_id, topic, body, state) VALUES (%s, 'control', %s, 'owed')", (under or event["event_id"], body))
+    return str(under or event["event_id"])
+
+
+def _forged(case: str, pair: Any, other: Any) -> dict[str, Any]:  # noqa: ANN401 — the root conftest's EventSigner
+    """A control event naming the person, as ``case`` forges it: unsigned, signed by another listed identity, signed by
+    the catalog and altered after, or signed by the catalog and left as it was (a replay, told only by its row's id)."""
+    event = CatalogControlEvent(action="namespace_created", object_type="namespace", object_id=f"namespace:{uuid.uuid4()}", actor=PERSON_USER).model_dump(
+        mode="json"
+    )
+    match case:
+        case "unsigned":
+            return event
+        case "another-signer":
+            return other.sign_control(event, on_behalf_of=PERSON_USER)
+        case "replayed-under-another-id":
+            return pair.sign_control(event, on_behalf_of=PERSON_USER)
+        case _:
+            return {**pair.sign_control(event, on_behalf_of=PERSON_USER), "object_id": f"namespace:{uuid.uuid4()}"}
+
+
+@pytest.mark.parametrize("case", ["unsigned", "another-signer", "altered", "replayed-under-another-id", "keys-unreadable"])
+def test_the_relay_publishes_only_rows_this_catalog_signed(  # noqa: PLR0913 — the booted catalog, its database and the case
+    boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A row proves nothing about who wrote it: one the catalog did not sign (unsigned, another identity's, altered after
+    signing, or a signed event under a row id of its own, which would go out as a new message) is refused, listed at the
+    refused events door and never published, while the genuine row behind it is sent.
+    While the keys the catalog publishes cannot be read, the pass stops, nothing is refused, and the row is sent once they
+    can be."""
+    from catalog import main
+    from lakehouse.events.published_keys import PublishedKeys
+
+    pair = event_signer(CATALOG)
+    client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
+    under = str(uuid.uuid4()) if case == "replayed-under-another-id" else None
+    forged = None if case == "keys-unreadable" else _arranged_row(catalog_database.url, _forged(case, pair, event_signer(MAINTENANCE)), under=under)
+    bus.failing = TimeoutError("the bus did not answer")
+    assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
+    bus.failing = None
+    if forged is None:
+        readable = main.app.state.published_keys
+        monkeypatch.setattr(main.app.state, "published_keys", PublishedKeys(lambda _identity: {}))
+        stopped = _relayed(client)
+        assert (stopped.stopped, stopped.refused, bus.sent) == (True, 0, []), stopped
+        monkeypatch.setattr(main.app.state, "published_keys", readable)
+
+    tick = _relayed(client)
+
+    refused = client.get("/management/v1/events-owed/refused").json()["events"]
+    assert [event["action"] for event in _on(bus, CONTROL_TOPIC)] == ["namespace_created"]
+    assert [event["event_id"] for event in _on(bus, CONTROL_TOPIC)] != [forged]
+    assert [(event["event_id"], event["refusal"].split(":")[0]) for event in refused] == (
+        [] if forged is None else [(forged, "identity" if under else "signature")]
+    )
+    assert tick.sent == 1, tick
+
+
+def test_a_row_backed_change_whose_event_cannot_be_signed_is_refused_and_not_made(boot: Boot, event_signer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change whose own record is a row commits with its event or not at all: a key lost after the signing gate let the
+    write through answers the gate's own 503, and the change is not there."""
+    from catalog import main
+    from lakehouse.governed.signing_key import SIGNING_STATE, SigningKeyUnavailableError
+
+    pair = event_signer(CATALOG)
+    client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
+    assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
+
+    def lost() -> Any:  # noqa: ANN401 — the holder's key, which it no longer holds
+        raise SigningKeyUnavailableError("the catalog's signing key was withdrawn")
+
+    monkeypatch.setattr(getattr(main.app.state, SIGNING_STATE), "key", lost)
+
+    answered = client.post("/management/v1/namespace/lance_catalog$db/policy/set", json={"retain_versions": 3})
+
+    assert (answered.status_code, answered.json().get("code")) == (503, 17), answered.text
+    assert client.post("/management/v1/namespace/lance_catalog$db/policy/describe", json={}).json()["set"] is False
 
 
 def test_the_catalogs_readiness_shows_the_state_of_the_connection_it_publishes_on(boot: Boot, event_signer: Any) -> None:
@@ -390,7 +488,6 @@ def _version(root: Path, table: list[str]) -> int | None:
 def test_a_catalog_without_its_key_takes_only_the_writes_it_never_announces(  # noqa: PLR0913 — the door and its expected answer, by case
     boot: Boot,
     bus: BusDouble,
-    control_outbox: str,
     tmp_path: Path,
     method: str,
     door: str,
@@ -406,10 +503,10 @@ def test_a_catalog_without_its_key_takes_only_the_writes_it_never_announces(  # 
 
     written = client.post(door, content=_rows(), headers=ARROW_STREAM) if door.endswith("/insert") else client.request(method, door, json={})
     readiness = client.get("/readyz")
+    _relayed(client)
 
     assert (written.status_code, written.json().get("code") if written.status_code != 200 else None) == answer, written.text
     assert _version(tmp_path / "warehouse", table) == version
+    # Nothing at the door and nothing from the relay: an event the catalog could not sign is owed nowhere.
     assert bus.sent == [], f"a catalog without its key announced {len(bus.sent)} events"
-    staged = [json.loads(body)["data"]["action"] for _key, body in outbox.list_events(control_outbox, StorageOptions())]
-    assert staged == [], f"a catalog without its key staged {staged} unsigned, and a staged object proves nothing about who wrote it"
     assert (readiness.status_code, sorted(readiness.json()["components"])) == (503, ["bus", "database", "namespace", "secret-store", "signing", "store"])

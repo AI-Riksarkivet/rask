@@ -1,7 +1,8 @@
 """How the catalog signs a control event: as itself, declaring the person it authenticated ([[XC-078]]).
 
-The control emitter is the one signer: it signs each event before it stages and publishes it, and withholds an event it
-cannot sign. The control relay signs nothing; it delivers only staged events that verify as signed by this catalog.
+The control emitter is the one signer: it signs each event before it writes it as a row the catalog owes the bus
+(`catalog.services.owed_control`). The relay of events owed signs nothing; it publishes only rows that verify as signed
+by this catalog (`catalog.api.events_relay`).
 """
 
 from typing import Any

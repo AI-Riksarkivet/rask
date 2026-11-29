@@ -4,7 +4,7 @@
 # suite exchanges it at the store's STS for a session under this policy; no suite holds the store's root pair.
 #
 # What it reads: every bucket's listing (a warehouse's bytes are shown to be in one bucket and absent from another, a
-# purge to leave nothing under a location, the control outbox's depth), and no object outside its scratch. What it writes,
+# purge to leave nothing under a location), and no object outside its scratch. What it writes,
 # and nothing else: the scratch prefixes the suites write as a pipeline outside the catalog's doors would. Those land in
 # buckets each run makes for its own scratch tenant, which no file can name, so the two pipeline prefixes are granted in
 # every bucket. That reaches no further than its minter already does: issuing this account's token needs the namespace's

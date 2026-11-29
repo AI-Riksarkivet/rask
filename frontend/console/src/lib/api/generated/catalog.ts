@@ -553,6 +553,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/events-owed/refused": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Refused Events
+         * @description The events the bus refused, oldest written first, a page at a time: ``next`` is the ``after`` of the page after
+         *     this one, ``null`` once this page reached the last. A retried event leaves the list, and comes back if the bus refuses
+         *     it again.
+         */
+        get: operations["list_refused_events_management_v1_events_owed_refused_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/events-owed/{event_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End Refused Event
+         * @description End the refused event ``event_id``, which an operator will not ask for again: its row is deleted, it leaves the
+         *     refused list, and nothing sends it. Only a refused event ends here; an owed one is the relay's.
+         */
+        delete: operations["end_refused_event_management_v1_events_owed__event_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/events-owed/{event_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Refused Event
+         * @description Ask for the refused event ``event_id`` again: it is owed from now, and the relay publishes it on its next tick,
+         *     where the bus takes it, or refuses it again with the reason it finds then.
+         */
+        post: operations["retry_refused_event_management_v1_events_owed__event_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/grants/census": {
         parameters: {
             query?: never;
@@ -7317,6 +7381,20 @@ export interface components {
             version: number;
         };
         /**
+         * EndedEvent
+         * @description A refused event an operator ended: its row is gone, and nothing will send it.
+         */
+        EndedEvent: {
+            /** Event Id */
+            event_id: string;
+            /**
+             * State
+             * @default ended
+             * @constant
+             */
+            state?: "ended";
+        };
+        /**
          * ErasureObligationView
          * @description An erasure obligation as the doors show it: its predicate's digest and its storage location stay on the record.
          */
@@ -7517,6 +7595,8 @@ export interface components {
             /** Predicate */
             predicate: string;
         };
+        /** @enum {string} */
+        EventTopic: "control" | "lineage";
         /**
          * EventsResponse
          * @description A poll response: control events strictly after the caller's cursor, read off the control stream, the cursor after
@@ -9219,6 +9299,41 @@ export interface components {
             job_id: string;
         };
         /**
+         * RefusedEventSummary
+         * @description One event the catalog owes the bus and the bus can never take, as the refused events door lists it.
+         */
+        RefusedEventSummary: {
+            /** Event Id */
+            event_id: string;
+            /**
+             * Owed At
+             * Format: date-time
+             */
+            owed_at: string;
+            /** Refusal */
+            refusal: string;
+            /**
+             * Refused At
+             * Format: date-time
+             */
+            refused_at: string;
+            /** Subject */
+            subject?: string | null;
+            topic: components["schemas"]["EventTopic"];
+            /** Type */
+            type?: string | null;
+        };
+        /**
+         * RefusedEventsPage
+         * @description One page of the events the bus refused, oldest written first.
+         */
+        RefusedEventsPage: {
+            /** Events */
+            events: components["schemas"]["RefusedEventSummary"][];
+            /** Next */
+            next?: number | null;
+        };
+        /**
          * RegisterTableRequest
          * @description RegisterTableRequest
          */
@@ -9406,6 +9521,20 @@ export interface components {
              * @description Optional transaction identifier
              */
             transaction_id?: string | null;
+        };
+        /**
+         * RetriedEvent
+         * @description A refused event asked for again: owed from now, and sent by the relay's next tick the bus takes it on.
+         */
+        RetriedEvent: {
+            /** Event Id */
+            event_id: string;
+            /**
+             * State
+             * @default owed
+             * @constant
+             */
+            state?: "owed";
         };
         /**
          * Role
@@ -11388,6 +11517,169 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EventsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    list_refused_events_management_v1_events_owed_refused_get: {
+        parameters: {
+            query?: {
+                /** @description The `next` an earlier page answered, to read the page after it. */
+                after?: number | null;
+                limit?: number;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefusedEventsPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    end_refused_event_management_v1_events_owed__event_id__delete: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndedEvent"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    retry_refused_event_management_v1_events_owed__event_id__retry_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetriedEvent"];
                 };
             };
             /** @description Validation Error */

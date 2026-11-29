@@ -43,9 +43,9 @@ from catalog.api.dependencies import Resolver
 from catalog.api.idempotency import KeyedDoor
 from catalog.core.config import Settings
 from catalog.services import table_claims
+from catalog.services.owed_control import NoControl
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
-from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims, protection
 from lakehouse.storage.options import StorageOptions
@@ -228,7 +228,7 @@ def _drop_table(settings: Settings, ns: Any, *, force: bool = False) -> Any:
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,  # structural stand-in, recorded not mocked
                 table=_resolved(settings),
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 so=StorageOptions(),
                 force=force,
                 uuids=NO_OBJECT_UUIDS,
@@ -306,8 +306,8 @@ def test_a_protected_table_refuses_deregister_too(tmp_path: Any) -> None:
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
                 table=_resolved(settings),
-                control=NoopControlEmitter(),
-                announcer=unfiled(NoopControlEmitter()),
+                control=NoControl(),
+                announcer=unfiled(NoControl()),
                 uuids=NO_OBJECT_UUIDS,
             )
         )
@@ -329,7 +329,7 @@ def test_a_protected_namespace_refuses_drop(tmp_path: Any) -> None:
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
                 resolver=door_resolver(settings),
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 body=None,
                 uuids=NO_OBJECT_UUIDS,
             )
@@ -352,7 +352,7 @@ def test_the_protection_door_sets_and_clears_the_record(tmp_path: Any) -> None:
             table=_resolved(settings),
             settings=settings,
             token=None,
-            control=NoopControlEmitter(),
+            control=NoControl(),
         )
     )
     assert result.protected is True
@@ -365,7 +365,7 @@ def test_the_protection_door_sets_and_clears_the_record(tmp_path: Any) -> None:
             table=_resolved(settings),
             settings=settings,
             token=None,
-            control=NoopControlEmitter(),
+            control=NoControl(),
         )
     )
     assert result.protected is False
@@ -503,7 +503,7 @@ def test_purge_true_still_destroys_immediately(tmp_path: Any) -> None:
             ns=ns,
             table=_resolved(settings),
             context=AuthzContext(client=None, settings=settings, token=None),
-            announcer=unfiled(NoopControlEmitter()),
+            announcer=unfiled(NoControl()),
             so=StorageOptions(),
             force=False,
             purge=True,
@@ -530,7 +530,7 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
                 root=_ROOT,
                 settings=settings,
                 token=None,
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 uuids=NO_OBJECT_UUIDS,
                 resolver=_resolver(settings, ns, monkeypatch),
             )
@@ -584,7 +584,7 @@ def test_a_cascade_refuses_when_a_descendant_is_protected(tmp_path: Any) -> None
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
                 resolver=door_resolver(settings),
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 body=DropNamespaceRequest(behavior="Cascade"),
                 uuids=NO_OBJECT_UUIDS,
             )
@@ -610,7 +610,7 @@ def test_force_lets_a_cascade_through(tmp_path: Any) -> None:
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
             ns=ns,
             resolver=door_resolver(settings),
-            announcer=unfiled(NoopControlEmitter()),
+            announcer=unfiled(NoControl()),
             body=DropNamespaceRequest(behavior="Cascade"),
             force=True,
             uuids=NO_OBJECT_UUIDS,
@@ -669,7 +669,7 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, *, force: bool = False,
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
             ns=ns,
             resolver=door_resolver(settings),
-            announcer=unfiled(NoopControlEmitter()),
+            announcer=unfiled(NoControl()),
             body=DropNamespaceRequest(behavior="Cascade"),
             force=force,
             purge=purge,
@@ -743,7 +743,7 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
                 root=_ROOT,
                 settings=settings,
                 token=None,
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 resolver=_resolver(settings, ns, monkeypatch, database=database),
             )
 
@@ -773,7 +773,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
                 root=_ROOT,
                 settings=settings,
                 token=None,
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 resolver=_resolver(settings, ns, monkeypatch),
             )
         )

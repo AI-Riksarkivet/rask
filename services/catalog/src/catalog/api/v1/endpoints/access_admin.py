@@ -777,11 +777,13 @@ async def delete_principal(
     told = Announcement(evidence=PrincipalRecorded(principal=key), message=ControlMessage(event=deleted))
     async with announcer.announcing(door="delete_principal", target=user, announcements=[told]) as filing:
         revoked = len(await subject_tuples.revoke_naming(client, user, naming, actor=actor, origin="principal_delete"))
-        # Committed when the block returns, before the announcement is sent and before the door answers.
+        # Committed when the block returns, the announcement owed with the record, before it is sent and before the door
+        # answers: the record and its announcement commit together or not at all.
         async with database.writing() as session:
             record = await principals.record_deletion(session, key, deleted_by=actor)
+            owed = await filing.owe(session, told)
         audit(AuditAction.PRINCIPAL_DELETE, AuditOutcome.SUCCESS, subject=actor, resource=user, revoked=revoked)
-        await filing.send(told)
+        await filing.sent(owed)
     return PrincipalDeleted(record=record, revoked=revoked)
 
 

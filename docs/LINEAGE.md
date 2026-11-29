@@ -208,22 +208,21 @@ or refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/event
   `rask_signature.signature` removed. The envelope's `actor` plays the author: a `user:` actor, the OpenFGA user of a
   caller the catalog authenticated, verifies only under a delegation (`onBehalfOf` equal to the whole actor) declared by
   a delegator, and an absent or non-`user:` actor is a service acting for itself, signed with no delegation. The
-  emitting service signs at emit, before the event is staged
-  (`lakehouse.events.control_emit`, its signer injected). Who signs which action is
+  emitting service signs at emit: the catalog before it writes the event as a row it owes the bus
+  (`catalog.services.owed_control`), maintenance before it publishes (`lakehouse.events.control_emit`), each signer injected. Who signs which action is
   `lakehouse.events.control_events.control_signer_role`: the catalog signs every action it emits, for the person it
   authenticated; maintenance signs `table_purged` and `namespace_purged` as itself. No action is exempt: the lane carries only the
   lakehouse's own signed events, and a client tool publishes nothing on it (ADR 0171). A signer whose key
-  is unresolved publishes and stages nothing unsigned: it withholds the event, counts it under
+  is unresolved publishes and owes nothing unsigned: it withholds the event, counts it under
   `<service>_control_emit_failed_total{lance_<service>_reason="unsigned",lance_<service>_staged="false"}` and reports itself not ready, so a control
-  event emitted in that window is lost, not delayed. The catalog's control relay signs nothing: it republishes a staged
-  event as it was staged, in the envelope derived from it, only when it verifies as signed by the catalog's own identity against the keys that identity
-  publishes, and retires anything else under the control outbox unpublished (`outbox_events_poison_dropped_total`, WARN
-  `control_outbox_unverifiable`), so an object another credential stages there never becomes a catalog-signed event. An
-  event the bus can never carry (past the size the publish seam admits) is retired the same way (WARN
-  `control_outbox_undeliverable`), since left staged it would hold every event behind it. A staged object whose delete
-  the store refuses stays staged (WARN `control_outbox_left_staged`, `outbox_drop_failed_total` for one already
-  republished) and the pass goes on to the events behind it; the next tick publishes it again under the same
-  `event_id`, which the stream and every subscriber deduplicate on.
+  event emitted in that window is lost, not delayed. The catalog's relay of events owed signs nothing: it publishes an
+  owed row as it was written, in the envelope derived from it, only when it verifies as signed by the catalog's own
+  identity against the keys that identity publishes, and marks anything else refused, kept with its reason
+  (`catalog_events_owed_refused`, WARN `event_owed_refused`), so a row another writer put there never becomes a
+  catalog-signed event. An event the bus can never carry (past the size the publish seam admits) is refused the same way,
+  since left owed it would be tried on every tick; the refused events door lists both and asks for one again
+  (`/management/v1/events-owed`). A row published again goes under the same `event_id`, which the stream and every
+  subscriber deduplicate on.
 - **What lineage accepts, and from where.** Wherever auth is on (the chart then renders the signer and
   delegator sets, and lineage refuses to start with a secret store and no signer) lineage records an event only when a
   listed signer's published key verifies it. All four doors

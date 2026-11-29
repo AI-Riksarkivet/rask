@@ -1,4 +1,4 @@
-"""OpenTelemetry domain metrics for the #4 transactional outboxes, the lineage lane's and the control lane's (OTLP-direct to GreptimeDB).
+"""OpenTelemetry domain metrics for the #4 transactional outbox, the lineage lane's (OTLP-direct to GreptimeDB).
 
 WHY (docs/adr/0003-p1-1-outbox-observability-the-four-signals.md P1.1, the four signals): the outbox is an external boundary (S3 + pub/sub) that
 carried ZERO of the four golden signals — a direct violation of
@@ -17,10 +17,9 @@ The signals, mapped to the four:
 Bounded cardinality (observability.md): NO run_id / dataset / token labels — those are unbounded and belong
 on spans and logs, not metric attributes. Every series carries one attribute, its lane.
 
-EACH OUTBOX IS A LANE OF ITS OWN (`OutboxLane`): the lineage outbox, which the catalog and maintenance stage into and
-lineage's relay drains, and the control outbox, which each service's control emitter stages into and the catalog's
-control relay drains. One process can work both (the catalog stages into each), so the resource's `service.name` cannot
-say which outbox a point is about; the `lance.outbox.lane` attribute does, and an alert about one lane selects it.
+THE OUTBOX IS A LANE (`OutboxLane`): the lineage outbox, which the catalog and maintenance stage into and lineage's relay
+drains. Every series carries its `lance.outbox.lane` attribute, which the alerts select; the catalog's control events
+are rows of its database and are measured there (`catalog.api.events_relay`).
 """
 
 from typing import Final, Literal
@@ -29,7 +28,7 @@ from opentelemetry import metrics
 
 
 #: The outboxes the lakehouse keeps, and the closed set of the `lance.outbox.lane` attribute.
-type OutboxLane = Literal["lineage", "control"]
+type OutboxLane = Literal["lineage"]
 
 _LANE: Final = "lance.outbox.lane"
 
@@ -68,9 +67,8 @@ _drop_failed = _meter.create_counter(
     "outbox.drop.failed",
     unit="{event}",
     description=(
-        "Published events whose staged copy could not be deleted: by the publisher on ack, or by the catalog's control "
-        "relay after it republished one. Delivered, so nothing is lost: the copy is delivered again and dropped by a "
-        "later relay tick. Sustained non-zero with a rising depth means the store refuses the deletes, and the relay "
+        "Published events whose staged copy the publisher could not delete on ack. Delivered, so nothing is lost: the "
+        "copy is delivered again and dropped by a later relay tick. Sustained non-zero with a rising depth means the store refuses the deletes, and the relay "
         "is re-delivering every event left staged."
     ),
 )
@@ -103,9 +101,8 @@ _poison_dropped = _meter.create_counter(
     "outbox.events.poison_dropped",
     unit="{event}",
     description=(
-        "Staged objects discarded so they cannot wedge the drain: an unparseable object, or on the catalog's "
-        "control lane one that does not verify as the catalog's own. Any non-zero value warrants investigation: "
-        "a malformed event was written upstream, or something other than the catalog wrote under its outbox."
+        "Staged objects discarded so they cannot wedge the drain: an unparseable object. Any non-zero value warrants "
+        "investigation: a malformed event was written upstream."
     ),
 )
 

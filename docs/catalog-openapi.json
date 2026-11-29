@@ -6758,6 +6758,26 @@
         "title": "DueTable",
         "type": "object"
       },
+      "EndedEvent": {
+        "description": "A refused event an operator ended: its row is gone, and nothing will send it.",
+        "properties": {
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "ended",
+            "default": "ended",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id"
+        ],
+        "title": "EndedEvent",
+        "type": "object"
+      },
       "ErasureObligationView": {
         "description": "An erasure obligation as the doors show it: its predicate's digest and its storage location stay on the record.",
         "properties": {
@@ -7104,6 +7124,13 @@
         ],
         "title": "ErasureVerifyRequest",
         "type": "object"
+      },
+      "EventTopic": {
+        "enum": [
+          "control",
+          "lineage"
+        ],
+        "type": "string"
       },
       "EventsResponse": {
         "description": "A poll response: control events strictly after the caller's cursor, read off the control stream, the cursor after\nthem (the stream's sequence, the same on every replica), and a reset flag (``True`` when the stream no longer holds\nwhat came after the caller's cursor \u2192 the console should re-read all).",
@@ -11074,6 +11101,91 @@
         "title": "RefreshMaterializedViewResponse",
         "type": "object"
       },
+      "RefusedEventSummary": {
+        "description": "One event the catalog owes the bus and the bus can never take, as the refused events door lists it.",
+        "properties": {
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "owed_at": {
+            "format": "date-time",
+            "title": "Owed At",
+            "type": "string"
+          },
+          "refusal": {
+            "title": "Refusal",
+            "type": "string"
+          },
+          "refused_at": {
+            "format": "date-time",
+            "title": "Refused At",
+            "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "topic": {
+            "$ref": "#/components/schemas/EventTopic"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          }
+        },
+        "required": [
+          "event_id",
+          "topic",
+          "refusal",
+          "owed_at",
+          "refused_at"
+        ],
+        "title": "RefusedEventSummary",
+        "type": "object"
+      },
+      "RefusedEventsPage": {
+        "description": "One page of the events the bus refused, oldest written first.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedEventSummary"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "RefusedEventsPage",
+        "type": "object"
+      },
       "RegisterTableRequest": {
         "description": "RegisterTableRequest",
         "properties": {
@@ -11499,6 +11611,26 @@
           }
         },
         "title": "RestoreTableResponse",
+        "type": "object"
+      },
+      "RetriedEvent": {
+        "description": "A refused event asked for again: owed from now, and sent by the relay's next tick the bus takes it on.",
+        "properties": {
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "owed",
+            "default": "owed",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id"
+        ],
+        "title": "RetriedEvent",
         "type": "object"
       },
       "Role": {
@@ -15321,6 +15453,310 @@
         "summary": "Poll Control Events",
         "tags": [
           "events"
+        ]
+      }
+    },
+    "/management/v1/events-owed/refused": {
+      "get": {
+        "description": "The events the bus refused, oldest written first, a page at a time: ``next`` is the ``after`` of the page after\nthis one, ``null`` once this page reached the last. A retried event leaves the list, and comes back if the bus refuses\nit again.",
+        "operationId": "list_refused_events_management_v1_events_owed_refused_get",
+        "parameters": [
+          {
+            "description": "The `next` an earlier page answered, to read the page after it.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next` an earlier page answered, to read the page after it.",
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusedEventsPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Refused Events",
+        "tags": [
+          "events-owed"
+        ]
+      }
+    },
+    "/management/v1/events-owed/{event_id}": {
+      "delete": {
+        "description": "End the refused event ``event_id``, which an operator will not ask for again: its row is deleted, it leaves the\nrefused list, and nothing sends it. Only a refused event ends here; an owed one is the relay's.",
+        "operationId": "end_refused_event_management_v1_events_owed__event_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndedEvent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "End Refused Event",
+        "tags": [
+          "events-owed"
+        ]
+      }
+    },
+    "/management/v1/events-owed/{event_id}/retry": {
+      "post": {
+        "description": "Ask for the refused event ``event_id`` again: it is owed from now, and the relay publishes it on its next tick,\nwhere the bus takes it, or refuses it again with the reason it finds then.",
+        "operationId": "retry_refused_event_management_v1_events_owed__event_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetriedEvent"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Retry Refused Event",
+        "tags": [
+          "events-owed"
         ]
       }
     },

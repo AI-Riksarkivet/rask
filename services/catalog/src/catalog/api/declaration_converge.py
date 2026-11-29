@@ -40,9 +40,9 @@ from catalog.schemas import CreateWarehouseRequest, DeleteProfile
 from catalog.services import declaration, project_admins, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.declaration import Declaration, DeclaredProject, DeclaredWarehouse, GrantTuple
+from catalog.services.owed_control import CatalogControl
 from catalog.services.registries import GIT, ProtectionChange
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.records import warehouse_records
 from lakehouse.records.project_records import standing_projects
@@ -84,7 +84,7 @@ class _Converger:
         *,
         client: OpenFgaClient | None,
         database: Database,
-        control: ControlEmitter,
+        control: CatalogControl,
         announcer: Announcer,
         vendor: CredentialVendor,
     ) -> None:

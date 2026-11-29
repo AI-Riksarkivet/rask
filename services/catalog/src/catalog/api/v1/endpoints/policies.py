@@ -44,8 +44,9 @@ from catalog.schemas import PolicyDeleteResponse, PolicyKind, PolicyRequest, Pol
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services import table_claims, warehouses
+from catalog.services.owed_control import CatalogControl
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
 from lakehouse.records.location_claims import ClaimStore
@@ -106,15 +107,28 @@ def _record(
     return PolicyRecord.model_validate({**merged, "kind": kind, "id": canonical_id, "uuid": uuid, "location": location, "buckets": buckets or []})
 
 
-async def _set(database: Database, kind: PolicyKind, key: str, *, compose: Callable[[PolicyRecord | None], PolicyRecord], actor: str | None) -> PolicyRecord:
+async def _set(  # noqa: PLR0913 — the policy's identity, how it is composed, and what announces it
+    database: Database,
+    control: CatalogControl,
+    *,
+    kind: PolicyKind,
+    key: str,
+    compose: Callable[[PolicyRecord | None], PolicyRecord],
+    actor: str | None,
+    announced: CatalogControlEvent,
+) -> PolicyRecord:
     """Write the policy ``compose`` merges onto the one kept, which the set's transaction holds (`kept_policies.keep_policy`),
+    with ``announced`` owed in the same transaction, so the policy and its announcement commit together or not at all,
     once for all three rungs; the policy written.
 
     Raises:
         ConcurrentModificationError: The policy kept changing under the set (409, code 14).
     """
     async with database.writing() as session:
-        return await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
+        owed = await control.owe(session, announced)
+        record = await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
+    await control.send(owed)
+    return record
 
 
 def _response(record: PolicyRecord) -> PolicyResponse:
@@ -136,21 +150,24 @@ async def _describe(database: Database, *, kind: PolicyKind, key: str, canonical
     return _response(record.model_copy(update={"id": canonical}))
 
 
-async def _delete(database: Database, control: ControlEmitter, token: Caller | None, *, kind: PolicyKind, key: str, canonical: str) -> PolicyDeleteResponse:
-    """Remove one policy (idempotent), log it and announce it — once for all three rungs."""
+async def _delete(database: Database, control: CatalogControl, token: Caller | None, *, kind: PolicyKind, key: str, canonical: str) -> PolicyDeleteResponse:
+    """Remove one policy (idempotent), log it and announce it in the same transaction — once for all three rungs."""
+    deleted = await control.named(
+        CatalogControlEvent(
+            action="policy_deleted",
+            object_type="policy",
+            # A table's or namespace's key is its uuid, the object its grants are held by; a project's is its id.
+            object_id=f"{kind}:{key}",
+            object_name=canonical if kind in ("table", "namespace") else None,
+            actor=actor_of(token),
+            extra={"kind": kind},
+        )
+    )
     async with database.writing() as session:
+        owed = await control.owe(session, deleted)
         await kept_policies.forget_policy(session, kind, key)
     log.info("maintenance_policy_deleted", extra={"kind": kind, "id": canonical})
-    await emit_control(
-        control,
-        action="policy_deleted",
-        object_type="policy",
-        # A table's or namespace's key is its uuid, the object its grants are held by; a project's is its id.
-        object_id=f"{kind}:{key}",
-        object_name=canonical if kind in ("table", "namespace") else None,
-        actor=actor_of(token),
-        extra={"kind": kind},
-    )
+    await control.send(owed)
     return PolicyDeleteResponse(status="deleted", kind=kind, id=canonical)
 
 
@@ -168,23 +185,26 @@ async def set_table_policy(
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()
     # The location beside the uuid, so a listing names the table as it is named now (`table_claims.names_now`).
+    announced = await control.named(
+        CatalogControlEvent(
+            action="policy_set",
+            object_type="policy",
+            object_id=fga_ids.table_object(table_uuid),
+            object_name=canonical,
+            actor=actor_of(token),
+            extra={"kind": "table"},
+        )
+    )
     record = await _set(
         database,
-        "table",
-        table_uuid,
+        control,
+        kind="table",
+        key=table_uuid,
         compose=lambda stored: _record("table", canonical, body, existing=stored, uuid=table_uuid, location=str(table.location)),
         actor=actor_of(token),
+        announced=announced,
     )
     log.info("maintenance_policy_set", extra={"kind": "table", "id": canonical})
-    await emit_control(
-        control,
-        action="policy_set",
-        object_type="policy",
-        object_id=fga_ids.table_object(table_uuid),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={"kind": "table"},
-    )
     return _response(record)
 
 
@@ -212,23 +232,26 @@ async def set_namespace_policy(
     namespace = await _namespace(id, resolver, ns)
     await hierarchy.require_namespace_as_identified(ns, namespace)
     canonical = fga_ids.canonical_object_id(namespace.segments)
+    announced = await control.named(
+        CatalogControlEvent(
+            action="policy_set",
+            object_type="policy",
+            object_id=fga_ids.namespace_object(namespace.uuid),
+            object_name=canonical,
+            actor=actor_of(token),
+            extra={"kind": "namespace"},
+        )
+    )
     record = await _set(
         database,
-        "namespace",
-        namespace.uuid,
+        control,
+        kind="namespace",
+        key=namespace.uuid,
         compose=lambda stored: _record("namespace", canonical, body, existing=stored, uuid=namespace.uuid),
         actor=actor_of(token),
+        announced=announced,
     )
     log.info("maintenance_policy_set", extra={"kind": "namespace", "id": canonical})
-    await emit_control(
-        control,
-        action="policy_set",
-        object_type="policy",
-        object_id=fga_ids.namespace_object(namespace.uuid),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={"kind": "namespace"},
-    )
     return _response(record)
 
 
@@ -294,22 +317,23 @@ async def set_project_policy(
             f"project {project!r} has no active warehouse — provision one first "
             "(a project policy scopes to the project's warehouse buckets, resolved at set time)"
         )
-    record = await _set(
-        database,
-        "project",
-        project,
-        compose=lambda stored: _record("project", project, body, existing=stored, uuid=None, buckets=buckets),
-        actor=actor_of(context.token),
-    )
-    log.info("maintenance_policy_set", extra={"kind": "project", "id": project})
-    await emit_control(
-        control,
+    announced = CatalogControlEvent(
         action="policy_set",
         object_type="policy",
         object_id=fga_ids.project_object(project),
         actor=actor_of(context.token),
         extra={"kind": "project", "buckets": buckets},
     )
+    record = await _set(
+        database,
+        control,
+        kind="project",
+        key=project,
+        compose=lambda stored: _record("project", project, body, existing=stored, uuid=None, buckets=buckets),
+        actor=actor_of(context.token),
+        announced=announced,
+    )
+    log.info("maintenance_policy_set", extra={"kind": "project", "id": project})
     return _response(record)
 
 

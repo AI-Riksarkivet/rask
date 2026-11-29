@@ -16,10 +16,9 @@ A LOGICAL BACKUP IS THE RIGHT SHAPE HERE, not a second PVC snapshot. The whole r
 1,460-odd objects of a few hundred bytes each, and a volume snapshot restores a whole store — which is
 the wrong granularity for "somebody deleted the warehouse records". This restores the RECORDS.
 
-THE OUTBOXES ARE DELIBERATELY NOT IN THE SET, and that is the one judgement in this file worth
-reading. `_control_outbox/` and `_lineage_outbox/` are queues, not records: restoring them re-publishes
-events the estate has already acted on — a replayed grant, a replayed drop announcement — which is a
-worse outcome than losing them. A queue's correct recovery is to be empty. See :data:`SKIPPED_PREFIXES`.
+THE OUTBOX IS DELIBERATELY NOT IN THE SET, and that is the one judgement in this file worth reading.
+`_lineage_outbox/` is a queue, not records: restoring it re-publishes events the estate has already acted
+on — a replayed announcement — which is a worse outcome than losing them. A queue's correct recovery is to be empty. See :data:`SKIPPED_PREFIXES`.
 
 SAME-BUCKET IS NOT DISASTER RECOVERY. The default destination lives under the control root itself,
 which protects against the failure that actually happens — a bad write, an accidental delete, a

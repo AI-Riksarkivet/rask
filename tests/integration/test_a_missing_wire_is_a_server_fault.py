@@ -104,12 +104,12 @@ def test_a_door_refuses_as_a_server_fault_when_its_wire_is_missing(
     assert real_ns_client.post(f"/v1/table/{NAMESPACE}$declared/exists", json={}).status_code == 404
 
 
-def _control_relay_tick(app: FastAPI) -> Awaitable[object]:
-    from catalog.api import control_relay
+def _events_relay_tick(app: FastAPI) -> Awaitable[object]:
+    from catalog.api import events_relay
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
 
-    return control_relay.tick(Tick(app, get_settings()))
+    return events_relay.tick(Tick(app, get_settings()))
 
 
 def _estate_namespaces(app: FastAPI) -> Awaitable[object]:
@@ -121,9 +121,9 @@ def _estate_namespaces(app: FastAPI) -> Awaitable[object]:
 @pytest.mark.parametrize(
     ("wire", "work"),
     [
-        # Read as "does not sign", the relay would deliver every staged control event unverified.
-        pytest.param("signing", _control_relay_tick, id="control-relay-signing-holder"),
-        pytest.param("bus", _control_relay_tick, id="control-relay-bus"),
+        # Read as "does not sign", the relay would deliver every owed control event unverified.
+        pytest.param("signing", _events_relay_tick, id="events-relay-signing-holder"),
+        pytest.param("bus", _events_relay_tick, id="events-relay-bus"),
         # Read as authorization off, the provenance namespace would be made with no grant for lineage to write under.
         pytest.param("fga", _estate_namespaces, id="estate-namespaces-authorization-client"),
     ],
@@ -141,8 +141,6 @@ def test_a_tick_fails_when_its_wire_is_missing(
     app = real_ns_client.app
     assert isinstance(app, FastAPI)
     assert real_ns_client.portal is not None
-    # A control outbox to drain, so a relay that read the missing wire as off would run its whole pass.
-    monkeypatch.setenv("LANCE_CONTROL_OUTBOX_URI", f"file://{tmp_path}/control-outbox")
     get_settings.cache_clear()
     monkeypatch.delattr(app.state, wire)
 

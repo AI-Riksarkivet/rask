@@ -73,7 +73,7 @@ consequences it does not spell out.
   the shared tenant's warehouse, under names that do not carry the project id, so the other criteria read only what
   the scenario made. The bus is read through `tests/e2e-py/bus.py`, by sequence, with no consumer of its own.
   What every criterion reads to call the estate correct (each ref's history, the edge list, the feed's rows about the
-  drive and each table's uuid, the deliveries lineage's ingest lane parked, and both outboxes) is `tests/e2e-py/correctness.py`, so a new criterion holds the
+  drive and each table's uuid, the deliveries lineage's ingest lane parked, and the lineage outbox) is `tests/e2e-py/correctness.py`, so a new criterion holds the
   estate to the same readings. The acceptance is the marker, not a file list: `make e2e-phase1` and the e2e-stack
   lane run `-m phase1`, so a module joins both by carrying it; the scenario's own module
   (`test_a_bring_your_own_pipeline_runs_end_to_end.py`) carries it beside `byo_pipeline`.

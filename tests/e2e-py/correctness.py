@@ -25,9 +25,10 @@ estate's own warehouse
 
 EVENTS. Nothing a drive caused is parked by lineage's ingest lane: `parked_since` reads the deliveries the lane keeps in
 the provenance namespace's ``refusals`` table (`lineage.api.ingest_lane`), the way the edge list is read. And the
-catalog's two outboxes drain: `settled_outbox_depth` is the lineage outbox's depth as lineage's admin door reports it,
-and `settled_control_outbox_depth` the control outbox's, listed as the suites' own store identity, each read once the
-settle window allows its relay to drain what is staged.
+catalog's lineage outbox drains: `settled_outbox_depth` is its depth as lineage's admin door reports it, read once the
+settle window allows its relay to drain what is staged. The catalog's control events are rows it owes the bus, which no
+door counts: what it owes is measured by its relay (`catalog.events_owed.owed`) and paged on by
+`CatalogEventsOwedAging`.
 
 Every wait is bounded by ``within``, the scenario's settle window unless a caller needs longer: a delivery lineage hands
 back waits out its lane's 120 s delay (`services.lineage.delivery.retrySeconds`), so a drill that takes a dependency down
@@ -50,7 +51,6 @@ import store_identity
 from byo_scenario import Commit, Identity, ScenarioRun
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.events import outbox
 from lakehouse.events.lineage_events import event_identity
 from lakehouse.lancekit.filters import lance_filter
 from lakehouse.naming import uuid_of
@@ -64,8 +64,7 @@ from lineage.services.provenance import PARKED_KEY_PREFIX, REFUSALS
 #: The namespace the catalog keeps lineage's tables in (`services.lineage.provenanceNamespace`), a namespace of the
 #: estate's own warehouse: its first segment is that warehouse's id.
 PROVENANCE_NAMESPACE = os.environ.get("LANCE_E2E_PROVENANCE_NAMESPACE", "lance_catalog$provenance")
-#: The catalog's control outbox (`LANCE_CONTROL_OUTBOX_URI`), and the store the outboxes live in.
-CONTROL_OUTBOX_URI = os.environ.get("LANCE_E2E_CONTROL_OUTBOX_URI", "s3://lance-catalog/_control_outbox")
+#: The store the lineage outbox lives in.
 STORE = os.environ.get("LANCE_E2E_S3", "")
 
 #: Each version of a set of tables, as ``(table, branch, version)`` with ``None`` for main, and the `rask.*`
@@ -287,10 +286,3 @@ def store_options() -> StorageOptions:
     """A session of the suites' own store identity at the estate's store (`store_identity`): the outbox reader, a pipeline
     that writes a dataset before registering it."""
     return store_identity.store_options(STORE)
-
-
-def settled_control_outbox_depth(*, within: float = scenario.SETTLE_SECONDS) -> int:
-    """The depth of the catalog's control outbox, once its relay has had ``within`` to drain it: the control events
-    staged and not yet confirmed published. No door reports it, so it is listed as the suites' own store identity."""
-    options = store_options()
-    return _settled(lambda: outbox.backlog(CONTROL_OUTBOX_URI, options)[0], within)

@@ -15,9 +15,9 @@ WHAT THIS PINS IS THE RESTORE, not the copy. A backup that runs is not a backup 
 difference is the whole point of the row: the tool writes a manifest of ETags and the restore compares
 the bytes that landed against it, so "the loop finished" can never pass for "the records are back".
 
-THE OUTBOX EXCLUSION IS THE ONE JUDGEMENT WORTH A TEST OF ITS OWN. `_control_outbox/` and
-`_lineage_outbox/` are queues, not records: restoring them re-publishes events the estate has already
-acted on — a replayed grant, a replayed drop announcement — which is worse than losing them. A queue's
+THE OUTBOX EXCLUSION IS THE ONE JUDGEMENT WORTH A TEST OF ITS OWN. `_lineage_outbox/` is a queue, not
+records: restoring it re-publishes events the estate has already acted on — a replayed announcement —
+which is worse than losing them. A queue's
 correct recovery is to be empty, and a future reader "completing" the prefix list would undo that
 silently.
 """
@@ -68,7 +68,6 @@ SEED: Final = frozendict(
         # [[LH-279]] The catalog's base record: without it every table declaring a recorded foreign base is
         # refused by the vend and read doors, and a restored clone source loses its protection.
         "_bases/0123456789abcdef01234567.json": b'{"location": "acme-bucket/cleaned", "entries": []}',
-        "_control_outbox/pending-0001.json": b'{"action": "grant_added"}',
         "_lineage_outbox/pending-0002.json": b'{"eventType": "COMPLETE"}',
         # One object under every prefix the registry names, so the backup is held to the registry's records and to nothing
         # under its queues, leases and the rest.

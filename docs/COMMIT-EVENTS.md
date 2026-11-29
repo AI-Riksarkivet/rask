@@ -184,6 +184,17 @@ named the table by its id.
   cannot tell who retired it: when such a door died and another request then deregistered or destroyed the same table,
   both announcements go out, under different ids, and the dead door's names its own verb. A follower that must not miss
   a table coming or going still reads `ListTables` and `DescribeTable` as the truth, and the marker as its cue.
+- Every control event on `catalog.control.v1` the catalog sends is a row it owes the bus
+  ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7): written in the transaction of the
+  change it announces where that change is a row of the catalog's database (a principal's offboarding, a role, a data
+  contract, a maintenance policy, a project, a warehouse), right after the change otherwise, and published by its door
+  once that transaction commits. A change that rolled back announces nothing. The catalog's relay
+  (`catalog.eventsRelay.periodSeconds`, 10 s by default) publishes what the bus did not take, in the order the rows were
+  written, under each event's `event_id` as the message id, so a copy sent twice inside the stream's two-minute duplicate
+  window is stored once, and a reader keys on `event_id` beyond it. A row the bus can never take (past its size, or not
+  signed by the catalog's own key) is refused and kept: the estate admin lists it at
+  `GET /management/v1/events-owed/refused` and asks for it again at `POST /management/v1/events-owed/{event_id}/retry`.
+  The event's content and the targeting fields below are the same whichever sends it.
 - An event the outbox drain or the reconciler recovers takes a new, larger seq, so it can arrive after events for later
   commits. Order the writes of one table by `rask_lance.version`, not by `seq`.
 - The feed keeps rows for `services.lineage.eventsRetentionDays` of arrival time (default 7), and longer for a row the

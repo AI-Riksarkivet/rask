@@ -137,9 +137,9 @@ spec:
             - { name: LANCE_PROVENANCE_RETAIN_VERSIONS, value: {{ . | quote }} }
             {{- end }}
             - { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.catalog.controlEmit false | quote }} }
-            {{- if and .Values.catalog.controlEmit .Values.catalog.controlOutbox.enabled }}
-            - { name: LANCE_CONTROL_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_control_outbox" }
-            - { name: LANCE_CONTROL_RELAY_PERIOD_SECONDS, value: {{ required "catalog.controlOutbox.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.controlOutbox.periodSeconds | quote }} }
+            {{- if .Values.catalog.controlEmit }}
+            - { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.periodSeconds | quote }} }
+            - { name: LANCE_EVENTS_SENT_RETENTION_DAYS, value: {{ required "catalog.eventsRelay.sentRetentionDays is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.sentRetentionDays | quote }} }
             {{- end }}
             {{- if .Values.catalog.controlEmit }}
             {{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}

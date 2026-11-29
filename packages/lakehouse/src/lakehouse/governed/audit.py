@@ -109,6 +109,8 @@ class AuditAction(StrEnum):
     TRASH_END = "trash_end"
     IDEMPOTENCY_KEYS_RECLAIM = "idempotency_keys_reclaim"
     ANNOUNCEMENT_INTENTS_FINISH = "announcement_intents_finish"
+    EVENTS_OWED_RETRY = "events_owed_retry"
+    EVENTS_OWED_END = "events_owed_end"
 
 
 def configure_audit(*, enabled: bool) -> None:

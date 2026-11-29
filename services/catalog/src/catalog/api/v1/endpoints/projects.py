@@ -41,7 +41,8 @@ an authz-lookup outage must not 500 the tenant list — the gate above already f
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -80,10 +81,11 @@ from catalog.services import granted_creates, object_labels, role_grants, roles,
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
+from catalog.services.events_owed import OwedEvent
+from catalog.services.owed_control import CatalogControl, owe_control
 from catalog.services.registries import GIT, ListingKey, ProtectionChange
 from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_reads, fga_resilience, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -231,9 +233,15 @@ async def establish_project(
     )
     filed = announcer.announcing(door="create_project", target=obj, announcements=[created, *([admin_granted] if admin_granted is not None else [])])
     async with filed as filing:
-        record, new, granted = await _write_project(settings, client, database=database, project_id=project_id, admin=admin, writer=writer)
+
+        async def owe(session: AsyncSession, granted: bool) -> list[OwedEvent | None]:
+            # Owed with the project's row and its admin's grant, so neither is announced unless both commit.
+            told = [created, *([admin_granted] if granted and admin_granted is not None else [])]
+            return [await filing.owe(session, announcement) for announcement in told]
+
+        record, new, granted, owed = await _write_project(settings, client, database=database, project_id=project_id, admin=admin, writer=writer, owe=owe)
         log.info("project_created", extra={"project": project_id, "existing": not new})
-        await filing.send(created)
+        await filing.sent(*owed)
         if granted and admin is not None and admin_granted is not None:
             audit(
                 AuditAction.ACCESS_GRANT,
@@ -244,16 +252,22 @@ async def establish_project(
                 relation="admin",
                 reason="project_created",
             )
-            await filing.send(admin_granted)
     return record
 
 
-async def _write_project(
-    settings: Settings, client: OpenFgaClient | None, *, database: Database, project_id: str, admin: str | None, writer: str | None
-) -> tuple[ProjectRecord, bool, bool]:
-    """Write the project's row and its admin's grant in one transaction; the project, whether it is new, and whether the
-    grant was written. A new project's grant is taken back when its create fails, as
-    :func:`catalog.services.granted_creates.create_with_grants` orders it.
+async def _write_project(  # noqa: PLR0913 — the project, who writes it, and what announces it
+    settings: Settings,
+    client: OpenFgaClient | None,
+    *,
+    database: Database,
+    project_id: str,
+    admin: str | None,
+    writer: str | None,
+    owe: Callable[[AsyncSession, bool], Awaitable[list[OwedEvent | None]]],
+) -> tuple[ProjectRecord, bool, bool, list[OwedEvent | None]]:
+    """Write the project's row and its admin's grant, and owe what announces them, in one transaction; the project,
+    whether it is new, whether the grant was written, and the events owed. A new project's grant is taken back when its
+    create fails, as :func:`catalog.services.granted_creates.create_with_grants` orders it.
 
     Raises:
         ConcurrentModificationError: The project is being deleted, or another write held its row past the wait.
@@ -272,7 +286,10 @@ async def _write_project(
     async def take_back() -> None:
         await object_grants.take_back_created(settings, client, obj=obj, actor=writer or ANONYMOUS)
 
-    return await granted_creates.create_with_grants(database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back)
+    async def owing(session: AsyncSession, _record: ProjectRecord, granted: bool) -> list[OwedEvent | None]:
+        return await owe(session, granted)
+
+    return await granted_creates.create_with_grants(database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back, owe=owing)
 
 
 async def _sees_every_project(context: AuthzContext) -> bool:
@@ -492,8 +509,8 @@ async def set_project_protection(
     return ProtectionResponse(id=project_id, protected=body.protected)
 
 
-async def protect_project(database: Database, control: ControlEmitter, project_id: str, *, change: ProtectionChange, actor: str | None) -> None:
-    """Arm or clear project ``project_id``'s deletion protection and announce it.
+async def protect_project(database: Database, control: CatalogControl, project_id: str, *, change: ProtectionChange, actor: str | None) -> None:
+    """Arm or clear project ``project_id``'s deletion protection and announce it, in one transaction.
 
     What the protection door does once its caller is authorized, and what the catalog does for a project whose
     protection drifted from what git declares ([[XC-213]]).
@@ -503,16 +520,22 @@ async def protect_project(database: Database, control: ControlEmitter, project_i
     """
     async with database.writing() as session:
         written = await project_registry.set_protection(session, project_id, change=change)
+        owed = (
+            await owe_control(
+                control,
+                session,
+                action="project_protected" if change.protected else "project_unprotected",
+                object_type="project",
+                object_id=fga_ids.project_object(project_id),
+                actor=actor,
+            )
+            if written is not None
+            else None
+        )
     if written is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     log.info("project_protection_set", extra={"project": project_id, "protected": change.protected})
-    await emit_control(
-        control,
-        action="project_protected" if change.protected else "project_unprotected",
-        object_type="project",
-        object_id=fga_ids.project_object(project_id),
-        actor=actor,
-    )
+    await control.send(owed)
 
 
 async def _start_delete(project_id: str, record: ProjectRecord, database: Database, *, token: CurrentToken, force: bool) -> None:
@@ -662,7 +685,7 @@ async def delete_project(
         # tuple on and naming that role, its `project` edge among them. Tuples where the project is the USER are otherwise
         # `warehouse:X#project@project:<id>`: none can survive here, because the emptiness refusal above proves no warehouse
         # names this project, and a warehouse's delete revokes its own tuples (that edge among them) before its row ends.
-        await _end_its_records(retiring)
+        owed = await _end_its_records(retiring, owe=partial(filing.owe, announcement=deleted))
 
         log.info("project_deleted", extra={"project": project_id, "tuples_revoked": len(removed), "forced": force})
         if authz is not None:
@@ -680,7 +703,7 @@ async def delete_project(
                 removed=len(removed),
                 reason="project_deleted",
             )
-        await filing.send(deleted)
+        await filing.sent(owed)
         # TELL EVERYONE WHO JUST LOST IT. `project_deleted` names the project and nobody in it, so the admins and members who
         # can no longer see their own work would find out by hitting a 403, the failure `grant_revoked` exists to prevent.
         # A structural edge names no person: `grant_changes` keeps a principal (`user:<principal>`) or a userset
@@ -716,12 +739,13 @@ async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
     for role in standing:
         ending = await announcing.role_ending(retiring.authz, role, actor=retiring.announced, reason="project_deleted")
         async with announcer.announcing(door="end_role", target=roles.role_object(role.id), announcements=ending.announcements()) as ending_filed:
-            ended = await role_grants.end_role(retiring.authz, role, database=retiring.database, actor=retiring.writer)
-            await ending.send(ending_filed, ended, actor=retiring.announced, reason="project_deleted")
+            ended, owed = await role_grants.end_role(retiring.authz, role, database=retiring.database, actor=retiring.writer, owe=ending.owing(ending_filed))
+            await ending.send(ending_filed, ended, owed=owed, actor=retiring.announced, reason="project_deleted")
 
 
-async def _end_its_records(retiring: _Retiring) -> None:
-    """End the retiring project's maintenance policy, label definitions and row, in that order."""
+async def _end_its_records(retiring: _Retiring, *, owe: Callable[[AsyncSession], Awaitable[OwedEvent | None]]) -> OwedEvent | None:
+    """End the retiring project's maintenance policy, label definitions and row, in that order; what ``owe`` wrote in the
+    transaction that deletes the row, so the project's end and its announcement commit together."""
     # Its maintenance policy goes before its row ([[LH-562]]): a project created again under the id is another tenant,
     # and a policy kept for the id would govern that tenant's buckets as soon as it named them.
     async with retiring.database.writing() as session:
@@ -731,3 +755,4 @@ async def _end_its_records(retiring: _Retiring) -> None:
     await run_in_threadpool(object_labels.end_definitions, retiring.settings.registry_root, retiring.so, retiring.project_id)
     async with retiring.database.writing() as session:
         await project_registry.delete_project(session, retiring.project_id)
+        return await owe(session)

@@ -24,8 +24,8 @@ from catalog.api.authz import decisions
 from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
 from catalog.api.control_lane import ControlLane, create_signature_refused_series
-from catalog.api.control_relay import attach_published_keys
 from catalog.api.dependencies import app_wire
+from catalog.api.events_relay import attach_published_keys
 from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, is_bulk_write
 from catalog.api.maintenance_mode import maintenance_refusal
 from catalog.api.path_reading import PathReadingMiddleware
@@ -43,9 +43,9 @@ from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
 from catalog.services import provenance_namespace, warehouses
+from catalog.services.owed_control import make_catalog_control
 from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
-from lakehouse.events.control_emit import make_control_emitter
 from lakehouse.events.signing import SigningKey, parse_published_keys
 from lakehouse.governed.admission import judge_before_the_body
 from lakehouse.governed.auth_lifespan import BootFailure, ModelRole, attach_auth, openfga_dependency
@@ -233,8 +233,8 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     stack.push_async_callback(run_in_threadpool, app.state.turn_reads.close)
     await _attach_authorization_and_vending(app, settings, stack=stack, loops=loops)
     # THIS PROCESS'S ONE CONNECTION TO THE BUS ([[XC-199]]), as the catalog's own bus user, which both emitters and the
-    # control relay publish on (`lakehouse.events.bus`). A loop of `loops` connects it behind the start and keeps it, so the
-    # catalog serves, and stages what it announces, while the bus is away. Entered before everything that publishes, so
+    # relay of events owed publish on (`lakehouse.events.bus`). A loop of `loops` connects it behind the start and keeps it,
+    # so the catalog serves, and keeps what it announces, while the bus is away. Entered before everything that publishes, so
     # it is drained after them. None for a stack the chart names no bus.
     bus = await stack.enter_async_context(bus_session(loops, settings.bus))
 
@@ -277,7 +277,7 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     _follow_control_events(app, settings, bus, loops=loops)
     # What `/readyz` answers, read in the background so the probe never waits on a dependency or a request thread
     # (`lakehouse.process.health`, ADR 0203). The store and OpenFGA gate: no door serves without them. The bus is reported
-    # only, since every announcement it carries is staged in an outbox first, and so is the database: only the doors that
+    # only, since every announcement it carries is owed as a row or staged in an outbox first, and so is the database: only the doors that
     # read a governance record need it, and each answers its outage itself (ADR 0230 §12). The namespace this catalog
     # serves is a fact read once here: a backend that cannot answer `namespace_id()` is no readiness fault, and per-request
     # resolution surfaces that as a domain error.
@@ -286,7 +286,7 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     app.state.health = HealthWatch(_dependencies(app, settings, bus, secrets=secrets, threads=loops.threads))
     app.state.health.watch(loops)
     # THE CATALOG'S FIXED TIMERS ([[XC-199]]), started last, once everything a tick works with is on `app.state`: the
-    # control relay, the erasure release, the commit reconcile, the manifest reclaim and the
+    # relay of events owed, the erasure release, the commit reconcile, the manifest reclaim and the
     # declaration converge, each a loop of `loops` on the period git gives it, each window claimed on the control root
     # so a tick runs once whatever the replica count (`catalog.api.timers`).
     start_timers(app, settings, loops)
@@ -420,26 +420,24 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
         signing=signing,
         commit_ids=commit_ids,
     )
-    # Control-plane change-events (opt-in, best-effort — the governance/metadata stream). Publishes on
-    # the same connection to the bus, from whose stream the poll endpoint reads; the emitter is a no-op when off.
-    # The connection itself, published for callers that are not the emitter. The control relay
-    # (api/control_relay.py) re-publishes the STAGED event, never a re-serialization of the model, so it
-    # cannot go through `control_emitter`, which would rebuild the event from the model and stage it
-    # again. `None` when the chart names this process no bus.
+    # Control-plane change-events (opt-in): each is a row the catalog owes the bus, written with the change it announces
+    # where that change is a row, and published on the same connection, from whose stream the poll endpoint reads; the
+    # off state owes and publishes nothing. The connection itself is published for callers that are not the emitter: the
+    # relay of events owed publishes each row verbatim, never a re-serialization of the model, so it cannot go through
+    # `control_emitter`. `None` when the chart names this process no bus.
     app.state.bus = bus
-    app.state.control_emitter = make_control_emitter(
+    app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
         bus=bus,
+        database=app_wire(app, "database", Database),
         timeout_seconds=settings.publish_timeout_seconds,
-        service="catalog",
-        # SIGNED AS THIS CATALOG ([[XC-078]]), with the holder the lineage emitter signs with, for the person each
-        # event names, BEFORE it is staged; None for a catalog with no store or no identity. An event it cannot sign is
-        # withheld, never staged. The relay signs nothing: it delivers only staged bytes that verify as signed by the
-        # identity of the holder `attach_signing` above published, against the keys that identity publishes.
+        # SIGNED AS THIS CATALOG ([[XC-078]]), with the holder the lineage emitter signs with, for the person each event
+        # names, BEFORE its row is written; None for a catalog with no store or no identity. An event owed with its change
+        # that it cannot sign fails that change's transaction; one emitted after its change is withheld and counted. The
+        # relay signs nothing: it delivers only rows that verify as signed by the identity of the holder `attach_signing`
+        # above published, against the keys that identity publishes.
         sign=control_sign(signing) if signing is not None else None,
-        # Staged when configured, plain publish when not — opt-in, exactly like the lineage outbox.
-        outbox_uri=settings.control_outbox_uri,
-        storage_options=settings.storage_options,
+        lineage_topic=settings.lineage_topic,
     )
 
 

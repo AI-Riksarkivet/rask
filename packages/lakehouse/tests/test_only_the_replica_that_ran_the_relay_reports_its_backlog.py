@@ -2,8 +2,8 @@
 
 The relay's timer runs each tick on one replica (`lakehouse.timers`). A replica that measured a backlog and then loses
 the following windows holds a snapshot of a prefix others have since drained; exported, it would page on an outbox
-that is empty. The lakehouse keeps two outboxes and one process can work both, so each series names its lane, and each
-lane's counters exist at 0 from its start, since an alert reads a counter's increase. The exported series are read
+that is empty. Each series names its lane, which the alerts select, and the lane's counters exist at 0 from its start,
+since an alert reads a counter's increase. The exported series are read
 through an OpenTelemetry reader, as the Collector reads them.
 """
 
@@ -56,16 +56,15 @@ def test_a_replica_reports_each_lanes_backlog_until_another_runs_the_window_or_i
     metrics, reader = measuring
 
     metrics.observe_backlog("lineage", 3, 400.0)
-    metrics.observe_backlog("control", 1, 20.0)
     measured = _exported(reader)
     metrics.forget_backlog("lineage")
     forgotten = _exported(reader)
     metrics.observe_backlog("lineage", 0, 0.0)
     measured_again = _exported(reader)
 
-    assert (measured["outbox.depth"], measured["outbox.oldest_age"]) == ({"lineage": 3.0, "control": 1.0}, {"lineage": 400.0, "control": 20.0})
-    assert (forgotten["outbox.depth"], forgotten["outbox.oldest_age"]) == ({"control": 1.0}, {"control": 20.0})
-    assert measured_again["outbox.depth"] == {"lineage": 0.0, "control": 1.0}
+    assert (measured["outbox.depth"], measured["outbox.oldest_age"]) == ({"lineage": 3.0}, {"lineage": 400.0})
+    assert ("outbox.depth" in forgotten, "outbox.oldest_age" in forgotten) == (False, False)
+    assert measured_again["outbox.depth"] == {"lineage": 0.0}
 
 
 def test_a_tick_whose_listing_the_store_does_not_answer_reports_no_backlog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,10 +92,9 @@ def test_a_tick_whose_listing_the_store_does_not_answer_reports_no_backlog(tmp_p
 def test_a_lanes_counters_exist_at_zero_from_its_start_and_count_under_their_lane(measuring: tuple[ModuleType, InMemoryMetricReader]) -> None:
     metrics, reader = measuring
 
-    metrics.create_series("control")
+    metrics.create_series("lineage")
     at_start = _exported(reader)
-    metrics.record_publish_failed("control")
-    metrics.record_stage_failed("lineage")
+    metrics.record_publish_failed("lineage")
     after = _exported(reader)
 
     counters = {
@@ -110,6 +108,5 @@ def test_a_lanes_counters_exist_at_zero_from_its_start_and_count_under_their_lan
         "outbox.events.refused",
         "outbox.events.poison_dropped",
     }
-    assert at_start == {counter: {"control": 0.0} for counter in counters}
-    assert after["outbox.publish.failed"] == {"control": 1.0}
-    assert after["outbox.stage.failed"] == {"control": 0.0, "lineage": 1.0}
+    assert at_start == {counter: {"lineage": 0.0} for counter in counters}
+    assert (after["outbox.publish.failed"], after["outbox.stage.failed"]) == ({"lineage": 1.0}, {"lineage": 0.0})

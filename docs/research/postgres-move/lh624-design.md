@@ -1,0 +1,109 @@
+# LH-624 (#873): the design of events owed
+
+Written 2026-11-29, before any code, from a map of every place the catalog owes an event today. Decided in ADR 0230 §7
+and ADR 0231. This note is the row's working design; what it settles is recorded in ADR 0230's amendment when the row
+closes.
+
+## What exists today
+
+Three mechanisms, each on the object store:
+
+- **Two outboxes** on the object store, one for control events and one for lineage's. An event is staged after its
+  change, published, then dropped; a stage that fails degrades to a plain publish. A relay drains each.
+- **Announcement intents** (ADR 0205). About 25 doors file an intent before their change, with evidence a finish can
+  judge the change by. Maintenance's hourly audit calls the catalog's finish door, which sends what landed.
+- **About 35 control emits with neither**: sent after the change, lost if the process dies in between.
+
+A data commit's announcement has a fourth backstop, the commit reconciler, which this row does not change.
+
+## The table
+
+`rask.events_owed`, one row per event:
+
+| Column | Meaning |
+| --- | --- |
+| `event_id` (text, `COLLATE "C"`, primary key) | The envelope's id: the message id the stream deduplicates on. |
+| `seq` (bigint identity) | Order of writing; the relay's read order. |
+| `topic` (text, checked) | `control` or `lineage`. |
+| `body` (text) | The signed envelope exactly as it is published. Text, never `jsonb`: a signature covers bytes. |
+| `state` (text, checked) | `intended`, `owed`, `sent`, `refused`. |
+| `filing` (uuid, null) | Groups the events one door filed for one change. |
+| `evidence` (jsonb, null) | What a judge reads to tell whether an `intended` change landed. |
+| `owed_at`, `settled_at` (timestamptz) | When it was written; when it was sent or refused. |
+| `refusal` (text, null) | Why the bus refused it for good. |
+
+Indexes: the primary key; a partial index on `seq` where `state = 'owed'`; one on `owed_at` where `state = 'intended'`;
+one on `seq` where `state = 'refused'` (the refused events door pages by it); one on `settled_at` where `state = 'sent'`
+(the prune). Each matches its reader's predicate exactly. Only the catalog's role holds a grant on the table.
+
+## Three kinds of change
+
+1. **The change is a row** (principals, roles, contracts, maintenance policies, projects, warehouses). The event is
+   inserted `owed` in the same transaction. The change and its event commit together or not at all: an event that cannot
+   be written (the key unresolved past the signing gate, an event its model refuses) fails the transaction.
+2. **The change is in OpenFGA or the object store and the door can be judged** (every door that files an intent today).
+   A declared grant is of this kind: its ledger row is written before its tuple, and the event announces the tuple.
+   The door inserts its events `intended`, with evidence, and commits before the change. After the change it marks them
+   `owed`. A door that dies in between leaves `intended` rows; the relay judges each past its lease by its evidence, as
+   the finish does today, and marks it `owed` or deletes it.
+3. **The change is in OpenFGA or the object store and the door files nothing today** (tags, branches, labels, protection,
+   erasure, a data commit). The event is inserted `owed` right after the change. A death between the change and the
+   insert loses the event. With the database away the door publishes the event once and holds no copy of it. Each of
+   these joins kind 1 when its record becomes a row (#867 to #872); a data commit keeps the commit reconciler.
+
+## Sending
+
+- **The door sends at once.** After its transaction commits, the door publishes the row and marks it `sent`. A failure
+  here is not an error of the request: the row stays `owed`.
+- **The relay is the backstop**, one catalog timer (`catalog-events-relay`), run by one replica a window. It judges
+  `intended` rows past their lease, then reads `owed` rows older than a few seconds in `seq` order, publishes each and
+  marks it. It holds no transaction across a bus call. A row is never chosen by a cursor, so a row that commits late is
+  not skipped: the relay reads by state.
+- **Twice is harmless.** The publish carries the row's `event_id` as its message id, and the stream stores one message
+  an id within its duplicate window (120 s). The relay runs every few seconds, so a resend falls inside it while the
+  database answers. A sent row whose mark the database did not take, while the database stays away longer than the
+  window, is published again outside it: a reader keys on `event_id`.
+- **One id, one row, one body.** A write under an id a row holds keeps that row, and what any door, finish or relay
+  publishes under the id is the row's own body.
+- **No order per object.** An event whose door publish failed is relayed after a later event that published at once,
+  so a reader orders an object's events by their own content, not by arrival.
+- **Signed when written.** The body is signed with the catalog's key when the row is written, and the door and the
+  relay publish the stored envelope through one function. A row cannot be turned into a signed event by whoever can
+  insert one.
+- **Refused for good.** An event the bus can never take (too large, a body that does not verify, or an id the stream
+  holds for another event) is marked `refused` with the reason, kept, counted and listed, and the pass goes on.
+- **Sent rows are kept** for a set number of days, then pruned by the same timer.
+
+## Doors and signals
+
+- `GET /management/v1/events-owed/refused` lists refused rows; `POST .../{event_id}/retry` marks one `owed` again;
+  `DELETE .../{event_id}` ends one an operator will not send. They ask the estate rungs the parked-event doors ask.
+- The finish door and maintenance's call to it go: the relay does that work inside the catalog.
+- Gauges: rows `owed`, the oldest one's age, rows `intended` past their lease, rows `refused`. One alert pages on the
+  oldest owed row (critical, as the row's issue asks that an alert page on it); one warns on a refused row.
+
+## What this row does not do
+
+- It does not make a data commit and its event atomic: a Lance commit is the object store's (ADR 0230 §3).
+- It does not move maintenance's own emits, which stay on the lineage outbox until #881 and #874.
+- It does not change who reads events, or any event's content: `docs/COMMIT-EVENTS.md` holds as written.
+
+## Order of work
+
+1. The table, the sending seam, the relay, the refused doors and the signals; kind 1 doors made atomic; the control
+   outbox and its relay deleted.
+2. Kind 2: announcement intents become `intended` rows; the object-store intents, the finish door and maintenance's
+   call deleted.
+3. The lineage lane: the catalog's commit announcements and lifecycle markers go through rows; the catalog stops
+   staging to the lineage outbox.
+
+Each is deployed and read back before the next.
+
+## Checked against the Postgres references
+
+- **Indexing:** partial-index predicates equal the readers' filters; key text compares by code point; no GIN for scalar
+  equality.
+- **Connections:** no transaction is held across a bus call; the pools' `idle_in_transaction_session_timeout` and
+  `statement_timeout` cover the new statements; no second connection is taken inside a transaction.
+- **Query performance:** the relay's read is bounded by `LIMIT` and an index on its predicate; sent rows are pruned so
+  the table stays small.

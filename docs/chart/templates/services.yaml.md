@@ -158,31 +158,28 @@ buffers it for GET /management/v1/events. hasKey+
 ternary (NOT `| default`, which treats false as empty) so a key missing under
 `helm upgrade --reuse-values` renders the default, not "" (pydantic bool_parsing crash).
 
-## `- { name: LANCE_CONTROL_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_control_outbox" }`
+## `- { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — ...`
 
-#4 transactional outbox on the CONTROL lane + the timer that RELAYS it. A control event lost
-to a NATS blip (a grant, a tag's move) reaches nobody — not a notifier on the control
-lane, not any replica's GET /management/v1/events buffer — with every pod green. Staged here, re-published by
-`catalog/api/control_relay.py` on the catalog's `catalog-control-relay` timer.
+The relay of the events the catalog owes the bus, and how long it keeps what it sent. Every control event is a row of
+the catalog's database (ADR 0230 §7), written with the change it announces and published by its door once that commits;
+`catalog/api/events_relay.py` publishes, on the catalog's `catalog-events-relay` timer, what the bus did not take, in
+the order written and under each event's id, keeps what the bus can never take for the refused events door, and prunes
+the rows it sent after `LANCE_EVENTS_SENT_RETENTION_DAYS`. A control event lost to a NATS blip (a grant, a tag's move)
+would otherwise reach nobody, not a notifier on the control lane and not any replica's `GET /management/v1/events`, with
+every pod green.
 
-A PRIVATE PREFIX, never `_lineage_outbox`: lineage's relay parses everything in
-its prefix as an OpenLineage RunEvent and DELETES what it cannot, so a shared prefix
-destroys these events rather than relaying them (the catalog refuses to boot on equality).
-
-## `- { name: LANCE_CONTROL_RELAY_PERIOD_SECONDS, value: {{ required "catalog.controlOutbox.periodSeconds is unset —...`
-
-The control relay's period. Each of the catalog's periodic ticks is a fixed timer (`lakehouse.timers`,
-`catalog/api/timers.py`): a loop in every catalog replica that wakes once a period, claims the window with one
-conditional write of `_timers/<timer>.json` under the control root, and runs the tick only where that write landed, so
-a tick runs once a window whatever the replica count. A period of 0 runs no timer. Rendered only where the control
-outbox is, since without it there is nothing to relay.
+Each of the catalog's periodic ticks is a fixed timer (`lakehouse.timers`, `catalog/api/timers.py`): a loop in every
+catalog replica that wakes once a period, claims the window with one conditional write of `_timers/<timer>.json` under
+the control root, and runs the tick only where that write landed, so a tick runs once a window whatever the replica
+count. A period of 0 runs no timer. Rendered only where control events are emitted, since nothing is owed otherwise; the
+period stays well under the stream's two-minute duplicate window, so a resend is stored once.
 
 ## `- { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is un...`
 
 The periods of the catalog's other timers (`LANCE_ERASURE_RELEASE_PERIOD_SECONDS`,
 `LANCE_COMMIT_RECONCILE_PERIOD_SECONDS`,
 `LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS`, `LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS`), each claimed per window as the
-control relay's is. Rendered whatever carries the bus: a timer needs only the object store and the catalog. Each is
+relay of events owed's is. Rendered whatever carries the bus: a timer needs only the object store and the catalog. Each is
 `required`, so a release upgraded with `--reuse-values` from one without them fails the render rather than running no
 timer.
 

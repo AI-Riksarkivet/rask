@@ -15,6 +15,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema, model_validator
 
+from catalog.core.rows import EventTopic
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.lancekit.features import TableFileFormat
 from lakehouse.records.maintenance_due import CompactionDue, IndexDue
@@ -840,6 +841,46 @@ class AnnouncementIntentsFinishResponse(BaseModel):
     #: The cursor the caller's next call passes as ``after`` to resume past every filing this one looked at; ``None``
     #: once it looked at the last.
     next: str | None = None
+
+
+class RefusedEventSummary(BaseModel):
+    """One event the catalog owes the bus and the bus can never take, as the refused events door lists it."""
+
+    #: The envelope's id, the message id it goes out under, and what a retry names.
+    event_id: str
+    #: The lane it goes on: ``control`` or ``lineage``.
+    topic: EventTopic
+    #: The envelope's type and subject, when the row holds an envelope that names them.
+    type: str | None = None
+    subject: str | None = None
+    #: Why the bus or the relay's check refused it, beginning with the reason's kind: ``invalid``, ``signature`` or
+    #: ``oversize``.
+    refusal: str
+    #: When it became owed, and when it was refused.
+    owed_at: datetime
+    refused_at: datetime
+
+
+class RefusedEventsPage(BaseModel):
+    """One page of the events the bus refused, oldest written first."""
+
+    events: list[RefusedEventSummary]
+    #: The ``after`` the next page starts from; ``None`` once this page reached the last.
+    next: int | None = None
+
+
+class RetriedEvent(BaseModel):
+    """A refused event asked for again: owed from now, and sent by the relay's next tick the bus takes it on."""
+
+    event_id: str
+    state: Literal["owed"] = "owed"
+
+
+class EndedEvent(BaseModel):
+    """A refused event an operator ended: its row is gone, and nothing will send it."""
+
+    event_id: str
+    state: Literal["ended"] = "ended"
 
 
 # --------------------------------------------------------------------------- #

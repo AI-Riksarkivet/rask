@@ -226,6 +226,10 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/idempotency-keys/reclaim"),
     # Maintenance's finish of what a failed door left to announce, on the same rung ([[LH-576]]).
     _Refusing(method="POST", route="/management/v1/announcement-intents/finish"),
+    # The events the bus refused, the estate admin's to read and ask for again, each asked before any row is read.
+    _Refusing(method="GET", route="/management/v1/events-owed/refused"),
+    _Refusing(method="POST", route="/management/v1/events-owed/{event_id}/retry", params={"event_id": "e" * 32}),
+    _Refusing(method="DELETE", route="/management/v1/events-owed/{event_id}", params={"event_id": "e" * 32}),
     # Maintenance's drift reconciler reads and repairs the estate's grants through these ([[XC-084]]).
     _Refusing(method="GET", route="/management/v1/grants/census"),
     _Refusing(method="POST", route="/management/v1/grants/ghosts/revoke", body={"objects": [f"project:{PROJECT}"]}),

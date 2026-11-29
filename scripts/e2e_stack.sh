@@ -498,7 +498,6 @@ export LANCE_E2E_WAREHOUSE="$WAREHOUSE"
 export LANCE_E2E_BASE_A="$BASE_A"
 export LANCE_E2E_BASE_B="$BASE_B"
 export LANCE_E2E_OUTBOX_URI="s3://lance-catalog/_lineage_outbox"
-export LANCE_E2E_CONTROL_OUTBOX_URI="s3://lance-catalog/_control_outbox"
 # Phase 1's criteria: the bus they read and publish on, and the release whose ServiceAccounts sign.
 export LANCE_E2E_NATS_URL=nats://localhost:4222
 export LANCE_E2E_RELEASE="$RELEASE"

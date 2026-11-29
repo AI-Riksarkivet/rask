@@ -81,9 +81,10 @@ a scratch prefix returning `verified: true` with 0 mismatched.
 
 Three things that exercise taught, each of which had already produced a wrong answer once:
 
-- **The outboxes are NOT restored.** `_control_outbox/` and `_lineage_outbox/` are queues, not records:
-  putting them back re-publishes events the estate already acted on — a replayed grant, a replayed drop
-  announcement. A queue's correct recovery is to be empty.
+- **The outbox is NOT restored.** `_lineage_outbox/` is a queue, not records:
+  putting it back re-publishes events the estate already acted on — a replayed announcement. A queue's
+  correct recovery is to be empty. The catalog's control events are rows of its database, whose backup is
+  its owner's (ADR 0228).
 - **A backup of a live root is not a point-in-time snapshot.** Three `_tasks/` records changed between
   the listing and the copy on a single run. The manifest records the ETag of what was COPIED, so `verify`
   answers "is this backup intact", and the records that moved are reported separately as `raced`.

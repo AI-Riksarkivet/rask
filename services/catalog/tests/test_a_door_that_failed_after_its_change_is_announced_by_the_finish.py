@@ -20,11 +20,13 @@ import pyarrow as pa
 import pytest
 from announcement_filings import age_filings
 from sqlalchemy import exc as sa_exc
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import get_control_emitter
 from catalog.core.config import get_settings
 from catalog.core.lineage_emit import NO_FIELDS, EmitFields
 from catalog.services import announcement_intents
+from catalog.services.events_owed import OwedEvent
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.naming import UUID_PROPERTY
@@ -41,10 +43,12 @@ class _Stopped(Exception):
 
 class _Lanes:
     """The control lane and the lineage lane, as what each was sent. While ``stopping`` is set, the first send on either
-    is recorded and then stops the door, as a process ending right before its announcement went out would."""
+    is recorded and then stops the door, as a process ending right before its announcement went out would. An event owed
+    in a door's transaction is sent when the door sends it, after that transaction committed."""
 
     def __init__(self) -> None:
         self.events: list[CatalogControlEvent] = []
+        self._owed: dict[str, CatalogControlEvent] = {}
         #: ``(operation, table id, event time, table uuid, namespace uuid)`` of each marker sent.
         self.markers: list[tuple[str, str, str | None, str | None, str | None]] = []
         self.stopping = False
@@ -57,6 +61,19 @@ class _Lanes:
     async def emit(self, event: CatalogControlEvent) -> None:
         self.events.append(event)
         self._stop()
+
+    async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
+        return event
+
+    async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
+        del session
+        self._owed[event.event_id] = event
+        return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        for sent in owed:
+            if sent is not None and (event := self._owed.pop(sent.event_id, None)) is not None:
+                await self.emit(event)
 
     async def project_for(self, warehouse_id: str) -> str | None:
         del warehouse_id

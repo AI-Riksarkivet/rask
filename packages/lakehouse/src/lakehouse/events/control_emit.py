@@ -1,8 +1,9 @@
 """Best-effort control-plane change-event emission onto the bus, signed by the service that emits.
 
-The publish half of :mod:`lakehouse.events.control_events`, which owns the wire model. Every producer of a
-governance mutation notice uses THIS module — the catalog (grants, warehouses, policies, namespaces,
-tables) and maintenance (the expired-trash purge destroys bytes and revokes grants).
+The publish half of :mod:`lakehouse.events.control_events`, which owns the wire model, for a producer that keeps no
+row of what it owes: maintenance (the expired-trash purge destroys bytes and revokes grants). The catalog owes each of
+its control events as a row of its own database and publishes from that row (`catalog.services.owed_control`), and
+shares from here the event's builder (:func:`emit_control`), the signer's type and the off state's protocol.
 
 **One implementation.** Maintenance may not import the catalog (declaring it would drag the catalog's whole
 closure into that image), and ``lakehouse`` is importable by every service by construction, so the publish
@@ -17,20 +18,15 @@ tuples by the time it emits, and raising there would fail a reclamation that irr
 **Signed at emit** ([[XC-078]]). A bus door authenticates whatever delivered an event, not the service
 that wrote it, so the actor an event names is a claim until its signature proves which service stamped it. The
 emitter signs each event with its service's own key through the injected ``sign`` (the service binds its own key into
-it) BEFORE the event is staged, so an outbox holds the bytes the bus will
-carry and a relay republishes them as they are, verifying and never signing (the catalog's ``control_relay``).
-Nothing unsigned leaves a signer, and a signer stages nothing unsigned: an event it cannot sign, its key unresolved
-or the event without a canonical form, is WITHHELD (neither staged nor published) and counted, as the catalog
-withholds a lineage event it cannot sign, while the signer reports itself not ready. Staged bytes are authenticated
-by nothing but the signature they carry, so nothing may sign them later: a relay that signed what it found staged
-would sign whatever any other writer of the prefix put there. A service run with no signing identity (a stack with
-no secret store) passes ``sign=None`` and publishes unsigned, which only a door verifying nothing acts on: every
-action has a signer (:func:`lakehouse.events.control_events.control_signer_role`).
+it) before it publishes. Nothing unsigned leaves a signer: an event it cannot sign, its key unresolved or the event
+without a canonical form, is WITHHELD and counted, while the signer reports itself not ready. A service run with no
+signing identity (a stack with no secret store) passes ``sign=None`` and publishes unsigned, which only a door
+verifying nothing acts on: every action has a signer (:func:`lakehouse.events.control_events.control_signer_role`).
 
 **One seam to the broker.** Publishing goes over this process's own connection to the bus
-(:func:`lakehouse.events.bus.publish_event`): one bounded attempt, and the outbox's relay is the retry. Each catalog
-replica follows the topic by reading its stream by sequence (`catalog.api.control_lane`), and the events poll reads the
-same stream (ADR 0216).
+(:func:`lakehouse.events.bus.publish_event`): one bounded attempt, with no retry, so an event the bus did not take is
+lost and counted. Each catalog replica follows the topic by reading its stream by sequence (`catalog.api.control_lane`),
+and the events poll reads the same stream (ADR 0216).
 
 Two ways this fails SILENTLY in-cluster, named because "best-effort" hides them:
 
@@ -46,8 +42,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import ValidationError
 
-from lakehouse.events import outbox, outbox_metrics
-from lakehouse.events.bus import Bus
+from lakehouse.events.bus import Bus, publish_event  # noqa: TID251 — the control emitter is a registered publish site
 from lakehouse.events.cloud_events import control_envelope
 from lakehouse.events.control_events import (
     CONTROL_TOPIC,
@@ -56,7 +51,6 @@ from lakehouse.events.control_events import (
     ControlObjectType,
 )
 from lakehouse.events.undelivered import Undelivered
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -108,54 +102,32 @@ class BusControlEmitter:
         timeout_seconds: float,
         service: str,
         sign: ControlSign | None,
-        outbox_uri: str = "",
-        storage_options: Callable[[], StorageOptions] | None = None,
     ) -> None:
         self._bus = bus
         self._topic = topic
         self._timeout_seconds = timeout_seconds
         #: This service's signer, or None for a service with no signing identity, which publishes unsigned.
         self._sign = sign
-        #: The control lane's OWN outbox prefix — never the lineage one. Each prefix is drained by a
-        #: lane-specific relay that re-ingests what it finds, so sharing would feed each the other's
-        #: events. Empty means unstaged: a failed publish is lost.
-        self._outbox_uri = outbox_uri
-        #: Read at every stage, never held: the key pair in it rotates while the service runs ([[XC-082]]).
-        self._storage_options = storage_options
-        # What this description SAYS is load-bearing: an operator reads it to decide whether a rising
-        # count lost anything, and the answer depends on the consumer and on whether an outbox stages.
+        # What this description SAYS is load-bearing: an operator reads it to decide whether a rising count lost anything.
         self._undelivered = Undelivered(
             service,
             "control",
             description=(
                 f"{service} control-plane emits that did not reach the bus, by `reason`: `publish` (the bus "
                 "refused or timed out) or `unsigned` (this service's signing key is unresolved, or it cannot sign "
-                "the event at all), and by `staged`: whether the outbox holds the event for its relay to deliver. "
-                "The change ITSELF still happened and is audited. An event that is not staged is LOST: a console ring "
-                "buffer or a tag-polling reader loses only a refresh hint, but a pipeline whose next step wakes on a "
-                "control event (a tag's move, say) and does NOT poll loses that hop outright. An `unsigned` event is "
-                "never staged, whatever the configuration, and the service reports itself not ready meanwhile. Which "
-                "action is the log line's to say."
+                "the event at all). The change ITSELF still happened and is audited, and the event is LOST: a console "
+                "ring buffer or a tag-polling reader loses only a refresh hint, but a pipeline whose next step wakes on "
+                "a control event and does NOT poll loses that hop outright. Which action is the log line's to say."
             ),
         )
-        outbox_metrics.create_series("control")
 
     async def emit(self, event: CatalogControlEvent) -> None:
-        """Publish one control event, signed when this service signs, STAGED when an outbox is configured.
+        """Publish one control event, signed when this service signs.
 
-        Swallows every failure, and that part is deliberate: this is called after the change has already
-        happened and been audited, so raising here would turn a delivered mutation into a 500 the caller
-        retries. The event is staged before the publish and dropped only on ack, so a relay can re-publish
-        it, and `event_id` is the client-side dedupe key, so a re-published event is recognised rather than
-        double-applied.
-
-        SIGNED BEFORE IT IS STAGED, so the staged copy is the signed event and a relay republishes it as it is,
-        in the envelope derived from it (`lakehouse.events.cloud_events.control_envelope`), whose id is the `event_id`: the
-        stream stores a relay's copy of an event it already holds once. An event this service cannot sign, its key
-        unresolved or the event without a canonical form, is WITHHELD: neither staged nor published, counted under `reason="unsigned"` and logged with
-        its action and `event_id`. Published, a door would refuse it and acknowledge the refusal; staged,
-        it could leave the outbox only if something signed it there, and nothing may sign what it finds
-        staged, because staged bytes prove nothing about who wrote them.
+        Swallows every failure, and that part is deliberate: this is called after the change has already happened and
+        been audited, so raising here would turn a delivered mutation into a 500 the caller retries. An event this
+        service cannot sign, its key unresolved or the event without a canonical form, is WITHHELD: never published,
+        counted under `reason="unsigned"` and logged with its action and `event_id`, since a door would refuse it.
         """
         wire = event.model_dump(mode="json")
         if self._sign is not None:
@@ -163,37 +135,20 @@ class BusControlEmitter:
                 wire = self._sign(wire)
             except Exception as exc:  # noqa: BLE001 — post-commit, swallows all; _record_undelivered logs exc_info
                 self._undelivered.withheld("unsigned")
-                _record_undelivered(event, exc, said="control_emit_withheld_unsigned", staged=False)
+                _record_undelivered(event, exc, said="control_emit_withheld_unsigned")
                 return
         try:
-            await outbox.publish_with_outbox(
-                self._bus,
-                control_envelope(wire),
-                outbox_uri=self._outbox_uri,
-                storage_options=self._storage_options() if self._storage_options is not None else StorageOptions(),
-                topic=self._topic,
-                timeout_seconds=self._timeout_seconds,
-                lane="control",
-            )
+            await publish_event(self._bus, control_envelope(wire), topic=self._topic, timeout_seconds=self._timeout_seconds)
         except Exception as exc:  # noqa: BLE001 — post-commit, swallows all; _record_undelivered logs exc_info
-            staged = outbox.left_staged(exc)
-            self._undelivered.unpublished(staged=staged)
-            _record_undelivered(event, exc, said="control_publish_failed", staged=staged)
+            self._undelivered.unpublished(staged=False)
+            _record_undelivered(event, exc, said="control_publish_failed")
 
 
-def _record_undelivered(event: CatalogControlEvent, error: Exception, *, said: str, staged: bool) -> None:
-    """Log an event that did not reach the bus, with whether the outbox holds it."""
+def _record_undelivered(event: CatalogControlEvent, error: Exception, *, said: str) -> None:
+    """Log an event that did not reach the bus, which nothing holds."""
     log.warning(
         said,
-        extra={
-            "action": event.action,
-            "event_id": event.event_id,
-            "object_id": event.object_id,
-            "error": str(error),
-            # Whether this is recoverable at all, said in the line itself — an operator
-            # reading it should not have to go and check how the service was configured.
-            "staged": staged,
-        },
+        extra={"action": event.action, "event_id": event.event_id, "object_id": event.object_id, "error": str(error), "staged": False},
         exc_info=error,
     )
 
@@ -206,8 +161,6 @@ def make_control_emitter(
     sign: ControlSign | None,
     topic: str = CONTROL_TOPIC,
     timeout_seconds: float,
-    outbox_uri: str = "",
-    storage_options: Callable[[], StorageOptions] | None = None,
 ) -> ControlEmitter:
     """The chosen control emitter: a publisher on the bus when enabled and the process holds a connection to it,
     else the no-op (dev/off, like lineage). Built once in the service's lifespan onto
@@ -216,15 +169,7 @@ def make_control_emitter(
     ``sign`` has no default, so every producer states whether it signs: None publishes unsigned, which only a
     door verifying nothing acts on."""
     if enabled and bus is not None:
-        return BusControlEmitter(
-            bus,
-            topic=topic,
-            timeout_seconds=timeout_seconds,
-            service=service,
-            sign=sign,
-            outbox_uri=outbox_uri,
-            storage_options=storage_options,
-        )
+        return BusControlEmitter(bus, topic=topic, timeout_seconds=timeout_seconds, service=service, sign=sign)
     return NoopControlEmitter()
 
 

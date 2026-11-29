@@ -12,10 +12,9 @@ from functools import partial
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 
-from catalog.api import branch_trash, commit_reconcile, control_relay, declaration_converge, erasure_release, manifest_reclaim
+from catalog.api import branch_trash, commit_reconcile, declaration_converge, erasure_release, events_relay, manifest_reclaim
 from catalog.api.ticks import Tick
 from catalog.core.config import Settings
-from lakehouse.events import outbox_metrics
 from lakehouse.process.supervision import Supervisor
 from lakehouse.timers import Timer
 
@@ -44,10 +43,8 @@ class CatalogTimer(BaseModel):
 def catalog_timers(settings: Settings) -> dict[str, CatalogTimer]:
     """Each catalog timer by name."""
     return {
-        # The relay measures the control outbox's backlog on each tick, so a replica another ran the window of drops its own.
-        "catalog-control-relay": CatalogTimer(
-            period=settings.control_relay_period_seconds, tick=control_relay.tick, elsewhere=partial(outbox_metrics.forget_backlog, "control")
-        ),
+        # The relay measures what the catalog owes on each tick, so a replica another ran the window of drops its own reading.
+        "catalog-events-relay": CatalogTimer(period=settings.events_relay_period_seconds, tick=events_relay.tick, elsewhere=events_relay.forget_backlog),
         "catalog-erasure-release": CatalogTimer(period=settings.erasure_release_period_seconds, tick=erasure_release.tick),
         "catalog-commit-reconcile": CatalogTimer(period=settings.commit_reconcile_period_seconds, tick=commit_reconcile.tick),
         "catalog-commit-walk": CatalogTimer(period=settings.commit_walk_period_seconds, tick=commit_reconcile.walk),
@@ -63,7 +60,7 @@ def start_timers(app: FastAPI, settings: Settings, loops: Supervisor) -> None:
     Called once everything a tick works with is on ``app.state``; the loops are stopped with the process's others,
     before any of it is released.
     """
-    outbox_metrics.create_series("control")
+    events_relay.create_series()
     commit_reconcile.create_series()
     manifest_reclaim.create_series()
     timers: dict[str, Timer] = {}

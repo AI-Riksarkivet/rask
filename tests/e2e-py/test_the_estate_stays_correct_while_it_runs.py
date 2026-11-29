@@ -40,7 +40,7 @@ import byo_scenario as scenario
 import kept_drive
 import pytest
 from byo_scenario import Tenant
-from correctness import announced, as_named, edges_named, history_of, parked_since, recorded_edges, settled_control_outbox_depth, settled_outbox_depth
+from correctness import announced, as_named, edges_named, history_of, parked_since, recorded_edges, settled_outbox_depth
 from kept_drive import KeptDrive
 
 
@@ -81,7 +81,7 @@ def test_the_estate_left_running_still_reads_the_drive_as_the_criteria_did(kept:
     edges = recorded_edges(tenant.admin, tables, expected=owed)
     feed = announced(tenant.pipeline, drive.run)
     parked = parked_since(tenant.admin, drive.created_at)
-    depths = {"lineage": settled_outbox_depth(tenant.admin), "control": settled_control_outbox_depth()}
+    depths = {"lineage": settled_outbox_depth(tenant.admin)}
     named = {(row.table, row.ref, row.version) for row in feed}
     findings = {
         "versions Lance holds other than as the drive committed them": [

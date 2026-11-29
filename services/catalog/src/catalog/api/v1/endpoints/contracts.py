@@ -24,7 +24,7 @@ from catalog.api.security import CurrentToken, actor_of
 from catalog.schemas import ContractResponse
 from catalog.services import contracts
 from catalog.services.table_claims import DoorTable
-from lakehouse.events.control_emit import emit_control
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.storage.options import StorageOptions
 
@@ -98,7 +98,20 @@ async def set_table_contract(
     contract = contracts.parsed(document)
     await run_in_threadpool(_held_and_described, table, so, contract)
     uuid = table.resolved.require_uuid()
+    # Named before the transaction opens, since naming reads the store; owed in the set's transaction, so the contract
+    # and its announcement commit together or not at all.
+    event = await control.named(
+        CatalogControlEvent(
+            action="table_contract_set",
+            object_type="table",
+            object_id=fga_ids.table_object(uuid),
+            object_name=fga_ids.canonical_object_id(table.segments),
+            actor=actor_of(token),
+            extra={"contract": contract.id, "version": contract.version},
+        )
+    )
     async with database.writing() as session:
+        owed = await control.owe(session, event)
         seen = await contracts.held(session, uuid)
         record = await contracts.keep(session, uuid, contract=contract, document=document, actor=actor_of(token), seen=seen)
         # Read again with the row written and held, so a commit that landed since the first read is seen: a refusal rolls
@@ -108,15 +121,7 @@ async def set_table_contract(
         # only a refusal made before the commit leaves nothing to take back. Only a set holds its row and one pooled
         # connection for a read of Lance, and a second set waits on the row at most `contracts.keep`'s lock timeout.
         await run_in_threadpool(_require_described, table, so, contract)
-    await emit_control(
-        control,
-        action="table_contract_set",
-        object_type="table",
-        object_id=fga_ids.table_object(uuid),
-        object_name=fga_ids.canonical_object_id(table.segments),
-        actor=actor_of(token),
-        extra={"contract": contract.id, "version": contract.version},
-    )
+    await control.send(owed)
     return _answer(table, record)
 
 
@@ -126,16 +131,18 @@ async def delete_table_contract(*, id: str, table: DoorTableDep, database: Datab
     ``can_set_contract``."""
     await run_in_threadpool(table.require_held)
     uuid = table.resolved.require_uuid()
-    async with database.writing() as session:
-        standing = await contracts.forget(session, uuid)
-    if standing is not None:
-        await emit_control(
-            control,
+    deleted = await control.named(
+        CatalogControlEvent(
             action="table_contract_deleted",
             object_type="table",
             object_id=fga_ids.table_object(uuid),
             object_name=fga_ids.canonical_object_id(table.segments),
             actor=actor_of(token),
-            extra={"contract": standing.contract().id, "version": standing.contract().version},
         )
+    )
+    async with database.writing() as session:
+        standing = await contracts.forget(session, uuid)
+        extra = {"contract": standing.contract().id, "version": standing.contract().version} if standing is not None else None
+        owed = await control.owe(session, deleted.model_copy(update={"extra": extra})) if extra is not None else None
+    await control.send(owed)
     return _answer(table, None)

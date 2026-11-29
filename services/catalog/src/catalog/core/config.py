@@ -289,18 +289,15 @@ class CatalogControlBusSettings(BaseSettings):
     #: The most events one `GET /management/v1/events` answer reads off the stream, and the window a new poller is
     #: answered (the last this many). Each is one read by sequence on the bus.
     control_page_size: int = Field(default=512, ge=1, alias="LANCE_CONTROL_PAGE_SIZE")
-    #: The CONTROL lane's outbox prefix — and it must NOT be the lineage one. Each prefix is drained
-    #: by a lane-specific relay that re-ingests what it finds, so sharing would feed each relay the
-    #: other lane's events.
-    #:
-    #: Why the control lane needs one at all: `BusControlEmitter.emit` swallows a publish failure by
-    #: design — it is called after the change is already made and audited, so raising would turn a
-    #: delivered mutation into a 500 — so unstaged, a NATS blip loses the event with every pod green.
-    #: Staged, the event survives to be re-published.
-    control_outbox_uri: str = Field(default="", alias="LANCE_CONTROL_OUTBOX_URI")
-    #: Seconds between two ticks of the relay that drains `control_outbox_uri` (`catalog/api/control_relay.py`), on the
-    #: catalog's own timer (`catalog/api/timers.py`). 0 = no relay: staging still happens, and nothing republishes it.
-    control_relay_period_seconds: float = Field(default=0, ge=0, alias="LANCE_CONTROL_RELAY_PERIOD_SECONDS")
+    #: Seconds between two ticks of the relay of the events the catalog owes the bus (`catalog/api/events_relay.py`), on
+    #: the catalog's own timer (`catalog/api/timers.py`). 0 = no relay: a door still publishes its own event, and nothing
+    #: publishes one the bus did not take.
+    events_relay_period_seconds: float = Field(default=0, ge=0, alias="LANCE_EVENTS_RELAY_PERIOD_SECONDS")
+    #: How long an event has been owed before the relay publishes it: a door publishes its own once its transaction
+    #: commits, and a relay inside that moment would only publish it a second time.
+    events_relay_grace_seconds: float = Field(default=5, ge=0, alias="LANCE_EVENTS_RELAY_GRACE_SECONDS")
+    #: How many days a sent event's row is kept before the relay prunes it.
+    events_sent_retention_days: float = Field(default=7, gt=0, alias="LANCE_EVENTS_SENT_RETENTION_DAYS")
 
 
 class CatalogLineageSettings(BaseSettings):
@@ -741,25 +738,6 @@ class Settings(
         if self.vending_mode == "web_identity" and self.s3_web_identity_token_file is None:
             raise ValueError("LANCE_VENDING_MODE=web_identity exchanges the catalog's own token: set LANCE_S3_WEB_IDENTITY_TOKEN_FILE")
         require_one_store_identity(self.web_identity, env_pair=self.env_pair, prefix="LANCE")
-        return self
-
-    @model_validator(mode="after")
-    def _validate_outbox_prefixes(self) -> Self:
-        """Refuse to boot with the two lanes sharing one outbox prefix.
-
-        Not a tidiness rule. `lineage/api/relay.py` drains the lineage prefix by parsing every
-        staged object as an OpenLineage `RunEvent`; a `CatalogControlEvent` cannot validate, so that
-        drain classifies it POISON and DELETES it. Sharing the prefix therefore does not give the
-        control lane a relay — it hands the control lane's only durable copy to something that destroys
-        it, which is strictly worse than staging nowhere. Fail loudly at boot rather than lose a
-        control event per outage in a log nobody reads.
-        """
-        if self.control_outbox_uri and self.control_outbox_uri.rstrip("/") == self.lineage_outbox_uri.rstrip("/"):
-            raise ValueError(
-                f"LANCE_CONTROL_OUTBOX_URI must not equal LANCE_LINEAGE_OUTBOX_URI ({self.control_outbox_uri!r}): "
-                "the lineage relay parses every object in its prefix as an OpenLineage RunEvent and DELETES "
-                "what it cannot parse, so a shared prefix destroys the staged control events instead of relaying them"
-            )
         return self
 
 
