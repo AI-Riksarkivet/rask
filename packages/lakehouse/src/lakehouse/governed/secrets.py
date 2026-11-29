@@ -494,27 +494,43 @@ class SecretStore:
         except _NOT_SERVED as exc:
             raise RuntimeError(f"the secret store issued this process no database credential as {role!r} at {mount!r}: {exc}") from exc
 
-    def revoke_own_login(self, *, timeout: float = _BOOT_ATTEMPT_SECONDS) -> None:
+    def revoke_own_login(self, *, timeout: float = _BOOT_ATTEMPT_SECONDS, retries: int = _BOOT_ATTEMPTS, backoff: float = _BOOT_BACKOFF_SECONDS) -> None:
         """End the login this process holds, and with it every lease the store issued under it, a database credential's
-        among them: what a process that was issued a credential for one task does when the task ends. One attempt, its
-        wait bounded by ``timeout``, holding the session's one login so none starts meanwhile; a login it does not end
-        lives out its own lease, and the credential with it, and is logged.
+        among them: what a process that was issued a credential for one task does when the task ends. A login it does
+        not end lives out its own lease, and the credential with it, and is logged.
+
+        Asked again within the caller's budget as :meth:`log_in` asks, a refusal included: the store judges the token by
+        its policy as the policy stands at each request, and a release that grants the end can run its task before the
+        store applies the grant (measured at helm rev 157: the development store applied it about 90 s after the
+        release's migration had logged in and finished), after which the same token may end itself.
 
         Blocking: an async caller runs it in a thread.
         """
-        deadline = time.monotonic() + timeout
         try:
-            with self._one_login(deadline):
-                held = self._held
-                if held is None:
-                    return
-                answer = self._client.post(f"/v1/{_ENDS_ITSELF}", headers=_under(held), timeout=self._left(deadline))
-                answer.raise_for_status()
-                self._held = None
+            ended = self._asking_again(retries, backoff)(self._revoke_once, timeout)
         except _NOT_SERVED as exc:
             log.warning("secret_store_login_not_ended", extra={"role": self._settings.role, "error": str(exc)})
             return
-        log.info("secret_store_login_ended", extra={"role": self._settings.role})
+        if ended:
+            log.info("secret_store_login_ended", extra={"role": self._settings.role})
+
+    def _revoke_once(self, timeout: float) -> bool:
+        """One attempt to end the held login, holding the session's one login so none starts meanwhile; whether there was
+        one to end.
+
+        Raises:
+            httpx.HTTPError: The store could not be reached, or refused the end.
+            _NotServedError: Another reader's login held the session past this attempt's time.
+        """
+        deadline = time.monotonic() + timeout
+        with self._one_login(deadline):
+            held = self._held
+            if held is None:
+                return False
+            answer = self._client.post(f"/v1/{_ENDS_ITSELF}", headers=_under(held), timeout=self._left(deadline))
+            answer.raise_for_status()
+            self._held = None
+            return True
 
     def holds_login(self) -> bool:
         """Whether this process holds a login the store admitted whose lease has not run out: its standing at the

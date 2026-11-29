@@ -11,7 +11,8 @@ password and its expiry; the doors are driven over HTTP under authorization.
 * A credential revoked early is the outage a new one heals: the door answers unavailable, then answers again.
 * The migrator's, the catalog's and maintenance's credentials each reach only their role's grants, and none owns
   anything when its lease ends, so each is dropped. The migrator's is issued by the store for the one migration that
-  uses it, held in memory, and ended with the migration's login when the migration ends.
+  uses it, held in memory, and ended with the migration's login when the migration ends, asked again while the store
+  refuses the end.
 * A login the server admits while a revocation is still uncommitted (a drop is invisible to a login until it commits)
   is ended by the engine's next issue, which ends every session on the database whose login role is gone.
 * The issuer ends no session but those: it holds no right to signal a session, only the one function that ends
@@ -27,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import LiteralString
 
+import httpx
 import httpx2
 import psycopg
 import pytest
@@ -138,6 +140,9 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
         connection.execute("DROP SCHEMA rask CASCADE")
         connection.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(catalog_database.name), sql.Identifier(ROLES.migrator)))
     issuing = secret_store.issue(_MIGRATOR_ENGINE_ROLE, username=migrator.username, password=migrator.password)
+    # The store refuses the login's first end, as the development store did before it applied the release's grant
+    # (helm rev 157), and takes the next.
+    secret_store.revoke_self.mock(side_effect=[httpx.Response(403, json={"errors": ["permission denied"]}), httpx.Response(204)])
     # The migration Job is handed no credential files: the store issues it one.
     monkeypatch.delenv("RASK_DATABASE_CREDENTIALS_DIR")
     asyncio.run(migrate(postgres.migrate_settings_from_the_store(catalog_database.name, _MIGRATOR_ENGINE_ROLE)))
@@ -152,7 +157,7 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
     remaining = [database_credentials.role_exists(url, credential.username) for credential in issued]
 
     asked = (issuing.call_count, secret_store.revoke_self.call_count)
-    assert (owners, refused, asked, revoked, remaining) == ({ROLES.migrator}, (True, True), (1, 1), [True, True, True], [False, False, False])
+    assert (owners, refused, asked, revoked, remaining) == ({ROLES.migrator}, (True, True), (1, 2), [True, True, True], [False, False, False])
 
 
 def _session(credential: IssuedCredential, database: PostgresDatabase, port: int) -> psycopg.Connection:

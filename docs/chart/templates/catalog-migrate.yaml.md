@@ -48,7 +48,8 @@ credential by the store's database engine (`RASK_DATABASE_CREDENTIALS_MOUNT`, `R
 lease: no migrator credential stands between two releases, and no Secret, env value or argument holds one. A run
 stopped by SIGTERM (the deadline, an eviction, a drain) ends its login as a failed run does (`catalog.schema`); only one
 killed outright leaves its credential to live out its lease, at most the Job's deadline (`lance.bootstrapJobDeadlineSeconds`)
-after its issue, which is also its store token's life. Each connection acts as the migrator's base
+after its issue, which is also its store token's life. The end is asked again while the store refuses it, since a store
+applies a release's identities after the release's Job may have run (`SecretStore.revoke_own_login`). Each connection acts as the migrator's base
 role (`RASK_DATABASE_ROLE`), so every object the migration makes belongs to `postgres.catalog.roles.migrator` and the
 issued role owns nothing when the engine drops it. The migrator owns the database and every object of schema `rask`, so
 only this Job is issued its credential; the catalog's pods hold the catalog's.

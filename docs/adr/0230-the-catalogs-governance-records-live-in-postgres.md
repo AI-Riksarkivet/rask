@@ -151,8 +151,9 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    (`auth/token/revoke-self`, the one grant its policy adds), which revokes the lease: the DDL login exists only while a
    migration runs, and no Secret, generator or ExternalSecret carries it. Its engine role's `default_ttl` = `max_ttl`
    and its store token's life are the Job's deadline (1800 s). A run stopped by SIGTERM (the deadline, an eviction, a
-   drain) unwinds as a failed one does and revokes its login; only one killed outright leaves its credential, at most the
-   deadline after its issue. The command still takes a credential as files (`RASK_DATABASE_CREDENTIALS_DIR`) for a run
+   drain) unwinds as a failed one does and revokes its login, asking again while the store refuses the end (a store
+   applies a release's grant after the release: about 90 s on the development store, measured at helm rev 157); only one
+   killed outright leaves its credential, at most the deadline after its issue. The command still takes a credential as files (`RASK_DATABASE_CREDENTIALS_DIR`) for a run
    with no secret store, as the Dagger lanes and the suite run it; the chart's Job never does. (D3) and (D4) now hold for
    the catalog and maintenance, the consumers that keep a pool.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and

@@ -595,7 +595,11 @@ the answer's `username` and `password` into Secrets the catalog's pods and maint
 issued a credential that lives the Job's deadline, holds it in memory, and revokes its own login when it ends. No
 migrator credential exists between releases and none is in a Secret. A run stopped by SIGTERM (the Job's deadline, an
 eviction, a drain) revokes it as a failed run does; only one killed outright (SIGKILL, a lost node) leaves its credential
-to live out its lease, at most the deadline after its issue, when the engine drops it. ESO issues a new credential every
+to live out its lease, at most the deadline after its issue, when the engine drops it. The Job asks again, for about two
+minutes, while the store refuses its login's end: a release that changes the migrator's store identity can run its
+migration before the store applies it (the development store applied it about 90 s after the release, measured at helm
+rev 157). A store that never grants the end leaves each credential to live out its lease, and the Job's log says
+`secret_store_login_not_ended`: grant `update` on `auth/token/revoke-self` in its policy. ESO issues a new credential every
 `postgres.catalog.credentials.refreshSeconds` (900 s) and never renews or revokes one: each lives its lease out. The
 kubelet updates the mounted files, and a catalog pod reads both from one snapshot of the mount at every new connection
 and replaces a pooled connection after `postgres.catalog.pool.recycleSeconds` (900 s), so each connection is used inside
