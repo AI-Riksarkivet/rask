@@ -45,6 +45,12 @@ rendered policy grants):
 The loop says each outage it meets once, at its first pass, and again only after the store has answered a question in
 between.
 
+A PROCESS THAT RUNS ONE TASK IS ISSUED ITS DATABASE CREDENTIAL FOR THAT TASK. The migration Job logs in as its own
+ServiceAccount, is issued a credential by the store's database engine under that login (`issue_database_credential`:
+a login role of its own whose lease the store ties to the token that read it), holds it in memory, and ends its login
+when the task ends (`revoke_own_login`), which ends every lease issued under it: such a credential outlives its task
+only when the process is killed outright, and then by no more than its lease, and none is in a Secret.
+
 EVERY WAIT OF AN ATTEMPT IS BOUNDED BY ITS SECONDS. An attempt's wait for another reader's login, its own login and its
 read each take no longer than what is left of the attempt's seconds. So a reader that names one short attempt is not kept
 by a store that is down, unreachable or silent, however many readers that store keeps waiting (measured 2026-11-14: six
@@ -137,6 +143,16 @@ _LONGEST_UNANSWERED_ROW: Final = 5
 
 #: Where a token asks the store about itself, under the store's `/v1/`: the grant a role's policy carries for it.
 _ASKS_ABOUT_ITSELF: Final = "auth/token/lookup-self"
+
+#: Where a token ends itself and every lease the store issued under it, under the store's `/v1/`: the grant the role of a
+#: process that is issued a credential for one task carries.
+_ENDS_ITSELF: Final = "auth/token/revoke-self"
+
+#: One segment of a path under the store's `/v1/` that a deployment names, a secrets engine's mount or a role on it: every
+#: name the chart renders (a mount may hold `_`, a role named after the release `.`), and none that reaches another path,
+#: since it starts with a letter or digit and holds no `/`, `%` or other character a URL would read.
+STORE_PATH_SEGMENT: Final = r"[a-z0-9][a-z0-9_.-]{0,252}"
+_PATH_SEGMENT: Final = re.compile(STORE_PATH_SEGMENT)
 
 #: The bound on the readiness report's one read of the store, inside the health watch's own budget for it.
 _ANSWER_SECONDS: Final = 2.0
@@ -253,6 +269,21 @@ class _Issued(BaseModel):
 
 class _LoginAnswer(BaseModel):
     auth: _Issued
+
+
+class DatabaseLogin(BaseModel):
+    """A credential the store's database engine issued this process: its login role and its password. Its own model, not
+    the pool's: this module speaks the store's wire to every service, a service that opens no database among them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    username: str = Field(min_length=1)
+    password: SecretStr
+
+
+class _IssueAnswer(BaseModel):
+    lease_duration: int = Field(gt=0)
+    data: DatabaseLogin
 
 
 class _Versioned(BaseModel):
@@ -442,6 +473,49 @@ class SecretStore:
             raise RuntimeError(f"secret {name!r} gave this process no {require!r}: failing closed (the secret store is the sole source)")
         return fields
 
+    def issue_database_credential(
+        self, *, mount: str, role: str, timeout: float = _BOOT_ATTEMPT_SECONDS, retries: int = _BOOT_ATTEMPTS, backoff: float = _BOOT_BACKOFF_SECONDS
+    ) -> DatabaseLogin:
+        """A credential the store's database engine at ``mount`` issues this process as its engine role ``role``, asked
+        again within the caller's budget as :meth:`read` asks. Each answer is a new login role with a lease of its own,
+        so a process is issued one for the task it serves and ends it with :meth:`revoke_own_login`.
+
+        Blocking: an async caller runs it in a thread.
+
+        Raises:
+            ValueError: ``mount`` or ``role`` is no path segment a deployment names (:data:`STORE_PATH_SEGMENT`).
+            RuntimeError: The store issued this process no credential within the budget, or none it takes.
+        """
+        for segment in (mount, role):
+            if _PATH_SEGMENT.fullmatch(segment) is None:
+                raise ValueError(f"{segment!r} is no store path segment: it becomes a segment of the store's path, so only {STORE_PATH_SEGMENT} is asked for")
+        try:
+            return self._asking_again(retries, backoff)(self._issue_once, mount, role, timeout)
+        except _NOT_SERVED as exc:
+            raise RuntimeError(f"the secret store issued this process no database credential as {role!r} at {mount!r}: {exc}") from exc
+
+    def revoke_own_login(self, *, timeout: float = _BOOT_ATTEMPT_SECONDS) -> None:
+        """End the login this process holds, and with it every lease the store issued under it, a database credential's
+        among them: what a process that was issued a credential for one task does when the task ends. One attempt, its
+        wait bounded by ``timeout``, holding the session's one login so none starts meanwhile; a login it does not end
+        lives out its own lease, and the credential with it, and is logged.
+
+        Blocking: an async caller runs it in a thread.
+        """
+        deadline = time.monotonic() + timeout
+        try:
+            with self._one_login(deadline):
+                held = self._held
+                if held is None:
+                    return
+                answer = self._client.post(f"/v1/{_ENDS_ITSELF}", headers=_under(held), timeout=self._left(deadline))
+                answer.raise_for_status()
+                self._held = None
+        except _NOT_SERVED as exc:
+            log.warning("secret_store_login_not_ended", extra={"role": self._settings.role, "error": str(exc)})
+            return
+        log.info("secret_store_login_ended", extra={"role": self._settings.role})
+
     def holds_login(self) -> bool:
         """Whether this process holds a login the store admitted whose lease has not run out: its standing at the
         store. A caller riding through an unanswered read on what it read before does so only while this holds, so a
@@ -521,6 +595,25 @@ class SecretStore:
         answer = self._client.get(f"/v1/{self._settings.kv_mount}/data/{name}", headers=_under(login), timeout=self._left(deadline))
         answer.raise_for_status()
         return _fields(answer)
+
+    def _issue_once(self, mount: str, role: str, timeout: float) -> DatabaseLogin:
+        """One attempt: a credential the database engine at ``mount`` issues as ``role``, under the held login.
+
+        Raises:
+            httpx.HTTPError: The store could not be reached, or refused the login or the issue.
+            _NotServedError: As `_login`, or the answer is not the engine's credential.
+        """
+        deadline = time.monotonic() + timeout
+        login = self._login(deadline)
+        answer = self._client.get(f"/v1/{mount}/creds/{role}", headers=_under(login), timeout=self._left(deadline))
+        answer.raise_for_status()
+        try:
+            issued = _IssueAnswer.model_validate_json(answer.content)
+        except ValidationError:
+            # `from None`: a validation error quotes its input, and this input is the credential.
+            raise _NotServedError("the secret store's answer is not a database credential: a username, a password and a lease") from None
+        log.info("database_credential_issued", extra={"role": role, "lease_seconds": issued.lease_duration})
+        return issued.data
 
     def _honoured(self, login: _Login, deadline: float) -> bool:
         """Whether the store answers ``login`` about itself: 403 for a token it revoked, one a replaced store never
@@ -711,6 +804,8 @@ async def _keep_logged_in(store: SecretStore, threads: ThreadSet, wake_seconds: 
 
 
 __all__ = [
+    "STORE_PATH_SEGMENT",
+    "DatabaseLogin",
     "SecretStore",
     "SecretStoreSettings",
     "SecretStoreUnansweredError",

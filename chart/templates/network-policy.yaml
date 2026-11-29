@@ -127,7 +127,7 @@ spec:
 ---
 # (3b) openbao:8200, the development store (the openbao fixture's pod): only the pods that log in to it, by their
 # component labels (`lance.secretReaderComponents`: each app of the store-reads table, maintenance by its worker
-# pods' label), and the store's own pods, whose seed
+# pods' label, and the migration Job, which logs in to be issued its database credential), and the store's own pods, whose seed
 # reads the outgoing pod through the Service. External-secrets
 # (off-namespace) needs an entry in networkPolicy.openbaoExtraFrom.
 apiVersion: networking.k8s.io/v1

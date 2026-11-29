@@ -7,13 +7,14 @@ estate as `make k3s-up` renders it, with every plane that holds a credential swi
    auth method as its pod's ServiceAccount, presenting a token projected for the role's audience into its own container,
    to the role its environment names (`lakehouse.governed.secrets`). ESO logs in as its own account;
 2. a Kubernetes Secret ESO writes from the store, as a pod mounts it or references it in env;
-3. a credential the store's database engine issues at each read of `database/creds/<engine role>` ([[LH-614]]), which ESO's
-   `VaultDynamicSecret` generator reads by logging in AS the consumer's own ServiceAccount, and writes into the Secret
-   that consumer mounts. The gate counts such a login as the generator's for the path it reads, under the account it
-   presents, and requires that account to be the one every pod reading the Secret runs as, and the login's token to live
-   as long as the credential: the store revokes a lease when the token that read it expires (measured live 2026-11-28,
-   helm rev 150: a 3600 s credential read under a 900 s token was dropped after 900 s, and the catalog answered 503
-   until the next one reached its files).
+3. a credential the store's database engine issues at each read of `database/creds/<engine role>` ([[LH-614]]). For a
+   consumer that keeps a pool, ESO's `VaultDynamicSecret` generator reads it by logging in AS the consumer's own
+   ServiceAccount, and writes it into the Secret that consumer mounts. The gate counts such a login as the generator's
+   for the path it reads, under the account it presents, and requires that account to be the one every pod reading the
+   Secret runs as, and the login's token to live as long as the credential: the store revokes a lease when the token
+   that read it expires (measured live 2026-11-28, helm rev 150: a 3600 s credential read under a 900 s token was
+   dropped after 900 s, and the catalog answered 503 until the next one reached its files). The migration Job reads its
+   own, as in 1, for the one migration it runs, and no Secret holds it.
 
 The store's own pod holds every secret it serves and is not counted. What it holds the generated credentials and its own
 root token in may reach no other pod, and no store token is published: none rides a component, an env value, an argument
@@ -88,9 +89,10 @@ EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     # provisioning Job sets it. No pod that connects to the catalog's database holds it.
     "database-issuer": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
     # Each consumer's database credential, issued by the store's engine to the consumer's own identity at each read and
-    # mounted by that consumer alone; a consumer that logs in to the store as itself may issue its own too.
+    # mounted by that consumer alone; a consumer that logs in to the store as itself may issue its own too. The migration
+    # Job's is issued to its own login alone, for one migration, and given to no pod.
     "database/creds/rask-catalog": {"store": frozenset({"catalog", "ESO as rask-sa-catalog"}), "pods": frozenset({"Deployment/rask-catalog"})},
-    "database/creds/rask-migrator": {"store": frozenset({"ESO as rask-sa-catalog-migrate"}), "pods": frozenset({"Job/rask-catalog-migrate-r1"})},
+    "database/creds/rask-migrator": {"store": frozenset({"database-migrator"})},
     "database/creds/rask-maintenance": {
         "store": frozenset({"maintenance", "ESO as rask-sa-maintenance"}),
         "pods": frozenset({"Deployment/rask-maintenance-worker"}),
@@ -435,7 +437,7 @@ def test_each_services_store_token_may_ask_the_store_about_itself() -> None:
 
 def test_a_private_ca_named_for_the_platform_store_reaches_every_reader_of_it() -> None:
     """A platform store under a private CA is verified by each of its readers against the ConfigMap the deployment
-    names: each service (Python trusts its own bundle, never the node's) and ESO."""
+    names: each service and the migration Job (Python trusts its own bundle, never the node's), and ESO."""
     chart = render(*PROD_ARGS, "--set-string", "openbao.ca.configMap=platform-ca", "--set-string", "openbao.ca.key=bundle.pem")
 
     [secret_store] = [doc for doc in chart if doc.get("kind") == "SecretStore"]
@@ -451,7 +453,9 @@ def test_a_private_ca_named_for_the_platform_store_reaches_every_reader_of_it() 
             )
     mounted = ("/etc/rask/secret-store-ca/ca.crt", ["/etc/rask/secret-store-ca"], [{"name": "platform-ca", "items": [{"key": "bundle.pem", "path": "ca.crt"}]}])
 
-    assert readers == dict.fromkeys(("Deployment/rask-catalog", "Deployment/rask-lineage", "Deployment/rask-maintenance-worker"), mounted)
+    assert readers == dict.fromkeys(
+        ("Deployment/rask-catalog", "Deployment/rask-lineage", "Deployment/rask-maintenance-worker", "Job/rask-catalog-migrate-r1"), mounted
+    )
     assert secret_store["spec"]["provider"]["vault"].get("caProvider") == {"type": "ConfigMap", "name": "platform-ca", "key": "bundle.pem"}
 
 

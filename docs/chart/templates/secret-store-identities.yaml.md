@@ -46,19 +46,21 @@ object store's root and the NATS fixture. Its SecretStore logs in with ESO's own
 (it names no `serviceAccountRef`), so the role binds ESO's account and names no audience. ESO stays one identity for
 every pod it writes for, a residual ADR 0169 names.
 
-## `policy-{{ $db.role }}.json: {{ dict "path" (dict $db.path (dict "capabilities" (list "read")) "auth/token/lookup-self" (dict "capabilities" (list "read"))) | toJson | quote }}`
+## `policy-{{ $db.role }}.json: {{ dict "path" $grants | toJson | quote }}`
 
 THE STORE ROLE THAT ISSUES EACH CONSUMER'S DATABASE CREDENTIAL ([[LH-614]], `lance.databaseStoreRoles`): its policy reads
 the consumer's one `<mount>/creds/<engine role>` path and lets the token look itself up; its role is bound to the
-consumer's ServiceAccount and the store's audience, and each token it issues lives `postgres.catalog.credentials.ttlSeconds`
-(`token_ttl` = `token_max_ttl`), as long as the credential it reads, since the store revokes a lease with the token that
-read it. ESO's generator logs in to it as the consumer (`external-secrets.yaml`). The catalog's pod holds a token for
-that audience too, so it could issue its own credential, which it already holds; the migration Job's pod holds none.
+consumer's ServiceAccount and the store's audience, and each token it issues lives as long as the credential it reads
+(`token_ttl` = `token_max_ttl` = `lance.databaseLeaseSeconds`), since the store revokes a lease with the token that read
+it. ESO's generator logs in to it as a pool's consumer (`external-secrets.yaml`). The catalog's pod holds a token for
+that audience too, so it could issue its own credential, which it already holds. The migration Job logs in to its own
+itself, and its policy also lets the token end itself (`auth/token/revoke-self`), which the Job does when its migration
+ends: the store then revokes the credential's lease with it.
 
 ## `database-role-{{ $name }}.json: {{ $role | toJson | quote }}`
 
 THE STORE'S DATABASE ENGINE ROLES, AS DOCUMENTS, IN EVERY MODE ([[LH-614]], ADR 0230 §8): one per consumer of the
-catalog's database (`<release>-catalog`, `<release>-migrator`: `lance.databaseConsumers`, `lance.databaseCredentials`), the
+catalog's database (`<release>-catalog`, `<release>-migrator`, `<release>-maintenance`: `lance.databaseConsumers`, `lance.databaseCredentials`), the
 body of `<mount>/roles/<engine role>`. The dev store's seed writes them as they are (openbao-seed.yaml), and a platform
 store's operator writes the same documents from a production render (docs/OPERATORS.md § 9). They sit beside the
 roles and policies that say who may read each one's credentials, so one ConfigMap is the whole of what the store must

@@ -207,20 +207,29 @@ label.
 
 ## `{{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}`
 
-Where a pod finds its database credential, the files `username` and `password` (ADR 0230 §8): a login role the store's
-database engine issued, which expires. The process reads both at every new connection (`lakehouse.database.connector`),
+Where a pool's pod (the catalog's, maintenance's) finds its database credential, the files `username` and `password`
+(ADR 0230 §8): a login role the store's database engine issued, which expires. The process reads both at every new connection (`lakehouse.database.connector`),
 so the credential ESO issues next, which the kubelet refreshes in the mounted Secret, is the next connection's with no
 restart.
 
 ## `{{- define "lance.databaseConsumers" -}}`
 
-WHO CONNECTS TO THE CATALOG'S DATABASE, ONE TABLE ([[LH-614]]): consumer -> its ServiceAccount's component. Each
-consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`), an engine role
-(`lance.databaseEngineRole`), a store role that issues only that engine role's credentials (`lance.databaseStoreRoles`),
-and a generator and ExternalSecret that log in to it as the consumer's ServiceAccount (`external-secrets.yaml`); every
-one of those reads this table, so a consumer is added in one place. The migration Job's account, `catalog-migrate`, holds
-no store token, so its pod never logs in to the store. Maintenance is the third consumer ([[LH-616]]): its pod reads the
-maintenance policies as `rask_maintenance`.
+WHO CONNECTS TO THE CATALOG'S DATABASE, ONE TABLE ([[LH-614]]): consumer -> its ServiceAccount's component and how its
+credential reaches it (`delivery`). Each consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`),
+an engine role (`lance.databaseEngineRole`) and a store role that issues only that engine role's credentials
+(`lance.databaseStoreRoles`); every one of those reads this table, so a consumer is added in one place. A consumer that
+keeps a pool (`files`: the catalog, maintenance) is given its credential as files by a generator and ExternalSecret that
+log in to its store role as its ServiceAccount (`external-secrets.yaml`). The migration Job (`process`) logs in to its
+store role itself and holds the credential it is issued in memory, for the one migration it runs (ADR 0230 §8, amended
+2026-11-29). Maintenance is the third consumer ([[LH-616]]): its pod reads the maintenance policies as
+`rask_maintenance`.
+
+## `{{- define "lance.databaseLeaseSeconds" -}}`
+
+How long a consumer's credential lives, and its store token with it: `postgres.catalog.credentials.ttlSeconds` for a
+consumer that keeps a pool, renewed by the next file ESO writes; the Job's deadline (`lance.bootstrapJobDeadlineSeconds`)
+for the migration's, which no run outlives. One number per consumer feeds its engine role's `default_ttl` and `max_ttl`
+and its store role's `token_ttl` and `token_max_ttl`, so the token that reads a credential never ends it early.
 
 ## `{{- define "lance.databaseStoreRoles" -}}`
 
@@ -229,17 +238,21 @@ store role `<release>-database-<consumer>`, the ServiceAccount it is bound to, t
 policy reads}. Its own role, apart from the app's (`lance.storeReads`), because its tokens must live as long as the
 credential they read: the store revokes a lease when the token that read it expires, so a credential read under the
 app's 15-minute token ended after 15 minutes whatever its engine role's TTL (measured live 2026-11-28, helm rev 150:
-the catalog answered 503 at each such end until the next credential reached its files). Each token lives
-`postgres.catalog.credentials.ttlSeconds` and can read only that one path (`secret-store-identities.yaml`).
+the catalog answered 503 at each such end until the next credential reached its files). Each token lives as long as
+its credential (`lance.databaseLeaseSeconds`) and can read only that one path; the migration Job's may also end itself,
+which ends its credential with it (`secret-store-identities.yaml`).
 
 ## `{{- define "lance.databaseEnv" -}}`
 
-The catalog database's address, read by the catalog, its init step and its migration Job (`RASK_DATABASE_*`,
-`catalog.core.database.DatabaseSettings`): the host (`lance.postgresHost`), the port, the database, the credential
-directory, and the base role every connection acts as (`RASK_DATABASE_ROLE`, `postgres.catalog.roles.<consumer>`), called
-with `(list $root <consumer>)` for a consumer `lance.databaseConsumers` names. Acting as the base role makes `current_user` the base role whichever credential
+The catalog database's address, read by the catalog, maintenance, their init steps and the migration Job
+(`RASK_DATABASE_*`, `lakehouse.database.DatabaseAddress`): the host (`lance.postgresHost`), the port, the database, where
+the credential comes from (the credential directory for a consumer that keeps a pool; for the migration Job, the
+engine's mount and the engine role it is issued its credential as), and the base role every connection acts as
+(`RASK_DATABASE_ROLE`, `postgres.catalog.roles.<consumer>`), called with `(list $root <consumer>)` for a consumer
+`lance.databaseConsumers` names. Acting as the base role makes `current_user` the base role whichever credential
 opened the session, so what the migrator creates belongs to its base role and an issued role owns nothing when the store
-drops it ([[LH-614]]). No credential is here: it is the mounted file `lance.databaseCredential` gives.
+drops it ([[LH-614]]). No credential is here: it is the mounted file `lance.databaseCredential` gives a pool, or what
+the store issues the migration Job in memory.
 
 ## `{{- define "lance.databaseEngineRole" -}}`
 
@@ -252,13 +265,14 @@ platform store, as `lance.storeRole` does.
 THE ENGINE ROLES, AND THE GUARDS ON A CREDENTIAL'S LIFE ([[LH-614]], ADR 0230 §8): engine role -> its document, one per
 consumer of `lance.databaseConsumers`, rendered from `files/database-credential.json` (OpenBao's `{{name}}`,
 `{{password}}` and `{{expiration}}` left for the engine, the chart's `{{base}}` filled with the consumer's base role), with `db_name` the connection and `default_ttl` = `max_ttl`
-= `postgres.catalog.credentials.ttlSeconds`, so no lease is renewed and each refresh is a new credential. The same
+= the consumer's lease (`lance.databaseLeaseSeconds`), so no lease is renewed and each refresh is a new credential. The same
 statements are what the offline tests and the Dagger lane issue with, so the estate and the suite make one kind of role.
 
 The render refuses `pool.recycleSeconds + credentials.refreshSeconds + 120 + catalog.requestDeadlineSeconds >=
 credentials.ttlSeconds`, naming all four. A connection opened at t uses a credential issued no earlier than t - refresh
 - 120 (the kubelet updates a mounted Secret within about two minutes), and it is last used before t + recycle + the
-catalog's request deadline, so it stays inside its credential's life only under that bound. It refuses a refresh under a
+catalog's request deadline, so it stays inside its credential's life only under that bound. The bound is the pools': the
+migration's credential lives the Job's deadline, which no connection of the Job outlives. It refuses a refresh under a
 minute, a mount that is no single path segment (a path or a wildcard would widen every policy that reads a credential),
 and a role name (`postgres.catalog.roles`, the issuer's among them) outside lowercase letters, digits and `_`: the base
 role is spliced into the engine's SQL here, and every name reaches the migration Job's environment and each revision's
@@ -1021,6 +1035,11 @@ so a pinned store can never diverge from the store the services check against. U
 provision-by-name at boot (`lance-catalog`). No model id is pinned: each service checks against the model its
 image carries (ADR 0082).
 
+## `{{- define "lance.bootstrapJobDeadlineSeconds" -}}1800{{- end -}}`
+
+The deadline as a number, so what must not outlive a bootstrap Job is rendered from the same one: the migration's
+credential and its store token live exactly as long (`lance.databaseLeaseSeconds`).
+
 ## `{{- define "lance.bootstrapJobDeadline" -}}`
 
 lance.bootstrapJobDeadline — the wall-clock ceiling on a bootstrap Job.
@@ -1113,8 +1132,8 @@ no metadata, no write.
 
 ## `{{- define "lance.storeIdentity" -}}`
 
-The token an app logs in with, for an app that reads the store: the pod asks the kubelet for a ServiceAccount token
-for `openbao.identity.audience` (600 s, rotated by the kubelet, bound to the pod). The `mounts` part puts it in the app's
+The token a process logs in with, for each login `lance.storeLogins` names: the pod asks the kubelet for a
+ServiceAccount token for `openbao.identity.audience` (600 s, rotated by the kubelet, bound to the pod). The `mounts` part puts it in the app's
 own container alone, at the path its environment names in `RASK_SECRET_STORE_TOKEN_FILE`. Both parts render from the one
 membership, because a mount naming a volume the pod lacks is a pod the API server refuses.
 
@@ -1165,8 +1184,15 @@ too (`externalSecrets.kubernetesAuthPath`, `externalSecrets.kvMount`), and the p
 closed when the store never admits it, reads every secret under that login, and signs and keys its commit ids from what
 it reads there (`lakehouse.governed.secrets`). Its object-store identity is then its ServiceAccount token alone: its
 start refuses a key pair in its environment (`lakehouse.storage.store_session.require_env_pair`), and nothing in the process
-signs with one (`key_pair_in_force`). Rendered for exactly the apps `lance.storeReads` lists, so a pod told a store
+signs with one (`key_pair_in_force`). Rendered for exactly the logins `lance.storeLogins` lists, so a pod told a store
 always has a role there.
+
+## `{{- define "lance.storeLogins" -}}`
+
+WHO LOGS IN TO THE STORE AS ITSELF: every app `lance.storeReads` lists, and each database consumer that is issued its
+credential in its own process (`lance.databaseConsumers`' `process` delivery: the migration Job, as `database-migrator`).
+The projected token (`lance.storeIdentity`) and the store's settings (`lance.secretStoreEnv`) follow it, so a pod told a
+store always holds the token to log in with.
 
 ## `{{- define "lance.storeAudience" -}}`
 
@@ -1191,7 +1217,8 @@ and `maintenance-worker`, the label of maintenance's worker pods, which run unde
 amendment of 2026-11-10) and so appear in no scope of their own. A policy that ranged the scope alone would lock the
 worker out of the store, and its start would fail closed. The worker's label is named only where its Deployment is
 rendered (`maintenance.enabled`): a label no pod carries admits whoever takes it. The object
-store's list (`lance.objectStoreClients`) names it under the same condition.
+store's list (`lance.objectStoreClients`) names it under the same condition. The migration Job's `catalog-migrate` is
+added for its own login (`lance.storeLogins`), which it makes to be issued its database credential.
 
 ## `{{- define "lance.allocatorEnv" -}}`
 

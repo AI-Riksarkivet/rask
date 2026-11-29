@@ -180,8 +180,9 @@ points a catalog built after it at a database there and returns the server, whos
 started again; `services/catalog/tests/test_an_outage_of_the_catalogs_database_is_answered_and_named.py`): the worker's
 shared server is never stopped. A test of the schema command itself (two migrations at once, a
 schema behind or ahead) stages the schema it needs on the test's own database as the server's superuser (`DROP SCHEMA
-rask CASCADE`, a stamped revision) and runs the command on a migrator credential `issue_credential` issued
-(`services/catalog/tests/test_the_release_migrates_the_catalogs_schema_once.py`). `secret_store` configures the test's process for a
+rask CASCADE`, a stamped revision) and runs the command on a migrator credential `issue_credential` issued, handed to it
+as files (`services/catalog/tests/test_the_release_migrates_the_catalogs_schema_once.py`); the store's issue of the
+Job's own is driven through `secret_store` (`SecretStoreDouble.issue`, and `revoke_self` for the login's end). `secret_store` configures the test's process for a
 secret store as the chart's env does and answers the store's HTTP API in the shapes measured on the development OpenBao:
 the login, each secret a test has it hold, and a token's question about itself (`lookup`), which a test answers 403 to
 have the store drop the token (`tests/secret_store_double.py`; `references/fixtures.md` § A service app). Read a

@@ -24,8 +24,9 @@ def test_the_default_lane_outlasts_the_lease_and_the_key_re_read() -> None:
     docs = render(*_BASE)
     (lineage,) = [container for name, process, container in containers(docs) if f"{name}/{process}" == "Deployment/rask-lineage/lineage"]
     told = env_of(lineage)
-    # The lakehouse's own identities, the ones whose keys sign what lineage verifies: the roles its services log in as.
-    roles = {env_of(container)["RASK_SECRET_STORE_ROLE"] for _, _, container in containers(docs) if "RASK_SECRET_STORE_ROLE" in env_of(container)}
+    # The identities whose keys sign what lineage verifies: the roles its signers log in as.
+    roles = {env_of(container)["RASK_SECRET_STORE_ROLE"] for _, _, container in containers(docs) if "RASK_SIGNING_IDENTITY" in env_of(container)}
+    assert roles, "the render names no signer, so the lane is held to no lease"
     leases = [str(json.loads(store_identities(docs)[f"role-{role}.json"])["token_ttl"]) for role in roles]
 
     ridden = (int(told["LINEAGE_DELIVERY_ATTEMPTS"]) - 1) * float(told["LINEAGE_DELIVERY_RETRY_SECONDS"])

@@ -29,6 +29,10 @@ class SecretStoreDouble:
     LOOKUP: Final = f"{ADDRESS}/v1/auth/token/lookup-self"
     #: Where a secret is read: ``f"{SECRETS}/<name>"``.
     SECRETS: Final = f"{ADDRESS}/v1/secret/data"
+    #: Where the database engine issues a credential: ``f"{CREDENTIALS}/<engine role>"``.
+    CREDENTIALS: Final = f"{ADDRESS}/v1/database/creds"
+    #: Where a token ends itself, and every lease issued under it.
+    REVOKE_SELF: Final = f"{ADDRESS}/v1/auth/token/revoke-self"
     #: The store token the double's login issues.
     TOKEN: Final = "s.offline-suite"  # noqa: S105 — a test value no store issued
 
@@ -42,6 +46,8 @@ class SecretStoreDouble:
         #: The store's answer to a token asking about itself, which honours every one; a test replaces its answers to
         #: have the store drop a token, or to count the questions.
         self.lookup: Final = self.router.get(self.LOOKUP).mock(return_value=self.honoured())
+        #: A token ending itself, which the store answers 204; a test reads its calls.
+        self.revoke_self: Final = self.router.post(self.REVOKE_SELF).mock(return_value=httpx.Response(204))
         self._held: dict[str, respx.Route] = {}
 
     def hold(self, name: str, fields: Mapping[str, str] | httpx.Response) -> respx.Route:
@@ -53,6 +59,21 @@ class SecretStoreDouble:
         route = self.router.get(f"{self.SECRETS}/{name}").mock(return_value=fields if isinstance(fields, httpx.Response) else self.held(fields))
         self._held[name] = route
         return route
+
+    def issue(self, engine_role: str, *, username: str, password: str, lease_seconds: int = 1800) -> respx.Route:
+        """Answer every issue of ``engine_role``'s credential from now on with ``username`` and ``password``, as the
+        database engine answers one: the credential at ``data``, its lease's id and seconds beside it.
+
+        Returns:
+            The issue's route, whose calls a test counts.
+        """
+        answer = {
+            "lease_id": f"database/creds/{engine_role}/offline-suite",
+            "lease_duration": lease_seconds,
+            "renewable": True,
+            "data": {"username": username, "password": password},
+        }
+        return self.router.get(f"{self.CREDENTIALS}/{engine_role}").mock(return_value=httpx.Response(200, json=answer))
 
     def unread(self) -> list[str]:
         """The secrets a test had the store hold that nothing read."""

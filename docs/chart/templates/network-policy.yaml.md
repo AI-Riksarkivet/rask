@@ -5,11 +5,12 @@ every release revision, under a 1 MiB ceiling. Each section is headed by the tem
 
 ## `{{- range (append (splitList "," (include "lance.secretReaderComponents" .) | compact) "openbao" | uniq) }}`
 
-The dev store's readers are the pods that log in to it (each service), named by their component labels:
+The dev store's readers are the pods that log in to it, named by their component labels:
 `lance.secretReaderComponents`, which is the store-reads table's apps (`lance.secretScopes`, where an app's id is
-its pods' component label) and maintenance's worker pods, which run under maintenance's app id and carry the label
-`maintenance-worker`. Derived from the same table as each service's store login (`lance.secretStoreEnv`), so the two
-cannot drift. The store's own pods are admitted too, because the seed reads the signing pairs and the bus root from the
+its pods' component label), maintenance's worker pods, which run under maintenance's app id and carry the label
+`maintenance-worker`, and the migration Job (`catalog-migrate`), which logs in to be issued its database credential.
+Derived from the same tables as each pod's store login (`lance.storeLogins`, which `lance.secretStoreEnv` follows), so
+the two cannot drift. The store's own pods are admitted too, because the seed reads the signing pairs and the bus root from the
 outgoing pod through the Service (openbao-seed.yaml).
 
 ## `{{- $platform := include "lance.platformEgress" . | fromJsonArray }}`

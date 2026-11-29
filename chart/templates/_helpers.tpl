@@ -124,26 +124,37 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}
 
 {{- define "lance.databaseConsumers" -}}
-{{- $out := dict "catalog" (dict "sa" "catalog") "migrator" (dict "sa" "catalog-migrate") -}}
-{{- if .Values.maintenance.enabled }}{{- $_ := set $out "maintenance" (dict "sa" "maintenance") }}{{- end -}}
+{{- $out := dict "catalog" (dict "sa" "catalog" "delivery" "files") "migrator" (dict "sa" "catalog-migrate" "delivery" "process") -}}
+{{- if .Values.maintenance.enabled }}{{- $_ := set $out "maintenance" (dict "sa" "maintenance" "delivery" "files") }}{{- end -}}
 {{- toJson $out -}}
+{{- end -}}
+
+{{- define "lance.databaseLeaseSeconds" -}}
+{{- $root := index . 0 -}}{{- $c := index . 1 -}}
+{{- if eq $c.delivery "process" }}{{ include "lance.bootstrapJobDeadlineSeconds" $root }}{{- else }}{{ $root.Values.postgres.catalog.credentials.ttlSeconds | int }}{{- end -}}
 {{- end -}}
 
 {{- define "lance.databaseStoreRoles" -}}
 {{- $out := dict -}}
 {{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson -}}
-{{- $_ := set $out $consumer (dict "role" (include "lance.storeRole" (list $ (printf "database-%s" $consumer))) "sa" (printf "%s-sa-%s" (include "lance.fullname" $) $c.sa) "path" (printf "%s/creds/%s" $.Values.postgres.catalog.credentials.mount (include "lance.databaseEngineRole" (list $ $consumer)))) -}}
+{{- $_ := set $out $consumer (dict "role" (include "lance.storeRole" (list $ (printf "database-%s" $consumer))) "sa" (printf "%s-sa-%s" (include "lance.fullname" $) $c.sa) "path" (printf "%s/creds/%s" $.Values.postgres.catalog.credentials.mount (include "lance.databaseEngineRole" (list $ $consumer))) "delivery" $c.delivery "leaseSeconds" (include "lance.databaseLeaseSeconds" (list $ $c) | int)) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.databaseEnv" -}}
 {{- $root := index . 0 -}}{{- $c := $root.Values.postgres.catalog -}}{{- $consumer := index . 1 -}}
-{{- if not (hasKey (include "lance.databaseConsumers" $root | fromJson) $consumer) }}{{- fail (printf "lance.databaseEnv: %q is no consumer of the catalog's database this chart delivers a credential to" $consumer) }}{{- end -}}
+{{- $consumers := include "lance.databaseConsumers" $root | fromJson -}}
+{{- if not (hasKey $consumers $consumer) }}{{- fail (printf "lance.databaseEnv: %q is no consumer of the catalog's database this chart delivers a credential to" $consumer) }}{{- end -}}
 - { name: RASK_DATABASE_HOST, value: {{ include "lance.postgresHost" $root | quote }} }
 - { name: RASK_DATABASE_PORT, value: {{ $root.Values.postgres.port | quote }} }
 - { name: RASK_DATABASE_NAME, value: {{ required "postgres.catalog.database names the catalog's database" $c.database | quote }} }
+{{- if eq (index $consumers $consumer).delivery "process" }}
+- { name: RASK_DATABASE_CREDENTIALS_MOUNT, value: {{ $c.credentials.mount | quote }} }
+- { name: RASK_DATABASE_ENGINE_ROLE, value: {{ include "lance.databaseEngineRole" (list $root $consumer) | quote }} }
+{{- else }}
 - { name: RASK_DATABASE_CREDENTIALS_DIR, value: {{ include "lance.databaseCredentialDir" $root | quote }} }
+{{- end }}
 - { name: RASK_DATABASE_ROLE, value: {{ required (printf "postgres.catalog.roles.%s names the base role the %s acts as" $consumer $consumer) (index $c.roles $consumer) | quote }} }
 {{- end -}}
 
@@ -157,20 +168,22 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- range $role, $name := $c.roles }}{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" (toString $name)) }}{{- fail (printf "postgres.catalog.roles.%s: %q is no role name this chart writes: lowercase letters, digits and _, starting with a letter or _, at most 63" $role (toString $name)) }}{{- end }}{{- end -}}
 {{- $ttl := $cred.ttlSeconds | int -}}{{- $refresh := $cred.refreshSeconds | int -}}{{- $recycle := $c.pool.recycleSeconds | int -}}{{- $deadline := .Values.catalog.requestDeadlineSeconds | int -}}
 {{- if or (lt $refresh 60) (lt $recycle 1) }}{{- fail (printf "postgres.catalog.credentials.refreshSeconds is %d and pool.recycleSeconds %d: a credential is issued at most once a minute, and a connection is replaced inside its credential's life" $refresh $recycle) }}{{- end -}}
-{{- if ge (add $recycle $refresh 120 $deadline) $ttl }}{{- fail (printf "postgres.catalog.pool.recycleSeconds (%d) + credentials.refreshSeconds (%d) + 120 + catalog.requestDeadlineSeconds (%d) is not under credentials.ttlSeconds (%d): a connection opened on a credential the kubelet delivered up to 120 s late could serve a request past the credential's end" $recycle $refresh $deadline $ttl) }}{{- end -}}
+{{- if ge (add $recycle $refresh 120 $deadline) $ttl }}{{- fail (printf "postgres.catalog.pool.recycleSeconds (%d) + credentials.refreshSeconds (%d) + 120 + catalog.requestDeadlineSeconds (%d) is not under credentials.ttlSeconds (%d): a catalog or maintenance connection opened on a credential the kubelet delivered up to 120 s late could serve a request past the credential's end" $recycle $refresh $deadline $ttl) }}{{- end -}}
 {{- $file := $.Files.Get "files/database-credential.json" | fromJson -}}
 {{- if not (and $file.creation_statements $file.revocation_statements) }}{{- fail "chart/files/database-credential.json holds no creation_statements and revocation_statements" }}{{- end -}}
 {{- $out := dict -}}
-{{- range $consumer, $_ := include "lance.databaseConsumers" . | fromJson -}}
+{{- range $consumer, $consumed := include "lance.databaseConsumers" . | fromJson -}}
 {{- $base := index $c.roles $consumer -}}
 {{- $creation := list -}}{{- range $file.creation_statements }}{{- $creation = append $creation (replace "{{base}}" $base .) }}{{- end -}}
-{{- $_ := set $out (include "lance.databaseEngineRole" (list $ $consumer)) (dict "db_name" (include "lance.databaseEngineRole" (list $ "catalog")) "creation_statements" $creation "revocation_statements" $file.revocation_statements "default_ttl" $ttl "max_ttl" $ttl) -}}
+{{- $lease := include "lance.databaseLeaseSeconds" (list $ $consumed) | int -}}
+{{- $_ := set $out (include "lance.databaseEngineRole" (list $ $consumer)) (dict "db_name" (include "lance.databaseEngineRole" (list $ "catalog")) "creation_statements" $creation "revocation_statements" $file.revocation_statements "default_ttl" $lease "max_ttl" $lease) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.databaseCredential" -}}
 {{- $root := index . 0 -}}{{- $part := index . 1 -}}{{- $role := index . 2 -}}
+{{- if ne (dig $role "delivery" "" (include "lance.databaseConsumers" $root | fromJson)) "files" }}{{- fail (printf "lance.databaseCredential: %q is no consumer whose credential a Secret holds (files in lance.databaseConsumers): the store issues it its credential in its own process" $role) }}{{- end -}}
 {{- if eq $part "volumes" -}}
 - name: database-credential
   secret: { secretName: {{ include "lance.fullname" $root }}-database-{{ $role }}, items: [{ key: username, path: username }, { key: password, path: password }], defaultMode: 0440 }
@@ -1145,8 +1158,17 @@ catalog
 {{- end }}
 {{- end -}}
 
+{{- define "lance.bootstrapJobDeadlineSeconds" -}}1800{{- end -}}
+
 {{- define "lance.bootstrapJobDeadline" -}}
-activeDeadlineSeconds: 1800
+activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
+{{- end -}}
+
+{{- define "lance.storeLogins" -}}
+{{- $out := dict -}}
+{{- range $app, $_ := include "lance.storeReads" . | fromJson }}{{- $_ := set $out $app true }}{{- end -}}
+{{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson }}{{- if eq $c.delivery "process" }}{{- $_ := set $out (printf "database-%s" $consumer) true }}{{- end }}{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.objectStoreAudience" -}}
@@ -1233,7 +1255,7 @@ activeDeadlineSeconds: 1800
 
 {{- define "lance.storeIdentity" -}}
 {{- $root := index . 0 -}}{{- $appId := index . 1 -}}{{- $part := index . 2 -}}
-{{- if hasKey (include "lance.storeReads" $root | fromJson) $appId -}}
+{{- if hasKey (include "lance.storeLogins" $root | fromJson) $appId -}}
 {{- $ca := include "lance.storeCaConfigMap" $root -}}
 {{- if eq $part "mounts" }}
 - { name: openbao-identity, mountPath: {{ dir (include "lance.storeTokenFile" $root) }}, readOnly: true }
@@ -1280,7 +1302,7 @@ activeDeadlineSeconds: 1800
 
 {{- define "lance.secretStoreEnv" -}}
 {{- $root := index . 0 -}}{{- $appId := index . 1 -}}
-{{- if hasKey (include "lance.storeReads" $root | fromJson) $appId -}}
+{{- if hasKey (include "lance.storeLogins" $root | fromJson) $appId -}}
 - { name: RASK_SECRET_STORE_ADDR, value: {{ include "lance.vaultAddr" $root | quote }} }
 - { name: RASK_SECRET_STORE_ROLE, value: {{ include "lance.storeRole" (list $root $appId) | quote }} }
 - { name: RASK_SECRET_STORE_AUTH_MOUNT, value: {{ $root.Values.externalSecrets.kubernetesAuthPath | quote }} }
@@ -1306,6 +1328,7 @@ activeDeadlineSeconds: 1800
 {{- if not (and $.Values.maintenance.enabled (eq . $.Values.maintenance.appId)) }}{{- $components = append $components . }}
 {{- else }}{{- $components = append $components "maintenance-worker" }}{{- end -}}
 {{- end -}}
+{{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson }}{{- if eq $c.delivery "process" }}{{- $components = append $components $c.sa }}{{- end }}{{- end -}}
 {{- $components | uniq | sortAlpha | join "," -}}
 {{- end -}}
 

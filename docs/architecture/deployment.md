@@ -71,9 +71,10 @@ unprovisioned secret is a fail-closed outage at first use, not a fallback. Each 
   (`postgres.catalog.roles.issuer`) and one engine role per consumer, `<release>-catalog`, `<release>-migrator` and
   `<release>-maintenance` (while the chart runs maintenance), each the document `database-role-<engine role>.json` of the ConfigMap
   `<release>-secret-store-identities`; ESO's `VaultDynamicSecret` generators read `<mount>/creds/<release>-catalog` as
-  the catalog's identity, `<mount>/creds/<release>-migrator` as the migration Job's and `<mount>/creds/<release>-maintenance`
-  as maintenance's, each through its store role
+  the catalog's identity and `<mount>/creds/<release>-maintenance` as maintenance's, each through its store role
   `<release>-database-<consumer>`, whose tokens live as long as the credential, into their credential files. The
+  migration Job logs in to `<release>-database-migrator` itself, is issued `<mount>/creds/<release>-migrator` for the
+  one migration, holds it in memory and ends its login when the migration ends. The
   base roles, the issuer and the database are the platform DBA's, the engine's connection the store operator's
   ([OPERATORS.md](../OPERATORS.md) § 9).
 - `commit-id-key` (field `key`, 32 random bytes as hex), read by the catalog alone: the key it derives every

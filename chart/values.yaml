@@ -1764,11 +1764,11 @@ postgres:
       # -- Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it.
       secret: database-issuer
     credentials:
-      # -- Mount of the store's database secrets engine, which issues the catalog's and the migration Job's credentials (`<mount>/creds/<release>-<catalog|migrator>`).
+      # -- Mount of the store's database secrets engine, which issues the catalog's, maintenance's and the migration Job's credentials (`<mount>/creds/<release>-<catalog|maintenance|migrator>`).
       mount: database
-      # -- Seconds a credential the engine issues lives (each engine role's `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end.
+      # -- Seconds a credential the engine issues the catalog or maintenance lives (their engine roles' `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end. The migration Job's lives the Job's deadline (1800 s), issued for the one migration.
       ttlSeconds: 3600
-      # -- Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`.
+      # -- Seconds between the credentials ESO issues the catalog and maintenance (each ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`.
       refreshSeconds: 900
     pool:
       # -- Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.

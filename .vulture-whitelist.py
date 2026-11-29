@@ -136,3 +136,4 @@ list_projects  # unused function (services/catalog/src/catalog/api/v1/endpoints/
 set_project_protection  # unused function (services/catalog/src/catalog/api/v1/endpoints/projects.py, a route the router calls)
 list_warehouses  # unused function (services/catalog/src/catalog/api/v1/endpoints/warehouses.py, a route the router calls)
 set_warehouse_protection  # unused function (services/catalog/src/catalog/api/v1/endpoints/warehouses.py, a route the router calls)
+_one_credential_source  # unused method (services/catalog/src/catalog/core/schema.py, a model validator pydantic calls)

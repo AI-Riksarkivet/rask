@@ -1267,15 +1267,15 @@
                             "type": "object",
                             "properties": {
                                 "mount": {
-                                    "description": "Mount of the store's database secrets engine, which issues the catalog's and the migration Job's credentials (`\u003cmount\u003e/creds/\u003crelease\u003e-\u003ccatalog|migrator\u003e`).",
+                                    "description": "Mount of the store's database secrets engine, which issues the catalog's, maintenance's and the migration Job's credentials (`\u003cmount\u003e/creds/\u003crelease\u003e-\u003ccatalog|maintenance|migrator\u003e`).",
                                     "type": "string"
                                 },
                                 "refreshSeconds": {
-                                    "description": "Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds \u003e= ttlSeconds`.",
+                                    "description": "Seconds between the credentials ESO issues the catalog and maintenance (each ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds \u003e= ttlSeconds`.",
                                     "type": "integer"
                                 },
                                 "ttlSeconds": {
-                                    "description": "Seconds a credential the engine issues lives (each engine role's `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end.",
+                                    "description": "Seconds a credential the engine issues the catalog or maintenance lives (their engine roles' `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end. The migration Job's lives the Job's deadline (1800 s), issued for the one migration.",
                                     "type": "integer"
                                 }
                             },

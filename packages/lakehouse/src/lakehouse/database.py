@@ -18,11 +18,13 @@ then on answers the same, and a request its deadline already answered 503 refuse
 
 Each NEW connection reads its ``username`` and ``password`` from the credential directory the secret store renders, both
 from one version of it, so a credential replaced there is the next connection's, with no restart; a connection is
-recycled within the credential's life (``pool_recycle``). The secret store's database engine issues each credential as a login role of its own in the
-base role, which it drops when the lease ends ([[LH-614]]), so every session acts as the base role
-(``RASK_DATABASE_ROLE``): what it may do is that role's grants, and what it creates is that role's, so the credential's
-own role owns nothing when it is dropped. A login the server refuses (a revoked or expired credential; psycopg 3.3.9
-reports it with no SQLSTATE, measured 2026-11-28) is the outage the store's next credential heals.
+recycled within the credential's life (``pool_recycle``). A process that runs one task connects instead on a credential
+the store issued it for that task alone, held in memory (:func:`held_credential`: the migration's). The secret store's
+database engine issues each credential as a login role of its own in the base role, which it drops when the lease ends
+([[LH-614]]), so every session acts as the base role (``RASK_DATABASE_ROLE``): what it may do is that role's grants, and
+what it creates is that role's, so the credential's own role owns nothing when it is dropped. A login the server refuses
+(a revoked or expired credential; psycopg 3.3.9 reports it with no SQLSTATE, measured 2026-11-28) is the outage the
+store's next credential heals.
 
 What the pool holds, how long a transaction waits for the pool to give it a connection (a wait that ends without one
 under the ``error.type`` it ended with), and each wait the pool gives up on are exported as OpenTelemetry's database
@@ -46,7 +48,7 @@ import psycopg
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InternalError, LanceNamespaceError
 from opentelemetry import metrics
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import TextClause, text
 from sqlalchemy import exc as sa_exc
@@ -60,7 +62,20 @@ from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.request_commits import commit_begins
 
 
-__all__ = ["SCHEMA", "Database", "DatabaseSettings", "SecondTransactionError", "connector", "database_dependency", "open_database"]
+__all__ = [
+    "SCHEMA",
+    "CredentialSource",
+    "Database",
+    "DatabaseAddress",
+    "DatabaseCredential",
+    "DatabaseSettings",
+    "SecondTransactionError",
+    "connector",
+    "credential_files",
+    "database_dependency",
+    "held_credential",
+    "open_database",
+]
 
 #: The schema every table of the catalog's database lives in, Alembic's version table among them.
 SCHEMA: Final = "rask"
@@ -84,38 +99,51 @@ _ERROR_TYPE: Final = "error.type"
 _WAIT_BOUNDS: Final = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
 
 
-class DatabaseSettings(BaseSettings):
-    """Where the catalog's database is and how a process's pool is sized, from ``RASK_DATABASE_*``.
-
-    The host, the database and the credential directory are required: no process that opens the database runs without it.
-    """
+class DatabaseAddress(BaseSettings):
+    """Where the catalog's database is and how a session there is opened, from ``RASK_DATABASE_*``: what every
+    connection to it needs, whichever credential it opens with. The host and the database are required."""
 
     model_config = SettingsConfigDict(validate_by_name=True, validate_by_alias=True, env_prefix="RASK_", extra="ignore")
 
     database_host: str = Field(alias="RASK_DATABASE_HOST")
     database_port: int = Field(default=5432, alias="RASK_DATABASE_PORT")
     database_name: str = Field(alias="RASK_DATABASE_NAME")
-    #: Holds the files ``username`` and ``password``, read at every new connection.
-    database_credentials_dir: Path = Field(alias="RASK_DATABASE_CREDENTIALS_DIR")
     #: The base role every session acts as, whichever credential opened it: a role name the chart writes.
     database_role: str = Field(alias="RASK_DATABASE_ROLE", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+    database_connect_timeout_seconds: int = Field(default=5, gt=0, alias="RASK_DATABASE_CONNECT_TIMEOUT_SECONDS")
+    #: How long the server lets a session sit idle inside a transaction before it ends the session and the locks it holds:
+    #: a bound on a process that stopped driving its transaction, far above any wait a transaction makes on purpose between
+    #: two of its statements (a grant or a revoke in OpenFGA).
+    database_idle_in_transaction_timeout_seconds: int = Field(default=300, gt=0, alias="RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
+
+
+class DatabaseSettings(DatabaseAddress):
+    """Where the catalog's database is, the credential a process's pool opens its sessions with, and how the pool is
+    sized, from ``RASK_DATABASE_*``.
+
+    The credential directory is required: a pool reads the credential from its files at every new connection.
+    """
+
+    #: Holds the files ``username`` and ``password``, read at every new connection.
+    database_credentials_dir: Path = Field(alias="RASK_DATABASE_CREDENTIALS_DIR")
     database_pool_size: int = Field(default=4, ge=1, alias="RASK_DATABASE_POOL_SIZE")
     #: How long a transaction waits for a pooled connection before the door answers unavailable.
     database_acquire_timeout_seconds: float = Field(default=5, gt=0, alias="RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS")
     #: A connection older than this is replaced at its next checkout, inside the credential's life.
     database_recycle_seconds: int = Field(default=900, gt=0, alias="RASK_DATABASE_RECYCLE_SECONDS")
-    #: How long the server lets a session sit idle inside a transaction before it ends the session and the locks it holds:
-    #: a bound on a process that stopped driving its transaction, far above any wait a transaction makes on purpose between
-    #: two of its statements (a grant or a revoke in OpenFGA).
-    database_idle_in_transaction_timeout_seconds: int = Field(default=300, gt=0, alias="RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
-    database_connect_timeout_seconds: int = Field(default=5, gt=0, alias="RASK_DATABASE_CONNECT_TIMEOUT_SECONDS")
 
 
-class _Credential(BaseModel):
+class DatabaseCredential(BaseModel):
+    """A login to the catalog's database: a role the store's database engine issued, and its password."""
+
     model_config = ConfigDict(frozen=True)
 
     username: str
-    password: str
+    password: SecretStr
+
+
+#: What a connection asks for the credential it opens with, at the moment it opens.
+type CredentialSource = Callable[[], Awaitable[DatabaseCredential]]
 
 
 #: The kubelet keeps each version of a mounted Secret in a directory of its own and points ``..data`` at the current one,
@@ -125,7 +153,7 @@ class _Credential(BaseModel):
 _CURRENT_VERSION: Final = "..data"
 
 
-def _read_credential(directory: Path) -> _Credential:
+def _read_credential(directory: Path) -> DatabaseCredential:
     """``directory``'s credential, both files of one version when the kubelet writes them, and as they are otherwise."""
     current = directory / _CURRENT_VERSION
     if not current.is_symlink():
@@ -137,11 +165,30 @@ def _read_credential(directory: Path) -> _Credential:
         return _read_version(current.resolve(strict=True))
 
 
-def _read_version(version: Path) -> _Credential:
-    return _Credential(
+def _read_version(version: Path) -> DatabaseCredential:
+    return DatabaseCredential(
         username=(version / "username").read_text(encoding="utf-8").strip(),
-        password=(version / "password").read_text(encoding="utf-8").strip(),
+        password=SecretStr((version / "password").read_text(encoding="utf-8").strip()),
     )
+
+
+def credential_files(directory: Path) -> CredentialSource:
+    """The credential the files ``username`` and ``password`` in ``directory`` hold, read at each call: the kubelet
+    replaces them before a lease ends, so the next connection opens on the next credential with no restart."""
+
+    async def read() -> DatabaseCredential:
+        return await run_in_threadpool(_read_credential, directory)
+
+    return read
+
+
+def held_credential(credential: DatabaseCredential) -> CredentialSource:
+    """``credential`` at every call: one issued for a single task, held in memory for that task alone."""
+
+    async def held() -> DatabaseCredential:
+        return credential
+
+    return held
 
 
 class SecondTransactionError(RuntimeError):
@@ -396,33 +443,32 @@ class Database:
         await self._engine.dispose()
 
 
-def connector(settings: DatabaseSettings, *, application_name: str) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
-    """What opens one connection with the credential ``settings`` names, read from its files each time, acting as the
-    base role ``settings`` names and reporting ``application_name`` to the server."""
+def connector(address: DatabaseAddress, *, credential: CredentialSource, application_name: str) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
+    """What opens one connection to the database ``address`` names, with the credential ``credential`` answers as it
+    opens, acting as the base role ``address`` names and reporting ``application_name`` to the server."""
 
     async def connect() -> psycopg.AsyncConnection:
-        credential = await run_in_threadpool(_read_credential, settings.database_credentials_dir)
-        return await _connect(settings, credential, application_name=application_name)
+        return await _connect(address, await credential(), application_name=application_name)
 
     return connect
 
 
-async def _connect(settings: DatabaseSettings, credential: _Credential, *, application_name: str) -> psycopg.AsyncConnection:
-    """A new connection to the database ``settings`` names, logged in with ``credential``, acting as the base role."""
+async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, application_name: str) -> psycopg.AsyncConnection:
+    """A new connection to the database ``address`` names, logged in with ``credential``, acting as the base role."""
     return await psycopg.AsyncConnection.connect(
-        host=settings.database_host,
-        port=settings.database_port,
-        dbname=settings.database_name,
+        host=address.database_host,
+        port=address.database_port,
+        dbname=address.database_name,
         user=credential.username,
-        password=credential.password or None,
-        connect_timeout=settings.database_connect_timeout_seconds,
+        password=credential.password.get_secret_value() or None,
+        connect_timeout=address.database_connect_timeout_seconds,
         # The client refuses a server that asks for the password in clear or admits it with none: a credential is shown
         # only to a server that proves it holds its SCRAM verifier (libpq 16 and later; psycopg-binary bundles 18).
         require_auth="scram-sha-256",
         application_name=application_name,
         # A time the database stamps is read back in UTC, as every time the catalog answers is.
         options=(
-            f"-c TimeZone=UTC -c role={settings.database_role} -c idle_in_transaction_session_timeout={settings.database_idle_in_transaction_timeout_seconds}s"
+            f"-c TimeZone=UTC -c role={address.database_role} -c idle_in_transaction_session_timeout={address.database_idle_in_transaction_timeout_seconds}s"
         ),
     )
 
@@ -457,7 +503,7 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     """
     engine = create_async_engine(
         "postgresql+psycopg://",
-        async_creator=connector(settings, application_name=application_name),
+        async_creator=connector(settings, credential=credential_files(settings.database_credentials_dir), application_name=application_name),
         pool_size=settings.database_pool_size,
         max_overflow=0,
         pool_timeout=settings.database_acquire_timeout_seconds,

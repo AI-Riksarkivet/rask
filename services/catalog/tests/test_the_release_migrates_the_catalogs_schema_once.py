@@ -2,7 +2,9 @@
 both runs succeed and the revisions are applied once (ADR 0230 §11), as two releases' Jobs, or a Job and its retry, may.
 Its sessions name themselves to the server apart from the catalog pods'. Against a database a newer release migrated it
 refuses, applying nothing, with the line a catalog pod refuses with; a refusal of the database itself (a role it does not
-know, a grant a role lacks) ends the command, and a catalog pod's wait, at once on one line.
+know, a grant a role lacks) ends the command, and a catalog pod's wait, at once on one line. Stopped by SIGTERM (the Job's
+deadline, an eviction, a drain), it unwinds as on a failure, on one line: its transaction rolls back, and the store login
+its credential was issued under ends, which ends the credential.
 
 The command runs as the release runs it, a process of its own on a migrator credential issued as the store's database
 engine issues one, acting as the migrator role. The database is the test's own, staged fresh through the server's
@@ -10,8 +12,10 @@ superuser: no ``rask`` schema, owned by the migrator.
 """
 
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import LiteralString
@@ -20,9 +24,15 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from catalog.schema import main
 from tests import database_credentials
 from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
+from tests.secret_store_double import SecretStoreDouble
+
+
+#: The engine role the store issues the migration Job's credential as, the chart's `<release>-migrator`.
+_ENGINE_ROLE = "rask-migrator"
 
 
 @pytest.fixture
@@ -53,7 +63,7 @@ def _migrator_env(postgres: PostgresServer, catalog_database: PostgresDatabase, 
     credentials.mkdir()
     database_credentials.render(credentials, migrator)
     settings = postgres.migrate_settings(catalog_database.name, credentials)
-    return {**os.environ, **{name: str(value) for name, value in settings.model_dump(by_alias=True).items()}}
+    return {**os.environ, **{name: str(value) for name, value in settings.model_dump(by_alias=True, exclude_none=True).items()}}
 
 
 def _stage(catalog_database: PostgresDatabase, staging: LiteralString) -> None:
@@ -136,3 +146,41 @@ def test_a_refusal_of_the_database_ends_the_command_at_once_on_one_line(
     run = subprocess.run([sys.executable, "-m", "catalog.schema", command], env=env, capture_output=True, text=True, timeout=60)
 
     assert (run.returncode, run.stdout, run.stderr) == (1, "", said)
+
+
+def test_a_migration_stopped_by_sigterm_ends_its_store_login_and_applies_nothing(
+    postgres: PostgresServer,
+    catalog_database: PostgresDatabase,
+    migrator: IssuedCredential,
+    secret_store: SecretStoreDouble,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stage(catalog_database, "DROP SCHEMA rask CASCADE")
+    issuing = secret_store.issue(_ENGINE_ROLE, username=migrator.username, password=migrator.password)
+    monkeypatch.delenv("RASK_DATABASE_CREDENTIALS_DIR")
+    for name, value in postgres.migrate_settings_from_the_store(catalog_database.name, _ENGINE_ROLE).model_dump(by_alias=True, exclude_none=True).items():
+        monkeypatch.setenv(name, str(value))
+    with psycopg.connect(catalog_database.url) as holder, psycopg.connect(catalog_database.url, autocommit=True) as watcher:
+        # The schema's name held uncommitted, so the migration is under way on its issued credential when it is stopped.
+        holder.execute("CREATE SCHEMA rask")
+        stopper = threading.Thread(target=_stop_once_waiting, args=(watcher, migrator))
+        stopper.start()
+        code = main(["migrate"])
+        stopper.join(timeout=60)
+        holder.rollback()
+        applied = watcher.execute("SELECT to_regnamespace('rask') IS NOT NULL").fetchone()
+
+    assert (code, capsys.readouterr().err, issuing.call_count, secret_store.revoke_self.call_count, applied) == (
+        1,
+        "stopped (SIGTERM) before it finished: what it had not committed was rolled back\n",
+        1,
+        1,
+        (False,),
+    )
+
+
+def _stop_once_waiting(watcher: psycopg.Connection, migrator: IssuedCredential) -> None:
+    """Send this process SIGTERM, as the kubelet sends the Job's pod, once the migration's session waits on a lock."""
+    _waiting_on_a_lock(watcher, migrator, 1)
+    os.kill(os.getpid(), signal.SIGTERM)

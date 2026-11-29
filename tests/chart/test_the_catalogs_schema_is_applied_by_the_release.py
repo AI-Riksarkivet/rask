@@ -3,18 +3,29 @@ applied (ADR 0230 §11, [[LH-613]], [[LH-616]]).
 
 The migration is a plain Job named by the release revision, applied with the release so `--wait-for-jobs` waits for it
 beside the pods (a Helm hook would deadlock that wait), and an Argo CD `Sync` hook. It runs the catalog's own image as
-the migrator role, whose credential is a mounted file. Each catalog pod's init step waits for the schema as the
-catalog's role, and each maintenance pod's as maintenance's, from the same kind of file. Each file is readable by its
-owner and the pod's group, which the pod names as the image's user, and by no other account; no database credential
-rides any environment.
+the migrator role, on a credential the store's database engine issues the Job itself for the one migration
+([[LH-614]]): the Job logs in to the store as its own ServiceAccount, holds the credential in memory, and no Secret,
+generator or mount carries it; the credential and the Job's store login live the Job's deadline at most. Each catalog
+pod's init step waits for the schema as the catalog's role, and each maintenance pod's as maintenance's, from a mounted
+file. Each file is readable by its owner and the pod's group, which the pod names as the image's user, and by no other
+account; no database credential rides any environment.
 """
 
-from tests.chart.chart_render import DEFAULT_ARGS, render
+import json
+
+from tests.chart.chart_render import DEFAULT_ARGS, env_of, render, store_identities
 
 
 _CREDENTIAL_DIR = "/var/run/secrets/rask/database"
 #: `USER 10001` in .docker/rest-catalog.dockerfile.
 _IMAGE_USER = 10001
+#: Where the migration takes its credential from: the store's login and engine, and no directory of files.
+_MIGRATORS_SOURCE = {
+    "RASK_SECRET_STORE_ROLE": "rask-database-migrator",
+    "RASK_DATABASE_CREDENTIALS_MOUNT": "database",
+    "RASK_DATABASE_ENGINE_ROLE": "rask-migrator",
+    "RASK_DATABASE_CREDENTIALS_DIR": None,
+}
 
 
 def _workload(docs: tuple[dict, ...], kind: str, name: str) -> dict:
@@ -66,7 +77,22 @@ def test_the_release_migrates_the_catalogs_schema_and_each_pod_reading_it_waits_
     assert job["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "Sync"
     assert job["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/component"] == "catalog-migrate"
     assert (migrate["image"], migrate["args"], "command" in migrate) == (server["image"], ["python", "-m", "catalog.schema", "migrate"], False)
-    assert _credential(job_pod, migrate) == ("rask-database-migrator", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])
+    told = env_of(migrate)
+    assert _credential(job_pod, migrate) == (None, None, _IMAGE_USER, [])
+    assert {name: told.get(name) for name in _MIGRATORS_SOURCE} == _MIGRATORS_SOURCE
+    assert "openbao-identity" in [mount["name"] for mount in migrate["volumeMounts"]]
+    assert [doc["kind"] for doc in docs if doc["metadata"]["name"] == "rask-database-migrator"] == []
+    identities, deadline = store_identities(docs), job["spec"]["activeDeadlineSeconds"]
+    engine, login = json.loads(identities["database-role-rask-migrator.json"]), json.loads(identities["role-rask-database-migrator.json"])
+    assert (engine["default_ttl"], engine["max_ttl"], login["token_ttl"], login["token_max_ttl"]) == (deadline, deadline, f"{deadline}s", f"{deadline}s")
+    # The Job's token issues its credential and nothing else, and may end itself, which ends the credential with it.
+    assert json.loads(identities["policy-rask-database-migrator.json"]) == {
+        "path": {
+            "database/creds/rask-migrator": {"capabilities": ["read"]},
+            "auth/token/lookup-self": {"capabilities": ["read"]},
+            "auth/token/revoke-self": {"capabilities": ["update"]},
+        }
+    }
     assert (schema["image"], schema["args"]) == (server["image"], ["python", "-m", "catalog.schema", "wait"])
     assert schema["securityContext"] == server["securityContext"]
     assert _credential(catalog_pod, schema) == ("rask-database-catalog", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])

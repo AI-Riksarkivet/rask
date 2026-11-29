@@ -25,7 +25,7 @@ spec:
       {{- end }}
       volumes:
         {{- include "lance.tmpVolume" . | nindent 8 }}
-        {{- include "lance.databaseCredential" (list . "volumes" "migrator") | nindent 8 }}
+        {{- include "lance.storeIdentity" (list . "database-migrator" "volumes") | nindent 8 }}
       containers:
         - name: migrate
           image: "{{ include "lance.catalogImage" . }}"
@@ -34,6 +34,7 @@ spec:
           args: ["python", "-m", "catalog.schema", "migrate"]
           env:
             {{- include "lance.databaseEnv" (list . "migrator") | nindent 12 }}
+            {{- include "lance.secretStoreEnv" (list . "database-migrator") | nindent 12 }}
             - { name: RASK_DATABASE_CATALOG_ROLE, value: {{ $c.roles.catalog | quote }} }
             - { name: RASK_DATABASE_MAINTENANCE_ROLE, value: {{ $c.roles.maintenance | quote }} }
           resources:
@@ -41,4 +42,4 @@ spec:
             limits: { cpu: "500m", memory: "512Mi" }
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
-            {{- include "lance.databaseCredential" (list . "mounts" "migrator") | nindent 12 }}
+            {{- include "lance.storeIdentity" (list . "database-migrator" "mounts") | nindent 12 }}

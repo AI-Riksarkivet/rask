@@ -44,10 +44,11 @@ A Secret that exists with no owner was carried forward by the operator from the 
 hold, so nothing here generates beside it; one ESO created (owned by this ExternalSecret) keeps it rendered,
 since removing the owner would garbage-collect the Secret.
 
-## `{{- range $consumer, $c := include "lance.databaseConsumers" . | fromJson }}`
+## `{{- range $consumer, $store := include "lance.databaseStoreRoles" . | fromJson }}`
 
-THE CATALOG'S DATABASE CREDENTIALS, one Secret per consumer that holds one: `<release>-database-catalog`, mounted into
-the catalog's pods, and `<release>-database-migrator`, mounted into the migration Job (ADR 0230 §8, [[LH-614]]). Each is
+THE CATALOG'S DATABASE CREDENTIALS, one Secret per consumer that keeps a pool (`files` in `lance.databaseConsumers`):
+`<release>-database-catalog`, mounted into the catalog's pods, and `<release>-database-maintenance`, into maintenance's
+(ADR 0230 §8, [[LH-614]]); the migration Job is issued its own in its process, and no Secret holds it. Each is
 written by an ExternalSecret whose only source is a `VaultDynamicSecret` generator of the same name: the generator reads
 `<postgres.catalog.credentials.mount>/creds/<release>-<consumer>` (`lance.databaseEngineRole`), and the store's database
 engine answers each read with a new login role of its own, a member of the consumer's base role, which expires at its
@@ -61,11 +62,11 @@ THE GENERATOR LOGS IN AS ITS CONSUMER, never as ESO: Kubernetes auth (`externalS
 consumer's database store role (`lance.databaseStoreRoles`, `<release>-database-<consumer>`) with a token ESO requests
 for the consumer's ServiceAccount (`serviceAccountRef`) and `openbao.identity.audience`. The role is bound to that account
 alone, its policy grants that one `creds` path, and its tokens live as long as the credential, since the store revokes a
-lease when the token that read it expires; so the store issues the catalog's credential to the catalog's identity and the
-migrator's to the migration Job's and maintenance's to its worker, each for its whole lease, and ESO's own role reads no database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
+lease when the token that read it expires; so the store issues the catalog's credential to the catalog's identity and
+maintenance's to its worker, each for its whole lease, and ESO's own role reads no database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
 development the dev store's seed configures the engine, and in production the store's operator does
-(docs/OPERATORS.md § 9). One per consumer of `lance.databaseConsumers`: the catalog, its migration Job, and maintenance
-while the chart runs it. The role names they act as are held to their shape where the engine's statements are rendered
+(docs/OPERATORS.md § 9). One per pool consumer of `lance.databaseConsumers`: the catalog, and maintenance while the
+chart runs it. The role names they act as are held to their shape where the engine's statements are rendered
 (`lance.databaseCredentials`).
 
 ## `name: {{ include "lance.fullname" . }}-infra-credentials`

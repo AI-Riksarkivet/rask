@@ -221,16 +221,27 @@ class PostgresServer:
             raise RuntimeError(f"provision.sql exited {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}")
 
     def migrate_settings(self, database: str, credentials: pathlib.Path) -> MigrateSettings:
-        """What the migration Job is given, against ``database`` on this server with the credential in ``credentials``."""
+        """What a lane gives the migration command, against ``database`` on this server: the credential in the files of
+        ``credentials``."""
+        return self._migrate_settings(database, {"database_credentials_dir": credentials})
+
+    def migrate_settings_from_the_store(self, database: str, engine_role: str) -> MigrateSettings:
+        """What the release gives the migration Job, against ``database`` on this server: a credential the store's database
+        engine, under the mount `database`, issues it as ``engine_role``, from the store the environment names."""
+        return self._migrate_settings(database, {"database_credentials_mount": "database", "database_engine_role": engine_role})
+
+    def _migrate_settings(self, database: str, source: dict[str, object]) -> MigrateSettings:
         return MigrateSettings.model_validate(
             {
                 "database_host": "127.0.0.1",
                 "database_port": self.port,
                 "database_name": database,
-                "database_credentials_dir": credentials,
                 "database_role": ROLES.migrator,
                 "database_catalog_role": ROLES.catalog,
                 "database_maintenance_role": ROLES.maintenance,
+                # A role this suite issues exists before the migration connects, so a refused connect is a fault to see.
+                "database_connect_wait_seconds": 30,
+                **source,
             }
         )
 

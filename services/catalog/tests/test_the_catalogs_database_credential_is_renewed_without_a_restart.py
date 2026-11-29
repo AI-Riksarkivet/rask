@@ -10,7 +10,8 @@ password and its expiry; the doors are driven over HTTP under authorization.
 * Across one credential's lease end, with the next one in the files, every request is answered.
 * A credential revoked early is the outage a new one heals: the door answers unavailable, then answers again.
 * The migrator's, the catalog's and maintenance's credentials each reach only their role's grants, and none owns
-  anything when its lease ends, so each is dropped.
+  anything when its lease ends, so each is dropped. The migrator's is issued by the store for the one migration that
+  uses it, held in memory, and ended with the migration's login when the migration ends.
 * A login the server admits while a revocation is still uncommitted (a drop is invisible to a login until it commits)
   is ended by the engine's next issue, which ends every session on the database whose login role is gone.
 * The issuer ends no session but those: it holds no right to signal a session, only the one function that ends
@@ -42,6 +43,7 @@ from tests.control_emitter_double import ControlEmitterDouble
 from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.governed_catalog import GovernedCatalog
 from tests.postgres_server import ROLES, SUPERUSER, PostgresDatabase, PostgresServer
+from tests.secret_store_double import SecretStoreDouble
 
 
 #: The Lance Namespace spec's error code a stock client reads for a retryable outage (`spec.yaml`).
@@ -49,6 +51,8 @@ SERVICE_UNAVAILABLE = 17
 PRINCIPALS = "/management/v1/access/principals"
 #: A principal holding no grant, whose offboarding record is what every request here reads back.
 CAROL = "dex~carol"
+#: The engine role the store issues the migration's credential as, the chart's `<release>-migrator`.
+_MIGRATOR_ENGINE_ROLE = "rask-migrator"
 #: The lease the expiry test's first credential is issued with: long enough for the catalog to start and record carol's
 #: offboarding on it, and short enough that its end falls inside the test.
 _LEASE = timedelta(seconds=10)
@@ -121,7 +125,11 @@ def _refused(credential: IssuedCredential, database: PostgresDatabase, port: int
 
 
 def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
-    postgres: PostgresServer, catalog_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path: Path
+    postgres: PostgresServer,
+    catalog_database: PostgresDatabase,
+    issue_credential: CredentialIssuer,
+    secret_store: SecretStoreDouble,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = catalog_database.url
     migrator, catalog, maintenance = (issue_credential(role) for role in (ROLES.migrator, ROLES.catalog, ROLES.maintenance))
@@ -129,10 +137,10 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute("DROP SCHEMA rask CASCADE")
         connection.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(catalog_database.name), sql.Identifier(ROLES.migrator)))
-    credentials = tmp_path / "migrator"
-    credentials.mkdir()
-    database_credentials.render(credentials, migrator)
-    asyncio.run(migrate(postgres.migrate_settings(catalog_database.name, credentials)))
+    issuing = secret_store.issue(_MIGRATOR_ENGINE_ROLE, username=migrator.username, password=migrator.password)
+    # The migration Job is handed no credential files: the store issues it one.
+    monkeypatch.delenv("RASK_DATABASE_CREDENTIALS_DIR")
+    asyncio.run(migrate(postgres.migrate_settings_from_the_store(catalog_database.name, _MIGRATOR_ENGINE_ROLE)))
     with psycopg.connect(url, autocommit=True) as connection:
         owners = {str(row[0]) for row in connection.execute("SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname = 'rask'")}
     refused = (
@@ -143,7 +151,8 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
     revoked = [database_credentials.revoke(catalog_database.issuer_url, credential) for credential in issued]
     remaining = [database_credentials.role_exists(url, credential.username) for credential in issued]
 
-    assert (owners, refused, revoked, remaining) == ({ROLES.migrator}, (True, True), [True, True, True], [False, False, False])
+    asked = (issuing.call_count, secret_store.revoke_self.call_count)
+    assert (owners, refused, asked, revoked, remaining) == ({ROLES.migrator}, (True, True), (1, 1), [True, True, True], [False, False, False])
 
 
 def _session(credential: IssuedCredential, database: PostgresDatabase, port: int) -> psycopg.Connection:

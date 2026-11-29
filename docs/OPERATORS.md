@@ -14,7 +14,7 @@ installs each from `deploy/fixtures`, its own Helm release, before rask's (`make
 |---|---|
 | **External Secrets Operator** | the ExternalSecrets and SecretStore behind every credential a pod takes as a Kubernetes Secret (§ 8) |
 | **NATS JetStream** | the stream Job that declares rask's streams and durable consumers, and one bus user per app (§ 7) |
-| **Postgres** | the catalog's own database, always (§ 9: its migration Job, the catalog's pods and their credential files), and OpenFGA's config file (`<release>-infra-credentials`) while the chart runs OpenFGA: `postgres.externalHost` with `postgres.egress`, or in development the `postgres` fixture (`postgres.enabled`) |
+| **Postgres** | the catalog's own database, always (§ 9: its migration Job, issued its credential by the store, and the catalog's and maintenance's pods with their credential files), and OpenFGA's config file (`<release>-infra-credentials`) while the chart runs OpenFGA: `postgres.externalHost` with `postgres.egress`, or in development the `postgres` fixture (`postgres.enabled`) |
 | **The OTLP gateway** | `observability.export.endpoint` and `observability.identity.audience`: each service exports to the gateway as itself with its ServiceAccount token ([ADR 0215](adr/0215-each-service-exports-its-telemetry-to-the-platforms-gateway-as-itself.md)); the gateway, store, dashboards and alerting are the platform's |
 
 **Two things the platform's edge owes the lakehouse**, since rask runs neither a gateway nor a telemetry store:
@@ -576,19 +576,26 @@ forgets them and never revokes the roles they issued: those stay in Postgres, an
 
 Each `database-role-<engine role>.json` holds the engine's creation and revocation statements (the chart's
 `files/database-credential.json`, its base role filled in), `db_name` (the connection), and `default_ttl` and `max_ttl`
-(`postgres.catalog.credentials.ttlSeconds`). The same ConfigMap holds each identity's store role and policy
+(`postgres.catalog.credentials.ttlSeconds` for the catalog's and maintenance's, the migration Job's deadline, 1800 s, for
+the migrator's). The same ConfigMap holds each identity's store role and policy
 (`role-*.json`, `policy-*.json`), the database credentials' among them: `<release>-database-catalog` (bound to
 `<release>-sa-catalog`) reads `database/creds/<release>-catalog`, and `<release>-database-migrator` (bound to
 `<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator`, and `<release>-database-maintenance` (bound to
-`<release>-sa-maintenance`) reads `database/creds/<release>-maintenance`, each nothing else. Each of their tokens lives
-`postgres.catalog.credentials.ttlSeconds`: the store revokes a lease when the token that read it expires, so a token
-shorter than the credential would end it early (measured live 2026-11-28 at 900 s against a 3600 s credential).
+`<release>-sa-maintenance`) reads `database/creds/<release>-maintenance`, each nothing else but its token's question about
+itself; the migrator's token may also end itself (`update` on `auth/token/revoke-self`). Each of their tokens lives as
+long as the credential it reads (`postgres.catalog.credentials.ttlSeconds`; the migrator's, the Job's deadline): the
+store revokes a lease when the token that read it expires, so a token shorter than the credential would end it early
+(measured live 2026-11-28 at 900 s against a 3600 s credential).
 
-**How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog`,
-`<release>-database-migrator` and `<release>-database-maintenance` log in to the store AS the consumer (Kubernetes auth with a token for that consumer's own
+**How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog` and
+`<release>-database-maintenance` log in to the store AS the consumer (Kubernetes auth with a token for that consumer's own
 ServiceAccount and `openbao.identity.audience`) and read its `creds` path, and the ExternalSecrets of the same names write
-the answer's `username` and `password` into Secrets the migration Job, the catalog's pods and maintenance's mount as files at
-`/var/run/secrets/rask/database`, never as environment. ESO issues a new credential every
+the answer's `username` and `password` into Secrets the catalog's pods and maintenance's mount as files at
+`/var/run/secrets/rask/database`, never as environment. The migration Job logs in as `<release>-sa-catalog-migrate`, is
+issued a credential that lives the Job's deadline, holds it in memory, and revokes its own login when it ends. No
+migrator credential exists between releases and none is in a Secret. A run stopped by SIGTERM (the Job's deadline, an
+eviction, a drain) revokes it as a failed run does; only one killed outright (SIGKILL, a lost node) leaves its credential
+to live out its lease, at most the deadline after its issue, when the engine drops it. ESO issues a new credential every
 `postgres.catalog.credentials.refreshSeconds` (900 s) and never renews or revokes one: each lives its lease out. The
 kubelet updates the mounted files, and a catalog pod reads both from one snapshot of the mount at every new connection
 and replaces a pooled connection after `postgres.catalog.pool.recycleSeconds` (900 s), so each connection is used inside
@@ -606,13 +613,22 @@ issues one at once, which also ends a session that logged in during the revocati
 **The migration Job**, `<release>-catalog-migrate-<revision>` (component `catalog-migrate`), runs with every release
 (an Argo CD `Sync` hook under Argo CD) as the migrator: `python -m catalog.schema migrate`. It applies every pending
 revision in one transaction behind an advisory lock, so two runs at once apply each revision once and a failed run
-leaves the schema where it was. It retries a server that refuses its connection for 600 s (in development its role
-appears only once the fixture's provisioning Job has run). Its log ends in one line:
+leaves the schema where it was. It logs in to the store before it migrates, asking again while the store has not yet
+written its role, and the store issues it no credential while its engine cannot reach the server as the issuer (in
+development, until the fixture's provisioning Job has run): that run fails and the Job runs it again within its
+deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
-- `the catalog's database schema is at revision 0004`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision 0005`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
+- `the migration was issued no database credential: ...`: the store did not admit the Job's login (its role
+  `<release>-database-migrator`, bound to `<release>-sa-catalog-migrate` for `openbao.identity.audience`, or the network
+  path `openbao.egress`), or its engine issued nothing (its connection as the issuer, or the engine role
+  `<release>-migrator`).
+- `stopped (SIGTERM) before it finished: what it had not committed was rolled back`: the Job's deadline, an eviction or
+  a drain stopped the run; it applied no revision it had not committed (it commits them all in one transaction) and its
+  store login was ended.
 - a connection error (`password authentication failed for user "v-..."`, `connection refused`): the issuer, the store's
-  engine connection or roles, the credential's Secret, or the network path (`postgres.egress`) is not in place.
+  engine connection or roles, or the network path (`postgres.egress`) is not in place.
 
 There are no down migrations: rolling a release back to an image older than the schema leaves its catalog pods
 refusing to start, as below, until a release at least as new is applied.
@@ -621,10 +637,10 @@ refusing to start, as below, until a release at least as new is applied.
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
 to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0004: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs 0005: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0004): a newer
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0005): a newer
   release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
   a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
 

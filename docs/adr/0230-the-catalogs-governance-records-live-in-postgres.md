@@ -144,6 +144,17 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    logged in during it is ended by the next issue or revocation of any consumer (at most `refreshSeconds` later). The
    issuer can no longer end any other session on a shared server. Every connection requires SCRAM
    (`require_auth=scram-sha-256`), so a credential is shown only to a server holding its verifier.
+   *Amended 2026-11-29 ([[LH-614]], its review; owner's choice):* the migrator's credential is issued per migration, not
+   delivered as a file. The migration Job logs in to its store role `<release>-database-migrator` as
+   `<release>-sa-catalog-migrate` with a token projected for the store's audience, is issued a credential at
+   `<mount>/creds/<release>-migrator`, holds it in memory, and revokes its own login when it ends
+   (`auth/token/revoke-self`, the one grant its policy adds), which revokes the lease: the DDL login exists only while a
+   migration runs, and no Secret, generator or ExternalSecret carries it. Its engine role's `default_ttl` = `max_ttl`
+   and its store token's life are the Job's deadline (1800 s). A run stopped by SIGTERM (the deadline, an eviction, a
+   drain) unwinds as a failed one does and revokes its login; only one killed outright leaves its credential, at most the
+   deadline after its issue. The command still takes a credential as files (`RASK_DATABASE_CREDENTIALS_DIR`) for a run
+   with no secret store, as the Dagger lanes and the suite run it; the chart's Job never does. (D3) and (D4) now hold for
+   the catalog and maintenance, the consumers that keep a pool.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and
    the due list, insert on events owed. Lineage holds none.
 10. **The stack is psycopg 3, SQLModel and Alembic.** Transactions run at the default isolation level; a race is
