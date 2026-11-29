@@ -105,8 +105,10 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   secret), redirecting to `/auth/callback` on `:8080` and the Vite dev server's `:5173`, a trusted peer of the audience
   client, its `allowedOrigins` answered for CORS. It is a key of its own so that a client's `clients` or
   `allowedOrigins` values cannot drop it by replacing a list; `clients` stays the empty seam a client's own repository
-  fills with `-f`: a map keyed by client id, each entry `{public, secret, redirectURIs, allowedOrigins}`, so several
-  repositories' files merge ([[XC-221]]); a list is refused at the render.
+  fills with `-f`: a map keyed by client id, each entry `{public, secret, redirectURIs, allowedOrigins, postLogoutRedirectURIs,
+  trustedPeers}`, so several repositories' files merge ([[XC-221]]); a list is refused at the render, and so is a
+  `trustedPeers` id no client of this Dex declares ([[XC-227]]). A peer may ask for the entry's id as an audience, so one
+  sign-in yields a token both that client's doors and the lakehouse accept.
   **The console is the product's, not a client** (ADR 0193): the product chart renders it (`templates/console.yaml`,
   `console.enabled`: Deployment, Service and HTTPRoute `rask-console`, ServiceAccount `rask-sa-console` with no token
   mounted, ConfigMap `rask-console-config`), and `make k3s-up` installs it with the lakehouse. **No client is a

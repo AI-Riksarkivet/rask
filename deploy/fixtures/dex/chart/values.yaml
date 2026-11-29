@@ -63,7 +63,8 @@ expiry:
 # (S256, which this Dex enforces). A map, so the values files of several repositories merge: a list would replace every
 # other file's clients. An entry's own `allowedOrigins` join the origins Dex answers CORS for, so a browser app served
 # from an origin of its own names it beside its client, and its `postLogoutRedirectURIs` are where its sign-out may
-# land. A person signs in to that
+# land, and its `trustedPeers` the ids of clients this Dex declares that may sign in on its behalf, so their tokens can
+# name it as an audience (`audience:server:client_id:<id>`) beside the lakehouse's. A person signs in to that
 # client through it, and the audience client trusts it, so the person's token is issued for the lakehouse. A public
 # client's residual is this fixture's: Dex serves the password grant to every client (`oauth2.grantTypes` is global, and
 # a client has no grant list of its own), so anyone holding a public client's id may trade a password at /token for a

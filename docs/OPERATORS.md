@@ -602,7 +602,7 @@ rev 157). A store that never grants the end leaves each credential to live out i
 `secret_store_login_not_ended`: grant `update` on `auth/token/revoke-self` in its policy. ESO issues a new credential every
 `postgres.catalog.credentials.refreshSeconds` (900 s) and never renews or revokes one: each lives its lease out. ESO
 v2.10.0 can issue two credentials at one refresh: its own write of the Secret queues a second reconcile, which can read a
-stale `refreshTime` and call the generator again in the same second. The first of the two is never delivered, so nothing
+stale `refreshTime` and call the generator again in the same second (reported upstream as external-secrets#7373). The first of the two is never delivered, so nothing
 logs in with it, and it lives its lease out: at the chart's defaults a consumer holds up to eight live credentials where
 four are expected, more for a lease after a refresh off the schedule (a change to its ExternalSecret, a force-sync), and
 the engine drops each role when its lease ends (measured 2026-11-29 on revision 161: the catalog held four same-second

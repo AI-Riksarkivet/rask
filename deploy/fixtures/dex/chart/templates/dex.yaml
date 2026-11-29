@@ -85,6 +85,7 @@ data:
       {{- if has .id $ids }}{{ fail (printf "Dex client id %q is declared twice" .id) }}{{ end }}
       {{- $ids = append $ids .id }}
       {{- end }}
+      {{- $declared := concat $ids (keys $clients) }}
       {{- range $id := keys $clients | sortAlpha }}
       {{- $client := get $clients $id }}
       {{- if has $id $ids }}{{ fail (printf "Dex client id %q is declared twice" $id) }}{{ end }}
@@ -100,6 +101,10 @@ data:
         redirectURIs: {{ $client.redirectURIs | default list | toJson }}
         {{- with $client.postLogoutRedirectURIs }}
         postLogoutRedirectURIs: {{ toJson . }}
+        {{- end }}
+        {{- with $client.trustedPeers }}
+        {{- range . }}{{ if not (has . $declared) }}{{ fail (printf "clients %q trusts %q, which is no client this Dex declares" $id .) }}{{ end }}{{ end }}
+        trustedPeers: {{ toJson . }}
         {{- end }}
       {{- end }}
 ---

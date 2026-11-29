@@ -104,7 +104,9 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
     audience alone) and skip the trust. So the doors' audience is the dev Dex's audience client, distinct from its
     sign-in client, confidential and trusting exactly the clients the fixture declares: the sign-in client, each machine
     client, which signs in for itself with the client-credentials grant (ADR 0181), and each client release's own sign-in
-    client, which a pinned lakehouse registers for that client's e2e ([[XC-189]]). A browser app's client is public and
+    client, which a pinned lakehouse registers for that client's e2e ([[XC-189]]), and which may itself trust another
+    client it declares, so that client's token can name it as an audience beside the lakehouse's ([[XC-227]]). A browser
+    app's client is public and
     holds no secret, so its code is bound to an S256 challenge Dex enforces for every client; the fixture's own sign-in
     client, which the live lanes sign in as with the password grant, is confidential and registers no redirect, so no
     browser signs in through it (owner decision D2, #769).
@@ -125,6 +127,7 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
                         "redirectURIs": browser["redirectURIs"],
                         "allowedOrigins": ["http://localhost:9999"],
                         "postLogoutRedirectURIs": ["http://localhost:9999/"],
+                        "trustedPeers": ["a-client"],
                     }
                 }
             }
@@ -145,8 +148,14 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
     assert sorted(doors) == sorted(_LAKEHOUSE_DOORS)
     assert (clients[audience].get("public", False), sorted(clients[audience].get("trustedPeers", []))) == (False, others)
     assert clients["a-client"] == {"name": "a-client", **client}
-    # A client that names where its sign-out may land has it registered; one that names none registers none.
-    assert clients["a-browser-app"] == {"name": "a-browser-app", **browser, "postLogoutRedirectURIs": ["http://localhost:9999/"]}
+    # A client that names where its sign-out may land, or the clients it trusts, has them registered; one that names none
+    # registers none.
+    assert clients["a-browser-app"] == {
+        "name": "a-browser-app",
+        **browser,
+        "postLogoutRedirectURIs": ["http://localhost:9999/"],
+        "trustedPeers": ["a-client"],
+    }
     assert config["web"]["allowedOrigins"] == ["http://localhost:5173", "http://localhost:9999"]
     assert (sorted(clients["rask-web"]), config["oauth2"]["pkce"]) == (["id", "name", "secret"], {"enforce": True, "codeChallengeMethodsSupported": ["S256"]})
 
@@ -169,12 +178,18 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
             "clients is a map of entries keyed by client id",
             id="a-list-which-would-replace-every-other-files-clients",
         ),
+        pytest.param(
+            {"a-browser-app": {"public": True, "redirectURIs": ["http://localhost:9999/auth/callback"], "trustedPeers": ["nobody"]}},
+            'clients "a-browser-app" trusts "nobody", which is no client this Dex declares',
+            id="a-peer-no-client-declares",
+        ),
     ],
 )
 def test_a_dex_client_declared_wrongly_is_refused_at_the_render(browser: object, refusal: str) -> None:
     """A public client holds no secret, and names each redirect it may receive a code at: one that names a secret is a
     confidential client mis-declared, and one with no redirect is a client Dex hands a code to at any loopback,
-    out-of-band or device callback (v2.46.1 `server/authflow/request.go:96-113`), so either is refused at the render."""
+    out-of-band or device callback (v2.46.1 `server/authflow/request.go:96-113`), so either is refused at the render, as is
+    a trusted peer no client of this Dex declares, which would trust whoever later registers that id."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_fixture("dex", "--set-json", f"clients={json.dumps(browser)}")
     assert refusal in refused.value.stderr
