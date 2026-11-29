@@ -254,7 +254,35 @@ acts as
 `lance.databaseConsumers` names. Acting as the base role makes `current_user` the base role whichever credential
 opened the session, so what the migrator creates belongs to its base role and an issued role owns nothing when the store
 drops it ([[LH-614]]). No credential is here: it is the mounted file `lance.databaseCredential` gives a pool, or what
-the store issues the migration Job in memory.
+the store issues the migration Job in memory. It also says how the connection holds TLS (`RASK_DATABASE_SSLMODE`): the
+development fixture, which serves none inside the namespace, `disable`; the platform's Postgres `verify-full`, against
+the CA `postgres.tls.ca` names (`lance.postgresCaFile`, mounted by `lance.databaseCa`) or the image's trust store
+(`system`), as every hop that leaves the release is verified TLS (ADR 0220). A real deployment refuses the fixture, so it
+dials the platform's server verified by construction, with no value to weaken it.
+
+## `{{- define "lance.postgresSslMode" -}}`
+
+How every hop to the catalog's Postgres holds TLS, the one rule the pods' env (`lance.databaseEnv`), OpenFGA's datastore
+URI (`external-secrets.yaml`) and the development store's engine connection (`openbao-seed.yaml`) all read: `disable`
+for the development fixture, `verify-full` for the platform's server.
+
+## `{{- define "lance.postgresCaFile" -}}`
+
+Where a pod that dials the platform's Postgres reads the CA it verifies the server against, when `postgres.tls.ca`
+names one.
+
+## `{{- define "lance.postgresCaConfigMap" -}}`
+
+The ConfigMap `postgres.tls.ca.configMap`, or nothing. It refuses one named beside `postgres.enabled`, whose development
+Postgres serves no TLS and would leave the CA read by nothing, one beside the chart's own OpenFGA or the development
+store, whose pods cannot mount it and would refuse the server, and one with no `postgres.tls.ca.key`, as
+`lance.storeCaConfigMap` does for the secret store's.
+
+## `{{- define "lance.databaseCa" -}}`
+
+The volume and the mount of that CA, called with `(list $root "volumes"|"mounts")` beside each `lance.databaseEnv` of a
+container that dials the database (the catalog and its schema step, maintenance's worker and its schema step, the
+migration Job); nothing when no CA is named.
 
 ## `{{- define "lance.databaseEngineRole" -}}`
 

@@ -26,6 +26,7 @@ spec:
       volumes:
         {{- include "lance.tmpVolume" . | nindent 8 }}
         {{- include "lance.storeIdentity" (list . "database-migrator" "volumes") | nindent 8 }}
+        {{- include "lance.databaseCa" (list . "volumes") | nindent 8 }}
       containers:
         - name: migrate
           image: "{{ include "lance.catalogImage" . }}"
@@ -44,3 +45,4 @@ spec:
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
             {{- include "lance.storeIdentity" (list . "database-migrator" "mounts") | nindent 12 }}
+            {{- include "lance.databaseCa" (list . "mounts") | nindent 12 }}

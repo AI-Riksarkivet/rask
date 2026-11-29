@@ -79,7 +79,9 @@ THE INFRA TIER'S SECRET, for the pods that do not log in to the store and need t
 migrate Job, each of which mounts it as a file and takes nothing from it through env ([[XC-081]]). Rendered only while
 the chart runs OpenFGA (`openfga.enabled`). It carries `openfga-config.yaml`, OpenFGA's config file with the datastore
 DSN assembled from the store's `postgres` password and `lance.postgresHost`, which `openfga run` and `openfga migrate` read from `/etc/openfga`
-(OpenFGA v1.18.3 `cmd/root.go`). It holds no store credential: the object store's root has a Secret of its own
+(OpenFGA v1.18.3 `cmd/root.go`). Its `sslmode` is `lance.postgresSslMode`: `disable` for the development fixture,
+`verify-full` for the platform's server, verified against OpenFGA's image's trust store (a private CA is refused beside
+the chart's OpenFGA, `lance.postgresCaConfigMap`). It holds no store credential: the object store's root has a Secret of its own
 (below), so a pod that mounts this one for the database reads nothing that signs an STS token.
 
 ## `{{- if .Values.objectStore.enabled }}`

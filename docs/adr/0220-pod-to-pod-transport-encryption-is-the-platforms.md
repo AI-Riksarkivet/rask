@@ -55,3 +55,9 @@ the prerequisite.
 - A platform that wants rask to verify its peers by certificate gets that from its mesh's mTLS without a change here.
 - If a deployment must run on a cluster with neither CNI encryption nor a mesh, in-cluster TLS on the catalog's and
   lineage's Services is the change to make, as a row of its own: this ADR is reopened then.
+
+*Amended 2026-11-29 ([[LH-614]]):* the platform's Postgres, which ADR 0230 made a hop of the catalog, maintenance and
+the migration Job, is one that leaves the release and joins the list above. Each pod dials it `verify-full`, against
+the image's trust store or the CA `postgres.tls.ca` names, and the chart's own OpenFGA and the development store's
+database engine dial it `verify-full` against theirs; the development fixture serves no TLS inside the namespace and is
+dialled `disable`, and a real deployment refuses the fixture, so it never dials the database in clear.

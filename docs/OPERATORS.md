@@ -604,7 +604,9 @@ rev 157). A store that never grants the end leaves each credential to live out i
 v2.10.0 can issue two credentials at one refresh: its own write of the Secret queues a second reconcile, which can read a
 stale `refreshTime` and call the generator again in the same second. The first of the two is never delivered, so nothing
 logs in with it, and it lives its lease out: at the chart's defaults a consumer holds up to eight live credentials where
-four are expected, and the engine drops each role when its lease ends. ESO stamps each credential with the time it
+four are expected, more for a lease after a refresh off the schedule (a change to its ExternalSecret, a force-sync), and
+the engine drops each role when its lease ends (measured 2026-11-29 on revision 161: the catalog held four same-second
+pairs and the one its release's changed ExternalSecret issued, nine). ESO stamps each credential with the time it
 issued it (the file `issued_at`, the ExternalSecret's template), and each pool exports that time
 (`database.credential.issued`) beside the refresh git declares (`database.credential.refresh`, given to the pod as
 `RASK_DATABASE_CREDENTIALS_REFRESH_SECONDS`). `DatabaseCredentialNotRenewed` pages when the oldest replica's credential
@@ -618,7 +620,16 @@ catalog.requestDeadlineSeconds >= ttlSeconds`. Every connection acts as its base
 (`-c role=`, `RASK_DATABASE_ROLE`), so what the migrator creates belongs to `rask_migrator` and a dropped credential owns
 nothing. Every connection requires SCRAM (`require_auth=scram-sha-256`): the server must authenticate the issued roles with
 `scram-sha-256`, as the engine's `password_authentication=scram-sha-256` stores their verifiers, and the client refuses a
-server that asks for the password in clear or admits a login with none. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
+server that asks for the password in clear or admits a login with none. Every pod dials the platform's Postgres over TLS
+it verifies (`sslmode=verify-full`, `RASK_DATABASE_SSLMODE`): the server must present a certificate valid for
+`postgres.externalHost`, signed by a root in the image's trust store or by the CA the ConfigMap `postgres.tls.ca.configMap`
+holds (key `postgres.tls.ca.key`), which each pod that dials it mounts (`RASK_DATABASE_SSLROOTCERT`); a server that
+offers no TLS, or one whose certificate that root does not sign for the host, is refused before any credential is shown.
+The image's trust store is its own `ca-certificates` bundle (`SSL_CERT_FILE`), which the OpenSSL psycopg-binary bundles
+reads for `system`. The chart's own OpenFGA dials its store on the same server `verify-full` against its image's trust
+store, and so does the development store's database engine; a private CA needs the platform's OpenFGA and secret store,
+since those two cannot mount it, and the render refuses it beside them. The development fixture serves no TLS inside the
+namespace and is dialled `disable` by every one of them (ADR 0220); a real deployment refuses it. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
 (`postgres.catalog.pool.idleInTransactionTimeoutSeconds`, 300 s): a process that stops driving an open transaction loses
 its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied.
 They carry `statement_timeout` too (`postgres.catalog.pool.statementTimeoutSeconds`, 30 s): the server cancels a statement

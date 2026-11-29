@@ -4,7 +4,9 @@
 A Postgres is a platform service. The chart dials one at the host `postgres` names: the development fixture's
 (`postgres.enabled`, deploy/fixtures/postgres) or the platform's (`postgres.externalHost`). The catalog always keeps its
 database there, so a render naming neither is refused whichever OpenFGA it runs. OpenFGA's connection string is
-assembled by the ExternalSecret from that host and the store's `postgres` secret, so no render carries the password.
+assembled by the ExternalSecret from that host and the store's `postgres` secret, so no render carries the password, and
+it dials the platform's server over TLS it verifies and the fixture, which serves none inside the namespace, plain
+(ADR 0220).
 The fixture is one stock PostgreSQL server, its image named by digest because a tag is mutable and the server holds
 every grant of the estate it serves; its provisioning Job runs the same image.
 """
@@ -34,13 +36,13 @@ def _datastore_uri(docs: tuple[dict[str, Any], ...]) -> str:
 
 
 @pytest.mark.parametrize(
-    ("args", "host"),
+    ("args", "host", "tls"),
     [
-        pytest.param(DEFAULT_ARGS, "rask-postgres", id="the-development-fixture"),
-        pytest.param(_PLATFORM_POSTGRES, "pg.platform.example", id="the-platforms"),
+        pytest.param(DEFAULT_ARGS, "rask-postgres", "disable", id="the-development-fixture"),
+        pytest.param(_PLATFORM_POSTGRES, "pg.platform.example", "verify-full", id="the-platforms"),
     ],
 )
-def test_the_chart_renders_no_database_server_and_its_openfga_dials_the_host_it_names(args: tuple[str, ...], host: str) -> None:
+def test_the_chart_renders_no_database_server_and_its_openfga_dials_the_host_it_names(args: tuple[str, ...], host: str, tls: str) -> None:
     docs = render(*args)
 
     servers = sorted(
@@ -52,7 +54,7 @@ def test_the_chart_renders_no_database_server_and_its_openfga_dials_the_host_it_
     [openfga] = [doc for doc in docs if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "rask-openfga"]
     assert servers == []
     assert openfga["spec"]["template"]["metadata"]["annotations"]["rask.dev/openfga-datastore"] == f"{host}:5432/openfga"
-    assert f'uri: "postgres://lance:{{{{ .pgPassword }}}}@{host}:5432/openfga?sslmode=disable"' in _datastore_uri(docs)
+    assert f'uri: "postgres://lance:{{{{ .pgPassword }}}}@{host}:5432/openfga?sslmode={tls}"' in _datastore_uri(docs)
 
 
 @pytest.mark.parametrize(

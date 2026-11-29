@@ -239,8 +239,9 @@ is the generated dev credential's file (`password=@`), so it reaches no argument
 `{{username}}`/`{{password}}` in `connection_url` stay literal for the plugin to fill. `allowed_roles` names the engine
 roles the release renders, `password_authentication=scram-sha-256` hashes each credential's password before it reaches
 Postgres, and `verify_connection=false` lets the write land before the fixture's provisioning Job has made the issuer
-(the server, the Job and this seed start in any order; the first issue connects). The development server serves no TLS,
-hence `sslmode=disable` inside the namespace, as OpenFGA's DSN does.
+(the server, the Job and this seed start in any order; the first issue connects). Its `sslmode` is
+`lance.postgresSslMode`, as OpenFGA's DSN is: `disable` for the development server, which serves no TLS inside the
+namespace, and `verify-full` for a platform's, against the store's image's trust store.
 
 ## `for doc in "$STORE_IDENTITIES"/database-role-*.json; do`
 

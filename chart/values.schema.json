@@ -1374,6 +1374,26 @@
                     "description": "Port of the Postgres the catalog, its migration Job, OpenFGA and its migrate Job dial.",
                     "type": "integer"
                 },
+                "tls": {
+                    "type": "object",
+                    "properties": {
+                        "ca": {
+                            "type": "object",
+                            "properties": {
+                                "configMap": {
+                                    "description": "ConfigMap holding the CA certificate the platform's Postgres presents a chain to, when no root in the image's trust store signs it. Every pod that dials the catalog's database verifies the server's certificate for `externalHost` (`verify-full`) against it, or against the image's trust store when it is empty. Refused with `enabled`, whose development Postgres serves no TLS inside the namespace (ADR 0220), and beside the chart's own OpenFGA or the development store, which cannot mount it.",
+                                    "type": "string"
+                                },
+                                "key": {
+                                    "description": "Key of `tls.ca.configMap` that holds the CA certificate.",
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "user": {
                     "description": "Role OpenFGA connects as; its password is the store's `postgres` secret (field `password`), never a value.",
                     "type": "string"

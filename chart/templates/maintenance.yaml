@@ -149,6 +149,7 @@ spec:
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
             {{- include "lance.databaseCredential" (list $root "mounts" "maintenance") | nindent 12 }}
+            {{- include "lance.databaseCa" (list $root "mounts") | nindent 12 }}
       containers:
         - name: worker
           image: "{{ include "lance.catalogImage" . }}"
@@ -174,9 +175,11 @@ spec:
             {{- include "lance.busIdentity" (list $root "mounts") | nindent 12 }}
             {{- include "lance.otlpIdentity" (list $root "mounts") | nindent 12 }}
             {{- include "lance.databaseCredential" (list $root "mounts" "maintenance") | nindent 12 }}
+            {{- include "lance.databaseCa" (list $root "mounts") | nindent 12 }}
       volumes:
         {{- include "lance.tmpVolume" . | nindent 8 }}
         {{- include "lance.databaseCredential" (list $root "volumes" "maintenance") | nindent 8 }}
+        {{- include "lance.databaseCa" (list $root "volumes") | nindent 8 }}
         {{- include "lance.storeIdentity" (list $root .Values.maintenance.appId "volumes") | nindent 8 }}
         {{- include "lance.identityTokens" (list "volumes" "rask-catalog" (include "lance.objectStoreAudience" .)) | nindent 8 }}
         {{- include "lance.busIdentity" (list $root "volumes") | nindent 8 }}

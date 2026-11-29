@@ -497,7 +497,7 @@ data:
     {{- $engineRoles := include "lance.databaseCredentials" $ | fromJson | keys | sortAlpha }}
     bao secrets list -format=json | grep -q '"{{ $mount }}/"' || bao secrets enable -path={{ $mount }} database >/dev/null
     bao write {{ $mount }}/config/{{ include "lance.databaseEngineRole" (list $ "catalog") }} plugin_name=postgresql-database-plugin \
-      connection_url='postgresql://{{ "{{" }}username{{ "}}" }}:{{ "{{" }}password{{ "}}" }}@{{ include "lance.postgresHost" $ }}:{{ $.Values.postgres.port }}/{{ $c.database }}?sslmode=disable' \
+      connection_url='postgresql://{{ "{{" }}username{{ "}}" }}:{{ "{{" }}password{{ "}}" }}@{{ include "lance.postgresHost" $ }}:{{ $.Values.postgres.port }}/{{ $c.database }}?sslmode={{ include "lance.postgresSslMode" $ }}' \
       username={{ $c.roles.issuer }} password=@"$G/database-issuer-password" allowed_roles={{ join "," $engineRoles }} \
       password_authentication=scram-sha-256 verify_connection=false >/dev/null
     for doc in "$STORE_IDENTITIES"/database-role-*.json; do

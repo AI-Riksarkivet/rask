@@ -205,6 +205,7 @@ func (db *catalogDatabase) attach(ctr *dagger.Container) *dagger.Container {
 
 // onDatabase gives `ctr` the database as the chart gives a pod that connects on `credential` (`lance.databaseEnv`,
 // `lance.databaseCredential`): the server's address, the database, the base role it acts as, and the credential's files.
+// The lane's server is a development stand-in that serves no TLS, dialled as the chart dials the development fixture.
 func onDatabase(ctr *dagger.Container, server *dagger.Service, credential databaseCredential) *dagger.Container {
 	return ctr.
 		WithServiceBinding(catalogDatabaseHost, server).
@@ -214,5 +215,6 @@ func onDatabase(ctr *dagger.Container, server *dagger.Service, credential databa
 		WithEnvVariable("RASK_DATABASE_PORT", "5432").
 		WithEnvVariable("RASK_DATABASE_NAME", catalogDatabaseName).
 		WithEnvVariable("RASK_DATABASE_CREDENTIALS_DIR", catalogDatabaseCredentialDir).
-		WithEnvVariable("RASK_DATABASE_ROLE", credential.base)
+		WithEnvVariable("RASK_DATABASE_ROLE", credential.base).
+		WithEnvVariable("RASK_DATABASE_SSLMODE", "disable")
 }

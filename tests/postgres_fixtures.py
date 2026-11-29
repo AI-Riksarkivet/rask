@@ -167,6 +167,8 @@ def opened_pool(
             "database_name": database.name,
             "database_credentials_dir": credentials,
             "database_role": role,
+            "database_sslmode": "verify-full",
+            "database_sslrootcert": str(server.ca_file),
             "database_pool_size": 1,
             "database_acquire_timeout_seconds": _ACQUIRE_TIMEOUT_SECONDS,
         }
@@ -251,6 +253,8 @@ def _point_the_catalog_at(
         "RASK_DATABASE_NAME": database.name,
         "RASK_DATABASE_CREDENTIALS_DIR": str(credentials),
         "RASK_DATABASE_ROLE": ROLES.catalog,
+        "RASK_DATABASE_SSLMODE": "verify-full",
+        "RASK_DATABASE_SSLROOTCERT": str(server.ca_file),
         "RASK_DATABASE_POOL_SIZE": "1",
         "RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS": str(_ACQUIRE_TIMEOUT_SECONDS),
     }.items():

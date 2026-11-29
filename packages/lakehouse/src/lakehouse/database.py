@@ -38,9 +38,10 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from enum import StrEnum
 from pathlib import Path
 from time import perf_counter
-from typing import Final
+from typing import Final, Literal
 
 import anyio.from_thread
 import anyio.lowlevel
@@ -48,7 +49,7 @@ import psycopg
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InternalError, LanceNamespaceError
 from opentelemetry import metrics
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, FilePath, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import TextClause, text
 from sqlalchemy import exc as sa_exc
@@ -99,6 +100,19 @@ _ERROR_TYPE: Final = "error.type"
 _WAIT_BOUNDS: Final = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
 
 
+class DatabaseTls(StrEnum):
+    """How a connection to the catalog's database holds TLS, as libpq's ``sslmode`` names it.
+
+    ``verify-full`` refuses a server whose certificate the root does not sign for the host the connection dialled, so a
+    session reaches only the server it names, encrypted; ``disable`` is for a server that serves no TLS, the development
+    fixture inside the namespace. No mode between them is offered: each either admits a server it cannot verify or
+    falls back to plain text.
+    """
+
+    VERIFY_FULL = "verify-full"
+    DISABLE = "disable"
+
+
 class DatabaseAddress(BaseSettings):
     """Where the catalog's database is and how a session there is opened, from ``RASK_DATABASE_*``: what every
     connection to it needs, whichever credential it opens with. The host and the database are required."""
@@ -119,6 +133,12 @@ class DatabaseAddress(BaseSettings):
     #: more (a request answered at its deadline leaves its statement running), above the ten seconds a write waits on a
     #: row lock (`catalog.services.row_locks`), so a lock wait still answers its conflict first.
     database_statement_timeout_seconds: int = Field(default=30, gt=0, alias="RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS")
+    #: How a connection holds TLS (libpq's ``sslmode``): the platform's database is dialled ``verify-full``, the
+    #: development fixture, which serves none inside the namespace, ``disable`` (ADR 0220).
+    database_sslmode: DatabaseTls = Field(default=DatabaseTls.VERIFY_FULL, alias="RASK_DATABASE_SSLMODE")
+    #: The root a server's certificate is verified against under ``verify-full``: a certificate file that exists at
+    #: boot, or ``system`` for the image's trust store (its `SSL_CERT_FILE`, `.docker/rest-catalog.dockerfile`).
+    database_sslrootcert: Literal["system"] | FilePath = Field(default="system", alias="RASK_DATABASE_SSLROOTCERT")
 
 
 class DatabaseSettings(DatabaseAddress):
@@ -519,6 +539,10 @@ async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, 
         # The client refuses a server that asks for the password in clear or admits it with none: a credential is shown
         # only to a server that proves it holds its SCRAM verifier (libpq 16 and later; psycopg-binary bundles 18).
         require_auth="scram-sha-256",
+        sslmode=address.database_sslmode.value,
+        # Only `verify-full` reads a root, and libpq refuses `system` under any weaker mode (measured on libpq 18: `weak
+        # sslmode "disable" may not be used with sslrootcert=system`); psycopg leaves out a parameter given as None.
+        sslrootcert=str(address.database_sslrootcert) if address.database_sslmode is DatabaseTls.VERIFY_FULL else None,
         # A server lost with no reset (a node gone, a partition) is noticed in about a minute: a first probe after 30 s
         # idle, three 10 s apart, and sent data unacknowledged for 60 s, instead of the node's two hours of TCP keepalive
         # (measured 2026-11-29 on the development node: `net.ipv4.tcp_keepalive_time` 7200), so a statement in flight

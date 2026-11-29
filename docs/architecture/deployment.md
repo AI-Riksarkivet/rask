@@ -146,8 +146,10 @@ and its three base roles and the issuer `postgres.catalog.roles` (`rask_migrator
 `rask_issuer`) with the statements
 [OPERATORS.md](../OPERATORS.md) § 9 lists; the release's migration Job applies the schema, and a catalog pod refuses to
 start against a schema behind or ahead of its image. Under the production NetworkPolicy, `postgres.egress` admits the
-pods that dial it (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). Its
-availability and backups are the platform's.
+pods that dial it (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA). It
+must serve TLS with a certificate valid for `postgres.externalHost`: the catalog, maintenance and the migration Job dial
+it `verify-full`, against the image's trust store or the CA `postgres.tls.ca` names, and the chart's own OpenFGA, while
+the chart runs it, against its image's. Its availability and backups are the platform's.
 
 The chart can run OpenFGA (the `openfga` subchart), its store on the same Postgres. **Production names the platform's
 OpenFGA** ([[XC-132]], ADR 0153), and `deploy/values-prod.yaml` turns both the chart's OpenFGA and the development

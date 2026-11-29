@@ -43,6 +43,7 @@ spec:
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
             {{- include "lance.databaseCredential" (list $root "mounts" "catalog") | nindent 12 }}
+            {{- include "lance.databaseCa" (list $root "mounts") | nindent 12 }}
       containers:
         - name: catalog
           image: "{{ include "lance.catalogImage" . }}"
@@ -184,6 +185,7 @@ spec:
             {{- include "lance.tmpMount" . | nindent 12 }}
             - { name: declaration, mountPath: /etc/rask/declaration, readOnly: true }
             {{- include "lance.databaseCredential" (list $root "mounts" "catalog") | nindent 12 }}
+            {{- include "lance.databaseCa" (list $root "mounts") | nindent 12 }}
             {{- include "lance.storeIdentity" (list $root .Values.services.catalog.appId "mounts") | nindent 12 }}
             {{- include "lance.saVerifier" (list $root "mounts" "catalog") | nindent 12 }}
             {{- if .Values.auth.enabled }}{{ include "lance.fgaToken" (list "mounts") | nindent 12 }}{{ end }}
@@ -197,6 +199,7 @@ spec:
           configMap:
             name: {{ include "lance.fullname" . }}-catalog-declaration
         {{- include "lance.databaseCredential" (list $root "volumes" "catalog") | nindent 8 }}
+        {{- include "lance.databaseCa" (list $root "volumes") | nindent 8 }}
         {{- include "lance.saVerifier" (list $root "volumes" "catalog") | nindent 8 }}
         {{- if .Values.auth.enabled }}{{ include "lance.fgaToken" (list "volumes") | nindent 8 }}{{ end }}
         {{- include "lance.identityTokens" (list "volumes" (include "lance.objectStoreAudience" .)) | nindent 8 }}

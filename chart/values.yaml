@@ -1741,6 +1741,12 @@ postgres:
   externalHost: ""
   # -- Port of the Postgres the catalog, its migration Job, OpenFGA and its migrate Job dial.
   port: 5432
+  tls:
+    ca:
+      # -- ConfigMap holding the CA certificate the platform's Postgres presents a chain to, when no root in the image's trust store signs it. Every pod that dials the catalog's database verifies the server's certificate for `externalHost` (`verify-full`) against it, or against the image's trust store when it is empty. Refused with `enabled`, whose development Postgres serves no TLS inside the namespace (ADR 0220), and beside the chart's own OpenFGA or the development store, which cannot mount it.
+      configMap: ""
+      # -- Key of `tls.ca.configMap` that holds the CA certificate.
+      key: ""
   # -- Role OpenFGA connects as; its password is the store's `postgres` secret (field `password`), never a value.
   user: lance
   # -- Name of the database OpenFGA keeps its store in.

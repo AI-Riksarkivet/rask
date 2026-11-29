@@ -157,6 +157,36 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 - { name: RASK_DATABASE_CREDENTIALS_REFRESH_SECONDS, value: {{ $c.credentials.refreshSeconds | int | quote }} }
 {{- end }}
 - { name: RASK_DATABASE_ROLE, value: {{ required (printf "postgres.catalog.roles.%s names the base role the %s acts as" $consumer $consumer) (index $c.roles $consumer) | quote }} }
+- { name: RASK_DATABASE_SSLMODE, value: {{ include "lance.postgresSslMode" $root }} }
+{{- if not $root.Values.postgres.enabled }}
+- { name: RASK_DATABASE_SSLROOTCERT, value: {{ ternary (include "lance.postgresCaFile" $root) "system" (ne (include "lance.postgresCaConfigMap" $root) "") | quote }} }
+{{- end }}
+{{- end -}}
+
+{{- define "lance.postgresSslMode" -}}{{ ternary "disable" "verify-full" (.Values.postgres.enabled | default false) }}{{- end -}}
+
+{{- define "lance.postgresCaFile" -}}/etc/rask/postgres-ca/ca.crt{{- end -}}
+
+{{- define "lance.postgresCaConfigMap" -}}
+{{- $ca := dig "tls" "ca" dict .Values.postgres -}}
+{{- if $ca.configMap -}}
+{{- if .Values.postgres.enabled }}{{- fail "postgres.tls.ca names the CA of the platform's Postgres, and postgres.enabled reads the development Postgres, which serves no TLS inside the namespace: unset one of them" }}{{- end -}}
+{{- if not $ca.key }}{{- fail "postgres.tls.ca.key names the key of the ConfigMap postgres.tls.ca.configMap that holds the CA certificate" }}{{- end -}}
+{{- if or .Values.openfga.enabled .Values.openbao.enabled }}{{- fail "postgres.tls.ca names a private CA for the platform's Postgres, which the chart's own OpenFGA (openfga.enabled) and the development store's database engine (openbao.enabled) cannot mount: they verify the server against their images' trust stores, so name the platform's OpenFGA and secret store, or a server a public root signs" }}{{- end -}}
+{{- $ca.configMap -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "lance.databaseCa" -}}
+{{- $root := index . 0 -}}{{- $part := index . 1 -}}
+{{- with include "lance.postgresCaConfigMap" $root -}}
+{{- if eq $part "mounts" }}
+- { name: postgres-ca, mountPath: {{ dir (include "lance.postgresCaFile" $root) }}, readOnly: true }
+{{- else }}
+- name: postgres-ca
+  configMap: { name: {{ . | quote }}, items: [{ key: {{ dig "tls" "ca" "key" "" $root.Values.postgres | quote }}, path: {{ base (include "lance.postgresCaFile" $root) }} }] }
+{{- end }}
+{{- end -}}
 {{- end -}}
 
 {{- define "lance.databaseEngineRole" -}}

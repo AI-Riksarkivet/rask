@@ -93,6 +93,13 @@ ENV PATH="/opt/venv/bin:$PATH" \
 # pools to the quota and needs no variable (lance_docs/PROVENANCE.md § The thread pools). The pool gate below measures
 # both pools.
 ENV OMP_NUM_THREADS=1
+# THE IMAGE'S TRUST STORE IS WHAT `sslrootcert=system` READS. A pool dials the platform's Postgres `verify-full` with
+# root `system` unless the chart names a CA (`lakehouse.database`), and libpq resolves `system` through the OpenSSL it
+# links, which psycopg-binary bundles built with `OPENSSLDIR: "/usr/lib/psycopg-openssl"`, a directory no image holds.
+# Measured 2026-11-29 on psycopg-binary 3.3.9 (libpq 18.0.6): `system` with no variable refused a server signed by a
+# root in reach ("certificate verify failed"), and with SSL_CERT_FILE naming that root it verified it. The bundle is the
+# base image's ca-certificates.
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /srv
 # The venv is root-owned and the app runs as 10001, so it is immutable to the account running it.

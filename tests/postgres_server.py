@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.core.schema import MigrateSettings, migrate
 from tests import database_credentials
+from tests.certificates import mint_ca, mint_server_certificate
 from tests.loopback import free_ports
 
 
@@ -57,6 +58,9 @@ PROVISION_SQL: Final = pathlib.Path(__file__).resolve().parent.parent / "deploy"
 
 #: Durability buys a throwaway server nothing: no fsync, no full-page writes, commits acknowledged before the WAL flush.
 _THROWAWAY_SETTINGS: Final = ("fsync=off", "full_page_writes=off", "synchronous_commit=off", "jit=off")
+
+#: TLS under the server's own CA, its certificate and key in its data directory.
+_TLS_SETTINGS: Final = ("ssl=on", "ssl_cert_file=server.crt", "ssl_key_file=server.key")
 
 #: The account the server runs as when the suite runs as root (the Dagger lane): the server refuses to run as root.
 _UNPRIVILEGED: Final = "nobody"
@@ -110,7 +114,8 @@ class PostgresServer:
     (`tests/integration/test_a_test_gets_a_postgres_database_of_its_own.py`).
 
     It listens on TCP only (`unix_socket_directories` empty): a socket under pytest's temporary path exceeds the 107-byte
-    limit on a socket's path.
+    limit on a socket's path. It serves TLS under a CA minted for it (``ca_file``), so a pool verifies it as a pod verifies
+    the platform's database (`verify-full`).
     """
 
     def __init__(self, install: pathlib.Path, root: pathlib.Path) -> None:
@@ -135,6 +140,10 @@ class PostgresServer:
             )
             hba = self._data / "pg_hba.conf"
             hba.write_text(_ISSUED_CREDENTIALS_AUTHENTICATE + hba.read_text(encoding="utf-8"), encoding="utf-8")
+            ca = mint_ca(root, "postgres-ca")
+            account = None if self._account is None else pwd.getpwnam(self._account)
+            mint_server_certificate(ca, self._data, host="127.0.0.1", owner=None if account is None else (account.pw_uid, account.pw_gid))
+            self.ca_file = ca.certificate_file
             self._process, self.port = self._start(root)
         except BaseException:
             self._remove_own_directory()
@@ -150,7 +159,7 @@ class PostgresServer:
         failures: list[str] = []
         for attempt in range(3):
             (port,) = free_ports(1)
-            settings = [f"-c{setting}" for setting in (*_THROWAWAY_SETTINGS, "listen_addresses=127.0.0.1", "unix_socket_directories=")]
+            settings = [f"-c{setting}" for setting in (*_THROWAWAY_SETTINGS, *_TLS_SETTINGS, "listen_addresses=127.0.0.1", "unix_socket_directories=")]
             log = root / f"postgres-{attempt}.log"
             # A file, not a pipe: nothing reads a running server's output, and a full pipe would block it mid-session.
             with log.open("wb") as output:
@@ -246,6 +255,8 @@ class PostgresServer:
                 "database_port": self.port,
                 "database_name": database,
                 "database_role": ROLES.migrator,
+                "database_sslmode": "verify-full",
+                "database_sslrootcert": str(self.ca_file),
                 "database_catalog_role": ROLES.catalog,
                 "database_maintenance_role": ROLES.maintenance,
                 # A role this suite issues exists before the migration connects, so a refused connect is a fault to see.
