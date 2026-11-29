@@ -9,7 +9,7 @@ from alembic import context
 from alembic.config import Config
 from sqlalchemy import Connection
 
-from catalog.core.rows import SCHEMA
+from lakehouse.database import SCHEMA
 
 
 def _run(config: Config) -> None:

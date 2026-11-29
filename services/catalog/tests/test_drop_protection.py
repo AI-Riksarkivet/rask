@@ -17,6 +17,7 @@ the native namespace is a recording stand-in so a refusal can assert the native 
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -43,10 +44,12 @@ from catalog.api.idempotency import KeyedDoor
 from catalog.core.config import Settings
 from catalog.services import table_claims
 from catalog.services.table_claims import ResolvedTable
+from lakehouse.database import Database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims, protection
 from lakehouse.storage.options import StorageOptions
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
 from tests.unit.named_resolver import door_resolver
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
@@ -201,22 +204,35 @@ def _resolved(settings: Settings) -> ResolvedTable:
     return ResolvedTable(segments=["bronze", "pages"], location=location, claim=location_claims.read(table_claims.claim_store(settings), location))
 
 
+def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
+    """Run ``door`` as its route runs it: on an event loop of its own, the catalog's database open around it."""
+
+    async def _ran() -> T:
+        async with opened_catalog_database() as database:
+            return await door(database)
+
+    return asyncio.run(_ran())
+
+
 def _drop_table(settings: Settings, ns: Any, *, force: bool = False) -> Any:
     from catalog.api.v1.endpoints import tables as t_ep
 
-    return asyncio.run(
-        t_ep.drop_table(
-            context=AuthzContext(client=None, settings=settings, token=None),
-            id="bronze$pages",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-            ns=ns,  # structural stand-in, recorded not mocked
-            table=_resolved(settings),
-            announcer=unfiled(NoopControlEmitter()),
-            so=StorageOptions(),
-            force=force,
-            uuids=NO_OBJECT_UUIDS,
-        )
-    )
+    async def _dropped() -> Any:  # noqa: ANN401 — the door's own answer
+        async with opened_catalog_database() as database:
+            return await t_ep.drop_table(
+                context=AuthzContext(client=None, settings=settings, token=None),
+                database=database,
+                id="bronze$pages",
+                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                ns=ns,  # structural stand-in, recorded not mocked
+                table=_resolved(settings),
+                announcer=unfiled(NoopControlEmitter()),
+                so=StorageOptions(),
+                force=force,
+                uuids=NO_OBJECT_UUIDS,
+            )
+
+    return asyncio.run(_dropped())
 
 
 def test_a_protected_table_refuses_drop_and_the_native_call_never_ran(tmp_path: Any) -> None:
@@ -280,8 +296,9 @@ def test_a_protected_table_refuses_deregister_too(tmp_path: Any) -> None:
     _protect(settings, "table", "bronze$pages")
     ns: Any = _RecordingNamespace()
     with pytest.raises(InvalidTableStateError, match="protected against deletion"):
-        asyncio.run(
-            t_ep.deregister_table(
+        _with_database(
+            lambda database: t_ep.deregister_table(
+                database=database,
                 context=AuthzContext(client=None, settings=settings, token=None),
                 id="bronze$pages",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
@@ -302,8 +319,9 @@ def test_a_protected_namespace_refuses_drop(tmp_path: Any) -> None:
     _protect(settings, "namespace", "bronze")
     ns: Any = _RecordingNamespace()
     with pytest.raises(NamespaceNotEmptyError, match="protected against deletion"):
-        asyncio.run(
-            n_ep.drop_namespace(
+        _with_database(
+            lambda database: n_ep.drop_namespace(
+                database=database,
                 context=AuthzContext(client=None, settings=settings, token=None),
                 id="bronze",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
@@ -473,8 +491,11 @@ def test_purge_true_still_destroys_immediately(tmp_path: Any) -> None:
 
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _TrashableNamespace()
-    asyncio.run(
-        __import__("catalog.api.v1.endpoints.tables", fromlist=["tables"]).drop_table(
+    from catalog.api.v1.endpoints import tables as t_ep
+
+    _with_database(
+        lambda database: t_ep.drop_table(
+            database=database,
             id="bronze$pages",
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
             ns=ns,
@@ -553,8 +574,9 @@ def test_a_cascade_refuses_when_a_descendant_is_protected(tmp_path: Any) -> None
     _protect(settings, "table", "bronze$pages")
     ns: Any = _RecordingNamespace()
     with pytest.raises(InvalidTableStateError, match="bronze\\$pages"):
-        asyncio.run(
-            n_ep.drop_namespace(
+        _with_database(
+            lambda database: n_ep.drop_namespace(
+                database=database,
                 context=AuthzContext(client=None, settings=settings, token=None),
                 id="bronze",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
@@ -578,8 +600,9 @@ def test_force_lets_a_cascade_through(tmp_path: Any) -> None:
     _stand(settings, "bronze$pages")
     _protect(settings, "table", "bronze$pages")
     ns: Any = _RecordingNamespace()
-    asyncio.run(
-        n_ep.drop_namespace(
+    _with_database(
+        lambda database: n_ep.drop_namespace(
+            database=database,
             context=AuthzContext(client=None, settings=settings, token=None),
             id="bronze",
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
@@ -636,8 +659,9 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, *, force: bool = False,
     from catalog.api.v1.endpoints import namespaces as n_ep
 
     _stand(settings, "bronze$pages", "bronze$inner$t2")
-    return asyncio.run(
-        n_ep.drop_namespace(
+    return _with_database(
+        lambda database: n_ep.drop_namespace(
+            database=database,
             context=AuthzContext(client=None, settings=settings, token=None),
             id="bronze",
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),

@@ -36,14 +36,14 @@ from catalog.api.timers import start_timers
 from catalog.api.v1.router import api_router
 from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_ids
-from catalog.core.config import CatalogReadBounds, Settings, get_settings
+from catalog.core.config import DATABASE_APPLICATION_NAME, CatalogReadBounds, Settings, get_settings
 from catalog.core.control_signing import control_sign
-from catalog.core.database import database_dependency, open_database
 from catalog.core.lineage_emit import make_emitter
 from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
 from catalog.services import provenance_namespace, warehouses
+from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
 from lakehouse.events.control_emit import make_control_emitter
 from lakehouse.events.signing import SigningKey, parse_published_keys
@@ -117,6 +117,7 @@ async def _ensure_estate_namespaces(app: FastAPI) -> None:
     settings = app_wire(app, "settings", Settings)
     connections = app_wire(app, "connections", NamespaceConnections)
     client = app_wire(app, "fga", OpenFgaClient, none_is_off=True)
+    database = app_wire(app, "database", Database)
     for kind in get_args(_TryFailure.__value__):
         # Each kind's series exists at 0 from the task's start, so the first failed try is an increase a rule reads.
         _failed_tries.add(0, {"lance.catalog.kind": kind})
@@ -128,7 +129,7 @@ async def _ensure_estate_namespaces(app: FastAPI) -> None:
             # among them, begins with the estate warehouse's id. Every step is idempotent.
             namespace = await run_in_threadpool(connections.connection, settings)
             await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
-            await ensure_provenance_namespace(namespace, settings, decisions.wired(settings, client))
+            await ensure_provenance_namespace(namespace, settings, decisions.wired(settings, client), database=database)
             return
         # THE TASK HOLDS on every failure of converging and never ends the replica, which is Ready and serving and whose
         # readiness does not wait on it: ending it would take away a serving replica, and for a fault every replica
@@ -296,7 +297,7 @@ async def _open_the_database(app: FastAPI, settings: Settings, *, stack: AsyncEx
         SchemaMismatchError: The schema is behind this image's revision, or at one it does not know.
         ServiceUnavailableError: The database did not answer.
     """
-    database = open_database(settings)
+    database = open_database(settings, application_name=DATABASE_APPLICATION_NAME)
     stack.push_async_callback(database.dispose)
     # The pod's init step waited for this revision already; checked again here, so a catalog started any other way
     # serves no request against a schema its code is not right for.
@@ -456,7 +457,7 @@ def _dependencies(app: FastAPI, settings: Settings, bus: Bus | None, *, secrets:
     dependencies = [
         store_dependency(settings.registry_root, settings.storage_options, required=True, threads=threads),
         *openfga_dependency(app, required=True),
-        database_dependency(settings, threads=threads),
+        database_dependency(settings, threads=threads, application_name=DATABASE_APPLICATION_NAME),
         *bus_dependency(bus),
     ]
     if secrets is not None:

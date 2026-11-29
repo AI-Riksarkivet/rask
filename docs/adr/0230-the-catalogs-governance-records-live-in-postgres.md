@@ -80,7 +80,7 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    never through the environment; connections are recycled within the credential's life.
    *Amended 2026-11-28 ([[LH-614]]):* the mechanism. (D1) The store's database secrets engine
    (`postgres.catalog.credentials.mount`) issues each consumer a login role of its own, one engine role a consumer
-   (`<release>-catalog`, `-migrator`; maintenance's when it opens the database, LH-625), from the statements in `chart/files/database-credential.json`:
+   (`<release>-catalog`, `-migrator`, `-maintenance`), from the statements in `chart/files/database-credential.json`:
    `CREATE ROLE ... LOGIN PASSWORD ... VALID UNTIL <lease end> IN ROLE <base>`, and at revocation the role's sessions
    ended and the role dropped. `default_ttl` = `max_ttl` (an hour): no lease is renewed. (D2) The engine logs in as an
    issuer role, `LOGIN CREATEROLE` with `ADMIN` on the three base roles but neither `INHERIT` nor `SET`, no
@@ -100,6 +100,13 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    render refuses `recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds` (120 s for the
    kubelet, then the longest a request may run). Every connection acts as its base role (`-c role=`), so a dropped credential owns nothing, and a connect the
    server refuses for authentication is the catalog's 503 until the next credential arrives.
+   *Amended 2026-11-29 ([[LH-616]]):* maintenance is the third consumer. Its credential `<release>-database-maintenance`
+   is read by ESO as `<release>-sa-maintenance` through the store role `<release>-database-maintenance`, its pod waits for
+   the schema as a catalog pod does (`python -m catalog.schema wait`, as `rask_maintenance`, which holds `SELECT` on
+   `alembic_version`), and it reads the maintenance policies, on which the revision that makes the table grants its role
+   `SELECT` and nothing else. Its readiness reports the database and gates on nothing, and a pass whose policy read the
+   database does not answer decides nothing and is tried again. The catalog's database code moved into the library
+   (`lakehouse.database`, ADR 0224) for it.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and
    the due list, insert on events owed. Lineage holds none.
 10. **The stack is psycopg 3, SQLModel and Alembic.** Transactions run at the default isolation level; a race is
@@ -155,6 +162,11 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
 - Listings become queries: paging by a key, filters and counts without one GET a record.
 - The catalog gains a hard dependency for every request, a commit included: a table open reads its trash state, its
   claim and its contract. Every request already needs OpenFGA, which stands on the same platform's Postgres.
+  *Amended 2026-11-29 ([[LH-616]]):* of the three, the contract has moved, and it is read where a commit is judged
+  (`catalog.services.table_governance`), not when a door resolves its table, in one transaction the claim and the trash
+  state join as their kinds move (#867, #869). Until they do, a door that commits nothing (a describe, a vend, a read)
+  reads no governance record and answers through an outage of the database as before, while a commit answers 503 code
+  17 with `Retry-After`, which pylance reports as a commit whose outcome it does not know.
 - A create, a drop, an undrop and a rename still span the database and `__manifest`; each is ordered, and finished
   after a crash from a row that says a step is owed. They become one transaction only if the names follow.
 - The measured gain is smaller than the hand-built arbitration's size suggests: of its 19,200 lines, 8,333 serve the

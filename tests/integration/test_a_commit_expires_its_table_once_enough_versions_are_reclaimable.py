@@ -6,35 +6,39 @@ table's uuid and the location the event names), over a moto store, for a table r
 one case: one reclaimable version short reclaims nothing; at the threshold every reclaimable version goes. A pass also
 removes what a commit that lost its version left behind, the manifest it staged ([[LH-529]]), whether or not versions are
 due, and then schedules the table's next pass for its recheck, never a minute out; under a policy that keeps the whole
-history it removes nothing. A pass that cannot read the table's own policy record, which may be a legal hold, reclaims
-nothing, whatever the policy of its namespace allows: a record it cannot read as a policy parks the table, and a read
-the store fails is retried. The time a pass schedules for the table's next is
+history it removes nothing. A pass that cannot read what governs the table, which may be a legal hold, reclaims nothing,
+whatever the policy of its namespace allows: a claim on the table's bucket it cannot read parks the table, and a read the
+store or the database does not answer is retried. The time a pass schedules for the table's next is
 pinned branch by branch, its clock injected.
 
 The table's name is one the catalog percent-encodes ([[LH-319]]): the event names the URL the catalog opened,
 ``…$r%C3%A4ksm%C3%B6rg%C3%A5s`` as ``describe_table`` answers it, while the ``__manifest`` row and the store hold
-``…$räksmörgås``. The policy is keyed by the uuid the catalog's register door recorded in the location's claim, and the
-namespace carries its own in its ``__manifest`` row (ADR 0173 §8).
+``…$räksmörgås``. The policy is a row of the catalog's database keyed by the uuid the catalog's register door recorded in
+the location's claim, read through maintenance's own pool, and the namespace carries its own uuid in its ``__manifest``
+row (ADR 0173 §8, ADR 0230).
 """
 
-import json
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import connect
 from lance_namespace_urllib3_client.models import CreateNamespaceRequest, DescribeTableRequest, RegisterTableRequest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
+from lakehouse.database import Database
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, maintenance_policies
-from lakehouse.records.record_store import record_key
+from lakehouse.records import control_prefixes, location_claims, maintenance_policies
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
@@ -46,6 +50,7 @@ from maintenance.services.table_pass import TableTask, held_location, run_table_
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, maintain_tier_door
 from tests.integration.store_requests import counted
+from tests.postgres_server import PostgresDatabase
 
 
 #: The estate's own warehouse, the first segment of every name in its root.
@@ -72,8 +77,14 @@ def store(moto_url: str) -> StorageOptions:
 KEEP_ONE: dict[str, Any] = {"retain_versions": 1}
 
 
-def _table_with(
-    versions: int, *, bucket: str, options: StorageOptions, policy: dict[str, Any] | None = KEEP_ONE, namespace_uuid: str | None = None
+def _table_with(  # noqa: PLR0913 — the table's shape and where its policy is kept
+    versions: int,
+    *,
+    bucket: str,
+    options: StorageOptions,
+    database: PostgresDatabase,
+    policy: dict[str, Any] | None = KEEP_ONE,
+    namespace_uuid: str | None = None,
 ) -> TableTask:
     """The table at ``versions`` versions, registered under a namespace holding ``namespace_uuid`` (a fresh one by default),
     under ``policy`` (keeping one version by default; ``None`` for a table with no record of its own); the task the lane
@@ -98,7 +109,7 @@ def _table_with(
     claims = location_claims.ClaimStore(control_root=root, storage_options=options)
     location_claims.take(claims, described, TABLE, segments=list[str](TABLE.split("$")), is_gone=lambda _claim: False, uuid=table_uuid)
     if policy is not None:
-        seeding.put_policy(root, options, {"kind": "table", "id": TABLE, "uuid": table_uuid, **policy})
+        seeding.put_policy(database.url, {"kind": "table", "id": TABLE, "uuid": table_uuid, **policy})
     return TableTask(uuid=table_uuid, location=described)
 
 
@@ -132,29 +143,36 @@ def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Ite
     ],
 )
 def test_a_commits_pass_expires_its_table_only_at_the_threshold(
-    *, bucket: str, store: StorageOptions, settings: Callable[[], MaintenanceSettings], versions: int, kept: int
+    *,
+    bucket: str,
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
+    store: StorageOptions,
+    settings: Callable[[], MaintenanceSettings],
+    versions: int,
+    kept: int,
 ) -> None:
-    task = _table_with(versions, bucket=bucket, options=store)
+    task = _table_with(versions, bucket=bucket, options=store, database=postgres_database)
 
     with maintain_tier_door(lambda _table: task.location):
-        outcome = run_table_pass(task, settings())
+        outcome = run_table_pass(task, settings(), database=maintenance_database)
 
     assert (outcome.ended, len(lance.dataset(task.location, storage_options=store.in_clear()).versions())) == (None, kept)
 
 
 def test_a_pass_expiring_a_table_and_its_branch_asks_the_catalog_for_one_vend(
-    *, bucket: str, store: StorageOptions, settings: Callable[[], MaintenanceSettings]
+    *, bucket: str, postgres_database: PostgresDatabase, maintenance_database: Database, store: StorageOptions, settings: Callable[[], MaintenanceSettings]
 ) -> None:
     """The maintain tier is vended for the table, and its session reaches every ref under the table's prefix: maintenance
     asks no branch-scoped vend. So a pass that expires the table and a branch asks the catalog once, not once a ref."""
-    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store)
+    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
     dataset = lance.dataset(task.location, storage_options=store.in_clear())
     dataset.create_branch("work")
     for i in range(THRESHOLD + 1):
         lance.dataset(task.location, storage_options=store.in_clear()).checkout_version(("work", None)).insert(pa.table({"id": pa.array([10 + i], pa.int64())}))
 
     with maintain_tier_door(lambda _table: task.location) as doors:
-        outcome = run_table_pass(task, settings())
+        outcome = run_table_pass(task, settings(), database=maintenance_database)
         vends = doors.routes["vend"].call_count
 
     on_work = lance.dataset(task.location, storage_options=store.in_clear()).checkout_version(("work", None))
@@ -209,6 +227,8 @@ def _left_in_versions(bucket: str, moto_url: str, location: str, name: str) -> s
 def test_a_commits_pass_removes_the_staged_manifests_no_version_will_take(
     *,
     bucket: str,
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
     moto_url: str,
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
@@ -232,13 +252,13 @@ def test_a_commits_pass_removes_the_staged_manifests_no_version_will_take(
     monkeypatch.setenv("MAINTENANCE_STAGED_MANIFEST_GRACE_SECONDS", grace_seconds)
     if detached_grace is not None:
         monkeypatch.setattr(expiry, "DETACHED_MANIFEST_GRACE", detached_grace)
-    task = _table_with(THRESHOLD, bucket=bucket, options=store, policy=policy)
+    task = _table_with(THRESHOLD, bucket=bucket, options=store, database=postgres_database, policy=policy)
     lost = {"staged": _staged(bucket, moto_url, LOCATION, 2), "detached": _detached(bucket, moto_url, LOCATION)}
     in_flight = _staged(bucket, moto_url, LOCATION, THRESHOLD + 1)
     now = datetime.now(UTC) + pod_ahead
 
     with maintain_tier_door(lambda _table: task.location):
-        outcome = run_table_pass(task, settings(), now=now)
+        outcome = run_table_pass(task, settings(), database=maintenance_database, now=now)
 
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     held = {entry["Key"].rsplit("/", 1)[-1] for entry in s3.list_objects_v2(Bucket=bucket, Prefix=f"{LOCATION}/_versions/").get("Contents", [])}
@@ -310,6 +330,8 @@ _RECHECK = timedelta(hours=72)
 def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
     *,
     bucket: str,
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
     moto_url: str,
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
@@ -327,7 +349,7 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
     monkeypatch.setenv("MAINTENANCE_RECHECK_HOURS", str(int(_RECHECK.total_seconds() // 3600)))
     if staged_grace is not None:
         monkeypatch.setenv("MAINTENANCE_STAGED_MANIFEST_GRACE_SECONDS", staged_grace)
-    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, policy=policy)
+    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=policy)
     if staged_grace is not None:
         _staged(bucket, moto_url, LOCATION, 2)
     configured = settings()
@@ -341,7 +363,7 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
             maintenance_policies.write_state(f"s3://{bucket}", store, seeding.policy(record), table_uuid=task.uuid, uri=dataset, at=now)
     held = location_claims.holder(location_claims.ClaimStore(control_root=f"s3://{bucket}", storage_options=store), task.location)
     assert held is not None
-    readings = table_pass.read_for(task.location, held, configured, now=now)
+    readings = table_pass.read_for(task.location, held, configured, database=maintenance_database, now=now)
     assert readings is not None
     versions = lance.dataset(task.location, storage_options=store.in_clear()).versions()
     superseded = sorted(committed_at(entry) for entry in versions[:-1])
@@ -351,74 +373,89 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
     assert due == expected(now, superseded)
 
 
-#: A pass's table record, as a test writes it under the table's uuid: bytes as stored, or settings beside its identity.
-type _Record = Callable[[str], bytes]
-
-
-def _written(**settings: object) -> _Record:
-    return lambda table_uuid: json.dumps({"kind": "table", "id": TABLE, "uuid": table_uuid, **settings}).encode()
-
-
 _RECHECK_DEFAULT = timedelta(hours=24)
 
 
+@contextmanager
+def _taken_away(database: PostgresDatabase) -> Generator[None]:
+    """The test's database refusing every new connection while the block runs, as a database taken away does. Asked from
+    the server's own database, since the server refuses it on a session of the database it takes away."""
+    with psycopg.connect(make_conninfo(database.url, dbname="postgres"), autocommit=True) as owner:
+        owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(database.name)))
+        try:
+            yield
+        finally:
+            owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(database.name)))
+
+
 @pytest.mark.parametrize(
-    ("record", "store_fails_it", "refused_by", "next_pass"),
+    ("fault", "refused_by", "next_pass"),
     [
-        pytest.param(lambda _uuid: b'{"kind": "table", "cleanup_enabled": fal', False, "policy_unreadable", _RECHECK_DEFAULT, id="no-json-parks-the-table"),
-        pytest.param(_written(retention_days="30d"), False, "policy_unreadable", _RECHECK_DEFAULT, id="a-setting-no-value-reads-parks-the-table"),
-        pytest.param(_written(cleanup_enabled="false", retain_versions=1), False, None, _RECHECK_DEFAULT, id="a-hold-written-as-a-string-is-a-hold"),
-        pytest.param(_written(retain_versions=1), True, None, None, id="a-read-the-store-fails-is-retried"),
+        pytest.param("unreadable-claim", "policy_unreadable", _RECHECK_DEFAULT, id="a-claim-it-cannot-read-parks-the-table"),
+        pytest.param("claim-unanswered", None, None, id="a-claim-the-store-does-not-answer-is-retried"),
+        pytest.param("database-away", None, None, id="a-policy-the-database-does-not-answer-is-retried"),
     ],
 )
-def test_a_pass_that_cannot_read_its_tables_policy_as_written_reclaims_nothing(
+def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noqa: PLR0913 — the parametrized cases and the stores they read
     *,
     bucket: str,
     moto_url: str,
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
-    record: _Record,
-    store_fails_it: bool,
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
+    fault: str,
     refused_by: str | None,
     next_pass: timedelta | None,
 ) -> None:
-    """The table's own record may be a legal hold, so a pass reads it strictly and never plans on the defaults in its
-    place, whatever the policy of its namespace allows. A record that is there and cannot be read as a policy parks the
-    table, counted as parked so `MaintenanceTableParked` pages, and waits for the recheck, since no read changes it
-    until someone writes it again; a hold whose ``cleanup_enabled`` is the string ``"false"`` is a hold; a read the
-    store does not answer decides nothing and is retried."""
+    """What governs the table may be a legal hold, so a pass that cannot read it never plans on the defaults in its place,
+    whatever the policy of its namespace allows. The claim on the table's bucket names the project whose policy may govern
+    it: a claim that is there and cannot be read as one parks the table, counted as parked so `MaintenanceTableParked`
+    pages, and waits for the recheck, since no read changes it until someone writes it again. A read the store or the
+    database does not answer decides nothing and is retried."""
     namespace_uuid = str(uuid.uuid4())
-    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, namespace_uuid=namespace_uuid)
-    seeding.put_policy(f"s3://{bucket}", store, {"kind": "namespace", "id": f"{WAREHOUSE}$db", "uuid": namespace_uuid, "retain_versions": 1})
-    key = record_key(maintenance_policies.PREFIX, "table", task.uuid)
-    s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-    s3.put_object(Bucket=bucket, Key=key, Body=record(task.uuid))
+    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, namespace_uuid=namespace_uuid)
+    seeding.put_policy(postgres_database.url, {"kind": "namespace", "id": f"{WAREHOUSE}$db", "uuid": namespace_uuid, "retain_versions": 1})
+    claim = f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json"
+    if fault == "unreadable-claim":
+        s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
+        s3.put_object(Bucket=bucket, Key=claim, Body=b'{"project": ')
     parked: list[dict[str, Any] | None] = []
     monkeypatch.setattr(metrics._tables_parked, "add", lambda _amount, attributes=None, **_: parked.append(attributes))
     now = datetime.now(UTC)
 
-    with counted(moto_url) as proxy, maintain_tier_door(lambda _table: task.location):
+    with (
+        counted(moto_url) as proxy,
+        maintain_tier_door(lambda _table: task.location),
+        _taken_away(postgres_database) if fault == "database-away" else nullcontext(),
+    ):
         monkeypatch.setenv("MAINTENANCE_S3_ENDPOINT", proxy.url)
-        with proxy.answering_unavailable(lambda request: store_fails_it and request.path == f"/{bucket}/{key}"):
-            outcome = run_table_pass(task, settings(), now=now)
+        with proxy.answering_unavailable(lambda request: fault == "claim-unanswered" and request.path == f"/{bucket}/{claim}"):
+            outcome = run_table_pass(task, settings(), database=maintenance_database, now=now)
 
     kept = len(lance.dataset(task.location, storage_options=store.in_clear()).versions())
     retried = now + timedelta(seconds=settings().retry_seconds)
     assert (kept, [result.refused_by for result in outcome.results], outcome.next_due) == (
         THRESHOLD + 1,
-        [refused_by] if not store_fails_it else [],
+        [refused_by] if refused_by else [],
         now + next_pass if next_pass is not None else retried,
     )
     assert parked == ([{"lance.maintenance.refused_by": refused_by}] if refused_by else [])
 
 
 def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at_all(
-    *, bucket: str, store: StorageOptions, settings: Callable[[], MaintenanceSettings], monkeypatch: pytest.MonkeyPatch
+    *,
+    bucket: str,
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
+    store: StorageOptions,
+    settings: Callable[[], MaintenanceSettings],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The uuids a table's policy is kept under are read once a pass: a claim read the store fails leaves the table
     refused for that pass, and no later read of the same claim lets it run under the defaults its own record replaces."""
-    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store)
+    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
     read = location_claims.read
     failed: list[str] = []
 
@@ -431,28 +468,30 @@ def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at
     monkeypatch.setattr(location_claims, "read", _fails_once)
 
     with maintain_tier_door(lambda _table: task.location):
-        outcome = run_table_pass(task, settings(), now=datetime.now(UTC))
+        outcome = run_table_pass(task, settings(), database=maintenance_database, now=datetime.now(UTC))
 
     kept = len(lance.dataset(task.location, storage_options=store.in_clear()).versions())
     assert (failed != [], [result.refused_by for result in outcome.results], kept) == (True, ["unidentified"], THRESHOLD + 1)
 
 
-def test_a_projects_hold_governs_its_buckets_table_where_the_policies_are_kept_apart_from_the_registry(
-    *, bucket: str, moto_url: str, store: StorageOptions, settings: Callable[[], MaintenanceSettings], monkeypatch: pytest.MonkeyPatch
+def test_a_projects_hold_governs_its_buckets_table_that_has_no_policy_of_its_own(
+    *,
+    bucket: str,
+    moto_url: str,
+    store: StorageOptions,
+    settings: Callable[[], MaintenanceSettings],
+    postgres_database: PostgresDatabase,
+    maintenance_database: Database,
 ) -> None:
-    """The bucket's owner is read off the claim the catalog keeps on the control root, and the project's record off the
-    policy root: with the two apart, a project's hold still governs a table that has no record of its own."""
-    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, policy=None)
+    """The bucket's owner is read off the claim the catalog keeps on the control root, and the project's policy off the
+    catalog's database: a project's hold governs a table of its bucket that has no policy of its own."""
+    task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=None)
+    seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [bucket], "cleanup_enabled": False})
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-    apart = f"{bucket}-policies"
-    s3.create_bucket(Bucket=apart)
-    monkeypatch.setenv("MAINTENANCE_POLICY_ROOT", f"s3://{apart}")
-    hold = {"kind": "project", "id": "acme", "buckets": [bucket], "cleanup_enabled": False}
-    seeding.put_policy(f"s3://{apart}", store, hold)
-    s3.put_object(Bucket=bucket, Key=f"_warehouses/bucket-claims/{bucket}.json", Body=b'{"project": "acme"}')
+    s3.put_object(Bucket=bucket, Key=f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json", Body=b'{"project": "acme"}')
     held = location_claims.holder(location_claims.ClaimStore(control_root=f"s3://{bucket}", storage_options=store), task.location)
     assert held is not None
 
-    readings = table_pass.read_for(task.location, held, settings(), now=datetime.now(UTC))
+    readings = table_pass.read_for(task.location, held, settings(), database=maintenance_database, now=datetime.now(UTC))
 
     assert readings is not None and [policy.settings.cleanup_enabled for policy in readings.context.policies] == [False]

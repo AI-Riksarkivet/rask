@@ -41,12 +41,14 @@ from catalog.services import clone_ending_records
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, maintenance_policies, object_records, trash
+from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, object_records, trash
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.bus_double import BusDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
+from tests.postgres_server import PostgresDatabase
 
 
 PROJECT = "acme"
@@ -88,8 +90,11 @@ class _Outage:
 class _Tenant:
     """Project ``acme`` and its warehouse on a bucket of its own, driven by the project's admin."""
 
-    def __init__(self, client: TestClient, store: _Outage, bus: BusDouble, s3: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(  # noqa: PLR0913 — the catalog's collaborators this tenant drives and reads
+        self, client: TestClient, store: _Outage, bus: BusDouble, s3: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, *, database: PostgresDatabase
+    ) -> None:
         self.client = client
+        self.database = database
         self.store = store
         self.bus = bus
         self.s3 = s3
@@ -111,7 +116,7 @@ class _Tenant:
         """The FGA objects ``named`` (each ``<kind>:<name>``) are governed as."""
         return [self.objects[name] for name in named]
 
-    def break_policy_store_once(self) -> None:
+    def break_record_store_once(self) -> None:
         """Fail the next end of an object's control-root records, as a control root that does not answer once."""
         real = object_records.end_object_records
         failed: list[str] = []
@@ -164,8 +169,7 @@ class _Tenant:
 
     def has_policy(self, table: str) -> bool:
         """Whether the policy :meth:`set_policy` set on ``table`` still stands, read under the uuid it is kept by."""
-        settings = get_settings()
-        return maintenance_policies.get_policy(settings.registry_root, settings.storage_options(), "table", key=self.policy_uuids[table]) is not None
+        return seeding.read_policy(self.database.url, "table", self.policy_uuids[table]) is not None
 
     def present(self, objects: list[str]) -> list[str]:
         """Those of ``objects`` the catalog still serves, each asked through its own door."""
@@ -199,7 +203,7 @@ def _lifecycle(event: dict[str, Any]) -> str | None:
 
 
 @pytest.fixture
-def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[_Tenant]:  # noqa: ANN401 — the root conftest's fixtures
+def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Iterator[_Tenant]:  # noqa: ANN401 — the root conftest's fixtures
     """The catalog as deployed on a control bucket of its own, as alice, the estate's admin."""
     control = f"lh495-{uuid.uuid4().hex[:10]}"
     bucket = f"{control}-wh"
@@ -251,7 +255,7 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
         ):
             answer = client.post(path, json=body)
             assert answer.status_code == 200, f"{path}: {answer.text}"
-        yield _Tenant(client, store, bus, s3, bucket, monkeypatch)
+        yield _Tenant(client, store, bus, s3, bucket, monkeypatch, database=catalog_database)
     app.dependency_overrides.clear()
     get_settings.cache_clear()
 
@@ -338,7 +342,7 @@ def _the_backend_does_not_answer_one_detach(tenant: _Tenant) -> None:
     [
         pytest.param(lambda tenant: tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$b"]), id="openfga-stops-in-a-namespace-of-the-warehouse"),
         pytest.param(lambda tenant: tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$inner$d"]), id="openfga-stops-in-its-trash"),
-        pytest.param(lambda tenant: tenant.break_policy_store_once(), id="the-control-root-fails-after-a-revoke"),
+        pytest.param(lambda tenant: tenant.break_record_store_once(), id="the-control-root-fails-after-a-revoke"),
         pytest.param(_the_backend_does_not_answer_one_detach, id="the-backend-does-not-answer-one-detach"),
     ],
 )

@@ -489,8 +489,9 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
 
 The catalog keeps its governance records in a Postgres database of its own on the platform's server, beside OpenFGA's
 database when the chart runs OpenFGA, each with roles of its own. The records move into it kind by kind
-([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)); the principals the estate admin offboarded
-are its first table, `rask.principals`. The chart creates no database, no role and no grant on a server: the release
+([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)): the principals the estate admin offboarded,
+the projects' roles, the tables' data contracts and the maintenance policies are its tables (`rask.principals`,
+`rask.roles`, `rask.contracts`, `rask.maintenance_policies`). The chart creates no database, no role and no grant on a server: the release
 applies the schema, and the platform's DBA creates the database and its roles once. In development the `postgres`
 fixture's provisioning Job (`rask-postgres-provision-r<n>`) runs the same statements on every install of the fixture,
 from `deploy/fixtures/postgres/chart/files/provision.sql`, which a DBA can run as it is (`psql -v migrator=... -v
@@ -534,11 +535,13 @@ other tenants' roles reach through PUBLIC, grant those roles `CONNECT` by name b
 
 That is all the DBA grants. The migrator owns the database, creates schema `rask` and owns every object in it; every
 other grant is made by the revision that creates the table, so least privilege is reviewed in git with the table
-(`services/catalog/src/catalog/migrations/versions/`). At revision `0001` the catalog's role holds `USAGE` on `rask`,
-`SELECT` on `rask.alembic_version` and `SELECT, INSERT` on `rask.principals` (a record is written once and never
-changed), and maintenance's role `USAGE` and `SELECT` on `rask.alembic_version` alone. Neither may create, alter,
-update or delete anything. Size the server's connection limit for `postgres.catalog.pool.size` connections a catalog
-replica, plus one for each running migration Job.
+(`services/catalog/src/catalog/migrations/versions/`). At revision `0004` the catalog's role holds `USAGE` on `rask`,
+`SELECT` on `rask.alembic_version`, `SELECT, INSERT` on `rask.principals` (a record is written once and never changed),
+`SELECT, INSERT, DELETE` on `rask.roles`, and `SELECT, INSERT, UPDATE, DELETE` on `rask.contracts` and
+`rask.maintenance_policies`; maintenance's role holds `USAGE`, `SELECT` on `rask.alembic_version` and `SELECT` on
+`rask.maintenance_policies`, and changes nothing. Neither may create or alter anything. Size the server's connection
+limit for `postgres.catalog.pool.size` connections a catalog replica and `postgres.catalog.pool.maintenanceSize` (one) a
+maintenance replica, a readiness login of each pod beside them, and one for each running migration Job.
 
 **The store's database engine** (the store operator's, once). Enable the database secrets engine at
 `postgres.catalog.credentials.mount` (default `database`), write its connection to the catalog's database as the issuer,
@@ -549,8 +552,8 @@ bao secrets enable -path=database database
 bao write database/config/<release>-catalog plugin_name=postgresql-database-plugin \
   connection_url='postgresql://{{username}}:{{password}}@<postgres.externalHost>:5432/catalog?sslmode=verify-full' \
   username=rask_issuer password=@<the issuer's password file> \
-  allowed_roles=<release>-catalog,<release>-migrator password_authentication=scram-sha-256
-bao write database/roles/<release>-catalog @database-role-<release>-catalog.json      # and -migrator
+  allowed_roles=<release>-catalog,<release>-migrator,<release>-maintenance password_authentication=scram-sha-256
+bao write database/roles/<release>-catalog @database-role-<release>-catalog.json      # and -migrator, -maintenance
 bao write -f database/rotate-root/<release>-catalog                                    # then only the store knows the issuer's password
 ```
 
@@ -565,15 +568,15 @@ Each `database-role-<engine role>.json` holds the engine's creation and revocati
 (`postgres.catalog.credentials.ttlSeconds`). The same ConfigMap holds each identity's store role and policy
 (`role-*.json`, `policy-*.json`), the database credentials' among them: `<release>-database-catalog` (bound to
 `<release>-sa-catalog`) reads `database/creds/<release>-catalog`, and `<release>-database-migrator` (bound to
-`<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator` and nothing else. Each of their tokens lives
+`<release>-sa-catalog-migrate`) reads `database/creds/<release>-migrator`, and `<release>-database-maintenance` (bound to
+`<release>-sa-maintenance`) reads `database/creds/<release>-maintenance`, each nothing else. Each of their tokens lives
 `postgres.catalog.credentials.ttlSeconds`: the store revokes a lease when the token that read it expires, so a token
-shorter than the credential would end it early (measured live 2026-11-28 at 900 s against a 3600 s credential). Maintenance has no engine
-role yet: it gets one, and a store role that reads it, when it opens the database ([[LH-625]]).
+shorter than the credential would end it early (measured live 2026-11-28 at 900 s against a 3600 s credential).
 
-**How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog` and
-`<release>-database-migrator` log in to the store AS the consumer (Kubernetes auth with a token for that consumer's own
+**How a credential reaches a pod.** ESO's `VaultDynamicSecret` generators `<release>-database-catalog`,
+`<release>-database-migrator` and `<release>-database-maintenance` log in to the store AS the consumer (Kubernetes auth with a token for that consumer's own
 ServiceAccount and `openbao.identity.audience`) and read its `creds` path, and the ExternalSecrets of the same names write
-the answer's `username` and `password` into Secrets the migration Job and the catalog's pods mount as files at
+the answer's `username` and `password` into Secrets the migration Job, the catalog's pods and maintenance's mount as files at
 `/var/run/secrets/rask/database`, never as environment. ESO issues a new credential every
 `postgres.catalog.credentials.refreshSeconds` (900 s) and never renews or revokes one: each lives its lease out. The
 kubelet updates the mounted files, and a catalog pod reads both from one snapshot of the mount at every new connection
@@ -591,7 +594,7 @@ revision in one transaction behind an advisory lock, so two runs at once apply e
 leaves the schema where it was. It retries a server that refuses its connection for 600 s (in development its role
 appears only once the fixture's provisioning Job has run). Its log ends in one line:
 
-- `the catalog's database schema is at revision 0001`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision 0004`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
 - a connection error (`password authentication failed for user "v-..."`, `connection refused`): the issuer, the store's
   engine connection or roles, the credential's Secret, or the network path (`postgres.egress`) is not in place.
@@ -599,16 +602,22 @@ appears only once the fixture's provisioning Job has run). Its log ends in one l
 There are no down migrations: rolling a release back to an image older than the schema leaves its catalog pods
 refusing to start, as below, until a release at least as new is applied.
 
-**What a catalog pod prints when it will not start.** Its init container `schema` (`python -m catalog.schema wait`)
-waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database to hold its image's revision, and the app
-checks again before it serves. Either refuses with one of two lines:
+**What a catalog or maintenance pod prints when it will not start.** Its init container `schema` (`python -m
+catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
+to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0001: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs 0004: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0001): a newer
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0004): a newer
   release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
   a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
 
 A pod whose database never answered in that time prints `the catalog's database did not answer`; a request a
-running catalog cannot get a connection for is answered 503 (code 17).
+running catalog cannot get a connection for is answered 503 (code 17), with one WARN line `database_unavailable` naming
+its method, path and error, and readiness reports `database: unavailable` as `degraded`. A commit reads its table's
+contract where it is judged, so while the database does not answer every commit is answered 503 too (pylance reports it
+as a commit whose outcome it does not know), as is every door that reads or writes a role, a contract or a policy; a
+door that commits nothing (a table's describe, a vend, a query) answers as before. Maintenance's readiness reports the
+database the same way, and a pass whose policy read it does not answer logs `maintenance_policy_unreadable`, decides
+nothing and is tried again after `MAINTENANCE_RETRY_SECONDS`.

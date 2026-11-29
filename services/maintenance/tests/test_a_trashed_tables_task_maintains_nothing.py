@@ -24,6 +24,7 @@ import lance
 import pyarrow as pa
 import pytest
 
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.records import location_claims, maintenance_due, trash
 from lakehouse.storage.options import StorageOptions
@@ -78,7 +79,7 @@ def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.mark.parametrize("past_its_deadline", [pytest.param(False, id="inside-its-window"), pytest.param(True, id="past-its-deadline-and-unpurged")])
 def test_a_trashed_tables_task_touches_nothing(
-    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, reached: list[str], past_its_deadline: bool
+    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, reached: list[str], past_its_deadline: bool, maintenance_database: Database
 ) -> None:
     """THE ACCEPTANCE CRITERION: the dropped table, and its branch, are left alone."""
     dropped = _dataset(tmp_path / "dropped.lance")
@@ -89,13 +90,15 @@ def test_a_trashed_tables_task_touches_nothing(
     trash.put(str(settings.resolved_control_root), StorageOptions(), record)
     versions = [version["version"] for version in lance.dataset(dropped).versions()]
 
-    frozen = run_table_pass(trashed, settings)
+    frozen = run_table_pass(trashed, settings, database=maintenance_database)
 
     assert (frozen.ended, frozen.next_due, reached) == ("trashed", None, []), "a pass reached a table the grace window promises is frozen"
     assert [version["version"] for version in lance.dataset(dropped).versions()] == versions
 
 
-def test_an_unreadable_trash_raises_so_the_task_is_retried(tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unreadable_trash_raises_so_the_task_is_retried(
+    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
+) -> None:
     """Fail toward NOT reclaiming, as the policy registry does: whether the table is in the trash decides whether it may
     be touched, so a read that cannot answer decides nothing, and the worker delivers the task again."""
     task = _governed(_dataset(tmp_path / "live.lance"), "db$live", settings, monkeypatch)
@@ -106,11 +109,11 @@ def test_an_unreadable_trash_raises_so_the_task_is_retried(tmp_path: Path, setti
     monkeypatch.setattr(table_pass.trash, "keeps", _unreachable)
 
     with pytest.raises(OSError, match="control root unreachable"):
-        run_table_pass(task, settings)
+        run_table_pass(task, settings, database=maintenance_database)
 
 
 def test_a_task_naming_a_table_at_anothers_location_leaves_that_tables_due_record(
-    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
 ) -> None:
     """A task's location is its announcer's word: one that names a table at a place another table holds says nothing of
     whether that table is gone, so its due record stands for its own pass to refresh."""
@@ -120,6 +123,6 @@ def test_a_task_naming_a_table_at_anothers_location_leaves_that_tables_due_recor
     due = maintenance_due.DueRecord(table="db$standing", uuid=standing.uuid, location=standing.location, version=2, evaluated_at=datetime.now(UTC))
     maintenance_due.write_due(control, StorageOptions(), due)
 
-    misaddressed = run_table_pass(TableTask(uuid=standing.uuid, location=elsewhere.location), settings)
+    misaddressed = run_table_pass(TableTask(uuid=standing.uuid, location=elsewhere.location), settings, database=maintenance_database)
 
     assert (misaddressed.ended, seeding.read_due(control, StorageOptions(), standing.uuid)) == ("gone", due)

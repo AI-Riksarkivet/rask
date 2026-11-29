@@ -6,8 +6,8 @@ Revision ID: 0001
 import sqlalchemy as sa
 from alembic import context, op
 
-from catalog.core.rows import SCHEMA
 from catalog.core.schema import MIGRATION_ROLES, MigrationRoles
+from lakehouse.database import SCHEMA
 
 
 revision = "0001"

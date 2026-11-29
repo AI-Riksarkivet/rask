@@ -22,6 +22,7 @@ from catalog.services.erasure import ErasureReport, ref_heads, verify
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.storage.options import StorageOptions
+from tests.catalog_database_lifespan import catalog_database_lifespan
 
 
 __all__ = ["NOW", "PREDICATE", "SUBJECT", "Erase", "erasure_doors", "rows", "verify_heads"]
@@ -60,7 +61,7 @@ def verify_heads(uri: str, predicate: str, *, retention: timedelta = NOW, truste
 def erasure_doors(namespace: LanceNamespace, settings: Settings) -> FastAPI:
     """The erasure doors on an app of their own over ``namespace``, read with ``settings``, control emission off as the
     lifespan leaves it. A test that names its caller, its clock or its control lane overrides those itself."""
-    application = FastAPI()
+    application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(door.table_router)
     application.include_router(door.obligations_router)

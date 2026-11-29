@@ -35,6 +35,7 @@ from lance_namespace import connect
 from lance_namespace_urllib3_client.models import CreateNamespaceRequest, RegisterTableRequest
 from pydantic import SecretStr
 
+from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.supervision import Supervisor
@@ -51,6 +52,7 @@ from maintenance.services.tasks import run_task
 from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble, session_holding
+from tests.postgres_server import PostgresDatabase
 from tests.vend_answers import vended
 
 
@@ -85,7 +87,7 @@ def store_url(moto_url: str) -> str:
 
 
 @pytest.fixture
-def estate(store_url: str) -> Iterator[StorageOptions]:
+def estate(store_url: str, postgres_database: PostgresDatabase) -> Iterator[StorageOptions]:
     """Four small fragments in four versions registered as `lance_catalog$db$t`, under its own policy keeping two
     versions, and `lance_catalog$db$b` with a branch, under the bucket's project policy keeping one. The bucket is emptied after the test, since moto's
     backend outlives each server in the process."""
@@ -106,8 +108,8 @@ def estate(store_url: str) -> Iterator[StorageOptions]:
     namespace.register_table(RegisterTableRequest(id=[WAREHOUSE, "db", "b"], location=BRANCHED_UUID))
     location_claims.take(claims, BRANCHED, f"{WAREHOUSE}$db$b", segments=[WAREHOUSE, "db", "b"], is_gone=lambda _claim: False, uuid=BRANCHED_UUID)
     policy = {"kind": "table", "id": TABLE, "uuid": LOCATION, "compact_enabled": True, "retain_versions": 2, "target_rows_per_fragment": 1000}
-    seeding.put_policy(ROOT, options, policy)
-    seeding.put_policy(ROOT, options, {"kind": "project", "id": "acme", "buckets": [BUCKET], "retain_versions": 1})
+    seeding.put_policy(postgres_database.url, policy)
+    seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [BUCKET], "retain_versions": 1})
     yield options
     s3 = boto3.client("s3", endpoint_url=store_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET):
@@ -144,8 +146,8 @@ def maintenance(store_url: str, monkeypatch: pytest.MonkeyPatch, bus: BusDouble)
     async def _started(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             Supervisor() as loops,
-            runtime.standing(app, get_settings(), loops) as secrets,
-            runtime.collaborators(app, get_settings(), loops, secrets=secrets) as held,
+            runtime.standing(app, get_settings(), loops) as stands,
+            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets) as held,
         ):
             app.state.held = held
             yield
@@ -187,7 +189,7 @@ class _RecordingQueue:
 
 
 def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and_holds_its_next(
-    estate: StorageOptions, maintenance: TestClient, bus: BusDouble
+    estate: StorageOptions, maintenance: TestClient, bus: BusDouble, maintenance_database: Database
 ) -> None:
     before = lance.dataset(URI, storage_options=estate.in_clear())
     fragments = [fragment.fragment_id for fragment in before.get_fragments()]
@@ -206,6 +208,7 @@ def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and
                 queue=cast(TaskQueue, queue),
                 emitter=app_of(maintenance).state.held.lineage,
                 control=app_of(maintenance).state.held.control,
+                database=maintenance_database,
             )
         )
 
@@ -227,10 +230,10 @@ def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and
     assert [held for held, _ in queue.held] == [task], "the pass did not hold the table's next one"
 
 
-def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maintenance: TestClient) -> None:
+def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
     """The table's pass reads its branches from its refs and names each by the table's ``__manifest`` row."""
     with _vends_for([], estate.in_clear()):
-        outcome = run_table_pass(TableTask(uuid=BRANCHED_UUID, location=BRANCHED), get_settings())
+        outcome = run_table_pass(TableTask(uuid=BRANCHED_UUID, location=BRANCHED), get_settings(), database=maintenance_database)
 
     assert [(result.uri, result.table_id, result.refused) for result in outcome.results] == [
         (BRANCHED, "lance_catalog$db$b", None),
@@ -238,7 +241,7 @@ def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maint
     ]
 
 
-def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(estate: StorageOptions, maintenance: TestClient) -> None:
+def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
     """A declaration takes its location's claim before any data lands there, so the pass finds no dataset: it reads
     nothing more and asks for no credential, and waits for the recheck, since the first commit's event queues its pass."""
     declared = f"{ROOT}/{DECLARED_UUID}"
@@ -248,16 +251,18 @@ def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(estate: St
     before = datetime.now(UTC)
 
     with _vends_for(asked, estate.in_clear()):
-        outcome = run_table_pass(TableTask(uuid=DECLARED_UUID, location=declared), get_settings())
+        outcome = run_table_pass(TableTask(uuid=DECLARED_UUID, location=declared), get_settings(), database=maintenance_database)
 
     recheck = timedelta(hours=get_settings().recheck_hours)
     assert (outcome.results, outcome.ended, asked) == ([], None, [])
     assert outcome.next_due is not None and before + recheck <= outcome.next_due <= datetime.now(UTC) + recheck
 
 
-def test_a_table_its_claim_no_longer_names_gets_no_pass_and_its_due_record_goes(estate: StorageOptions, maintenance: TestClient) -> None:
+def test_a_table_its_claim_no_longer_names_gets_no_pass_and_its_due_record_goes(
+    estate: StorageOptions, maintenance: TestClient, maintenance_database: Database
+) -> None:
     write_due(ROOT, estate, _due(f"{WAREHOUSE}$db$dropped", DROPPED_UUID))
 
-    outcome = run_table_pass(TableTask(uuid=DROPPED_UUID, location=f"{ROOT}/{DROPPED_UUID}"), get_settings())
+    outcome = run_table_pass(TableTask(uuid=DROPPED_UUID, location=f"{ROOT}/{DROPPED_UUID}"), get_settings(), database=maintenance_database)
 
     assert (outcome.ended, outcome.next_due, seeding.read_due(ROOT, estate, DROPPED_UUID)) == ("gone", None, None)

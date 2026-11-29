@@ -10,8 +10,8 @@ job granted ``reader`` and ``maintainer`` at the namespace's access door keeps t
 granted ``writer`` there keeps it.
 
 The boot step is the estate warehouse's row and then ``ensure_provenance_namespace``, as the catalog's lifespan runs them,
-driven on a real ``dir`` namespace and a real OpenFGA store; the policy is read as maintenance reads it, off the control
-root.
+driven on a real ``dir`` namespace, a real OpenFGA store and the catalog's database; the policy is read back from the row
+the database keeps for the namespace.
 """
 
 import asyncio
@@ -27,9 +27,9 @@ from catalog.services import warehouses
 from catalog.services.provenance_namespace import ensure_provenance_namespace
 from lakehouse.governed import fga_ids, fga_provision
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import maintenance_policies
-from lakehouse.storage.options import StorageOptions
 from tests import seeding
+from tests.catalog_database_lifespan import opened_catalog_database
+from tests.postgres_server import PostgresDatabase
 
 
 #: Lineage's service-account principal, the namespace's writer, as the chart names it.
@@ -42,6 +42,8 @@ _RETIRED = "kubernetes~system:serviceaccount:rask:rask-sa-retired"
 _RECORDER = "kubernetes~system:serviceaccount:rask:rask-sa-recorder"
 #: A person granted reading the namespace through the access door.
 _ANALYST = "dex~analyst"
+#: The project admin who sets the namespace's policy at the policy door.
+_ADMIN = "dex~admin"
 
 
 @pytest.fixture(autouse=True)
@@ -74,9 +76,9 @@ def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **declared: str) 
     return governed
 
 
-def _stored(root: str, options: StorageOptions, namespace_uuid: str) -> dict[str, Any]:
-    """The namespace's policy record as the registry stores it."""
-    held = maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid)
+def _stored(database: PostgresDatabase, namespace_uuid: str) -> dict[str, Any]:
+    """The namespace's policy as the catalog's database keeps it."""
+    held = seeding.read_policy(database.url, "namespace", namespace_uuid)
     assert held is not None
     return held.stored()
 
@@ -87,8 +89,8 @@ def _booted(settings: Settings, store: Any) -> tuple[LanceNamespace, str]:  # no
     warehouses.ensure_catalog_row(ns, settings.estate_warehouse)
 
     async def boot() -> None:
-        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
-            await ensure_provenance_namespace(ns, settings, client)
+        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client, opened_catalog_database() as database:
+            await ensure_provenance_namespace(ns, settings, client, database=database)
 
     asyncio.run(boot())
     properties = ns.describe_namespace(DescribeNamespaceRequest(id=["lance_catalog", "provenance"])).properties or {}
@@ -99,6 +101,7 @@ def test_a_boot_takes_back_an_own_accounts_writer_it_no_longer_declares_and_keep
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    catalog_database: PostgresDatabase,
 ) -> None:
     _ns, namespace_uuid = _booted(_settings(tmp_path, monkeypatch, LANCE_PROVENANCE_WRITERS=f'["{_LINEAGE}", "{_RETIRED}"]'), openfga_store)
     namespace = fga_ids.namespace_object(namespace_uuid)
@@ -109,7 +112,7 @@ def test_a_boot_takes_back_an_own_accounts_writer_it_no_longer_declares_and_keep
 
     _booted(settings, openfga_store)
 
-    policy = maintenance_policies.get_policy(settings.registry_root, settings.storage_options(), "namespace", key=namespace_uuid)
+    policy = seeding.read_policy(catalog_database.url, "namespace", namespace_uuid)
     assert policy is not None and (policy.settings.retain_versions, policy.settings.retention_days) == (20, None), policy
     held: dict[str, set[str]] = {}
     for user, relation, obj in openfga_store.tuples():
@@ -122,18 +125,18 @@ def test_a_boot_that_declares_a_retention_keeps_a_hold_set_through_the_policy_do
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    catalog_database: PostgresDatabase,
 ) -> None:
     """[[LH-576]] A boot sets the retention it declares onto the policy it finds, as the policy door sets a change: a hold
     an admin set there stands, and the retention is the newly declared one."""
     _ns, namespace_uuid = _booted(_settings(tmp_path, monkeypatch, LANCE_PROVENANCE_RETAIN_VERSIONS="20"), openfga_store)
     declared = _settings(tmp_path, monkeypatch, LANCE_PROVENANCE_RETAIN_VERSIONS="30")
-    root, options = declared.registry_root, declared.storage_options()
-    held = {**_stored(root, options, namespace_uuid), "cleanup_enabled": False}
-    seeding.put_policy(root, options, held)
+    held = {**_stored(catalog_database, namespace_uuid), "cleanup_enabled": False}
+    seeding.put_policy(catalog_database.url, held, set_by=_ADMIN)
 
     _booted(declared, openfga_store)
 
-    assert maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid) == seeding.policy({**held, "retain_versions": 30})
+    assert seeding.read_policy(catalog_database.url, "namespace", namespace_uuid) == seeding.policy({**held, "retain_versions": 30})
 
 
 @pytest.mark.parametrize(
@@ -147,34 +150,17 @@ def test_a_boot_that_declares_no_retention_removes_only_the_policy_it_wrote(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    catalog_database: PostgresDatabase,
     changed_through_the_door: dict[str, object],
     stands: bool,
 ) -> None:
     declared = _settings(tmp_path, monkeypatch, LANCE_PROVENANCE_RETAIN_VERSIONS="20")
     _ns, namespace_uuid = _booted(declared, openfga_store)
-    root, options = declared.registry_root, declared.storage_options()
-    # The policy door merges what its caller sets into the record it finds (`policies._record`), as this does.
-    record = {**_stored(root, options, namespace_uuid), **changed_through_the_door}
-    seeding.put_policy(root, options, record)
+    # The policy door merges what its caller sets into the policy it finds (`policies._record`), as its author, as this does.
+    record = {**_stored(catalog_database, namespace_uuid), **changed_through_the_door}
+    if changed_through_the_door:
+        seeding.put_policy(catalog_database.url, record, set_by=_ADMIN)
 
     _booted(_settings(tmp_path, monkeypatch), openfga_store)
 
-    assert maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid) == (seeding.policy(record) if stands else None)
-
-
-def test_a_boot_that_declares_no_retention_leaves_a_policy_it_cannot_read(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
-) -> None:
-    """A record stored for the namespace that is no policy is not the one this step wrote, so the boot neither removes it
-    nor fails on it: the policy door is where it is replaced."""
-    declared = _settings(tmp_path, monkeypatch, LANCE_PROVENANCE_RETAIN_VERSIONS="20")
-    _ns, namespace_uuid = _booted(declared, openfga_store)
-    root, options = declared.registry_root, declared.storage_options()
-    seeding.put_policy(root, options, {"kind": "namespace", "id": ["not", "text"], "uuid": namespace_uuid})
-
-    _booted(_settings(tmp_path, monkeypatch), openfga_store)
-
-    with pytest.raises(maintenance_policies.MalformedPolicyError):
-        maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid)
+    assert seeding.read_policy(catalog_database.url, "namespace", namespace_uuid) == (seeding.policy(record) if stands else None)

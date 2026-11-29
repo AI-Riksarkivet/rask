@@ -15,7 +15,8 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 | Artifact | What | Where | Template |
 |---|---|---|---|
 | **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data, and lineage's provenance tables) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
-| **control-root records** | the governance objects: `_projects/`, `_warehouses/` (registry + bucket claims), `_declared_grants/` (the tuples the catalog wrote from git's declaration), `_trash/`, `_protection/`, `_policies/`, `_contracts/`, `_labels/`, `_label_definitions/`, `_transforms/`, `_tasks/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
+| **control-root records** | the governance objects: `_projects/`, `_warehouses/` (registry + bucket claims), `_declared_grants/` (the tuples the catalog wrote from git's declaration), `_trash/`, `_protection/`, `_policies/` (maintenance's cadence stamps), `_labels/`, `_label_definitions/`, `_transforms/`, `_tasks/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
+| **the catalog's database** | principals, roles, data contracts and maintenance policies: the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
 > cluster: `kubectl get volumesnapshotclass` answers *"the server doesn't have a resource type"*, and

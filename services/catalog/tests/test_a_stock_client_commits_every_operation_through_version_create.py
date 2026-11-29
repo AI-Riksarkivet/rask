@@ -27,6 +27,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -37,16 +38,18 @@ import boto3
 import httpx
 import lance
 import lance_namespace
+import psycopg
 import pyarrow as pa
 import pytest
 from lance.bitmap import Bitmap
 from lance.commit import CommitConflictError
 from lance.dataset import AlterColumn, Index, Transaction
 from lance.optimize import Compaction
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
-from catalog.services import table_claims
+from catalog.services import contracts, table_claims
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed import fga_reads, fga_writes
@@ -54,16 +57,17 @@ from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.lancekit import manifest_wire
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_records, commit_turns, control_prefixes
-from lakehouse.records.record_store import put_record, record_key
+from lakehouse.records import commit_records, commit_turns
 from lakehouse.storage import conditional_records
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.integration import store_requests
 from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 
 
 _TOKEN = {"Authorization": "Bearer t"}
@@ -2162,36 +2166,86 @@ def test_a_tables_contract_is_held_on_every_commit_a_stock_client_or_a_door_make
     ]
 
 
-def test_a_table_already_breaking_its_contract_is_not_frozen_and_an_unreadable_contract_is_its_owners_to_end(served: Served) -> None:
-    """A commit is refused for what it breaks. A contract the table stopped meeting past the catalog's doors (here: put
-    straight on the control root, as a set racing a commit leaves it) refuses no commit that leaves the breach as it
-    was, and still refuses one that breaks another column. A record that is no contract refuses every commit, since it
-    may be the one a commit breaks, until its owner replaces or deletes it at the contract's own doors."""
-    from catalog.core.config import get_settings
-
+def test_a_table_already_breaking_its_contract_is_not_frozen(served: Served, catalog_database: PostgresDatabase) -> None:
+    """A commit is refused for what it breaks. A contract the table stopped meeting refuses no commit that leaves the
+    breach as it was, and still refuses one that breaks another column. Only a set racing a commit leaves a table so (the
+    commit read the contract the set replaced), so the breached contract is written into the catalog's database here."""
     stock = _created(served)
-    table, settings = "/v1/table/lance_catalog$db$t", get_settings()
+    table = "/v1/table/lance_catalog$db$t"
     uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    key = record_key(control_prefixes.CONTRACTS, "table", uuid)
     breached = _with_v({"name": "v", "physicalType": "int32"}, "1.0.0")
-    put_record(settings.registry_root, settings.storage_options(), key, record={"table_uuid": uuid, "document": breached, "set_at": "2026-11-16T00:00:00Z"})
+    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
+        owner.execute("INSERT INTO rask.contracts (table_uuid, document, version) VALUES (%s, %s, 1)", (uuid, Jsonb(breached)))
 
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
     assert _answered(served, f"{table}/add_columns", {"new_columns": [{"name": "m", "expression": "id + 1"}]}) == (200, None)
     assert _answered(served, f"{table}/drop_columns", {"columns": ["v"]}) == (409, 19)
     assert _opened(stock).version == 3
 
-    put_record(
-        settings.registry_root, settings.storage_options(), key, record={"table_uuid": uuid, "document": {"kind": "x"}, "set_at": "2026-11-16T00:00:00Z"}
-    )
-    assert _answered(served, f"{table}/add_columns", {"new_columns": [{"name": "k", "expression": "id + 2"}]}) == (500, 18)
-    assert httpx.post(f"{served.url}{_CONTRACT_DOOR}/describe", headers=_TOKEN).status_code == 500
-    assert _answered(served, f"{_CONTRACT_DOOR}/set", _CONTRACT) == (200, None)
-    put_record(
-        settings.registry_root, settings.storage_options(), key, record={"table_uuid": uuid, "document": {"kind": "x"}, "set_at": "2026-11-16T00:00:00Z"}
-    )
-    assert _answered(served, f"{_CONTRACT_DOOR}/delete") == (200, None)
-    assert _answered(served, f"{table}/add_columns", {"new_columns": [{"name": "k", "expression": "id + 2"}]}) == (200, None)
+
+@pytest.fixture
+def served_pooling_three(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
+    """``served`` with three connections in the catalog's pool: one contract set holds its transaction open while a second
+    takes its own and a commit reads the table's governance."""
+    yield from _serve(Served(url="", root=tmp_path / "root"), {**_local_root(tmp_path), "RASK_DATABASE_POOL_SIZE": "3"}, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("breaks_the_first", "expected"),
+    [
+        pytest.param(True, ((200, None), ((409, 19), (200, None)), "second"), id="the-first-is-refused"),
+        pytest.param(False, (None, ((200, None), (409, 14)), "first"), id="the-first-lands"),
+    ],
+)
+def test_two_contract_sets_at_once_have_one_winner_and_a_refused_one_leaves_the_contract_as_it_was(
+    served_pooling_three: Served,
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    breaks_the_first: bool,
+    expected: tuple[tuple[int, int | None] | None, tuple[tuple[int, int | None], tuple[int, int | None]], str],
+) -> None:
+    """R09. Two sets of one table's contract at once. The first is held at its second read of the table, which it makes
+    with its row written, and the second is sent while it is held. Where a commit drops the column only the first names
+    meanwhile, the first is refused and the contract is the second's, as if the first had never been asked; where none
+    does, the first lands, and the second, which read the contract the first replaced, is told to set again."""
+    from catalog.api.v1.endpoints import contracts as contract_doors
+
+    served = served_pooling_three
+    _created(served)
+    table = "/v1/table/lance_catalog$db$t"
+    assert _answered(served, f"{table}/alter_columns", {"alterations": [{"path": "v", "nullable": False}]}) == (200, None)
+    assert _answered(served, f"{table}/add_columns", {"new_columns": [{"name": "w", "expression": "id + 1"}]}) == (200, None)
+    standing = _with_v({"name": "v", "logicalType": "string", "physicalType": "string", "required": True}, "1.0.0")
+    assert _answered(served, f"{_CONTRACT_DOOR}/set", standing) == (200, None)
+    named = standing["schema"][0]
+    first = {**standing, "version": "2.0.0", "schema": [{**named, "properties": [*named["properties"], {"name": "w", "physicalType": "int64"}]}]}
+    second = _without_v("3.0.0")
+    reading = contract_doors._require_described
+    reads: dict[str, int] = {}
+    held, release = threading.Event(), threading.Event()
+
+    def described(door_table: table_claims.DoorTable, so: StorageOptions, contract: contracts.Contract) -> None:
+        reads[contract.version] = reads.get(contract.version, 0) + 1
+        if contract.version == first["version"] and reads[contract.version] == 2:
+            held.set()
+            assert release.wait(30), "the first set was never released"
+        reading(door_table, so, contract)
+
+    monkeypatch.setattr(contract_doors, "_require_described", described)
+    dropped = None
+    with ThreadPoolExecutor(2) as pool:
+        first_set = pool.submit(_answered, served, f"{_CONTRACT_DOOR}/set", first)
+        assert held.wait(30), "the first set never reached its second read of the table"
+        second_set = pool.submit(_answered, served, f"{_CONTRACT_DOOR}/set", second)
+        until_waiting_on_a_lock(catalog_database, 1, unless=second_set.done)
+        if breaks_the_first:
+            dropped = _answered(served, f"{table}/drop_columns", {"columns": ["w"]})
+        release.set()
+        answers = (first_set.result(timeout=60), second_set.result(timeout=60))
+
+    described_now = httpx.post(f"{served.url}{_CONTRACT_DOOR}/describe", headers=_TOKEN).json()["contract"]
+    stands = {"first": first, "second": second}
+    assert (dropped, answers, described_now) == (expected[0], expected[1], stands[expected[2]])
 
 
 @pytest.mark.parametrize(
@@ -2208,6 +2262,7 @@ def test_a_table_already_breaking_its_contract_is_not_frozen_and_an_unreadable_c
         pytest.param({"schema": [{"name": "t", "properties": [{"name": "v", "physicalType": "string", "unique": True}]}]}, 406, 0, id="unique-on-no-key"),
         pytest.param({"servers": [{"server": "prod", "type": "s3"}]}, 400, 13, id="a-field-outside-the-subset"),
         pytest.param({"apiVersion": "v2.2.2"}, 400, 13, id="another-odcs-major"),
+        pytest.param({"name": "the lake\u0000"}, 400, 13, id="a-nul-the-database-cannot-hold"),
         pytest.param({"schema": [{"name": "t", "properties": [{"name": "v", "physicalType": "int32"}]}]}, 409, 19, id="a-type-the-table-does-not-hold"),
         pytest.param(
             {"schema": [{"name": "t", "properties": [{"name": "v", "logicalType": "integer", "physicalType": "string"}]}]},
@@ -2222,7 +2277,8 @@ def test_a_table_already_breaking_its_contract_is_not_frozen_and_an_unreadable_c
 )
 def test_a_contract_the_catalog_cannot_hold_the_table_to_is_refused_and_none_is_set(served: Served, change: dict[str, Any], status: int, code: int) -> None:
     """A quality or freshness rule is a check nobody runs, so it is refused as unsupported (406); a document outside the
-    enforced subset is malformed (400); one the table does not meet now is refused for the table's state (409, code 19)."""
+    enforced subset, or holding a NUL character the catalog's database cannot store, is malformed (400); one the table does
+    not meet now is refused for the table's state (409, code 19)."""
     _created(served)
 
     assert _answered(served, f"{_CONTRACT_DOOR}/set", {**_CONTRACT, **change}) == (status, code)

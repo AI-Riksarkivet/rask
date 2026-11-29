@@ -1391,8 +1391,8 @@ export interface paths {
          *     tenant's. Narrowing here would hide exactly the retention record an operator is looking for while
          *     offboarding.
          *
-         *     Tolerant like every other listing: an unreadable warehouse or policy record is skipped with a warning
-         *     by the registry primitives themselves.
+         *     Tolerant like every other listing: an unreadable warehouse record is skipped with a warning by the registry
+         *     primitives themselves.
          */
         get: operations["list_project_policies_management_v1_projects__id__policies_get"];
         put?: never;
@@ -1438,8 +1438,8 @@ export interface paths {
          *     (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
          *
          *     **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-         *     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its record), so
-         *     no role of a retired tenant keeps a grant.
+         *     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+         *     role of a retired tenant keeps a grant.
          *
          *     **Emptiness is bottom-up**: a project holding warehouses
          *     refuses 409 and NAMES them — a refusal that does not say what blocks it just moves the search to the
@@ -1546,12 +1546,13 @@ export interface paths {
         put?: never;
         /**
          * Create Role
-         * @description Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its record.
+         * @description Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
          *
          *     A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-         *     when the record cannot be written, so a role is listed only once it can be governed; an edge left by a request that
-         *     died between the two names a uuid no record holds, which grants nothing. The role starts with no assignee: filling
-         *     it is the security admins' (``can_manage_assignees``), a different authority from minting it.
+         *     when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+         *     between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+         *     starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+         *     minting it.
          */
         post: operations["create_role_management_v1_projects__project_id__roles_post"];
         delete?: never;
@@ -1577,7 +1578,7 @@ export interface paths {
         /**
          * Delete Role
          * @description End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-         *     reaches the role: every tuple naming it and on it, and its record (:func:`role_grants.end_role`).
+         *     reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`).
          *
          *     Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
          *     ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
@@ -1931,6 +1932,10 @@ export interface paths {
          *     contract's schema on every commit and nothing else. The table must meet the contract now, and a contract that takes
          *     back what the standing one promises carries a higher major version. From then on a commit that drops, renames,
          *     retypes or loosens a contracted column is refused 409 (code 19), through every door and from a stock client alike.
+         *
+         *     The set is one transaction: it reads the contract the table holds, writes the new one over it while it is still the
+         *     one read (two sets at once: the second is answered 409, code 14, to set again), and reads the table again before it
+         *     commits, so a refusal leaves the contract exactly as it was.
          */
         post: operations["set_table_contract_management_v1_table__id__contract_set_post"];
         delete?: never;

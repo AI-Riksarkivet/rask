@@ -28,7 +28,6 @@ __all__ = [
     "COMMIT_MARKS",
     "COMMIT_PENDING",
     "COMMIT_TURNS",
-    "CONTRACTS",
     "CONTROL_OUTBOX",
     "CONTROL_PREFIXES",
     "DECLARED_GRANTS",
@@ -50,7 +49,6 @@ __all__ = [
     "PROTECTION",
     "QUEUE_PREFIXES",
     "RECORD_PREFIXES",
-    "ROLES",
     "STAGING",
     "TABLE_INPUTS",
     "TIMERS",
@@ -80,13 +78,10 @@ MAINTENANCE_FILES: Final = "_maintenance_files"
 CLONE_ENDINGS: Final = "_clone_endings"
 ERASURE_OBLIGATIONS: Final = "_erasure_obligations"
 ERASURE_RELEASES: Final = "_erasure_releases"
-#: A table's data contract, keyed by its uuid (ADR 0212).
-CONTRACTS: Final = "_contracts"
 #: A project's label definitions, and the labels attached to each table or namespace (ADR 0211).
 LABEL_DEFINITIONS: Final = "_label_definitions"
 LABELS: Final = "_labels"
 TABLE_INPUTS: Final = "_table_inputs"
-ROLES: Final = "_roles"
 #: The tuples the catalog wrote from what git declares, one record each ([[XC-213]]).
 DECLARED_GRANTS: Final = "_declared_grants"
 
@@ -131,9 +126,7 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         CLONE_ENDINGS,
         ERASURE_OBLIGATIONS,
         ERASURE_RELEASES,
-        CONTRACTS,
         TABLE_INPUTS,
-        ROLES,
         DECLARED_GRANTS,
         LABEL_DEFINITIONS,
         LABELS,

@@ -115,6 +115,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{- define "lance.postgresClients" -}}
 {{- $out := list "catalog" "catalog-migrate" "postgres-provision" -}}
+{{- if .Values.maintenance.enabled }}{{- $out = append $out "maintenance-worker" }}{{- end -}}
 {{- if .Values.openfga.enabled }}{{- $out = append $out "openfga-migrate" }}{{- end -}}
 {{- if .Values.openbao.enabled }}{{- $out = append $out "openbao" }}{{- end -}}
 {{- toJson $out -}}
@@ -123,7 +124,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}
 
 {{- define "lance.databaseConsumers" -}}
-{{- toJson (dict "catalog" (dict "sa" "catalog") "migrator" (dict "sa" "catalog-migrate")) -}}
+{{- $out := dict "catalog" (dict "sa" "catalog") "migrator" (dict "sa" "catalog-migrate") -}}
+{{- if .Values.maintenance.enabled }}{{- $_ := set $out "maintenance" (dict "sa" "maintenance") }}{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{- define "lance.databaseStoreRoles" -}}
@@ -268,6 +271,7 @@ spec:
 {{- end -}}
 {{- if not $v.postgres.enabled -}}
 {{- $dialers := list "catalog" "catalog-migrate" -}}
+{{- if $v.maintenance.enabled }}{{- $dialers = append $dialers "maintenance-worker" }}{{- end -}}
 {{- if $v.openfga.enabled }}{{- $dialers = concat $dialers (list "authorization-controller" "openfga-migrate") }}{{- end -}}
 {{- $rows = append $rows (dict "name" "postgres" "value" "postgres.egress" "rules" $v.postgres.egress "reaches" "the platform's Postgres at postgres.externalHost" "components" $dialers) -}}
 {{- end -}}

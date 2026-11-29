@@ -88,9 +88,13 @@ EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     # provisioning Job sets it. No pod that connects to the catalog's database holds it.
     "database-issuer": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
     # Each consumer's database credential, issued by the store's engine to the consumer's own identity at each read and
-    # mounted by that consumer alone; the catalog's role may issue its own too, as it logs in to the store as itself.
+    # mounted by that consumer alone; a consumer that logs in to the store as itself may issue its own too.
     "database/creds/rask-catalog": {"store": frozenset({"catalog", "ESO as rask-sa-catalog"}), "pods": frozenset({"Deployment/rask-catalog"})},
     "database/creds/rask-migrator": {"store": frozenset({"ESO as rask-sa-catalog-migrate"}), "pods": frozenset({"Job/rask-catalog-migrate-r1"})},
+    "database/creds/rask-maintenance": {
+        "store": frozenset({"maintenance", "ESO as rask-sa-maintenance"}),
+        "pods": frozenset({"Deployment/rask-maintenance-worker"}),
+    },
     "object-store-root": {
         "store": frozenset({"eso"}),
         # The store itself, rask's provisioning hook, and the dev store's own operator stand-in that puts the event

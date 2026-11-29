@@ -11,6 +11,8 @@ Not listed, each for its own reason:
 - The trash record (:mod:`lakehouse.records.trash`) is the record of an object that is not live, and a drop files it
   rather than ending it.
 - Grants live in OpenFGA; the catalog's ``authz.object_grants`` revokes them.
+- A table's data contract and a table's or namespace's maintenance policy are rows of the catalog's database (ADR 0230),
+  which the catalog's ``services.object_endings`` ends with these, under the same uuid.
 - Location claims and base records are keyed by the table's location, and the claim records the uuid.
 - A clone's ending (:mod:`catalog.services.clone_ending_records`) is keyed by its location too, and is filed BY the ending of the
   object, to outlive it until the clone's holds are released: ending it here would end it before its work is done.
@@ -36,12 +38,10 @@ __all__ = [
 #: Every control-root registry holding one record per object under its uuid.
 OBJECT_RECORD_PREFIXES: Final = (
     protection.PREFIX,
-    maintenance_policies.PREFIX,
     history_fences.PREFIX,
     commit_turns.PREFIX,
     commit_records.MARKS_PREFIX,
     control_prefixes.LABELS,
-    control_prefixes.CONTRACTS,
 )
 
 

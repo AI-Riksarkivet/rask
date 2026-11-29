@@ -32,6 +32,7 @@ from lakehouse.process.log_handler import DiagnosticFormatter
 from lakehouse.records import location_claims
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.store_session import IssuedSession, WebIdentity
+from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
 
 
@@ -98,7 +99,7 @@ def doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClien
     The manifest read is the catalog's own open, not the vend, and needs a live store. The control root, where each door
     reads the table's location claim for its uuid, is a local directory.
     """
-    application = FastAPI()
+    application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(tables.spec_router)
     application.include_router(credentials.management_router)

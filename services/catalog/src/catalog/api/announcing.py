@@ -24,7 +24,6 @@ from pydantic import BaseModel, ConfigDict
 from catalog.api.authz import decisions
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, FgaClientDep, ObjectUuidsDep, Resolver, ResolverDep, SettingsDep, app_wire, originator_hint
 from catalog.core.config import Settings
-from catalog.core.database import Database
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event
 from catalog.schemas import AnnouncementIntentsFinishResponse, RoleRecord
 from catalog.services import announcement_intents, principals, roles, subject_tuples, table_claims
@@ -46,6 +45,7 @@ from catalog.services.announcement_intents import (
     TupleHeld,
     Unregistered,
 )
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
@@ -366,7 +366,8 @@ class Announcer:
                 async with self._database.reading() as session:
                     return await principals.read_record(session, principal) is not None
             case RoleEnded(project=project, role=role):
-                return await self._absent(lambda root, so: roles.find_role(root, so, project, role_id=role))
+                async with self._database.reading() as session:
+                    return await roles.read_role(session, project, role) is None
             case TrashedUnder(uuid=uuid, attempt=drop):
                 return await self._drop_landed(uuid, drop, withdrawing=withdrawing)
 

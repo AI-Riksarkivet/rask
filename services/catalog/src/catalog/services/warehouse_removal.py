@@ -25,12 +25,13 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.core import native
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import clone_endings, namespace_subtrees, table_claims
+from catalog.services import clone_endings, namespace_subtrees, object_endings, table_claims
 from catalog.services.clone_ending_records import CloneEnding
 from catalog.services.governed_object import GovernedObject
 from catalog.services.tables import destroy
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, trash
+from lakehouse.records import base_registry, clone_sources, data_directories, location_claims
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord
@@ -212,7 +213,7 @@ async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[Namesp
     return located
 
 
-async def forget_trashed(settings: CatalogStore, entry: TrashRecord, *, purge: bool) -> None:
+async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
     """End what one trashed object kept for an undrop besides its grants, as the trash's own ending does
     (:func:`lakehouse.records.trash.end`): its records, a table's claim and base record, then its record.
 
@@ -227,7 +228,7 @@ async def forget_trashed(settings: CatalogStore, entry: TrashRecord, *, purge: b
     if purge and (location := entry.location):
         registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=so)
         await run_in_threadpool(partial(data_directories.delete_table_directories, registry, location, uuid=uuid, storage_options=so))
-    await run_in_threadpool(partial(trash.end, settings.registry_root, so, entry, kind=entry.kind, uuid=uuid))
+    await object_endings.end_trashed(settings, database, entry, kind=entry.kind, uuid=uuid)
 
 
 def require_bucket_purgeable(settings: Settings, records: list[WarehouseRecord], record: WarehouseRecord, *, warehouse_id: str) -> None:

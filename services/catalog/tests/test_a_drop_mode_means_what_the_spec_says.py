@@ -41,6 +41,7 @@ from catalog.api.v1.endpoints import namespaces as ns_ep
 from catalog.core.modes import DropMode
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.naming import UUID_PROPERTY
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
 from tests.unit.named_resolver import door_resolver
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
@@ -100,16 +101,18 @@ async def _drop(
     monkeypatch.setattr(ns_ep.native, "call", _native)
 
     ns, settings = MagicMock(), _SETTINGS
-    return await ns_ep.drop_namespace(
-        context=AuthzContext(client=None, settings=settings, token=None),
-        id="ghost",
-        keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-        ns=ns,
-        resolver=door_resolver(settings),
-        announcer=unfiled(_Announced()),
-        body=DropNamespaceRequest(id=["ghost"], mode=mode, behavior=behavior),
-        uuids=NO_OBJECT_UUIDS,
-    )
+    async with opened_catalog_database() as database:
+        return await ns_ep.drop_namespace(
+            context=AuthzContext(client=None, settings=settings, token=None),
+            database=database,
+            id="ghost",
+            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+            ns=ns,
+            resolver=door_resolver(settings),
+            announcer=unfiled(_Announced()),
+            body=DropNamespaceRequest(id=["ghost"], mode=mode, behavior=behavior),
+            uuids=NO_OBJECT_UUIDS,
+        )
 
 
 def test_the_drop_vocabulary_is_its_own_closed_set() -> None:

@@ -174,7 +174,7 @@ tests:
   # past the first one, and not before; the series exists at 0 from the pool's opening.
   - interval: 1m
     input_series:
-      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-catalog@rask-postgres:5432/catalog"}'
         values: "0+1x30"
     alert_rule_test:
       - eval_time: 9m
@@ -194,9 +194,9 @@ tests:
   # service's pool timing out.
   - interval: 1m
     input_series:
-      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+      - series: 'db_client_connection_timeouts_total{service_name="catalog", db_client_connection_pool_name="rask-catalog@rask-postgres:5432/catalog"}'
         values: "0 0 4 9 9+0x26"
-      - series: 'db_client_connection_timeouts_total{service_name="maintenance", db_client_connection_pool_name="rask-postgres:5432/catalog"}'
+      - series: 'db_client_connection_timeouts_total{service_name="maintenance", db_client_connection_pool_name="rask-maintenance@rask-postgres:5432/catalog"}'
         values: "0+1x30"
     alert_rule_test:
       - eval_time: 15m
@@ -741,7 +741,7 @@ tests:
               lance_maintenance_refused_by: "vend_denied"
             exp_annotations:
               summary: "Maintenance of a table is parked (vend_denied)"
-              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is a maintenance policy record of the table, its namespace or its project that cannot be read as a policy, which may be a legal hold: rewrite it through the policy door. The maintenance_policy_malformed ERROR line names the table and the record's fault."
+              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is the claim on the table's bucket, which names the project whose policy may govern the table, that cannot be read as one, so that policy may be a legal hold: the claim under _warehouses/bucket-claims/ is the catalog's, written when a warehouse first took the bucket. The maintenance_bucket_claim_unreadable ERROR line names the table and the claim's fault."
       - eval_time: 29h
         alertname: MaintenanceTableParked
         exp_alerts:
@@ -751,7 +751,7 @@ tests:
               lance_maintenance_refused_by: "vend_denied"
             exp_annotations:
               summary: "Maintenance of a table is parked (vend_denied)"
-              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is a maintenance policy record of the table, its namespace or its project that cannot be read as a policy, which may be a legal hold: rewrite it through the policy door. The maintenance_policy_malformed ERROR line names the table and the record's fault."
+              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is the claim on the table's bucket, which names the project whose policy may govern the table, that cannot be read as one, so that policy may be a legal hold: the claim under _warehouses/bucket-claims/ is the catalog's, written when a warehouse first took the bucket. The maintenance_bucket_claim_unreadable ERROR line names the table and the claim's fault."
 
   # A pod replaced between two refused passes: the new pod's series begins at 0 too, so its first count pages.
   - interval: 1h
@@ -773,7 +773,7 @@ tests:
               lance_maintenance_refused_by: "vend_denied"
             exp_annotations:
               summary: "Maintenance of a table is parked (vend_denied)"
-              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is a maintenance policy record of the table, its namespace or its project that cannot be read as a policy, which may be a legal hold: rewrite it through the policy door. The maintenance_policy_malformed ERROR line names the table and the record's fault."
+              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is the claim on the table's bucket, which names the project whose policy may govern the table, that cannot be read as one, so that policy may be a legal hold: the claim under _warehouses/bucket-claims/ is the catalog's, written when a warehouse first took the bucket. The maintenance_bucket_claim_unreadable ERROR line names the table and the claim's fault."
 
   # One refused pass, then a grant: once a 25h window holds no count, the alert resolves.
   - interval: 1h
@@ -790,7 +790,7 @@ tests:
               lance_maintenance_refused_by: "table_not_governed"
             exp_annotations:
               summary: "Maintenance of a table is parked (table_not_governed)"
-              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is a maintenance policy record of the table, its namespace or its project that cannot be read as a policy, which may be a legal hold: rewrite it through the policy door. The maintenance_policy_malformed ERROR line names the table and the record's fault."
+              description: "A table's pass was parked in the last day, so its superseded versions are not reclaimed. vend_denied is a 403: this identity holds no can_maintain on the id, or the id names no table, which is what a stale lineage.dataset_id stamp leaves. table_not_governed is a 404. Grant the id, or fix the stamp or the location. The maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset. policy_unreadable is the claim on the table's bucket, which names the project whose policy may govern the table, that cannot be read as one, so that policy may be a legal hold: the claim under _warehouses/bucket-claims/ is the catalog's, written when a warehouse first took the bucket. The maintenance_bucket_claim_unreadable ERROR line names the table and the claim's fault."
       - eval_time: 30h
         alertname: MaintenanceTableParked
         exp_alerts: []

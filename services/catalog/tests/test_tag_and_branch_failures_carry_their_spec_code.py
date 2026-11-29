@@ -62,6 +62,7 @@ from catalog.services import table_claims
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.refs import create_branch, create_tag, delete_branch, delete_tag, get_tag_version, list_branches, list_tags, update_tag
+from lakehouse.database import Database
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
@@ -108,12 +109,12 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 
 @pytest.fixture
-def table(ns, tmp_path: Path) -> DoorTable:  # noqa: ANN001
+def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``, holding its location under a uuid as every table does (ADR 0173 §6)."""
     claims = ClaimStore(control_root=str(tmp_path / "control"))
-    location = door_table(ns, claims, TABLE_ID, announces=lambda _operation: True).location
+    location = door_table(ns, claims, TABLE_ID, announces=lambda _operation: True, database=catalog_pool).location
     table_claims.claim_new_table(ns, claims, location, table="db$rows", segments=TABLE_ID, table_uuid=str(uuid4()))
-    return door_table(ns, claims, TABLE_ID, announces=lambda _operation: True)
+    return door_table(ns, claims, TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
 
 
 @pytest.mark.parametrize("tag", [pytest.param(ABSENT, id="absent"), pytest.param(TOO_LONG_FOR_A_KEY_SEGMENT, id="no-ref-file-can-name-it")])

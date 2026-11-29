@@ -37,6 +37,7 @@ from lance_namespace import connect
 from catalog.core.lineage_emit import make_emitter
 from catalog.services.tables import versions
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.options import StorageOptions
 from lineage.models import parse_event
@@ -283,7 +284,9 @@ def test_a_recreated_branch_emits_a_different_identifier_for_the_same_version(
     assert listed.get("branch_identifier") == second["branchIdentifier"], listed
 
 
-def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_raises_nothing(real_ns_client: TestClient, location: str, tmp_path: Path) -> None:
+def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_raises_nothing(
+    real_ns_client: TestClient, location: str, tmp_path: Path, catalog_pool: Database
+) -> None:
     """A transaction the branch never committed walks down to the branch's first manifest, which panics on
     ``read_transaction`` (pylance 12.0.0). The lookup runs after a committed restore, so it must answer
     "unknown" rather than raise into a 500 that skips the door's idempotency record."""
@@ -294,7 +297,7 @@ def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_rais
     from catalog.core.config import get_settings
     from catalog.services import table_claims
 
-    table = door_table(ns, table_claims.claim_store(get_settings()), ["lance_catalog", "lh214", "t"], announces=lambda _operation: True)
+    table = door_table(ns, table_claims.claim_store(get_settings()), ["lance_catalog", "lh214", "t"], announces=lambda _operation: True, database=catalog_pool)
     assert versions.committed_version(table, StorageOptions(), "00000000-0000-0000-0000-000000000000", branch=BRANCH) is None
 
 

@@ -68,10 +68,11 @@ unprovisioned secret is a fail-closed outage at first use, not a fallback. Each 
   development for the `postgres` fixture's server.
 - No database password is a secret a pod reads (ADR 0230 §8, [[LH-614]]). The store's database secrets engine at
   `postgres.catalog.credentials.mount` holds a connection to the catalog's database as the issuer role
-  (`postgres.catalog.roles.issuer`) and one engine role per consumer, `<release>-catalog` and `<release>-migrator`
-  (maintenance's comes when it opens the database, [[LH-625]]), each the document `database-role-<engine role>.json` of the ConfigMap
+  (`postgres.catalog.roles.issuer`) and one engine role per consumer, `<release>-catalog`, `<release>-migrator` and
+  `<release>-maintenance` (while the chart runs maintenance), each the document `database-role-<engine role>.json` of the ConfigMap
   `<release>-secret-store-identities`; ESO's `VaultDynamicSecret` generators read `<mount>/creds/<release>-catalog` as
-  the catalog's identity and `<mount>/creds/<release>-migrator` as the migration Job's, each through its store role
+  the catalog's identity, `<mount>/creds/<release>-migrator` as the migration Job's and `<mount>/creds/<release>-maintenance`
+  as maintenance's, each through its store role
   `<release>-database-<consumer>`, whose tokens live as long as the credential, into their credential files. The
   base roles, the issuer and the database are the platform DBA's, the engine's connection the store operator's
   ([OPERATORS.md](../OPERATORS.md) § 9).

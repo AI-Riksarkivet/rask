@@ -86,6 +86,12 @@
 - { name: MAINTENANCE_S3_PLATFORM_BUCKETS, value: {{ include "lance.maintenancePlatformBuckets" . | quote }} }
 - { name: MAINTENANCE_S3_REGION, value: "us-east-1" }
 - { name: LANCE_EXTERNAL_BLOB_BASES, value: {{ include "lance.externalBlobBases" . | quote }} }
+{{- include "lance.databaseEnv" (list $root "maintenance") | nindent 0 }}
+{{- with $root.Values.postgres.catalog.pool }}
+- { name: RASK_DATABASE_POOL_SIZE, value: {{ required "postgres.catalog.pool.maintenanceSize is required" .maintenanceSize | quote }} }
+- { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }
+- { name: RASK_DATABASE_RECYCLE_SECONDS, value: {{ required "postgres.catalog.pool.recycleSeconds is required" .recycleSeconds | quote }} }
+{{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -120,12 +126,27 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ $grace }}
       {{- include "lance.spreadConstraints" "maintenance-worker" | nindent 6 }}
-      {{- include "lance.podSecurityContext" . | nindent 6 }}
+      {{- include "lance.databasePodSecurityContext" . | nindent 6 }}
       serviceAccountName: {{ include "lance.fullname" . }}-sa-maintenance
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      initContainers:
+        - name: schema
+          image: "{{ include "lance.catalogImage" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "lance.securityContext" . | nindent 10 }}
+          args: ["python", "-m", "catalog.schema", "wait"]
+          env:
+            {{- include "lance.databaseEnv" (list $root "maintenance") | nindent 12 }}
+            - { name: RASK_DATABASE_SCHEMA_WAIT_SECONDS, value: {{ required "postgres.catalog.schemaWaitSeconds is required" .Values.postgres.catalog.schemaWaitSeconds | quote }} }
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "512Mi" }
+          volumeMounts:
+            {{- include "lance.tmpMount" . | nindent 12 }}
+            {{- include "lance.databaseCredential" (list $root "mounts" "maintenance") | nindent 12 }}
       containers:
         - name: worker
           image: "{{ include "lance.catalogImage" . }}"
@@ -150,8 +171,10 @@ spec:
             {{- include "lance.storeIdentity" (list . .Values.maintenance.appId "mounts") | nindent 12 }}
             {{- include "lance.busIdentity" (list $root "mounts") | nindent 12 }}
             {{- include "lance.otlpIdentity" (list $root "mounts") | nindent 12 }}
+            {{- include "lance.databaseCredential" (list $root "mounts" "maintenance") | nindent 12 }}
       volumes:
         {{- include "lance.tmpVolume" . | nindent 8 }}
+        {{- include "lance.databaseCredential" (list $root "volumes" "maintenance") | nindent 8 }}
         {{- include "lance.storeIdentity" (list $root .Values.maintenance.appId "volumes") | nindent 8 }}
         {{- include "lance.identityTokens" (list "volumes" "rask-catalog" (include "lance.objectStoreAudience" .)) | nindent 8 }}
         {{- include "lance.busIdentity" (list $root "volumes") | nindent 8 }}

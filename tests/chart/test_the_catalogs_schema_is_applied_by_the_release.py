@@ -1,11 +1,12 @@
-"""The release applies the catalog's database schema, and a catalog pod serves only once it is applied (ADR 0230 §11,
-[[LH-613]]).
+"""The release applies the catalog's database schema, and a pod that reads the catalog's database works only once it is
+applied (ADR 0230 §11, [[LH-613]], [[LH-616]]).
 
 The migration is a plain Job named by the release revision, applied with the release so `--wait-for-jobs` waits for it
 beside the pods (a Helm hook would deadlock that wait), and an Argo CD `Sync` hook. It runs the catalog's own image as
 the migrator role, whose credential is a mounted file. Each catalog pod's init step waits for the schema as the
-catalog's role, from the same kind of file. Each file is readable by its owner and the pod's group, which the pod names
-as the image's user, and by no other account; no database credential rides any environment.
+catalog's role, and each maintenance pod's as maintenance's, from the same kind of file. Each file is readable by its
+owner and the pod's group, which the pod names as the image's user, and by no other account; no database credential
+rides any environment.
 """
 
 from tests.chart.chart_render import DEFAULT_ARGS, render
@@ -34,10 +35,10 @@ def _credential(pod: dict, container: dict) -> tuple[str | None, int | None, int
 
 
 def _secret_env(docs: tuple[dict, ...]) -> list[str]:
-    """Every env entry of the catalog's pods and the migration Job that takes its value from a Secret."""
+    """Every env entry of the catalog's pods, maintenance's and the migration Job that takes its value from a Secret."""
     found = []
     for doc in docs:
-        if doc.get("kind") not in {"Deployment", "Job"} or not doc["metadata"]["name"].startswith(("rask-catalog", "rask-catalog-migrate")):
+        if doc.get("kind") not in {"Deployment", "Job"} or not doc["metadata"]["name"].startswith(("rask-catalog", "rask-maintenance-worker")):
             continue
         pod = doc["spec"]["template"]["spec"]
         for container in [*(pod.get("initContainers") or []), *pod["containers"]]:
@@ -46,16 +47,20 @@ def _secret_env(docs: tuple[dict, ...]) -> list[str]:
     return found
 
 
-def test_the_release_migrates_the_catalogs_schema_and_each_catalog_pod_waits_for_it() -> None:
+def test_the_release_migrates_the_catalogs_schema_and_each_pod_reading_it_waits_for_it() -> None:
     docs = render(*DEFAULT_ARGS)
 
     job = _workload(docs, "Job", "rask-catalog-migrate-r1")
     catalog = _workload(docs, "Deployment", "rask-catalog")
-    job_pod, catalog_pod = job["spec"]["template"]["spec"], catalog["spec"]["template"]["spec"]
+    maintenance = _workload(docs, "Deployment", "rask-maintenance-worker")
+    job_pod, catalog_pod, maintenance_pod = (workload["spec"]["template"]["spec"] for workload in (job, catalog, maintenance))
     [migrate] = job_pod["containers"]
     assert [init["name"] for init in catalog_pod.get("initContainers") or []] == ["schema"]
+    assert [init["name"] for init in maintenance_pod.get("initContainers") or []] == ["schema"]
     [schema] = catalog_pod["initContainers"]
     [server] = catalog_pod["containers"]
+    [maintenance_schema] = maintenance_pod["initContainers"]
+    [worker] = maintenance_pod["containers"]
 
     assert "helm.sh/hook" not in job["metadata"].get("annotations", {})
     assert job["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "Sync"
@@ -66,4 +71,8 @@ def test_the_release_migrates_the_catalogs_schema_and_each_catalog_pod_waits_for
     assert schema["securityContext"] == server["securityContext"]
     assert _credential(catalog_pod, schema) == ("rask-database-catalog", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])
     assert _credential(catalog_pod, server) == ("rask-database-catalog", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])
+    assert (maintenance_schema["image"], maintenance_schema["args"]) == (server["image"], ["python", "-m", "catalog.schema", "wait"])
+    assert maintenance_schema["securityContext"] == worker["securityContext"]
+    assert _credential(maintenance_pod, maintenance_schema) == ("rask-database-maintenance", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])
+    assert _credential(maintenance_pod, worker) == ("rask-database-maintenance", 0o440, _IMAGE_USER, [_CREDENTIAL_DIR])
     assert _secret_env(docs) == []

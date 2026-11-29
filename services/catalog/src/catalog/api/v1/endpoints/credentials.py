@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidTableStateError, ServiceUnavailableError, TableBranchNotFoundError
 
-from catalog.api.dependencies import DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep, declared_base_judge
+from catalog.api.dependencies import DatabaseDep, DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep, declared_base_judge
 from catalog.api.security import CurrentSubject, CurrentToken
 from catalog.core.vending import (
     TableRecords,
@@ -62,46 +62,40 @@ async def _ancestor_uuids(resolver: Resolver, segments: list[str]) -> list[str]:
     return uuids
 
 
-async def require_reclaimable_history(request: Request, table: DoorTableDep, resolver: ResolverDep, *, settings: SettingsDep) -> None:
+async def require_reclaimable_history(request: Request, table: DoorTableDep, resolver: ResolverDep, *, settings: SettingsDep, database: DatabaseDep) -> None:
     """Refuse the maintain tier for a table whose maintenance policy keeps its whole history ([[XC-084]]).
 
     That tier deletes and puts anywhere in the table, and a session policy cannot refuse a put over an existing manifest,
     so its holder could delete or rewrite the history the policy keeps. The pass has nothing to write there: it reclaims
     nothing on a held table, and the commit-path cleanup a held table may be armed with fires only inside a commit, which
     every catalog door disarms before it makes (``lakehouse.lancekit.auto_cleanup``). The policy is resolved as maintenance
-    resolves it, each record read by its key: the table's own record, else its nearest namespace's, else its project's
-    (``maintenance_policies.governing_policy``), its settings read strictly (``maintenance_policies.PolicySettings``), so
-    a hold written ``cleanup_enabled: "false"`` past the policy door is a hold. A record that cannot be read may be the
-    hold, so it refuses: one that is there and cannot be read as a policy with the hold's own code, since no retry reads
-    it otherwise until someone writes it again, and a read the store did not answer as the outage it is.
+    resolves it (``maintenance_policies.governing_policy``): the table's own row, else its nearest namespace's, else the
+    row of the project the claim on the table's bucket names. A claim that cannot be read may hide the hold, so it refuses
+    with the hold's own code, since no retry reads it otherwise until someone writes it again; a store or a database that
+    did not answer is the outage it is.
 
     Raises:
-        InvalidTableStateError: The table's policy keeps its whole history, or is there and cannot be read as a policy
-            (code 19).
-        ServiceUnavailableError: The store did not answer a policy read, so whether the table is held is unknown.
+        InvalidTableStateError: The table's policy keeps its whole history, or the claim on its bucket is there and cannot
+            be read as one (code 19).
+        ServiceUnavailableError: The store or the catalog's database did not answer, so whether the table is held is unknown.
     """
     if requested_tier(request.query_params) != "maintain":
         return
     namespace_uuids = await _ancestor_uuids(resolver, table.resolved.segments)
-    resolve = partial(
-        maintenance_policies.governing_policy,
-        settings.registry_root,
-        settings.storage_options(),
-        claims_root=settings.registry_root,
-        location=table.location,
-        table_uuid=table.resolved.require_uuid(),
-        namespace_uuids=namespace_uuids,
-    )
     try:
-        policy = await run_in_threadpool(resolve)
-        held = policy is not None and policy.keeps_whole_history
-    except maintenance_policies.MalformedPolicyError as exc:
+        bucket, project = await run_in_threadpool(maintenance_policies.policy_project, settings.registry_root, settings.storage_options(), table.location)
+    except maintenance_policies.UnreadableBucketClaimError as exc:
         raise InvalidTableStateError(
-            "a maintenance policy that may govern the table cannot be read as one, and may keep its whole history, so no credential that could delete or rewrite it is vended"
+            "the claim naming the project whose maintenance policy may govern the table cannot be read, and that policy may keep its whole history, "
+            "so no credential that could delete or rewrite it is vended"
         ) from exc
     except OSError as exc:
-        raise ServiceUnavailableError("the maintenance policies could not be read, so no maintain-tier credential was vended") from exc
-    if held:
+        raise ServiceUnavailableError("the claim on the table's bucket could not be read, so no maintain-tier credential was vended") from exc
+    async with database.reading() as session:
+        policy = await maintenance_policies.governing_policy(
+            session, table_uuid=table.resolved.require_uuid(), namespace_uuids=namespace_uuids, bucket=bucket, project=project
+        )
+    if policy is not None and policy.keeps_whole_history:
         raise InvalidTableStateError("the table's maintenance policy keeps its whole history, so no credential that could delete or rewrite it is vended")
 
 

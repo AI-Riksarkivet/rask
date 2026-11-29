@@ -10,7 +10,7 @@ code. The decision is [ADR 0212](adr/0212-publication-goes-and-a-tables-data-con
 | Layer | The contract | Where it lives |
 |---|---|---|
 | **Storage** | The Lance manifest is the schema, and the version is the handshake. Every write commits an immutable, numbered version whose manifest holds the full schema, so a table describes itself at every version. | `lance_docs/lance/format/table/index.md`, `schema.md` |
-| **The table's own contract** | An ODCS v3 document its owner sets, naming the columns consumers rely on. The catalog refuses a commit that breaks one of them. | `catalog/services/contracts.py`, `_contracts/` on the control root |
+| **The table's own contract** | An ODCS v3 document its owner sets, naming the columns consumers rely on. The catalog refuses a commit that breaks one of them. | `catalog/services/contracts.py`, a row of `rask.contracts` in the catalog's database |
 | **Bus** | Events carry pointers, never data: a write's announcement names the table, its version, its branch and its author. | § 5 and § 7 |
 | **Identity** | One uuid threads every plane: the catalog mints it for a table and keeps it across a rename (ADR 0173). It is the OpenFGA object (`table:<uuid>`), the key of the table's contract, and the `tableUuid` on its events. | `catalog/services/table_claims.py` |
 

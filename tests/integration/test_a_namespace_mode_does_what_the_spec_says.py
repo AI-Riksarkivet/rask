@@ -25,11 +25,11 @@ from catalog.api.dependencies import get_namespace
 from catalog.core.config import get_settings
 from catalog.services import warehouses
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import maintenance_policies
 from lakehouse.records.warehouse_records import WarehouseRecord
-from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.app_state import app_of
 from tests.governed_catalog import GovernedCatalog
+from tests.postgres_server import PostgresDatabase
 
 
 WAREHOUSE = "acme-bucket"
@@ -96,7 +96,7 @@ def _properties(client: TestClient, namespace: str) -> dict[str, str]:
     return described.json().get("properties") or {}
 
 
-def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uuid(governed: GovernedCatalog, tmp_path: Path) -> None:
+def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uuid(governed: GovernedCatalog, catalog_database: PostgresDatabase) -> None:
     """The old owner, a later grant and the old policy die with the old namespace; the overwriter owns the new one,
     which is a new namespace under a new uuid ([[LH-519]], ADR 0173 §2).
 
@@ -124,7 +124,7 @@ def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uu
     policy = governed.client.post(f"/management/v1/namespace/{WAREHOUSE}$ghost/policy/describe")
     assert (policy.status_code, policy.json()) == (200, {"kind": "namespace", "id": f"{WAREHOUSE}$ghost", "uuid": properties[UUID_PROPERTY], "set": False})
     assert _naming(governed, new) == {(governed.person("bob"), "owner", new), *{tuple(new if part == old else part for part in edge) for edge in edges}}
-    assert maintenance_policies.get_policy(str(tmp_path), StorageOptions(), "namespace", key=replaced) is None
+    assert seeding.read_policy(catalog_database.url, "namespace", replaced) is None
 
 
 @pytest.mark.parametrize(("mode", "status"), [pytest.param("ExistOk", 200, id="exist-ok-keeps-it"), pytest.param("Create", 409, id="create-conflicts")])

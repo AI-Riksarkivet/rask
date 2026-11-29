@@ -106,8 +106,8 @@ def boot(  # noqa: PLR0913 — the fixtures a started, signing worker stands on
     async def _started(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             Supervisor() as loops,
-            runtime.standing(app, get_settings(), loops) as secrets,
-            runtime.collaborators(app, get_settings(), loops, secrets=secrets) as held,
+            runtime.standing(app, get_settings(), loops) as stands,
+            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets) as held,
         ):
             app.state.held = held
             mark_started(app)

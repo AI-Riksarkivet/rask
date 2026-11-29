@@ -472,16 +472,20 @@ the rule:
   enforced subset 400, a contract the table does not meet now (main or a branch) 409 code 19, and one that takes back
   what the standing contract promises without a higher major version 400. `required` is a non-nullable Lance field,
   `primaryKey` a field of Lance's unenforced primary key, `physicalType` the column's Arrow type as pyarrow spells it.
-  The record is `record_key("_contracts", "table", uuid)` on the control root (in `OBJECT_RECORD_PREFIXES`, so a rename
-  keeps it and the table's ending ends it), the first set a put-if-absent and a replacement a write over the record it
-  judged; the set reads the table before and after it writes the record and takes the record back when the second
-  read fails; a record that is no contract refuses every commit, and a set replaces it and a delete removes it; set
-  and delete announce `table_contract_set` / `table_contract_deleted`. A commit that drops, renames, retypes or
-  loosens a contracted column is refused 409 code 19 (`contracts.require_kept`, which refuses only a violation the
-  commit introduces over the version it follows, so a table already breaking its contract is not frozen) where every
-  commit passes: `managed_versions.judge` (a stock client), `tables.commits.commit_stamped` (every catalog door, a restore
-  included) and the create door's Overwrite; each reads the contract off the control root through `DoorTable.contract`.
-  Pinned by `services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`.
+  The contract is a row of `rask.contracts` in the catalog's database, keyed by the table's uuid, so a rename keeps it
+  and the table's ending ends it (`catalog.services.object_endings`). A set is one transaction: it reads the row, writes
+  over it only while it is still the version it read (of two sets at once the second is answered 409 code 14), and reads
+  the table again before it commits, so a refusal leaves the contract as it was; a document holding a NUL is refused
+  400, since the database stores none. Set and delete announce `table_contract_set` / `table_contract_deleted`. A commit
+  that drops, renames, retypes or loosens a contracted column is refused 409 code 19 (`contracts.require_kept`, which
+  refuses only a violation the commit introduces over the version it follows, so a table already breaking its contract
+  is not frozen) where every commit passes: `managed_versions.judge` (a stock client), `tables.commits.commit_stamped`
+  (every catalog door, a restore included) and the create door's Overwrite. Each reads the contract where the commit is
+  judged (`DoorTable.contract` from a thread, `DoorTable.read_governance` on the loop; `catalog.services.table_governance`),
+  never when its door resolves the table, so a commit is answered 503 code 17 while the database does not answer and a
+  door that commits nothing reads no contract. Pinned by
+  `services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`, two sets at once among
+  its cases.
 - **Every version names its author, and every door commits stamped** ([[LH-497]]). Each catalog door stamps
   `rask.author` (the verified caller) and `rask.operation` (the lineage operation it announces) on its commit, on main
   and on every branch, through `tables.commits.commit_stamped`: the door's transaction is planned on the ref's latest version,
@@ -638,16 +642,20 @@ estate's admin and roles) and, live,
 | table data + versions | Lance datasets on object storage (rustfs) |
 | project registry (`_projects/<id>.json`), warehouse registry (`_warehouses/<id>.json`, its bucket claims under `_warehouses/bucket-claims/`), the declared-grant ledger (`_declared_grants/`) | JSON records on the control root. **Id-MINTING creates are conditional** (`If-None-Match: *` via `lakehouse.storage.conditional_records.create_json`): project mint, warehouse mint and a declared grant's record are store-arbitrated, a lost race surfaces as 409, never last-writer-wins. **Mutable-field read-modify-writes are CONDITIONAL too** as of 2026-08-15 — `warehouses.upsert_warehouse` / `set_warehouse_status` / `projects.upsert_project` go through `conditional_records.mutate_json` (read + ETag-guarded replace, bounded retry), so an idempotent re-POST can no longer silently revert a concurrent quarantine or protection change. No unconditional registry write exists in the catalog: a test that needs a record to stand writes it with `tests/seeding.py`. Protection and trash records are still plain overwrites and correctly so: they carry no read-modify-write, so there is no carried-forward field to lose. |
 | principals' offboarding records | rows of `rask.principals` in the catalog's database (`catalog.core.rows.PrincipalRow`): written once, never updated or deleted; the catalog's role holds `SELECT, INSERT` on the table and nothing more |
+| roles, data contracts, maintenance policies | rows of `rask.roles`, `rask.contracts` and `rask.maintenance_policies` in the catalog's database (`catalog.core.rows.RoleRow` and `ContractRow`; `lakehouse.records.maintenance_policies.PolicyRow`, the library's since maintenance reads it): each written only by the catalog's role, through its doors, which validate what they write, so no row is unreadable; maintenance's role holds `SELECT` on the policies and nothing else. A table's contract and policy and a namespace's policy are keyed by the object's uuid and ended with it, beside its records on the control root (`catalog.services.object_endings`); a role delete revokes its grants before it removes its row, so a failure leaves a grant missing, never one too many |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
 | lineage | Lance tables in the catalog's provenance namespace (`services.lineage.provenanceNamespace`, default `lance_catalog$provenance`, a namespace of the estate's own warehouse, which the render and the catalog's settings both require): the commit feed `events`, the table-level edge list `edges`, outbox `refusals` and forwarder `cursors`. The catalog creates the namespace at boot (`catalog/services/provenance_namespace.py`), in a background task that retries every failed try with backoff, logs it (`provenance_namespace_error`) and counts it by kind (`catalog.estate_namespaces.failed`, `outage` or `fault`) and never ends the replica (ADR 0203, 2026-11-22); a replica that loses the create race to another keeps the winner's namespace. It protects it, grants each `LANCE_PROVENANCE_WRITERS` subject `writer`, revokes a `writer` the settings no longer name from one of the release's own accounts (`LANCE_OWN_ACCOUNTS`, the chart's `lance.ownAccounts`, the list the declaration converge holds the estate's machine roles to), and leaves every other grant there to the doors: a bring-your-own compaction job's account is granted `reader` and `maintainer` at the namespace's access door, and no boot revokes it, nor a `writer` granted there to an account outside the release ([[LH-563]]). It writes its keep-last-N maintenance policy (`LANCE_PROVENANCE_RETAIN_VERSIONS`) and removes the one it wrote, while it stands as written, once none is declared, and announces no write under it but a compaction's, after which maintenance's write-event lane holds the table's pass, which expires it (ADR 0174, [[LH-529]]). Lineage writes through `merge_insert` and reads through `query` as its own principal; the graph is bring-your-own, fed by lineage's forwarder (ADR 0158) |
 
 The catalog's governance records move from the control root into its own Postgres database (`catalog`, schema `rask`)
-kind by kind, in the order of the spec's batches (ADR 0230, #859): principals are rows, and every other kind in the
-table above is a JSON record on the control root until its batch moves it, its object-store code, repairer and tests
-deleted in that change (no dual path). The code is the catalog's: `catalog.core.database` (the async pool; each new
-connection reads the role's `username` and `password` from `RASK_DATABASE_CREDENTIALS_DIR`), `catalog.core.rows` (the
-SQLModel tables), `catalog.core.schema` and `catalog.migrations` (Alembic, revisions `r<NNNN>_<what>.py`, grants in the
-revision that makes the table, no downgrades). A door reaches the database only through `Database.reading()` /
+kind by kind, in the order of the spec's batches (ADR 0230, #859): principals, roles, data contracts and maintenance
+policies are rows, and every other kind in the table above is a JSON record on the control root until its batch moves
+it, its object-store code, repairer and tests deleted in that change (no dual path). The pool is the library's,
+`lakehouse.database`, since the catalog and maintenance both open one, each as its own base role and application name
+(each new connection reads the role's `username` and `password` from `RASK_DATABASE_CREDENTIALS_DIR`); the schema is the
+catalog's: `catalog.core.rows` (the SQLModel tables), `catalog.core.schema` and `catalog.migrations` (Alembic, revisions
+`r<NNNN>_<what>.py`, grants in the revision that makes the table, no downgrades). A pass reads the policy governing its
+table in one query from its own thread through `Database.read_blocking`, which runs the read on the pool's loop; a
+database that does not answer decides nothing, and the pass is tried again. A door reaches the database only through `Database.reading()` /
 `writing()`: one transaction on one pooled connection a request path, passed down to every query, committed before the
 door announces and before it answers; a second open in the same context is refused (`SecondTransactionError`, 500),
 and a database that gives no connection or does not answer is 503 code 17. A query that can race states its outcome
@@ -671,12 +679,13 @@ resolved **winner-takes-all** — the table's own record shadows the nearest nam
 project record, and the winner supplies EVERY field. Maintenance matches a table and its ancestor namespaces by the
 uuids `__manifest` and the location claims record (`maintenance.services.naming.policy_owners`); a table whose uuid, or
 an ancestor's, cannot be read is refused (gate `unidentified`), never maintained under the defaults, since the record it
-cannot find may be a legal hold. Every reader of a setting parses the record's settings strictly where it reads it, through
-`lakehouse.records.maintenance_policies.PolicySettings` (the door's types and bounds; `"false"` reads false, `"30d"` refuses), since
-a record can reach the store past the typed door: a record that is there and cannot be read as a policy
-(`MalformedPolicyError`) PARKS the table (gate `policy_unreadable`, counted on `maintenance.tables.parked`, which
-`MaintenanceTableParked` pages on) until it is written again, and a policy read the store did not answer decides nothing
-and is retried after `retrySeconds`. Any surface showing an effective policy must say
+cannot find may be a legal hold. Every reader of a setting reads it through
+`lakehouse.records.maintenance_policies.PolicySettings` (the door's types, so `"false"` reads false). A policy is a row only
+the catalog's role writes, each validated by its door, so none is unreadable; the claim on the table's bucket, which names
+the project whose policy may govern the table, is a record on the control root, and one that is there and cannot be read
+as one (`UnreadableBucketClaimError`) PARKS the table (gate `policy_unreadable`, counted on `maintenance.tables.parked`,
+which `MaintenanceTableParked` pages on) until it is written again, while a policy read the database, or a claim read the
+store, did not answer decides nothing and is retried after `retrySeconds`. Any surface showing an effective policy must say
 which record won; an inherited value rendered identically to a set one is how nobody can tell what is
 governing their data. The project-scoped surface is the console's project page, `frontend/console/src/routes/projects/[project]/+page.svelte`, § Maintenance.
 
@@ -692,7 +701,7 @@ governing their data. The project-scoped surface is the console's project page, 
   trash record last. Then, one namespace at a time, it detaches every table with `deregister_table` (the bytes stay
   unless `purge_bucket`, and only a purge forgets the base record), drops the namespaces deepest first (the `dir` drop
   is Restrict whatever `behavior` says), and only then ends what each object held, children first, through
-  `object_grants.end_removed_subtree`: its protection and policy records, then its grants. The grants go last because the
+  `object_grants.end_removed_subtree`: its control-root records, then its policy and contract rows, then its grants. The grants go last because the
   `child` edge each object left on its parent is what finds it again: a re-issue lists only what still stands, so the
   walk follows the edges as well as the catalog's listing, and ends what an earlier failed attempt left. It skips an
   object with a live trash record, whose records and grants stay for its undrop. Of the tables it listed it ends only

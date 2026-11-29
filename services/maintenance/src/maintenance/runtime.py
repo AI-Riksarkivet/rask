@@ -1,8 +1,9 @@
 """What maintenance's worker process stands on (ADR 0198).
 
 The worker (:mod:`maintenance.worker`) runs the queue's tasks and pulls the commit lane. It reads the store under this
-service's session and its secrets under its session with the secret store (:func:`standing`), and signs and emits with
-its signing key, the connection its events are published on and the two emitters (:func:`collaborators`). Each is built once at the process's start and stopped at its end, and a
+service's session, its secrets under its session with the secret store and the catalog's database under its own base role
+(:func:`standing`), and signs and emits with its signing key, the connection its events are published on and the two
+emitters (:func:`collaborators`). Each is built once at the process's start and stopped at its end, and a
 start that fails part-way stops what it had started.
 """
 
@@ -11,8 +12,9 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
+from lakehouse.database import Database, DatabaseSettings, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_session
 from lakehouse.events.control_emit import ControlEmitter, ControlSign, make_control_emitter
 from lakehouse.events.signing import SigningKey, attach_control_signature, parse_published_keys
@@ -25,7 +27,7 @@ from lakehouse.process.supervision import Supervisor
 from lakehouse.schemas.health import Readiness, ReadinessStatus
 from lakehouse.storage.objectfs import store_dependency
 from lakehouse.storage.store_session import require_env_pair, start_store_session
-from maintenance.core.config import MaintenanceSettings, MaintenanceStore
+from maintenance.core.config import DATABASE_APPLICATION_NAME, MaintenanceSettings, MaintenanceStore
 from maintenance.core.lineage_emit import MaintenanceEmitter, make_emitter
 from maintenance.services import credentials
 
@@ -34,12 +36,18 @@ if TYPE_CHECKING:
     from maintenance.services.queue import TaskQueue
 
 
-def reported_health(settings: MaintenanceStore, queue: TaskQueue | None, *, secrets: SecretStore | None, threads: ThreadSet) -> HealthWatch:
+def reported_health(
+    settings: MaintenanceStore, queue: TaskQueue | None, *, secrets: SecretStore | None, database_settings: DatabaseSettings, threads: ThreadSet
+) -> HealthWatch:
     """What a maintenance process reports in `/readyz` and gates on none of (ADR 0203): the object store under its own
-    session (the control root's listing), which a task the store fails is retried against; the bus its queue is on, which
-    delivers again what the process could not take; and ``secrets``, the secret store it reads keys from, whose keys it
-    already read carry it through. The blocking reads run on ``threads``, the process's own."""
-    dependencies = [store_dependency(settings.resolved_control_root, settings.storage_options, required=False, threads=threads)]
+    session (the control root's listing), which a task the store fails is retried against; the catalog's database at
+    ``database_settings``, without whose policies a pass decides nothing and is tried again; the bus its queue is on,
+    which delivers again what the process could not take; and ``secrets``, the secret store it reads keys from, whose
+    keys it already read carry it through. The blocking reads run on ``threads``, the process's own."""
+    dependencies = [
+        store_dependency(settings.resolved_control_root, settings.storage_options, required=False, threads=threads),
+        database_dependency(database_settings, threads=threads, application_name=DATABASE_APPLICATION_NAME),
+    ]
     if queue is not None:
         dependencies.append(Dependency(name="bus", read=queue.answering, required=False))
     if secrets is not None:
@@ -52,6 +60,17 @@ async def reported_readiness(request: Request) -> Readiness:
     read-only window, when the worker connects to no bus."""
     health: HealthWatch | None = getattr(request.app.state, "health", None)
     return health.readiness() if health is not None else Readiness(status=ReadinessStatus.ready)
+
+
+class Standing(BaseModel):
+    """What the worker stands on: its session with its secret store (``None`` for a stack with none), and its pool on the
+    catalog's database with the settings it was opened with."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    secrets: SkipValidation[SecretStore | None]
+    database: SkipValidation[Database]
+    database_settings: DatabaseSettings
 
 
 class Collaborators(BaseModel):
@@ -80,9 +99,9 @@ def _control_sign(holder: SigningKeyHolder[SigningKey]) -> ControlSign:
 
 
 @asynccontextmanager
-async def standing(app: FastAPI, settings: MaintenanceSettings, loops: Supervisor) -> AsyncGenerator[SecretStore | None]:
-    """The secret store's login and the object store's session, their loops on ``loops``, stopped on the way out; the
-    session with the secret store, or ``None`` for a stack with none."""
+async def standing(app: FastAPI, settings: MaintenanceSettings, loops: Supervisor) -> AsyncGenerator[Standing]:
+    """The secret store's login, the object store's session and the pool on the catalog's database, their loops on
+    ``loops``, stopped on the way out."""
     async with AsyncExitStack() as stack:
         register_lance_metrics()  # Lance-native IO metrics onto the global MeterProvider
         stack.callback(credentials.close_door_client)
@@ -101,7 +120,12 @@ async def standing(app: FastAPI, settings: MaintenanceSettings, loops: Superviso
         else:
             stack.push_async_callback(store_session.stop)
         app.state.store_session = store_session
-        yield secrets
+        # MAINTENANCE READS THE CATALOG'S DATABASE AS ITS OWN BASE ROLE (ADR 0230 §9): the policy that governs a table,
+        # on a credential the secret store issues it, which reaches the pod as files read again at each new connection.
+        database_settings = DatabaseSettings()
+        database = open_database(database_settings, application_name=DATABASE_APPLICATION_NAME)
+        stack.push_async_callback(database.dispose)
+        yield Standing(secrets=secrets, database=database, database_settings=database_settings)
 
 
 @asynccontextmanager

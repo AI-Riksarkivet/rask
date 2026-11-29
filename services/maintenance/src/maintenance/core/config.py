@@ -52,8 +52,8 @@ class MaintenanceStore(StoreIdentitySettings):
     # rest): its own reads and records sign with sessions its token is exchanged for, and a rewrite signs with its table's
     # vend alone (`services/credentials.py`).
     s3_bucket: str = Field(default="lance-catalog", alias="MAINTENANCE_S3_BUCKET")
-    # #50 maintenance policies: where the catalog's policy registry lives (`<root>/_policies/`). Defaults
-    # to the primary bucket, which matches the catalog's LANCE_REST_ROOT default — override only when the
+    # Where maintenance's cadence stamps live (`<root>/_policies/state/`), which the catalog ends with their table.
+    # Defaults to the primary bucket, which matches the catalog's LANCE_REST_ROOT default — override only when the
     # catalog's control root is moved.
     policy_root: str = Field(default="", alias="MAINTENANCE_POLICY_ROOT")
     # ADDITIONAL buckets to sweep, comma-separated (audit 2026-07-14). The sweep discovered exactly ONE
@@ -128,7 +128,8 @@ class MaintenanceStore(StoreIdentitySettings):
 
     @property
     def resolved_policy_root(self) -> str:
-        """The policy-registry root — `MAINTENANCE_POLICY_ROOT` or the primary bucket."""
+        """The root maintenance's cadence stamps live under — `MAINTENANCE_POLICY_ROOT` or the primary bucket. The policies
+        themselves are rows of the catalog's database."""
         return self.policy_root or f"s3://{self.s3_bucket}"
 
     @property
@@ -191,6 +192,10 @@ class MaintenanceCatalogDoor(BaseSettings):
     #: re-read on every call because the kubelet rotates it at ~515 s of its 600 s life.
     catalog_identity_token_file: str = Field(default="/var/run/secrets/rask/identity/rask-catalog/token", alias="RASK_CATALOG_IDENTITY_TOKEN_FILE")
 
+
+#: What every connection maintenance opens to the catalog's database reports to the server, so an operator tells
+#: maintenance's sessions apart from the catalog's.
+DATABASE_APPLICATION_NAME: Final = "rask-maintenance"
 
 _HOUR_SECONDS: Final = 3600
 #: The time between two firings of each alias a NATS message schedule takes (ADR-51), in seconds.

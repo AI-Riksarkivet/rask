@@ -22,6 +22,7 @@ from tables_by_name import open_by_name
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
@@ -33,7 +34,7 @@ TABLE_ID = ["wh", "busy"]
 _GAVE_UP = "Too many concurrent writers. Attempted 6 times, but failed on retry_timeout of 30.000 seconds., /home/runner/work/lance/lance/rust/lance/src/io/commit.rs:128:5"
 
 
-def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> None:
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
     create_table(
@@ -46,7 +47,7 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
         registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
         holder="$".join(TABLE_ID),
     )
-    table = door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True)
+    table = door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
 
     def gives_up(*_args: object, **_kwargs: object) -> None:
         raise OSError(_GAVE_UP)

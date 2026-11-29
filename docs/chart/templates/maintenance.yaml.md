@@ -190,9 +190,9 @@ pod env. Its work queue's connection holds no stored credential: it presents the
 
 ## `{{- $extra := list }}`
 
-Maintenance reads the catalog's records, its policy records among them, at the catalog's own root: this bucket, as the
-catalog's `LANCE_REST_ROOT` names it (services.yaml), where maintenance's store policy grants its own writes
-(`lance.objectStorePolicy`). No value moves either, so the reads and the grant cannot point at different roots.
+Maintenance reads the catalog's records at the catalog's own root: this bucket, as the catalog's `LANCE_REST_ROOT` names
+it (services.yaml), where maintenance's store policy grants its own writes (`lance.objectStorePolicy`). No value moves
+either, so the reads and the grant cannot point at different roots.
 
 A table's pass runs on a table in a bucket maintenance governs (`table_pass.governs`), or
 its tables would accumulate superseded versions FOREVER. This list names the buckets the
@@ -210,6 +210,24 @@ then never be clean. Measured 2026-08-16: `rask-observability`, a platform bucke
 estate made for GreptimeDB's object store, sat in that list.
 Sourced from `lance.maintenancePlatformBuckets`: `objectStore.buckets` (the set the
 provisioning hook, `object-store-provisioning.yaml`, creates on the dev store) plus the multibase bases.
+
+## `{{- include "lance.databaseEnv" (list $root "maintenance") | nindent 0 }}`
+
+MAINTENANCE READS THE MAINTENANCE POLICIES FROM THE CATALOG'S DATABASE AS ITS OWN BASE ROLE (ADR 0230 §8, [[LH-616]]): its
+address and role (`lance.databaseEnv`, `rask_maintenance`), on a credential the store's database engine issues it
+(`lance.databaseConsumers`, the mounted file `lance.databaseCredential` gives, read at each new connection), and the
+pool's size, acquire timeout and recycle age from `postgres.catalog.pool`, so its connections too are replaced inside the
+life of the credential they opened with, which the render's lease check (`lance.databaseCredentials`) assumes. The
+revision that makes the policies' table grants that role `SELECT` on it and nothing else. A replica runs one task at a
+time, and a task reads its table's policy in one transaction, so its pool holds one connection (`maintenanceSize`).
+
+## `- name: schema` (init container)
+
+A NEW MAINTENANCE POD WAITS FOR ITS SCHEMA as a catalog pod does (`services.yaml.md`, the init step): the catalog's
+`python -m catalog.schema wait` in the same image, as maintenance's role, whose `SELECT` on `rask.alembic_version` the
+first revision grants, on the same mounted credential. A worker started before the migration Job applied its revision
+would find no policy table and decide nothing until it did; the wait makes that a pod that has not started. The pod's
+`fsGroup` (`lance.databasePodSecurityContext`) lets the image's user read the credential's `0440` files.
 
 ## `args:`
 

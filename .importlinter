@@ -197,15 +197,33 @@ source_modules =
 forbidden_modules =
     lakehouse.*
 
-# The catalog's records sit on the Lance table plane and the store (ADR 0224): the registries and governance records kept
-# on the control root, and the hashed-key layout and prefixes they are kept by. They read a table's locations and
-# feature flags through `lancekit`, read and write their records through `storage`, check a warehouse's name by
-# `naming`, and the commit turns read off the loop on a thread set of their own (`process.own_threads`); each such
-# import is named below, one line per edge, and nothing else in the library is imported, directly or through another
-# module. The rest of the library builds on the records (`timers` claims its windows under their
+# The catalog's database as a lakehouse process opens it (ADR 0230 §10, ADR 0224): the pool, the one transaction a request
+# path, its readiness read and its metrics. It builds on the process (its readiness dependency, its own threads, the point
+# a request's commit begins) and on the spec's answers (a commit whose outcome is unknown), each import named below, so it
+# imports nothing else in the library, directly or through another module. The records read and written through it build
+# on it, never the other way.
+[importlinter:contract:the-database-imports-only-the-process-and-the-spec-answers]
+name = ADR 0224: lakehouse.database imports nothing in the library beyond the process and the spec's answers
+type = forbidden
+source_modules =
+    lakehouse.database
+forbidden_modules =
+    lakehouse.*
+ignore_imports =
+    lakehouse.database -> lakehouse.problems.ns_errors
+    lakehouse.database -> lakehouse.process.health
+    lakehouse.database -> lakehouse.process.own_threads
+    lakehouse.database -> lakehouse.process.request_commits
+
+# The catalog's records sit on the Lance table plane, the store and the catalog's database (ADR 0224, ADR 0230): the
+# registries and governance records kept on the control root or as rows, and the hashed-key layout and prefixes they are
+# kept by. They read a table's locations and feature flags through `lancekit`, read and write their records through
+# `storage`, read the rows maintenance shares with the catalog through `database`, check a warehouse's name by `naming`,
+# and the commit turns read off the loop on a thread set of their own (`process.own_threads`); each such import is named
+# below, one line per edge, and nothing else in the library is imported, directly or through another module. The rest of the library builds on the records (`timers` claims its windows under their
 # prefix, `compaction_gate` asks the base record), so an import of the rest here would make the two import each other.
-[importlinter:contract:the-records-import-only-the-table-plane-the-store-and-naming]
-name = ADR 0224: lakehouse.records imports nothing in the library beyond its named imports of lancekit, storage, naming and the thread sets
+[importlinter:contract:the-records-import-only-the-table-plane-the-store-the-database-and-naming]
+name = ADR 0224: lakehouse.records imports nothing in the library beyond its named imports of lancekit, storage, the database, naming and the thread sets
 type = forbidden
 source_modules =
     lakehouse.records
@@ -245,7 +263,7 @@ ignore_imports =
     lakehouse.records.location_claims -> lakehouse.storage.options
     lakehouse.records.maintenance_due -> lakehouse.storage.options
     lakehouse.records.maintenance_due -> lakehouse.storage.stored_objects
-    lakehouse.records.maintenance_policies -> lakehouse.storage.conditional_records
+    lakehouse.records.maintenance_policies -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.storage.options
     lakehouse.records.maintenance_policies -> lakehouse.storage.stored_objects
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri

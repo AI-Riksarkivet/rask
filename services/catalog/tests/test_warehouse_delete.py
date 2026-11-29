@@ -45,6 +45,7 @@ from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import request_on
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings, governed_settings
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
@@ -148,17 +149,19 @@ def _delete(
     from catalog.api.v1.endpoints import warehouses as wh_ep
 
     async def _deleted() -> Any:
-        return await wh_ep.delete_warehouse(
-            context=AuthzContext(client=client, settings=settings, token=token),
-            warehouse_id=warehouse_id,
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-            request=request,
-            announcer=unfiled(NoopControlEmitter()),
-            uuids=NO_OBJECT_UUIDS,
-            cascade=cascade,
-            purge_bucket=purge_bucket,
-            force=force,
-        )
+        async with opened_catalog_database() as database:
+            return await wh_ep.delete_warehouse(
+                context=AuthzContext(client=client, settings=settings, token=token),
+                database=database,
+                warehouse_id=warehouse_id,
+                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                request=request,
+                announcer=unfiled(NoopControlEmitter()),
+                uuids=NO_OBJECT_UUIDS,
+                cascade=cascade,
+                purge_bucket=purge_bucket,
+                force=force,
+            )
 
     return asyncio.run(_deleted())
 

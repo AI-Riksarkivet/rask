@@ -27,9 +27,10 @@ from catalog.core.config import Settings
 from catalog.core.formats import refuse_properties_kept_nowhere, reject_unsupported_properties
 from catalog.core.modes import RegisterMode
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
-from catalog.services import clone_endings, commit_reconcile, table_bases, table_claims
+from catalog.services import clone_endings, commit_reconcile, object_endings, table_bases, table_claims
+from lakehouse.database import Database
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, location_claims, object_records, trash
+from lakehouse.records import base_registry, location_claims, trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -83,9 +84,10 @@ def absolute_table_location(ns: LanceNamespace, segments: list[str], registered:
 
 
 class Registration(BaseModel):
-    """What every step of one registration shares: the table it registers, the uuid it minted, and the store it is in."""
+    """What every step of one registration shares: the table it registers, the uuid it minted, and the store and the
+    database it is in."""
 
-    # `arbitrary_types_allowed` for `ns`: a LanceNamespace is no pydantic type.
+    # `arbitrary_types_allowed` for `ns` and `database`: neither a LanceNamespace nor a pool is a pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     id: str
@@ -98,6 +100,7 @@ class Registration(BaseModel):
     ns: SkipValidation[LanceNamespace]
     settings: Settings
     so: StorageOptions
+    database: SkipValidation[Database]
     claims: location_claims.ClaimStore
     context: table_bases.RegistrationContext
 
@@ -239,8 +242,7 @@ async def _release_the_location(registration: Registration, claimed_location: st
     # Only the claim this registration took, under the uuid it minted: a take refused (another request's fence) took
     # none, and the claim standing there is another table's under the same name.
     await run_in_threadpool(partial(location_claims.release, registration.claims, claimed_location, registration.canonical, uuid=registration.table_uuid))
-    settings = registration.settings
-    await run_in_threadpool(object_records.end_object_records, settings.registry_root, settings.storage_options(), "table", uuid=registration.table_uuid)
+    await object_endings.end_what_it_keeps(registration.settings, registration.database, "table", uuid=registration.table_uuid)
 
 
 async def detach_the_registration(registration: Registration, claimed_location: str) -> None:

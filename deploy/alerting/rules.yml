@@ -1347,7 +1347,7 @@ groups:
             overwrite of them goes unseen. The committed_files_unrecorded ERROR log names the location, the version and
             the store's error.
 
-      # One table the catalog keeps refusing, or whose policy record cannot be read, which the ratio rule cannot see: an
+      # One table the catalog keeps refusing, or the claim on whose bucket cannot be read, which the ratio rule cannot see: an
       # id that holds no tuples is answered 403 at the vend door on every pass. Counted by what refused it, a closed
       # set whose series exist at 0 from a worker's start, so the first parked pass is an increase. A refused table is
       # passed again at its recheck (a day) or its next commit, so the 25h window holds the alert from one refused pass
@@ -1365,9 +1365,10 @@ groups:
             or the id names no table, which is what a stale lineage.dataset_id stamp leaves.
             table_not_governed is a 404. Grant the id, or fix the stamp or the location. The
             maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset.
-            policy_unreadable is a maintenance policy record of the table, its namespace or its project that
-            cannot be read as a policy, which may be a legal hold: rewrite it through the policy door. The
-            maintenance_policy_malformed ERROR line names the table and the record's fault.
+            policy_unreadable is the claim on the table's bucket, which names the project whose policy may
+            govern the table, that cannot be read as one, so that policy may be a legal hold: the claim under
+            _warehouses/bucket-claims/ is the catalog's, written when a warehouse first took the bucket. The
+            maintenance_bucket_claim_unreadable ERROR line names the table and the claim's fault.
 
       # A stream or a durable consumer the worker's sampler asks the bus about and gets no answer for
       # (`maintenance.queue.unsampled`, at 0 from the first sample): the chart's stream Job declares each, so one it did

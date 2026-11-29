@@ -25,12 +25,14 @@ from catalog.api.dependencies import get_namespace
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, maintenance_policies
+from lakehouse.records import location_claims
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
 from maintenance.services.purge import objects_held
+from tests import seeding
 from tests.app_state import app_of
 from tests.governed_catalog import ROWS, GovernedCatalog
+from tests.postgres_server import PostgresDatabase
 
 
 class _SecondDeregisterFails:
@@ -82,7 +84,9 @@ def _uuid(client: TestClient, kind: str, name: str) -> str:
         pytest.param(True, 3, id="a-lost-answer-is-finished-in-place"),
     ],
 )
-def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroyed(governed: GovernedCatalog, row_goes: bool, deregisters: int) -> None:
+def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroyed(
+    governed: GovernedCatalog, catalog_database: PostgresDatabase, row_goes: bool, deregisters: int
+) -> None:
     real_ns_client = governed.client
     _ok(real_ns_client, "/v1/namespace/lance_catalog$db/create", json={})
     tables = ["lance_catalog$db$a", "lance_catalog$db$b", "lance_catalog$db$c"]
@@ -115,9 +119,7 @@ def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroy
     )
     assert {obj: held - kept for obj, held in governed.naming(governed_objects).items() if held - kept} == {}, "a grant outlived the object it was on"
     settings = get_settings()
-    left = [
-        table for table in tables if maintenance_policies.get_policy(settings.registry_root, settings.storage_options(), "table", key=uuids[table]) is not None
-    ]
+    left = [table for table in tables if seeding.read_policy(catalog_database.url, "table", uuids[table]) is not None]
     assert left == [], "a policy outlived the table it was on"
     claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
     assert {table: location_claims.holder(claims, location) for table, location in locations.items()} == dict.fromkeys(tables), (

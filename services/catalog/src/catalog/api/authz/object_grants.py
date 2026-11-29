@@ -18,15 +18,15 @@ from catalog.api.authz.rungs import moves_namespace
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
 from catalog.core.config import Settings
-from catalog.services import object_uuids
+from catalog.services import object_endings, object_uuids
 from catalog.services.tables import creation, rename
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.machine_identity import ServicePrincipal
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.governed.subjects import is_person_subject
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import object_records
 
 
 __all__ = [
@@ -635,12 +635,14 @@ async def revoke_expired_object(
 async def end_removed_subtree(
     context: AuthzContext,
     *,
+    database: Database,
     root_uuid: str | None,
     removed: Sequence[GovernedObject],
 ) -> AsyncIterator[int]:
     """End what the namespace ``root_uuid`` and ``removed``, which a lifecycle delete removed, still hold, children first.
 
-    Each object's protection and maintenance-policy records go, keyed by its uuid, then its grants. Yields each
+    Each object's records go, keyed by its uuid (its protection and maintenance-policy records on the control root, its
+    rows in the catalog's database), then its grants. Yields each
     object's revoked count as its revoke lands, so a door reporting what it revoked counts every object revoked before a
     failure. Run ONLY ONCE EVERY OBJECT IN THE SUBTREE IS GONE ([[LH-495]]): a grant revoked before its object is
     removed strands the object, alive and with nobody left who may read, drop or recover it through a door.
@@ -660,7 +662,6 @@ async def end_removed_subtree(
     trashed table is undropped into its namespace once that namespace is created again, so they go only when its
     trash record does: at the trash purge, or with its warehouse (``catalog.services.warehouses.trash_owned_by``).
     """
-    so = context.settings.storage_options()
     seen: set[str] = set()
     roots = [fga_ids.namespace_object(root_uuid)] if root_uuid is not None else []
     in_trash: set[str] | None = None
@@ -687,7 +688,13 @@ async def end_removed_subtree(
         async for count in end_children(obj):
             yield count
         kind, _, uuid = obj.partition(":")
-        await run_in_threadpool(object_records.end_object_records, context.settings.registry_root, so, kind, uuid=uuid)
+        match kind:
+            case "table" | "namespace":
+                await object_endings.end_what_it_keeps(context.settings, database, kind, uuid=uuid)
+            case _:
+                # A view a namespace's `child` edge names (the model admits one, and no door makes one) is kept nothing
+                # under its uuid: its grants are all it holds.
+                pass
         yield await revoke_removed_object(context, obj)
 
     children_first = sorted(removed, key=lambda item: (item.kind == "namespace", -len(item.segments)))

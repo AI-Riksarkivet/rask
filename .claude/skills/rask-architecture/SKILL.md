@@ -100,12 +100,14 @@ A client is an outside tool on the public API and builds its own app (owner, 202
 the boot, not the layout. A service's direction is a `layers` contract in its own `pyproject.toml` (`[tool.importlinter]`,
 `exhaustive`; `make lint-imports` runs `.importlinter`, then every member pyproject that declares one, found by grep):
 lineage `main` > `api` > `services` > `models | schemas` > `core`, maintenance `worker` > `runtime` > `services` > `core`,
-the catalog `main | schema | migrations` > `api` > `services` > `schemas` > `core` (ADR 0224). The catalog's database
-code is the catalog's (ADR 0224, ADR 0230), in `core`: `catalog.core.database` (the async engine, private to it, and the
-two ways to a transaction, `Database.reading()` and `writing()`), `catalog.core.rows` (the SQLModel tables of schema
-`rask`) and `catalog.core.schema` (the image's revision, the start check, `migrate` and `wait`); the Alembic revisions
+the catalog `main | schema | migrations` > `api` > `services` > `schemas` > `core` (ADR 0224). The pool on the
+catalog's database is the library's, `lakehouse.database` (the async engine, private to it, the two ways to a
+transaction, `Database.reading()` and `writing()`, and `read_blocking` for a read from a thread), since the catalog and
+maintenance both open one (ADR 0224, ADR 0230); the schema is the catalog's, in `core`: `catalog.core.rows` (the SQLModel
+tables of schema `rask`) and `catalog.core.schema` (the image's revision, the start check, `migrate` and `wait`), with a
+table maintenance reads too (`lakehouse.records.maintenance_policies.PolicyRow`) in the library; the Alembic revisions
 are `catalog.migrations.versions.r<NNNN>_<what>` (a module name import-linter can read) and the command is
-`catalog.schema`. It moves into `lakehouse` only when a second service opens the database. A new top-level module names its layer there, and a type two layers share lives in the lower one. A subpackage
+`catalog.schema`. A new top-level module names its layer there, and a type two layers share lives in the lower one. A subpackage
 that holds one module per job (the catalog's `services.tables` and `api.authz`) keeps its own order in a `containers`
 contract beside it, and its `__init__` re-exports nothing: a caller imports the module that defines the name. A `main.py` that opens
 its own `app = FastAPI(...)` is the exception to justify, not the norm: copied boots drift, and one once lost its

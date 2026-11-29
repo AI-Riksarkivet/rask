@@ -36,7 +36,8 @@ from tests.integration.openfga_grants import TupleStore, act_as
 @asynccontextmanager
 async def _standing(app: FastAPI) -> AsyncGenerator[None]:
     """What maintenance's worker stands on, started as its start starts it (`maintenance.worker`): the secret store's
-    login and the object store's session under its settings, their loops supervised, stopped on the way out."""
+    login, the object store's session and the pool on the catalog's database under its settings, their loops supervised,
+    stopped on the way out."""
     async with Supervisor() as loops, standing(app, maintenance_settings(), loops):
         yield
         await loops.stop()

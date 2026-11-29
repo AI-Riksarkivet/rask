@@ -10,9 +10,9 @@ either, since no code of this image is right for it. There are no down migration
 
 import asyncio
 import time
-from typing import Final
+from typing import Final, Literal
 
-from alembic import command
+from alembic import command, context, op
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from lance_namespace import ServiceUnavailableError
@@ -23,8 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema
 
-from catalog.core.database import Database, DatabaseSettings, connector, open_database
-from catalog.core.rows import SCHEMA
+from lakehouse.database import SCHEMA, Database, DatabaseSettings, connector, open_database
 
 
 __all__ = [
@@ -34,6 +33,7 @@ __all__ = [
     "SchemaMismatchError",
     "SchemaSettings",
     "current",
+    "grant",
     "head",
     "migrate",
     "require_schema",
@@ -51,6 +51,8 @@ _POLL_SECONDS: Final = 2.0
 MIGRATION_ROLES: Final = "roles"
 #: What the migration Job's connections report to the server, apart from the catalog pods' own.
 _MIGRATE_APPLICATION_NAME: Final = "rask-catalog-migrate"
+#: What a pod's wait for its schema reports to the server, whichever process's init step it is.
+_WAIT_APPLICATION_NAME: Final = "rask-schema-wait"
 
 
 class SchemaSettings(DatabaseSettings):
@@ -77,6 +79,20 @@ class MigrationRoles(BaseModel):
 
     catalog: str
     maintenance: str
+
+
+def grant(privileges: str, table_name: str, *, to: Literal["catalog", "maintenance"]) -> None:
+    """Grant ``privileges`` on ``table_name`` in the catalog's schema to the base role ``to`` names, from the revision
+    running now, which :func:`migrate` hands the roles as the platform names them.
+
+    Raises:
+        TypeError: Something other than :func:`migrate` runs the revision, and hands it no roles.
+    """
+    roles = context.config.attributes.get(MIGRATION_ROLES)
+    if not isinstance(roles, MigrationRoles):
+        raise TypeError(f"the roles a revision grants to are a MigrationRoles, not {type(roles).__name__}")
+    grantee = op.get_bind().dialect.identifier_preparer.quote_identifier(roles.catalog if to == "catalog" else roles.maintenance)
+    op.execute(f"GRANT {privileges} ON {SCHEMA}.{table_name} TO {grantee}")
 
 
 class SchemaMismatchError(RuntimeError):
@@ -168,7 +184,7 @@ async def require_schema(database: Database) -> None:
 async def wait(settings: SchemaSettings) -> str:
     """Wait until the database holds this image's revision, and return it; a pod's init step. A database that does not
     answer yet is asked again, as a schema still behind is, and so is a login it refuses, which reaches the catalog as a
-    failed connection (:mod:`catalog.core.database`) and which in development heals once the role is provisioned. A
+    failed connection (:mod:`lakehouse.database`) and which in development heals once the role is provisioned. A
     statement the database refuses (a privilege, a name) is not asked again.
 
     Raises:
@@ -177,7 +193,7 @@ async def wait(settings: SchemaSettings) -> str:
         ServiceUnavailableError: The database still did not answer once ``database_schema_wait_seconds`` had passed.
         InternalError: The database refused the read (a privilege, a name it does not know), at once.
     """
-    database = open_database(settings)
+    database = open_database(settings, application_name=_WAIT_APPLICATION_NAME)
     deadline = time.monotonic() + settings.database_schema_wait_seconds
     newest = head()
     try:

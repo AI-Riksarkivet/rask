@@ -19,7 +19,6 @@ from pydantic import BaseModel, ConfigDict
 from catalog.core import run_context
 from catalog.core.base_judge import BaseJudge, GovernedStorage
 from catalog.core.config import Settings, StorePlane, get_settings
-from catalog.core.database import Database
 from catalog.core.identifiers import is_spelled_as_a_uuid, parse_identifier, transaction_table
 from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, is_person_subject
 from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
@@ -28,6 +27,7 @@ from catalog.core.vending import CredentialVendor
 from catalog.services import object_uuids, provenance_namespace, table_claims, warehouses
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import versions
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
@@ -504,12 +504,14 @@ async def get_resolved_table(request: Request, ns: NamespaceDep, resolver: Resol
 ResolvedTableDep = Annotated[ResolvedTable, Depends(get_resolved_table)]
 
 
-async def get_door_table(ns: NamespaceDep, settings: SettingsDep, resolved: ResolvedTableDep) -> DoorTable:
-    """The table the request's ``{id}`` resolved to, as a door reading or writing its data or metadata acts on it ([[LH-530]])."""
-    return _door_table(ns, settings, resolved)
+async def get_door_table(ns: NamespaceDep, settings: SettingsDep, resolved: ResolvedTableDep, *, database: DatabaseDep) -> DoorTable:
+    """The table the request's ``{id}`` resolved to, as a door reading or writing its data or metadata acts on it
+    ([[LH-530]]). It reads the catalog's database only where a commit judges what governs it (`DoorTable.contract`), so a
+    door that commits nothing does not need the database."""
+    return _door_table(ns, settings, resolved, database=database)
 
 
-def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable) -> DoorTable:
+def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable, *, database: Database) -> DoorTable:
     """A door's table, answering whether a write of an operation on it is announced as the emitter judges it
     (`catalog.services.provenance_namespace`), which decides whether its author is recorded (ADR 0187)."""
     return DoorTable(
@@ -519,6 +521,7 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable)
         judge=declared_base_judge(settings),
         announces=provenance_namespace.announcer(resolved.segments, settings),
         file_commit=door_commit_filer(settings),
+        database=database,
     )
 
 
@@ -531,7 +534,7 @@ def door_commit_filer(settings: Settings) -> table_claims.CommitFiler | None:
 DoorTableDep = Annotated[DoorTable, Depends(get_door_table)]
 
 
-async def get_transaction_table(ns: NamespaceDep, settings: SettingsDep, resolver: ResolverDep, *, request: Request) -> DoorTable:
+async def get_transaction_table(ns: NamespaceDep, settings: SettingsDep, resolver: ResolverDep, *, database: DatabaseDep, request: Request) -> DoorTable:
     """The table the request's transaction ``{id}`` (``<table id>$<transaction>``) names, as its door acts on it ([[LH-221]]).
 
     The resolution the router's authorization read, as for every table door.
@@ -540,7 +543,7 @@ async def get_transaction_table(ns: NamespaceDep, settings: SettingsDep, resolve
         InvalidInputError: The id names no table.
     """
     resolved = await resolver.table(transaction_table(parse_identifier(request.path_params["id"])), ns=ns)
-    return _door_table(ns, settings, resolved)
+    return _door_table(ns, settings, resolved, database=database)
 
 
 TransactionTableDep = Annotated[DoorTable, Depends(get_transaction_table)]

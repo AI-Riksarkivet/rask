@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from lakehouse.database import Database
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
@@ -38,7 +39,9 @@ def test_a_bus_is_refused_for_a_worker_with_no_token_to_present_there(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_worker_connects_as_its_own_user_with_the_token_its_pod_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_the_worker_connects_as_its_own_user_with_the_token_its_pod_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, maintenance_database: Database
+) -> None:
     token = tmp_path / "bus-token"
     token.write_text("the-workers-pods-token\n")
     monkeypatch.setenv("RASK_BUS_TOKEN_FILE", str(token))
@@ -46,7 +49,9 @@ async def test_the_worker_connects_as_its_own_user_with_the_token_its_pod_holds(
     settings = MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": "nats://bus:4222"})
 
     with pytest.raises(_Connected) as connected:
-        async with tasks.running_worker(settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None):
+        async with tasks.running_worker(
+            settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None, database=maintenance_database
+        ):
             pass
 
     assert (connected.value.token, connected.value.name) == ("the-workers-pods-token", "maintenance-worker")

@@ -16,6 +16,7 @@ import lance
 import pyarrow as pa
 import pytest
 
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.records import location_claims
 from maintenance.core.config import MaintenanceSettings
@@ -29,7 +30,9 @@ from maintenance.services.table_pass import TableTask, memory_readings, run_tabl
 _MEMORY_KEYS = frozenset({"lance_session_bytes", "lance_session_cap_bytes", "python_blocks", "rss_bytes"})
 
 
-def test_the_pass_line_reports_every_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def test_the_pass_line_reports_every_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, maintenance_database: Database
+) -> None:
     """A pass whose line carries a subset of the readings cannot answer the row's comparison."""
     control = tmp_path / "control"
     control.mkdir()
@@ -43,7 +46,7 @@ def test_the_pass_line_reports_every_reading(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(table_pass, "table_ids_of", lambda *_a, **_k: named)
 
     with caplog.at_level(logging.INFO, logger=table_pass.__name__):
-        run_table_pass(TableTask(uuid=uuid, location=uri), settings)
+        run_table_pass(TableTask(uuid=uuid, location=uri), settings, database=maintenance_database)
 
     (line,) = [record for record in caplog.records if record.getMessage() == "maintenance_table_pass"]
     missing = sorted(key for key in _MEMORY_KEYS if not isinstance(getattr(line, key, None), int))

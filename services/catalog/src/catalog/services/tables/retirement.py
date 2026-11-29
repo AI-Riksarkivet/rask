@@ -15,15 +15,16 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import native
 from catalog.core.config import CatalogStore
-from catalog.services import clone_endings, table_claims
+from catalog.services import clone_endings, object_endings, table_claims
 from catalog.services.clone_ending_records import CloneEnding
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import destroy
+from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, location_claims, object_records, protection, trash
+from lakehouse.records import base_registry, location_claims, protection, trash
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
 
@@ -130,6 +131,7 @@ async def drop_resolved(
     dropped_by: str | None,
     so: StorageOptions,
     drop: str | None,
+    database: Database,
 ) -> DropTableResponse:
     """Drop the table ``table`` resolved to: into the trash under a grace period, its record filed under the recoverable
     ``drop``'s id and stamped once the detach returned, else its bytes, under the fence that holds the claim its
@@ -155,6 +157,7 @@ async def drop_resolved(
     held = _FencedDrop(
         ns=ns,
         settings=settings,
+        database=database,
         table=table,
         fenced=fenced,
         claims=claims,
@@ -172,7 +175,7 @@ async def drop_resolved(
 class _FencedDrop(BaseModel):
     """What both paths of one drop share: the table its name resolved to, the fence that holds it, and who drops it."""
 
-    # `arbitrary_types_allowed` for `ns`: a LanceNamespace is no pydantic type.
+    # `arbitrary_types_allowed` for `ns` and `database`: neither a LanceNamespace nor a pool is a pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     # A namespace connection is opaque: what the door was handed is what it uses, a stand-in in a test included.
@@ -180,6 +183,7 @@ class _FencedDrop(BaseModel):
     # The store settings are read for a few attributes, and a door test stands in a plain namespace object for them
     # (`test_an_undrop_announces_the_table_exists_again.py`), so they are taken as given.
     settings: SkipValidation[CatalogStore]
+    database: SkipValidation[Database]
     table: ResolvedTable
     fenced: table_claims.DoorFence
     claims: location_claims.ClaimStore
@@ -312,7 +316,7 @@ async def _drop_and_destroy(held: _FencedDrop, *, so: StorageOptions) -> DropTab
         await run_in_threadpool(clone_endings.clear_ending, held.claims, ending)
     # What was kept for the table under its uuid ends with it ([[LH-523]]); a table created later at this name holds
     # another uuid, so nothing left here could govern it.
-    await run_in_threadpool(object_records.end_object_records, held.settings.registry_root, held.settings.storage_options(), "table", uuid=held.table_uuid)
+    await object_endings.end_what_it_keeps(held.settings, held.database, "table", uuid=held.table_uuid)
     return response
 
 

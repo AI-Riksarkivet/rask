@@ -1,48 +1,34 @@
-"""A project's roles, kept under the control root ([[LH-557]]).
+"""A project's roles, rows of ``rask.roles`` in the catalog's database ([[LH-557]], ADR 0230).
 
-A role exists while its record stands unended, as a project exists while its record does (`projects.py`): the role
-doors write the role's ``project`` edge in OpenFGA and its record together. One record per role name at
-``_roles/<project>/<blake2s(name)>.json``: keyed by the name, so the store arbitrates a project's names, and a digest
-because a name may hold any character a name may (ADR 0173 §4), which an object key cannot carry as written. The record
-holds the role's uuid, its OpenFGA object (``role:<uuid>``), so a role made again under a name an ended role held is
-another object and inherits nothing.
-
-A record is never deleted. Ending a role replaces its record with the same record stamped ``ended_at``, under the ETag
-of the read that found it (the release rule of the location claims, ADR 0172): of two requests ending one role and a
-create taking its name, none removes a role it did not read. A create takes an ended record's key the same way, and
-refuses a name a standing role holds. A project holds few roles, so a role is found by its uuid by listing them.
-
-All IO here is blocking; callers threadpool it.
+A role exists while its row stands: the role doors write the role's ``project`` edge in OpenFGA and its row
+(`catalog.api.v1.endpoints.roles`). The row holds the role's uuid, its OpenFGA object (``role:<uuid>``), so a role made
+again under a name an ended role held is another object and inherits nothing. A name is unique in its project by the
+table's constraint, so of two creates of one name the database admits one and the other is told the name is taken; an
+ending deletes the row by its uuid, so it never ends a role another request made under the name since.
 """
 
-import logging
 import uuid
-from datetime import UTC, datetime
-from hashlib import blake2s
 from typing import Final
 
-from lance_namespace import InternalError
-from pydantic import ValidationError
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.rows import RoleRow
 from catalog.schemas import RoleRecord
-from lakehouse.problems.outage import store_refusal
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import read_listing
-from lakehouse.storage.conditional_records import RecordChangedError, RecordExistsError, create_json, read_json, replace_json
-from lakehouse.storage.options import StorageOptions
 
 
-log = logging.getLogger(__name__)
-
-_ROLES_PREFIX: Final = control_prefixes.ROLES
 #: The relation naming who is in a role.
 ASSIGNEE: Final = "assignee"
 
-
-class StoredRole(RoleRecord):
-    """A role's record as the store keeps it: ``ended_at`` is set once the role is ended."""
-
-    ended_at: datetime | None = None
+_COLUMNS: Final = (
+    col(RoleRow.id),
+    col(RoleRow.project),
+    col(RoleRow.name),
+    col(RoleRow.description),
+    col(RoleRow.created_at),
+    col(RoleRow.created_by),
+)
 
 
 def role_object(role_id: uuid.UUID | str) -> str:
@@ -55,112 +41,36 @@ def assignees_of(role_id: uuid.UUID | str) -> str:
     return f"{role_object(role_id)}#{ASSIGNEE}"
 
 
-def _key(project: str, name: str) -> str:
-    return f"{_ROLES_PREFIX}/{project}/{blake2s(name.encode('utf-8')).hexdigest()}.json"
+async def create_role(session: AsyncSession, *, role_id: uuid.UUID, project: str, name: str, description: str | None, created_by: str) -> RoleRecord | None:
+    """Insert the role ``role_id`` of ``project`` named ``name``, made by ``created_by`` at the database's time, and answer
+    it; ``None`` when a standing role of the project holds the name, as a create racing this one may have just made it."""
+    inserted = await session.exec(
+        insert(RoleRow)
+        .values(id=role_id, project=project, name=name, description=description, created_by=created_by)
+        .on_conflict_do_nothing(index_elements=["project", "name"])
+        .returning(*_COLUMNS)
+    )
+    row = inserted.mappings().first()
+    return None if row is None else RoleRecord.model_validate(dict(row))
 
 
-def create_role_record(control_root: str, storage_options: StorageOptions, record: RoleRecord) -> None:
-    """Write ``record`` iff no standing role of its project holds its name.
+async def list_roles(session: AsyncSession, project: str) -> list[RoleRecord]:
+    """Every standing role of ``project``, ordered by name."""
+    rows = await session.exec(select(RoleRow).where(col(RoleRow.project) == project).order_by(col(RoleRow.name)))
+    return [RoleRecord.model_validate(row.model_dump()) for row in rows]
 
-    Raises:
-        lakehouse.storage.conditional_records.RecordExistsError: A standing role holds the name, or another create took it first.
-    """
-    key, body = _key(record.project, record.name), StoredRole(**record.model_dump()).model_dump(mode="json")
+
+async def read_role(session: AsyncSession, project: str, role_id: uuid.UUID | str) -> RoleRecord | None:
+    """The standing role ``role_id`` of ``project``, or ``None`` when the project holds no role of that id."""
     try:
-        create_json(control_root, storage_options, key, record=body)
-        return
-    except RecordExistsError:
-        pass
-    stored = read_json(control_root, storage_options, key)
-    if stored is None or StoredRole.model_validate(stored[0]).ended_at is None:
-        raise RecordExistsError(key)
-    try:
-        replace_json(control_root, storage_options, key, record=body, etag=stored[1])
-    except RecordChangedError as exc:
-        raise RecordExistsError(key) from exc
+        wanted = uuid.UUID(str(role_id))
+    except ValueError:
+        return None
+    row = (await session.exec(select(RoleRow).where(col(RoleRow.project) == project, col(RoleRow.id) == wanted))).first()
+    return None if row is None else RoleRecord.model_validate(row.model_dump())
 
 
-def _read_roles(control_root: str, storage_options: StorageOptions, project: str) -> tuple[list[RoleRecord], list[str]]:
-    """Every standing role of ``project``, ordered by name, and the path of each record that is there and cannot be read
-    as one. A record deleted since the listing named it is no record.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a record's read: one skipped as unreadable would read as a
-            corrupt record, which no retry mends ([[LH-572]]).
-    """
-    prefix = f"{_ROLES_PREFIX}/{project}"
-    try:
-        listing = read_listing(control_root, storage_options, prefix, event="role_record")
-    except OSError as exc:
-        raise store_refusal(exc, reading=f"reading {prefix}", so="the project's roles cannot be read") from exc
-    found: list[RoleRecord] = []
-    unreadable = list(listing.unreadable)
-    for path, raw in listing.records:
-        try:
-            stored = StoredRole.model_validate(raw)
-        except ValidationError as exc:
-            log.warning("role_record_malformed", extra={"path": path, "error": str(exc)})
-            unreadable.append(path)
-            continue
-        if stored.ended_at is None:
-            found.append(RoleRecord(**stored.model_dump(exclude={"ended_at"})))
-    return sorted(found, key=lambda role: role.name), unreadable
-
-
-def list_roles(control_root: str, storage_options: StorageOptions, project: str) -> list[RoleRecord]:
-    """Every standing role of ``project``, ordered by name. An unreadable record is skipped and logged, so one bad object
-    does not void the project's roles; a caller ending them all asks :func:`every_role`."""
-    return _read_roles(control_root, storage_options, project)[0]
-
-
-def every_role(control_root: str, storage_options: StorageOptions, project: str) -> list[RoleRecord]:
-    """Every standing role of ``project``, read whole, for a caller ending them all: a record that cannot be read may be
-    one of the roles it must end, so it is refused rather than left standing with its grants ([[LH-572]]).
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a record's read.
-        InternalError: A record is there and cannot be read as one.
-    """
-    roles, unreadable = _read_roles(control_root, storage_options, project)
-    if unreadable:
-        raise InternalError(
-            f"{len(unreadable)} role record(s) of project {project!r} cannot be read as one ({', '.join(sorted(unreadable))}), so its "
-            "roles cannot all be ended. Refusing rather than leaving a role standing with its grants."
-        )
-    return roles
-
-
-def find_role(control_root: str, storage_options: StorageOptions, project: str, *, role_id: uuid.UUID | str) -> RoleRecord | None:
-    """The standing role ``role_id`` of ``project``, or ``None`` when the project holds none of that id."""
-    return next((role for role in list_roles(control_root, storage_options, project) if str(role.id) == str(role_id)), None)
-
-
-#: How many times an ending reads the record: once, and once more after another write moved it.
-END_READS: Final = 2
-
-
-def end_role_record(control_root: str, storage_options: StorageOptions, record: RoleRecord) -> None:
-    """Stamp ``record`` ended, under the ETag of the read that finds it; a no-op once it is ended or its name holds
-    another role.
-
-    A write that lands between the read and the stamp (another ending of the role, a create taking its name once it is
-    ended) refuses the stamp, and the ending reads again and judges what it finds, so it never ends a role it did not read.
-
-    Raises:
-        lakehouse.storage.conditional_records.RecordChangedError: The record changed under both reads.
-    """
-    key = _key(record.project, record.name)
-    for _ in range(END_READS):
-        stored = read_json(control_root, storage_options, key)
-        if stored is None:
-            return
-        standing = StoredRole.model_validate(stored[0])
-        if standing.id != record.id or standing.ended_at is not None:
-            return
-        ended = standing.model_copy(update={"ended_at": datetime.now(UTC)})
-        try:
-            replace_json(control_root, storage_options, key, record=ended.model_dump(mode="json"), etag=stored[1])
-        except RecordChangedError:
-            continue
-        return
-    raise RecordChangedError(f"role record {key!r} changed under both reads")
+async def end_role(session: AsyncSession, role_id: uuid.UUID) -> bool:
+    """Delete the role ``role_id``'s row; whether one stood."""
+    ended = await session.exec(delete(RoleRow).where(col(RoleRow.id) == role_id).returning(col(RoleRow.id)))
+    return ended.first() is not None

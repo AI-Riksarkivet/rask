@@ -30,14 +30,14 @@ from typing import Any, LiteralString
 import httpx
 import psycopg
 import pytest
-from catalog_sessions import until_waiting_on_a_lock
 from lance_namespace import ServiceUnavailableError
 from psycopg import sql
 
-from catalog.core.config import get_settings
-from catalog.core.database import DatabaseSettings, open_database
+from catalog.core.config import DATABASE_APPLICATION_NAME, get_settings
 from catalog.services import announcement_intents, principals
+from lakehouse.database import DatabaseSettings, open_database
 from lakehouse.governed import fga_ids, fga_reads
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.database_credentials import IssuedCredential
 from tests.postgres_server import PostgresDatabase
@@ -357,7 +357,7 @@ async def test_a_commit_whose_session_the_database_ended_while_it_idled_is_the_o
                 sql.Identifier(catalog_credential.username), sql.Identifier(catalog_database.name)
             )
         )
-    database = open_database(DatabaseSettings())
+    database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
     try:
         with pytest.raises(ServiceUnavailableError, match="did not answer"):
             async with database.writing() as session:

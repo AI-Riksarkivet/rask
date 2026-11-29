@@ -1,7 +1,7 @@
 """What the winning maintenance policy says about ONE dataset: its retention, its cadence, and which work may be due.
 
-#50/#84: a per-table, namespace or project record from the catalog's ``_policies/`` registry is resolved
-winner-takes-all (``maintenance_policies.resolve_policy``): the record that matched supplies EVERY field, and a field it
+#50/#84: a per-table, namespace or project policy, a row of the catalog's database, is resolved winner-takes-all
+(``maintenance_policies.governing_policy``): the record that matched supplies EVERY field, and a field it
 leaves unset gets the default rather than the value of the record it shadowed. A dataset no record matches keeps the
 global defaults. A dataset's tier is not read here: it is a namespace property the catalog judges (ADR 0160).
 """
@@ -80,11 +80,7 @@ def _age_bound(settings: maintenance_policies.PolicySettings, *, default: timede
 
 
 def plan_from_policy(policy: PolicyRecord | None, *, older_than: timedelta) -> DatasetPlan:
-    """The plan one resolved record makes, ``None`` meaning the global defaults.
-
-    Raises:
-        MalformedPolicyError: The record's settings cannot be read (:attr:`lakehouse.records.maintenance_policies.PolicyRecord.settings`).
-    """
+    """The plan one resolved record makes, ``None`` meaning the global defaults."""
     if policy is None:
         return DatasetPlan(older_than=older_than)
     settings = policy.settings
@@ -110,13 +106,7 @@ class PlanContext(BaseModel):
 def resolve_plan(uri: str, *, context: PlanContext, owners: PolicyOwners) -> DatasetPlan:
     """This dataset's plan, without the cadence: what the event lane asks between ticks.
 
-    ``owners`` are the uuids of the dataset's table and of its namespaces, whose records may govern it. A record whose
-    settings cannot be read raises rather than planning on the defaults, since it may be a legal hold; the pass reads
-    each record strictly before it plans (:func:`maintenance.services.table_pass.read_for`) and parks a table whose
-    record it cannot read.
-
-    Raises:
-        MalformedPolicyError: The winning record's settings cannot be read.
+    ``owners`` are the uuids of the dataset's table and of its namespaces, whose records may govern it.
     """
     policy = maintenance_policies.resolve_policy(context.policies, uri, table_uuid=owners.table_uuid, namespace_uuids=owners.namespace_uuids)
     return plan_from_policy(policy, older_than=context.older_than)
@@ -136,11 +126,7 @@ def last_maintained(policy: PolicyRecord, *, settings: MaintenanceStore, table_u
 
 
 def cadence_skip(policy: PolicyRecord, *, settings: MaintenanceStore, table_uuid: str, uri: str, now: datetime) -> str | None:
-    """``policy_interval`` while the policy's ``compact_interval_hours`` has not elapsed since this dataset's stamp.
-
-    Raises:
-        MalformedPolicyError: The policy's settings cannot be read.
-    """
+    """``policy_interval`` while the policy's ``compact_interval_hours`` has not elapsed since this dataset's stamp."""
     interval = policy.settings.compact_interval_hours
     if interval is None:
         return None

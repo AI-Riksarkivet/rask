@@ -46,7 +46,9 @@ from lakehouse.storage.objectfs import dataset_root_probe, lance_storage_options
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.purge import objects_held, purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
+from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
+from tests.postgres_server import PostgresDatabase
 
 
 _ROWS = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
@@ -170,13 +172,13 @@ def test_a_dropped_table_answers_its_reads_after_its_undrop(estate: _Estate, mad
 
 
 @pytest.mark.parametrize("name", _NAMES)
-def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_location(estate: _Estate, name: str) -> None:
+def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_location(estate: _Estate, catalog_database: PostgresDatabase, name: str) -> None:
     table = f"lance_catalog$db${name}"
     held = estate.dropped_with_a_branch(table, name)
     dropped = estate.recorded(table)
     location = dropped.location
     policy_uuid = estate.policy_uuids[table]
-    policy = maintenance_policies.get_policy(estate.root, estate.key, "table", key=policy_uuid)
+    policy = seeding.read_policy(catalog_database.url, "table", policy_uuid)
     assert policy is not None, "precondition: the drop kept the policy for an undrop"
     # The cadence stamp a pass took while the table stood ([[LH-562]]).
     maintenance_policies.write_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location, at=datetime.now(UTC))
@@ -219,7 +221,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     assert trash.named(estate.root, estate.key, table) == [], "the record outlived its purge"
     assert estate.reads(table) == (3, 3), "the purge reached the table created since under the name"
     assert {key: size for key, size in estate.objects().items() if not key.startswith("spelled/")} == standing
-    assert maintenance_policies.get_policy(estate.root, estate.key, "table", key=policy_uuid) is None, "the policy outlived the table it governed"
+    assert seeding.read_policy(catalog_database.url, "table", policy_uuid) is None, "the policy outlived the table it governed"
     stamped = maintenance_policies.read_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location)
     assert stamped is None, "the table's maintenance stamp outlived it"
     registry = base_registry.BaseRegistry(control_root=estate.root, storage_options=estate.key)

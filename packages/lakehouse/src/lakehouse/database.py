@@ -1,4 +1,5 @@
-"""The catalog's database: one async engine a process, and one transaction a request path (ADR 0230 §8, §10).
+"""The catalog's database as a lakehouse process opens it: one async engine a process, and one transaction a request path
+(ADR 0230 §8, §10). The catalog and maintenance each open their own pool, as their own base role.
 
 The engine is private to this module. A door reaches the database only through :meth:`Database.reading` and
 :meth:`Database.writing`, each one transaction on one pooled connection, and passes the session it yields down to every
@@ -25,11 +26,13 @@ reports it with no SQLSTATE, measured 2026-11-28) is the outage the store's next
 
 What the pool holds, how long a transaction waits for the pool to give it a connection (a wait that ends without one
 under the ``error.type`` it ended with), and each wait the pool gives up on are exported as OpenTelemetry's database
-client connection metrics (``db.client.connection.*``, named for the pool by ``db.client.connection.pool.name``), so a
+client connection metrics (``db.client.connection.*``), every pool a process holds open under a name of its own
+(``db.client.connection.pool.name``: the name its connections report to the server, and the database they reach), so a
 pool whose every connection is held shows before its doors' 503s are what says so. Readiness reads the database apart
 from the pool (:func:`database_dependency`).
 """
 
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -37,9 +40,11 @@ from pathlib import Path
 from time import perf_counter
 from typing import Final
 
+import anyio.from_thread
+import anyio.lowlevel
 import psycopg
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import InternalError, LanceNamespaceError, ServiceUnavailableError
+from lance_namespace import InternalError, LanceNamespaceError
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,21 +54,23 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import QueuePool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
+from lakehouse.problems.ns_errors import CommitOutcomeUnknownError, DatabaseUnansweredError
 from lakehouse.process.health import Dependency
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.request_commits import commit_begins
 
 
-__all__ = ["Database", "DatabaseSettings", "SecondTransactionError", "connector", "database_dependency", "open_database"]
+__all__ = ["SCHEMA", "Database", "DatabaseSettings", "SecondTransactionError", "connector", "database_dependency", "open_database"]
 
-#: What every connection the catalog's pods open reports to the server, so an operator tells its sessions apart.
-APPLICATION_NAME: Final = "rask-catalog"
-#: What the readiness read's own connection reports, apart from the doors' sessions an operator counts.
-_HEALTH_APPLICATION_NAME: Final = "rask-catalog-health"
+#: The schema every table of the catalog's database lives in, Alembic's version table among them.
+SCHEMA: Final = "rask"
+
+#: What the readiness read's own connection appends to its process's application name, so an operator counts the doors'
+#: sessions apart from it.
+_HEALTH_SUFFIX: Final = "-health"
 
 #: Whether a transaction of this module is open in the running context: the guard a second open is refused by.
-_OPEN: Final[ContextVar[bool]] = ContextVar("catalog_database_transaction_open", default=False)
+_OPEN: Final[ContextVar[bool]] = ContextVar("database_transaction_open", default=False)
 
 _READ_ONLY: Final = (text("SET TRANSACTION READ ONLY"),)
 
@@ -78,9 +85,9 @@ _WAIT_BOUNDS: Final = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1,
 
 
 class DatabaseSettings(BaseSettings):
-    """Where the catalog's database is and how its pool is sized, from ``RASK_DATABASE_*``.
+    """Where the catalog's database is and how a process's pool is sized, from ``RASK_DATABASE_*``.
 
-    The host, the database and the credential directory are required: there is no catalog without its database.
+    The host, the database and the credential directory are required: no process that opens the database runs without it.
     """
 
     model_config = SettingsConfigDict(validate_by_name=True, validate_by_alias=True, env_prefix="RASK_", extra="ignore")
@@ -134,11 +141,9 @@ def _read_version(version: Path) -> _Credential:
 
 
 class SecondTransactionError(RuntimeError):
-    """A transaction was opened while another of the same request path was open: a second connection, which the
-    catalog never takes (ADR 0230 §10). A programming fault, answered 500."""
+    """A transaction was opened while another of the same request path was open: a second connection, which no
+    lakehouse process takes (ADR 0230 §10). A programming fault, answered 500."""
 
-
-_NO_ANSWER: Final = "the catalog's database did not answer"
 
 #: The one session end that proves a commit rolled back: idle in its transaction, the session ended before the commit
 #: reached it (measured 2026-11-28 on psycopg 3.3.9: FATAL 25P03 at the commit and at the next statement alike).
@@ -173,23 +178,23 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
     :data:`_COMMIT_UNKNOWN_CLASSES`, or by a session ended idle in its transaction (FATAL 25P03).
     """
     if isinstance(exc, sa_exc.TimeoutError):  # the pool gave no connection in time
-        return ServiceUnavailableError(_NO_ANSWER)
+        return DatabaseUnansweredError()
     if not isinstance(exc, sa_exc.DBAPIError) or not isinstance(exc.orig, psycopg.Error):
         return None
     sqlstate, severity = exc.orig.sqlstate, exc.orig.diag.severity_nonlocalized
     if committing:
         if severity == "FATAL" and sqlstate == _IDLE_IN_TRANSACTION_ENDED:
-            return ServiceUnavailableError(_NO_ANSWER)
+            return DatabaseUnansweredError()
         if severity == "ERROR" and sqlstate is not None and sqlstate != _COMPLETION_UNKNOWN and not sqlstate.startswith(_COMMIT_UNKNOWN_CLASSES):
             return _refusal(exc.orig)
         return CommitOutcomeUnknownError("the catalog's database did not confirm the commit, which may have applied")
     if exc.connection_invalidated:
-        return ServiceUnavailableError(_NO_ANSWER)
+        return DatabaseUnansweredError()
     if sqlstate is None:
         # The server sent nothing: a connection's failure is the outage, and anything else the client's own fault.
-        return ServiceUnavailableError(_NO_ANSWER) if isinstance(exc, sa_exc.OperationalError | sa_exc.InterfaceError) else None
+        return DatabaseUnansweredError() if isinstance(exc, sa_exc.OperationalError | sa_exc.InterfaceError) else None
     if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED:
-        return ServiceUnavailableError(_NO_ANSWER)
+        return DatabaseUnansweredError()
     return _refusal(exc.orig)
 
 
@@ -210,7 +215,7 @@ def _answered_as_the_spec(*, committing: bool = False) -> Generator[None]:
 
 
 class _MeasuredPool(BaseModel):
-    """The catalog's pool as its metrics read and name it: its connections, the most it opens, and the pool's name."""
+    """A pool as its metrics read and name it: its connections, the most it opens, and the pool's name."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -219,26 +224,27 @@ class _MeasuredPool(BaseModel):
     attributes: dict[str, str]
 
 
-#: The pool this process opened last and has not disposed of, which the observed metrics read at each export; none while
-#: there is none, so a process that opens no pool exports none of them.
-_open_pool: _MeasuredPool | None = None
+#: Every pool this process opened and has not disposed of, which the observed metrics read at each export: a process that
+#: opens none exports none of them, and one that opens two (the catalog's and maintenance's, run in one process by a test)
+#: exports each under its own name.
+_OPEN_POOLS: Final[list[_MeasuredPool]] = []
 
 
 def _held(_options: metrics.CallbackOptions) -> list[metrics.Observation]:
-    """The open pool's connections a transaction holds now and its idle ones."""
-    if (measured := _open_pool) is None:
-        return []
+    """Each open pool's connections a transaction holds now and its idle ones."""
     return [
-        metrics.Observation(measured.connections.checkedout(), {**measured.attributes, _STATE: "used"}),
-        metrics.Observation(measured.connections.checkedin(), {**measured.attributes, _STATE: "idle"}),
+        observation
+        for measured in tuple(_OPEN_POOLS)
+        for observation in (
+            metrics.Observation(measured.connections.checkedout(), {**measured.attributes, _STATE: "used"}),
+            metrics.Observation(measured.connections.checkedin(), {**measured.attributes, _STATE: "idle"}),
+        )
     ]
 
 
 def _limit(_options: metrics.CallbackOptions) -> list[metrics.Observation]:
-    """The most connections the open pool opens."""
-    if (measured := _open_pool) is None:
-        return []
-    return [metrics.Observation(measured.limit, measured.attributes)]
+    """The most connections each open pool opens."""
+    return [metrics.Observation(measured.limit, measured.attributes) for measured in tuple(_OPEN_POOLS)]
 
 
 class _PoolInstruments(BaseModel):
@@ -251,43 +257,47 @@ class _PoolInstruments(BaseModel):
 
 
 def _pool_instruments(meter: metrics.Meter) -> _PoolInstruments:
-    """The pool's metrics, made on ``meter``: the observed ones read :data:`_open_pool`."""
+    """The pools' metrics, made on ``meter``: the observed ones read :data:`_OPEN_POOLS`."""
     meter.create_observable_up_down_counter(
         "db.client.connection.count",
         callbacks=[_held],
         unit="{connection}",
-        description="Connections the catalog's database pool holds, by state: in use by a transaction now, or idle.",
+        description="Connections the process's pool on the catalog's database holds, by state: in use by a transaction now, or idle.",
     )
     meter.create_observable_up_down_counter(
-        "db.client.connection.max", callbacks=[_limit], unit="{connection}", description="The most connections the catalog's database pool opens."
+        "db.client.connection.max",
+        callbacks=[_limit],
+        unit="{connection}",
+        description="The most connections the process's pool on the catalog's database opens.",
     )
     return _PoolInstruments(
         wait_time=meter.create_histogram(
             "db.client.connection.wait_time",
             unit="s",
             description=(
-                "How long a transaction waited for the catalog's database pool to give it an open connection, a new one's login included; "
-                "a wait that ended without one carries the error.type it ended with."
+                "How long a transaction waited for the process's pool on the catalog's database to give it an open connection, a new one's "
+                "login included; a wait that ended without one carries the error.type it ended with."
             ),
             explicit_bucket_boundaries_advisory=list(_WAIT_BOUNDS),
         ),
         timeouts=meter.create_counter(
             "db.client.connection.timeouts",
             unit="{timeout}",
-            description="Transactions the catalog's database pool gave no connection within its acquire timeout, each answered the spec's 503.",
+            description="Transactions the process's pool on the catalog's database gave no connection within its acquire timeout.",
         ),
     )
 
 
-_INSTRUMENTS: Final = _pool_instruments(metrics.get_meter("lance.catalog"))
+_INSTRUMENTS: Final = _pool_instruments(metrics.get_meter("lance.database"))
 
 
 class Database:
-    """The catalog's pool, and the one way to a transaction on it (:func:`open_database`)."""
+    """A process's pool on the catalog's database, and the one way to a transaction on it (:func:`open_database`)."""
 
-    def __init__(self, engine: AsyncEngine, measured: _MeasuredPool) -> None:
+    def __init__(self, engine: AsyncEngine, measured: _MeasuredPool, loop: anyio.lowlevel.EventLoopToken) -> None:
         self._engine = engine
         self._measured = measured
+        self._loop = loop
 
     @asynccontextmanager
     async def reading(self) -> AsyncGenerator[AsyncSession]:
@@ -304,6 +314,26 @@ class Database:
                 await self._begin(session, _READ_ONLY)
                 yield session
                 await session.commit()
+
+    def read_blocking[R](self, read: Callable[[AsyncSession], Awaitable[R]]) -> R:
+        """What ``read`` answers in one read-only transaction, run on the loop this pool was opened on, for code on a thread
+        of its own that a governance read is one step of (a maintenance pass runs in the threadpool).
+
+        Raises:
+            RuntimeError: Called on a thread whose event loop runs, which would wait for itself: code on a loop awaits
+                :meth:`reading`.
+            ServiceUnavailableError: No connection was given in time, or the database did not answer.
+            InternalError: The database refused a statement of ``read``.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return anyio.from_thread.run(self._read, read, token=self._loop)
+        raise RuntimeError("a blocking read of the catalog's database was asked on a thread whose event loop runs; await reading() there")
+
+    async def _read[R](self, read: Callable[[AsyncSession], Awaitable[R]]) -> R:
+        async with self.reading() as session:
+            return await read(session)
 
     @asynccontextmanager
     async def writing(self) -> AsyncGenerator[AsyncSession]:
@@ -357,13 +387,12 @@ class Database:
 
     async def dispose(self) -> None:
         """Close every pooled connection; the pool is measured no longer."""
-        global _open_pool
-        if _open_pool is self._measured:
-            _open_pool = None
+        if self._measured in _OPEN_POOLS:
+            _OPEN_POOLS.remove(self._measured)
         await self._engine.dispose()
 
 
-def connector(settings: DatabaseSettings, *, application_name: str = APPLICATION_NAME) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
+def connector(settings: DatabaseSettings, *, application_name: str) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
     """What opens one connection with the credential ``settings`` names, read from its files each time, acting as the
     base role ``settings`` names and reporting ``application_name`` to the server."""
 
@@ -389,35 +418,37 @@ async def _connect(settings: DatabaseSettings, credential: _Credential, *, appli
     )
 
 
-def database_dependency(settings: DatabaseSettings, *, threads: ThreadSet) -> Dependency:
+def database_dependency(settings: DatabaseSettings, *, threads: ThreadSet, application_name: str) -> Dependency:
     """The catalog's database as readiness reads it: a new login with the credential its files hold now, acting as the
-    base role, that answers one query. That is what a door's next connection needs, so a credential the server refuses
-    reads as the outage it is to the doors, which a pooled connection opened earlier would not show; and the read takes no
-    connection a door waits for. The files are read on ``threads``, the process's own, never behind a burst of sync
-    doors holding every thread of the request pool.
+    base role, that answers one query, reported to the server as ``application_name`` with ``-health`` after it. That is
+    what the process's next connection needs, so a credential the server refuses reads as the outage it is, which a pooled
+    connection opened earlier would not show; and the read takes no connection a transaction waits for. The files are read
+    on ``threads``, the process's own, never behind a burst of sync doors holding every thread of the request pool.
 
-    Reported, never gating (ADR 0230 §12): only the doors that read a governance record need the database, and each
-    answers its outage itself, the spec's 503 with a retry hint, which a replica out of rotation could not answer at all.
+    Reported, never gating (ADR 0230 §12): only what reads a governance record needs the database, and each answers its
+    outage itself (a door the spec's 503 with a retry hint), which a replica out of rotation could not answer at all.
     """
 
     async def read() -> None:
         credential = await threads.run(_read_credential, settings.database_credentials_dir)
-        async with await _connect(settings, credential, application_name=_HEALTH_APPLICATION_NAME) as connection:
+        async with await _connect(settings, credential, application_name=f"{application_name}{_HEALTH_SUFFIX}") as connection:
             await connection.execute("SELECT 1")
 
     return Dependency(name="database", read=read, required=False)
 
 
-def open_database(settings: DatabaseSettings) -> Database:
-    """The catalog's pool over ``settings``, observed from now on; it connects at the first transaction, never here.
+def open_database(settings: DatabaseSettings, *, application_name: str) -> Database:
+    """A pool over ``settings`` whose connections report ``application_name`` to the server, observed from now on; it
+    connects at the first transaction, never here. Opened on the running event loop, which its connections and every
+    :meth:`Database.read_blocking` are bound to.
 
     Raises:
         TypeError: The engine's pool is no queue of connections, so what it holds cannot be observed.
+        RuntimeError: No event loop runs on this thread.
     """
-    global _open_pool
     engine = create_async_engine(
         "postgresql+psycopg://",
-        async_creator=connector(settings),
+        async_creator=connector(settings, application_name=application_name),
         pool_size=settings.database_pool_size,
         max_overflow=0,
         pool_timeout=settings.database_acquire_timeout_seconds,
@@ -425,13 +456,13 @@ def open_database(settings: DatabaseSettings) -> Database:
         pool_pre_ping=True,
     )
     if not isinstance(engine.pool, QueuePool):
-        raise TypeError(f"the catalog's database pool must be a QueuePool, got {type(engine.pool).__name__}")
+        raise TypeError(f"a pool on the catalog's database must be a QueuePool, got {type(engine.pool).__name__}")
     measured = _MeasuredPool(
         connections=engine.pool,
         limit=settings.database_pool_size,
-        attributes={_POOL_NAME: f"{settings.database_host}:{settings.database_port}/{settings.database_name}"},
+        attributes={_POOL_NAME: f"{application_name}@{settings.database_host}:{settings.database_port}/{settings.database_name}"},
     )
     # The series exists at 0 from the pool's opening, so the pool's first timeout is an increase the alert rule reads.
     _INSTRUMENTS.timeouts.add(0, measured.attributes)
-    _open_pool = measured
-    return Database(engine, measured)
+    _OPEN_POOLS.append(measured)
+    return Database(engine, measured, anyio.lowlevel.current_token())

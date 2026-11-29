@@ -16,6 +16,7 @@ from typing import Final, get_args
 
 from fastapi.concurrency import run_in_threadpool
 
+from lakehouse.database import Database
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed.secrets import SecretStore
@@ -38,7 +39,9 @@ from maintenance.services.trash_task import run_trash_task
 log = logging.getLogger(__name__)
 
 
-async def run_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, emitter: MaintenanceEmitter, control: ControlEmitter) -> None:
+async def run_task(
+    task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, emitter: MaintenanceEmitter, control: ControlEmitter, database: Database
+) -> None:
     """Run one task off the queue. A failure raises, and the worker delivers the task again or ends it.
 
     A table's next pass, or check, that the bus does not take is left to the audit, which queues or schedules every one no
@@ -46,7 +49,7 @@ async def run_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueu
     """
     match task.kind:
         case "table":
-            outcome = await run_in_threadpool(run_table_pass, TableTask(uuid=task.uuid, location=task.location), settings)
+            outcome = await run_in_threadpool(partial(run_table_pass, TableTask(uuid=task.uuid, location=task.location), settings, database=database))
             await emit_pass_lineage(emitter, outcome.results)
             if outcome.next_due is None:
                 return
@@ -58,7 +61,7 @@ async def run_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueu
             except QueueUnavailableError as exc:
                 log.warning("maintenance_next_pass_unscheduled", extra={"uuid": task.uuid, "error": str(exc)[:300]})
         case "orphans":
-            await _check_orphans(task, settings=settings, queue=queue)
+            await _check_orphans(task, settings=settings, queue=queue, database=database)
         case "trash":
             await run_trash_task(task, settings=settings, queue=queue)
         case "audit":
@@ -67,10 +70,10 @@ async def run_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueu
             await run_scan(settings, control=control)
 
 
-async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue) -> None:
+async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database) -> None:
     """Run ``task``'s check, hold the table's pass after a raise so its cleanup runs on the raised floor, and hold the next
     check at the interval the check chose, which rides the schedule's body."""
-    checked = await run_in_threadpool(run_orphan_check, task, settings)
+    checked = await run_in_threadpool(partial(run_orphan_check, task, settings, database=database))
     now = datetime.now(UTC)
     try:
         if checked.raised:
@@ -110,11 +113,13 @@ async def running_worker(
     emitter: MaintenanceEmitter,
     control: ControlEmitter,
     secrets: SecretStore | None,
+    database: Database,
     end: EndProcess = end_process,
 ) -> AsyncGenerator[TaskQueue | None]:
     """Connect the work queue (:func:`connected_queue`), keep the audit's and the scan's schedules, and run the worker
     until its process stops; the queue it runs on. A stack with no bus runs no worker and yields ``None``. ``secrets`` is the
-    process's session with its secret store, which the commit lane reads its signers' published keys under.
+    process's session with its secret store, which the commit lane reads its signers' published keys under, and
+    ``database`` its pool on the catalog's database, which a pass reads the policy governing its table from.
 
     Every loop runs under a supervisor (`lakehouse.process.supervision`): one that ends before the worker stops, with an error or
     without, ends the process by ``end``, so no fault of one leaves a replica that stays Ready and does nothing (ADR 0203).
@@ -138,7 +143,7 @@ async def running_worker(
         if queue is None:
             yield None
             return
-        async with _worker_on(queue, settings, ready=ready, emitter=emitter, control=control, secrets=secrets, end=end):
+        async with _worker_on(queue, settings, ready=ready, emitter=emitter, control=control, secrets=secrets, database=database, end=end):
             try:
                 yield queue
             finally:
@@ -157,6 +162,7 @@ async def _worker_on(
     emitter: MaintenanceEmitter,
     control: ControlEmitter,
     secrets: SecretStore | None,
+    database: Database,
     end: EndProcess,
 ) -> AsyncGenerator[None]:
     """Run the worker's loops on ``queue`` until the block ends, then drain them."""
@@ -168,7 +174,7 @@ async def _worker_on(
     create_signature_refused_series()
     worker = Worker(
         queue,
-        run=partial(run_task, settings=settings, queue=queue, emitter=emitter, control=control),
+        run=partial(run_task, settings=settings, queue=queue, emitter=emitter, control=control, database=database),
         ready=ready,
         heartbeat_seconds=settings.task_heartbeat_seconds,
         ack_wait_seconds=settings.task_ack_wait_seconds,

@@ -1277,7 +1277,7 @@ async def _compare_stores(
     disagree."""
     # `resolved_control_root`, not `resolved_policy_root`: two settings that coincide whenever neither is
     # overridden. On an estate that moved its policy root, the drift report would otherwise look for project
-    # and warehouse records where the policies live, find none, and report every tenant as a ghost.
+    # and warehouse records where the cadence stamps live, find none, and report every tenant as a ghost.
     resolved_control_root = control_root or settings.resolved_control_root
     resolved_namespace_root = namespace_root or f"s3://{settings.s3_bucket}"
     storage_options = settings.storage_options()

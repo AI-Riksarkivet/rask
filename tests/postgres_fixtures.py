@@ -7,10 +7,16 @@ A plugin rather than root-conftest code, so a test can run a pytest session of i
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from functools import partial
+from pathlib import Path
 from typing import Final
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 
+from catalog.core.config import DATABASE_APPLICATION_NAME as CATALOG_APPLICATION_NAME
+from lakehouse.database import Database, DatabaseSettings, open_database
+from maintenance.core.config import DATABASE_APPLICATION_NAME as MAINTENANCE_APPLICATION_NAME
 from tests import database_credentials
 from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.postgres_server import POSTGRES_INSTALL, ROLES, PostgresDatabase, PostgresInstallMissingError, PostgresServer
@@ -124,6 +130,73 @@ def catalog_database(
     """
     _point_the_catalog_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
     return postgres_database
+
+
+@contextmanager
+def opened_pool(
+    server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str, application_name: str
+) -> Generator[Database]:
+    """A pool of ONE connection acting as the base role ``role`` on ``database`` at ``server``, on ``credential`` rendered
+    under ``credentials`` as the kubelet writes a mounted Secret, its connections reporting ``application_name``.
+
+    The pool runs on an event loop of its own thread, as a service's runs on its process's loop, so code the test runs on
+    another thread reads through it (`Database.read_blocking`) as a service's threads do: a maintenance pass, a door's
+    commit judging the contract it keeps.
+    """
+    database_credentials.render(credentials, credential)
+    settings = DatabaseSettings.model_validate(
+        {
+            "database_host": "127.0.0.1",
+            "database_port": server.port,
+            "database_name": database.name,
+            "database_credentials_dir": credentials,
+            "database_role": role,
+            "database_pool_size": 1,
+            "database_acquire_timeout_seconds": _ACQUIRE_TIMEOUT_SECONDS,
+        }
+    )
+    with start_blocking_portal() as portal:
+        pool = portal.call(partial(open_database, settings, application_name=application_name))
+        try:
+            yield pool
+        finally:
+            portal.call(pool.dispose)
+
+
+@pytest.fixture
+def maintenance_database(
+    postgres: PostgresServer, postgres_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Database]:
+    """This test's database as maintenance reaches it (`opened_pool`), on a credential the store's engine issued it. The
+    catalog a test builds beside it (`catalog_database`) reaches the same database, so a policy set at the catalog's door
+    is the one this pool reads."""
+    credential = issue_credential(ROLES.maintenance)
+    with opened_pool(
+        postgres,
+        postgres_database,
+        tmp_path_factory.mktemp("maintenance-credential"),
+        credential,
+        role=ROLES.maintenance,
+        application_name=MAINTENANCE_APPLICATION_NAME,
+    ) as pool:
+        yield pool
+
+
+@pytest.fixture
+def catalog_pool(
+    postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Database]:
+    """The catalog's pool on this test's database (`opened_pool`), on the credential `catalog_database` renders, for a
+    test that drives a door's service without a request: a commit there judges the contract it keeps through it."""
+    with opened_pool(
+        postgres,
+        postgres_database,
+        tmp_path_factory.mktemp("catalog-credential"),
+        catalog_credential,
+        role=ROLES.catalog,
+        application_name=CATALOG_APPLICATION_NAME,
+    ) as pool:
+        yield pool
 
 
 @pytest.fixture

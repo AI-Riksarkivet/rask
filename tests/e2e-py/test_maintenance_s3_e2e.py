@@ -64,15 +64,18 @@ from pydantic import BaseModel, Field
 from throwaway_rustfs import ThrowawayStore
 
 from catalog.services.warehouses import ensure_catalog_row
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims
 from lakehouse.storage.options import s3_filesystem
-from maintenance.core.config import MaintenanceSettings
+from maintenance.core.config import DATABASE_APPLICATION_NAME, MaintenanceSettings
 from maintenance.services import orphans
 from maintenance.services.orphans import OrphanFile
 from maintenance.services.table_pass import PassOutcome, TableTask, run_table_pass
-from tests import seeding
+from tests import database_credentials, seeding
+from tests.postgres_fixtures import opened_pool
+from tests.postgres_server import ROLES, PostgresServer
 
 
 pytestmark = [pytest.mark.e2e, pytest.mark.rustfs_provisioning]
@@ -245,10 +248,31 @@ def settings(estate: Estate, rustfs_store: ThrowawayStore) -> MaintenanceSetting
 
 
 @pytest.fixture(scope="module")
-def passed(estate: Estate, settings: MaintenanceSettings) -> dict[str, PassOutcome]:
+def maintenance_pool(postgres: PostgresServer, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Database]:
+    """Maintenance's pool on a database of this module's own, holding no policy: every table here is passed under
+    maintenance's defaults, as on an estate where none is set."""
+    database = postgres.create_database()
+    credential = database_credentials.issue(database.issuer_url, base=ROLES.maintenance)
+    try:
+        with opened_pool(
+            postgres,
+            database,
+            tmp_path_factory.mktemp("maintenance-credential"),
+            credential,
+            role=ROLES.maintenance,
+            application_name=DATABASE_APPLICATION_NAME,
+        ) as pool:
+            yield pool
+    finally:
+        database_credentials.revoke(database.issuer_url, credential)
+        postgres.drop_database(database)
+
+
+@pytest.fixture(scope="module")
+def passed(estate: Estate, settings: MaintenanceSettings, maintenance_pool: Database) -> dict[str, PassOutcome]:
     """ONE real pass of each table the estate registers, by its location. Module-scoped: a pass reclaims versions and
     writes due records, so running them per test would both cost minutes and mean each test saw a different estate."""
-    return {uri: run_table_pass(TableTask(uuid=table_uuid, location=uri), settings) for uri, table_uuid in estate.uuids.items()}
+    return {uri: run_table_pass(TableTask(uuid=table_uuid, location=uri), settings, database=maintenance_pool) for uri, table_uuid in estate.uuids.items()}
 
 
 @pytest.fixture(scope="module")

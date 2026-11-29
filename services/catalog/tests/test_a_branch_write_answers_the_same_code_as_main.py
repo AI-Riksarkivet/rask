@@ -38,6 +38,7 @@ from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import merge_insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table
@@ -65,9 +66,9 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 
 @pytest.fixture
-def table(ns, tmp_path: Path) -> DoorTable:  # noqa: ANN001
+def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as the merge door acts on it."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
 
 
 def _code(table: DoorTable, *, branch: str | None, on: str, payload: pa.Table) -> int | None:

@@ -83,7 +83,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, Final, NoReturn, cast
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
@@ -111,13 +111,14 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, SecretStr
 
+from lakehouse.database import DatabaseSettings, open_database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
 from lakehouse.records import location_claims
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
-from maintenance.core.config import MaintenanceSettings
+from maintenance.core.config import DATABASE_APPLICATION_NAME, MaintenanceSettings
 from maintenance.core.lineage_emit import NoopEmitter
 from maintenance.core.metrics import ArrivalOutcome
 from maintenance.services import queue_worker as worker_queue
@@ -459,13 +460,27 @@ def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus
     return settings, pod
 
 
+#: A database nothing serves: every task a replica here is handed runs nothing, so none reads a policy through it.
+_NO_DATABASE: Final = DatabaseSettings.model_validate(
+    {
+        "database_host": "database.invalid",
+        "database_name": "catalog",
+        "database_credentials_dir": "/nonexistent",
+        "database_role": "rask_maintenance",
+    }
+)
+
+
 async def _start_replica(stack: AsyncExitStack, replica: tuple[MaintenanceSettings, Pod], bus: _Bus, *, end: EndProcess = end_process) -> TaskQueue:
     """A replica started as the service starts it (`tasks.running_worker`), its queue presenting the token its pod was
-    given, run until ``stack`` closes; the queue it runs on. Every task it is handed runs nothing. No secret store is
-    named to it, so a bus credential it read from anywhere would fail its start."""
+    given, run until ``stack`` closes; the queue it runs on. Every task it is handed runs nothing, so its pool on the
+    catalog's database connects nowhere. No secret store is named to it, so a bus credential it read from anywhere would
+    fail its start."""
     settings, pod = replica
+    database = open_database(_NO_DATABASE, application_name=DATABASE_APPLICATION_NAME)
+    stack.push_async_callback(database.dispose)
     lane = await stack.enter_async_context(
-        tasks.running_worker(settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None, end=end)
+        tasks.running_worker(settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None, database=database, end=end)
     )
     assert lane is not None, "the replica started with no bus"
     assert bus.rig.reviewer.reviews_of(pod.token_file.read_text()) >= 1, "the replica's queue did not present the token its pod was given"

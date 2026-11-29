@@ -1299,15 +1299,19 @@
                             "type": "object",
                             "properties": {
                                 "acquireTimeoutSeconds": {
-                                    "description": "Seconds a request waits for a pooled connection before its door answers unavailable.",
+                                    "description": "Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable.",
+                                    "type": "integer"
+                                },
+                                "maintenanceSize": {
+                                    "description": "Connections each maintenance worker replica holds open at most to the catalog's database: it runs one task at a time, and a task reads its table's policy in one transaction.",
                                     "type": "integer"
                                 },
                                 "recycleSeconds": {
-                                    "description": "Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with (`credentials`).",
+                                    "description": "Seconds after which a pooled connection, the catalog's or maintenance's, is replaced at its next use, inside the life of the credential it opened with (`credentials`).",
                                     "type": "integer"
                                 },
                                 "size": {
-                                    "description": "Connections each catalog replica holds open at most to its database; the server's connection limit must cover every replica's.",
+                                    "description": "Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.",
                                     "type": "integer"
                                 }
                             },
@@ -1347,7 +1351,7 @@
                     "type": "string"
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, maintenance's worker, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {

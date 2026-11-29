@@ -13,18 +13,17 @@ access, as the grant doors refuse it) and a role of another project.
 import asyncio
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import lance_namespace
 import pytest
-from fastapi.testclient import TestClient
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.schemas import RoleRecord
 from catalog.services import roles, subject_tuples, warehouses
 from lakehouse.governed import fga_writes
+from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 
@@ -52,6 +51,9 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     catalog.store.write(("project:acme", "project", "warehouse:acme-wh"))
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/create", json={}, headers=alice), 200)
 
+    # A NUL is text the catalog's database cannot store, so a role naming one is refused as the input it is.
+    _status(catalog.client.post(ROLES, json={"name": "ana\u0000lysts"}, headers=alice), 422, INVALID_INPUT)
+    _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads\u0000the lake"}, headers=alice), 422, INVALID_INPUT)
     role = _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=alice), 201).json()
     assignees, member = f"{ROLES}/{role['id']}/assignees", f"role:{role['id']}#assignee"
 
@@ -199,50 +201,27 @@ def test_a_role_made_an_admin_while_it_is_ended_is_emptied_only_by_who_may_unmak
 
 
 def test_a_role_whose_ending_failed_part_way_is_ended_by_calling_its_door_again(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """An ending that fails after its grants went leaves the role listed and deletable, so calling the door again ends
-    it, and its name is free for a new role, which is another uuid."""
+    """An ending whose row's delete fails after its grants went leaves the role listed and deletable, holding no grant
+    (a grant missing, never one too many, ADR 0230 §6), so calling the door again ends it, and its name is free for a new
+    role, which is another uuid."""
     catalog = governed_catalog
     root = catalog.bearer("root")
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
     _status(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=root), 200)
     role = _status(catalog.client.post(ROLES, json={"name": "analysts"}, headers=root), 201).json()
     _status(catalog.client.put(f"{ROLES}/{role['id']}/assignees", json={"user": "dex~dave"}, headers=root), 200)
-    ending = roles.end_role_record
+    ending = roles.end_role
 
-    def fails_once(*args: object, **kwargs: object) -> None:
-        monkeypatch.setattr(roles, "end_role_record", ending)
-        raise OSError("the store refused the write")
+    async def fails_once(session: AsyncSession, role_id: uuid.UUID) -> bool:
+        monkeypatch.setattr(roles, "end_role", ending)
+        raise DatabaseUnansweredError
 
-    monkeypatch.setattr(roles, "end_role_record", fails_once)
-    as_a_caller_sees_it = TestClient(catalog.client.app, raise_server_exceptions=False)
-    as_a_caller_sees_it.portal = catalog.client.portal
-    _status(as_a_caller_sees_it.delete(f"{ROLES}/{role['id']}", headers=root), 500)
+    monkeypatch.setattr(roles, "end_role", fails_once)
+    _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=root), 503)
     assert [listed["id"] for listed in _status(catalog.client.get(ROLES, headers=root), 200).json()["roles"]] == [role["id"]]
+    assert (catalog.person("dave"), "assignee", f"role:{role['id']}") not in catalog.store.tuples()
 
     _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=root), 200)
     again = _status(catalog.client.post(ROLES, json={"name": "analysts"}, headers=root), 201).json()
     assert [listed["id"] for listed in _status(catalog.client.get(ROLES, headers=root), 200).json()["roles"]] == [again["id"]] != [role["id"]]
     assert not [t for t in catalog.store.tuples() if f"role:{role['id']}" in (t[0].split("#")[0], t[2])], "a tuple of the ended role survived it"
-
-
-def test_an_ending_that_lost_a_race_ends_no_role_it_did_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A role's record is stamped ended under the ETag of the read that found it, never deleted (ADR 0172's release
-    rule). So of two endings of one role, with a create taking its name between the slower one's read and its write, the
-    slower one reads again, finds the new role, and leaves it standing."""
-    root, so = str(tmp_path), StorageOptions()
-    ended = RoleRecord(id=uuid.uuid4(), project="acme", name="analysts", created_at=datetime.now(UTC), created_by="dex~alice")
-    taken = RoleRecord(id=uuid.uuid4(), project="acme", name="analysts", created_at=datetime.now(UTC), created_by="dex~bob")
-    roles.create_role_record(root, so, ended)
-    read = roles.read_json
-
-    def read_then_the_rivals_land(control_root: str, storage_options: StorageOptions, key: str) -> tuple[dict[str, Any], str] | None:
-        found = read(control_root, storage_options, key)
-        monkeypatch.setattr(roles, "read_json", read)
-        roles.end_role_record(root, so, ended)
-        roles.create_role_record(root, so, taken)
-        return found
-
-    monkeypatch.setattr(roles, "read_json", read_then_the_rivals_land)
-    roles.end_role_record(root, so, ended)
-
-    assert roles.list_roles(root, so, "acme") == [taken]

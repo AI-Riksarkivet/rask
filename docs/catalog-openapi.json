@@ -9810,6 +9810,7 @@
             "anyOf": [
               {
                 "items": {
+                  "pattern": "^[^\\x00]*$",
                   "type": "string"
                 },
                 "maxItems": 64,
@@ -11541,6 +11542,7 @@
             "anyOf": [
               {
                 "maxLength": 1024,
+                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -11552,6 +11554,7 @@
           "name": {
             "maxLength": 255,
             "minLength": 1,
+            "pattern": "^[^\\x00]*$",
             "title": "Name",
             "type": "string"
           }
@@ -19012,7 +19015,7 @@
     },
     "/management/v1/projects/{id}/policies": {
       "get": {
-        "description": "Every maintenance policy governing data inside this project (#65) \u2014 the tenant-scoped VIEW.\n\nAdmin-gated on ``project:<id>#can_administer``, exactly like ``describe_project_policy``: the trio\nalready set that bar, and a second (estate-observer) door for the same information would split the\ntier \u2014 a tenant admin could then be shown one of their records and denied the list of all of them.\n\nALL warehouse statuses count, not just active ones. ``set_project_policy`` filters to active because\nit is WRITING coverage (a policy over a bucket that no live warehouse serves could never match); this\nREADS coverage, and a deactivated warehouse's data \u2014 plus any policy still governing it \u2014 remains the\ntenant's. Narrowing here would hide exactly the retention record an operator is looking for while\noffboarding.\n\nTolerant like every other listing: an unreadable warehouse or policy record is skipped with a warning\nby the registry primitives themselves.",
+        "description": "Every maintenance policy governing data inside this project (#65) \u2014 the tenant-scoped VIEW.\n\nAdmin-gated on ``project:<id>#can_administer``, exactly like ``describe_project_policy``: the trio\nalready set that bar, and a second (estate-observer) door for the same information would split the\ntier \u2014 a tenant admin could then be shown one of their records and denied the list of all of them.\n\nALL warehouse statuses count, not just active ones. ``set_project_policy`` filters to active because\nit is WRITING coverage (a policy over a bucket that no live warehouse serves could never match); this\nREADS coverage, and a deactivated warehouse's data \u2014 plus any policy still governing it \u2014 remains the\ntenant's. Narrowing here would hide exactly the retention record an operator is looking for while\noffboarding.\n\nTolerant like every other listing: an unreadable warehouse record is skipped with a warning by the registry\nprimitives themselves.",
         "operationId": "list_project_policies_management_v1_projects__id__policies_get",
         "parameters": [
           {
@@ -19106,7 +19109,7 @@
     },
     "/management/v1/projects/{project_id}": {
       "delete": {
-        "description": "Retire a tenant: refuse while it still holds warehouses, else revoke its tuples, end its roles and its maintenance\npolicy, and drop its record.\n\nGated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate\nobserver's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:\nid shape (400) \u2192 existence and authz (both 404, :func:`project_to_delete`) \u2192 deletion protection (409) \u2192\nemptiness (409) \u2192 the delete recorded on the project's record \u2192 revoke tuples \u2192 end its roles \u2192 end its maintenance\npolicy \u2192 delete record \u2192 audit + event.\n\n**A delete that failed part-way is finished by asking again** ([[LH-576]]): the record names the caller who started\nit, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has\nnot reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness\nwere judged when the delete was recorded: from then on the project is absent to every other door\n(``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.\n\n**Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to\nempty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its record), so\nno role of a retired tenant keeps a grant.\n\n**Emptiness is bottom-up**: a project holding warehouses\nrefuses 409 and NAMES them \u2014 a refusal that does not say what blocks it just moves the search to the\nuser. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would\nreach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to\ndestroy a tenant's storage transitively. Emptying goes one rung at a time through\n``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.\n\n``force=true`` overrides deletion PROTECTION only (Decision 5) \u2014 the FGA gate above ran first and runs\nidentically with or without it, so forcing cannot delete a project the caller may not administer.",
+        "description": "Retire a tenant: refuse while it still holds warehouses, else revoke its tuples, end its roles and its maintenance\npolicy, and drop its record.\n\nGated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate\nobserver's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:\nid shape (400) \u2192 existence and authz (both 404, :func:`project_to_delete`) \u2192 deletion protection (409) \u2192\nemptiness (409) \u2192 the delete recorded on the project's record \u2192 revoke tuples \u2192 end its roles \u2192 end its maintenance\npolicy \u2192 delete record \u2192 audit + event.\n\n**A delete that failed part-way is finished by asking again** ([[LH-576]]): the record names the caller who started\nit, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has\nnot reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness\nwere judged when the delete was recorded: from then on the project is absent to every other door\n(``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.\n\n**Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to\nempty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no\nrole of a retired tenant keeps a grant.\n\n**Emptiness is bottom-up**: a project holding warehouses\nrefuses 409 and NAMES them \u2014 a refusal that does not say what blocks it just moves the search to the\nuser. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would\nreach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to\ndestroy a tenant's storage transitively. Emptying goes one rung at a time through\n``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.\n\n``force=true`` overrides deletion PROTECTION only (Decision 5) \u2014 the FGA gate above ran first and runs\nidentically with or without it, so forcing cannot delete a project the caller may not administer.",
         "operationId": "delete_project_management_v1_projects__project_id__delete",
         "parameters": [
           {
@@ -19827,7 +19830,7 @@
         ]
       },
       "post": {
-        "description": "Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its record.\n\nA name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again\nwhen the record cannot be written, so a role is listed only once it can be governed; an edge left by a request that\ndied between the two names a uuid no record holds, which grants nothing. The role starts with no assignee: filling\nit is the security admins' (``can_manage_assignees``), a different authority from minting it.",
+        "description": "Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.\n\nA name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again\nwhen the row is not written, so a role is listed only once it can be governed; an edge left by a request that died\nbetween the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role\nstarts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from\nminting it.",
         "operationId": "create_role_management_v1_projects__project_id__roles_post",
         "parameters": [
           {
@@ -19934,7 +19937,7 @@
     },
     "/management/v1/projects/{project_id}/roles/{role_id}": {
       "delete": {
-        "description": "End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``\nreaches the role: every tuple naming it and on it, and its record (:func:`role_grants.end_role`).\n\nRefused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An\nending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it\ntook is announced though the ending failed after it ([[LH-576]]).",
+        "description": "End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``\nreaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`).\n\nRefused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An\nending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it\ntook is announced though the ending failed after it ([[LH-576]]).",
         "operationId": "delete_role_management_v1_projects__project_id__roles__role_id__delete",
         "parameters": [
           {
@@ -21644,7 +21647,7 @@
     },
     "/management/v1/table/{id}/contract/set": {
       "post": {
-        "description": "Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on. Asked at\n``can_set_contract``, the table owner's.\n\nThe document is read strictly: a quality or service-level rule is refused 406, since the catalog checks a\ncontract's schema on every commit and nothing else. The table must meet the contract now, and a contract that takes\nback what the standing one promises carries a higher major version. From then on a commit that drops, renames,\nretypes or loosens a contracted column is refused 409 (code 19), through every door and from a stock client alike.",
+        "description": "Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on. Asked at\n``can_set_contract``, the table owner's.\n\nThe document is read strictly: a quality or service-level rule is refused 406, since the catalog checks a\ncontract's schema on every commit and nothing else. The table must meet the contract now, and a contract that takes\nback what the standing one promises carries a higher major version. From then on a commit that drops, renames,\nretypes or loosens a contracted column is refused 409 (code 19), through every door and from a stock client alike.\n\nThe set is one transaction: it reads the contract the table holds, writes the new one over it while it is still the\none read (two sets at once: the second is answered 409, code 14, to set again), and reads the table again before it\ncommits, so a refusal leaves the contract exactly as it was.",
         "operationId": "set_table_contract_management_v1_table__id__contract_set_post",
         "parameters": [
           {

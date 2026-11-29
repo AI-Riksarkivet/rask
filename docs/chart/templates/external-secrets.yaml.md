@@ -62,10 +62,10 @@ consumer's database store role (`lance.databaseStoreRoles`, `<release>-database-
 for the consumer's ServiceAccount (`serviceAccountRef`) and `openbao.identity.audience`. The role is bound to that account
 alone, its policy grants that one `creds` path, and its tokens live as long as the credential, since the store revokes a
 lease when the token that read it expires; so the store issues the catalog's credential to the catalog's identity and the
-migrator's to the migration Job's, each for its whole lease, and ESO's own role reads no database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
+migrator's to the migration Job's and maintenance's to its worker, each for its whole lease, and ESO's own role reads no database credential. The provider names the same server and CA as the SecretStore. Rendered in every mode: in
 development the dev store's seed configures the engine, and in production the store's operator does
-(docs/OPERATORS.md § 9). One per consumer of `lance.databaseConsumers`: maintenance gets its own when it opens the
-database ([[LH-625]]). The role names they act as are held to their shape where the engine's statements are rendered
+(docs/OPERATORS.md § 9). One per consumer of `lance.databaseConsumers`: the catalog, its migration Job, and maintenance
+while the chart runs it. The role names they act as are held to their shape where the engine's statements are rendered
 (`lance.databaseCredentials`).
 
 ## `name: {{ include "lance.fullname" . }}-infra-credentials`

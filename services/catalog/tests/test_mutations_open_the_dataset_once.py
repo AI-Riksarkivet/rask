@@ -35,6 +35,7 @@ from lance_namespace import (
 from catalog.services import table_claims
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import creation, schema, writes
+from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
@@ -42,14 +43,14 @@ from tests.door_tables import door_table
 
 
 @pytest.fixture
-def table(tmp_path: Path) -> DoorTable:
+def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     """``db$t`` as a door acts on it, resolved on a real ``dir`` namespace."""
     backend = connect("dir", {"root": str(tmp_path)})
     backend.create_namespace(CreateNamespaceRequest(id=["db"]))
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
     rows = pa.table({"id": [1, 2, 3], "v": ["a", "b", "c"]})
     creation.create_table(backend, StorageOptions(), ["db", "t"], table=rows, root=str(tmp_path), mode="create", registry=registry, holder="db$t")
-    return door_table(backend, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True)
+    return door_table(backend, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True, database=catalog_pool)
 
 
 @pytest.fixture

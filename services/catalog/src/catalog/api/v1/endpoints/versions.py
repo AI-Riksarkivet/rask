@@ -326,13 +326,15 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
         record = await run_in_threadpool(judge.read_record, commit.location)
         run = run_context.from_properties(commit.staged.properties)
         run_context.require_caller_authored(commit.staged.properties, caller=context.token.subject if context.token is not None else None)
+        # A table's first version holds no contract yet: one is set on a table that exists. A later one is judged by the
+        # contract the table holds as it is judged, read now, so a contract set before then binds it.
+        held = None if commit.staged.creates else (await commit.table.read_governance()).contract
         verdict = await run_in_threadpool(
             partial(
                 managed_versions.judge,
                 base_judge=judge,
                 external_bases=record.entries if record is not None else (),
-                # A table's first version holds no contract yet: one is set on a table that exists.
-                contract=None if commit.staged.creates else await run_in_threadpool(commit.table.contract),
+                contract=held.contract() if held is not None else None,
             ),
             commit.staged,
             commit.so,

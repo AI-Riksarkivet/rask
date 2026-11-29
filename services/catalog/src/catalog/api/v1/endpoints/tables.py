@@ -50,6 +50,7 @@ from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, v
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import (
     ControlEmitterDep,
+    DatabaseDep,
     DoorTableDep,
     LineageEmitterDep,
     NamespaceDep,
@@ -95,7 +96,7 @@ from catalog.core.vending import (
     vend_or_refuse,
 )
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
-from catalog.services import protections, table_bases, table_claims, trash_doors, warehouses
+from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
@@ -108,7 +109,7 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, location_claims, object_records, protection, trash
+from lakehouse.records import base_registry, location_claims, protection, trash
 from lakehouse.records.protection import ProtectionRecord
 from lakehouse.storage.options import StorageOptions
 
@@ -828,6 +829,7 @@ async def drop_table(
     ns: NamespaceDep,
     table: ResolvedTableDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     uuids: ObjectUuidsDep,
     announcer: AnnouncerDep,
     so: StorageOptionsDep,
@@ -894,6 +896,7 @@ async def drop_table(
             dropped_by=record_actor_of(context.token),
             so=so,
             drop=drop,
+            database=database,
         )
         # Record the drop as lineage — provenance of the deletion (the dataset node persists in the graph, named a
         # `drop_table` run). Sent BEFORE the revoke, so a revoke that fails ends the request with the marker already
@@ -924,6 +927,7 @@ async def deregister_table(
     ns: NamespaceDep,
     table: ResolvedTableDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     uuids: ObjectUuidsDep,
     control: ControlEmitterDep,
     announcer: AnnouncerDep,
@@ -976,7 +980,7 @@ async def deregister_table(
             hidden_branches.purge_all, table_claims.claim_store(context.settings), context.settings.storage_options(plane="data"), table_uuid
         )
         # The table leaves governance, so what was kept for it under its uuid goes.
-        await run_in_threadpool(object_records.end_object_records, context.settings.registry_root, context.settings.storage_options(), "table", uuid=table_uuid)
+        await object_endings.end_what_it_keeps(context.settings, database, "table", uuid=table_uuid)
         # Record the detach as lineage — asymmetric with drop (which deletes data), deregister only detaches, so without
         # this marker the feed reads it as a still-live, never-touched table. Versionless (no data was written), sent
         # BEFORE the revoke, so a revoke that fails ends the request with the marker already published. Lineage admits a
@@ -1019,6 +1023,7 @@ async def register_table(
     ns: NamespaceDep,
     root: NamespaceRootDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     so: StorageOptionsDep,
     uuids: ObjectUuidsDep,
     announcer: AnnouncerDep,
@@ -1083,6 +1088,7 @@ async def register_table(
         ns=ns,
         settings=context.settings,
         so=so,
+        database=database,
         claims=table_claims.claim_store(context.settings),
         context=registration_context,
     )

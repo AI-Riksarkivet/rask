@@ -1,20 +1,21 @@
 """An outage of the catalog's database is answered by each door that reads it, and named by readiness ([[LH-615]]).
 
-The database holds the catalog's governance records, and only a door that reads one needs it, so its outage is no outage
-of the catalog (ADR 0230 §12). A door that needs it answers the spec's ServiceUnavailable, 503 with code 17, saying when
+The database holds the catalog's governance records, and only a door that reads one needs it (a commit reads its table's
+contract as it is judged), so its outage is no outage of the catalog (ADR 0230 §12). A door that needs it answers the spec's ServiceUnavailable, 503 with code 17, saying when
 to come back (`lance_docs/ns_catalog/spec.yaml`, ServiceUnavailableErrorResponse: "The client should wait and retry. The
 service may additionally send a Retry-After header"), and never a server error, in its status or its words. Readiness
 names the database and keeps the replica in rotation, since a replica out of rotation answers nothing at all; liveness
 passes, so no pod is restarted for an outage that is not its own.
 
 The database is stopped as an operator or a failover stops it: a fast shutdown of a server of the test's own, which ends
-every session and refuses every new connection. A stock Lance client keeps opening, appending to and reading its table
-on the credentials the catalog vends meanwhile: no door on its path reads the database, and its bytes go to the store on
-the vended session. A pool with every connection held is the same outage to the door that waits for one; what the pool
+every session and refuses every new connection. A stock Lance client opens and reads a table on the credentials the
+catalog vends, whose bytes it reads from the store itself, while a commit, which is judged by the table's contract, is
+answered unavailable and lands nothing (pylance reports a finalize it was refused as an unknown outcome). A pool with every connection held is the same outage to the door that waits for one; what the pool
 holds, how long a door waits for a connection and each wait it gives up on are exported as OpenTelemetry's database
 client connection metrics, read here through a reader of the test's own as the platform's gateway reads them.
 """
 
+import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -29,13 +30,14 @@ import lance_namespace
 import psycopg
 import pyarrow as pa
 import pytest
-from catalog_sessions import until_waiting_on_a_lock
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader, NumberDataPoint
 from pydantic import BaseModel, Field
 from vending_catalog import VendingStore, refused_key, vending_catalog_env, vending_store
 
-from catalog.core import database
+from catalog.core.config import DATABASE_APPLICATION_NAME
+from lakehouse import database
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import GovernedCatalog
 from tests.live_server import serve
@@ -71,26 +73,56 @@ def _once_the_database_reads(read: Callable[[], _Readiness], verdict: str) -> _R
     return readiness
 
 
+def _outage_records(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str, str, bool, bool]]:
+    """What the catalog recorded of each answer its database's outage made: level, event, method, path, whether the
+    record names the cause, and whether it carries a traceback."""
+    return [
+        (
+            record.levelname,
+            record.getMessage(),
+            record.__dict__["method"],
+            record.__dict__["path"],
+            bool(record.__dict__.get("error")),
+            record.exc_info is not None,
+        )
+        for record in caplog.records
+        if record.getMessage() in {"database_unavailable", "domain_error"}
+    ]
+
+
 def test_a_stopped_database_is_answered_unavailable_with_a_retry_hint_and_named_by_readiness(
-    stoppable_catalog_database: PostgresServer, administered: tuple[GovernedCatalog, ControlEmitterDouble]
+    stoppable_catalog_database: PostgresServer, administered: tuple[GovernedCatalog, ControlEmitterDouble], caplog: pytest.LogCaptureFixture
 ) -> None:
     catalog, _ = administered
     before = _once_the_database_reads(lambda: _readiness(catalog.client.get("/readyz")), "healthy")
 
     stoppable_catalog_database.stop()
 
+    caplog.set_level(logging.WARNING)
     answers = [
         _answer(catalog.client.get(f"{PRINCIPALS}/{CAROL}", headers=catalog.bearer("root"))),
         _answer(catalog.client.delete(f"{PRINCIPALS}/{DAVE}", headers=catalog.bearer("root"))),
     ]
+    recorded = _outage_records(caplog)
     during = _once_the_database_reads(lambda: _readiness(catalog.client.get("/readyz")), "unavailable")
     liveness = catalog.client.get("/livez")
+    # Each answer is recorded once, as the outage it is: a WARN naming the request and the cause, never a fault's traceback.
     assert (
         (before[0], before[1]["status"]),
         answers,
+        recorded,
         (during[0], during[1]["status"], during[1]["components"].get("database")),
         liveness.status_code,
-    ) == ((200, "ready"), [UNAVAILABLE, UNAVAILABLE], (200, "degraded", "unavailable"), 200)
+    ) == (
+        (200, "ready"),
+        [UNAVAILABLE, UNAVAILABLE],
+        [
+            ("WARNING", "database_unavailable", "GET", f"{PRINCIPALS}/{CAROL}", True, False),
+            ("WARNING", "database_unavailable", "DELETE", f"{PRINCIPALS}/{DAVE}", True, False),
+        ],
+        (200, "degraded", "unavailable"),
+        200,
+    )
 
 
 @pytest.fixture
@@ -116,8 +148,8 @@ def _rows(*ids: int) -> pa.Table:
     return pa.table({"id": pa.array(list(ids), pa.int64())})
 
 
-def test_a_stock_client_appends_and_reads_on_vended_credentials_while_the_database_is_stopped(
-    stoppable_catalog_database: PostgresServer, vending_catalog: tuple[str, VendingStore]
+def test_a_stock_client_opens_and_reads_a_table_and_its_commit_lands_nothing_while_the_database_is_stopped(
+    stoppable_catalog_database: PostgresServer, vending_catalog: tuple[str, VendingStore], caplog: pytest.LogCaptureFixture
 ) -> None:
     url, store = vending_catalog
     namespace = f"lance_catalog$db{uuid.uuid4().hex[:8]}"
@@ -132,12 +164,17 @@ def test_a_stock_client_appends_and_reads_on_vended_credentials_while_the_databa
 
     stoppable_catalog_database.stop()
 
-    lance.write_dataset(_rows(3), namespace_client=stock, table_id=table, mode="append", storage_options=own)
-    read = lance.dataset(namespace_client=stock, table_id=table, storage_options=own).to_table().column("id").to_pylist()
+    with caplog.at_level(logging.WARNING, logger="catalog.main"):
+        read = lance.dataset(namespace_client=stock, table_id=table, storage_options=own).to_table().column("id").to_pylist()
+        with pytest.raises(OSError, match="Commit result for version 2"):
+            lance.write_dataset(_rows(3), namespace_client=stock, table_id=table, mode="append", storage_options=own)
+        kept = lance.dataset(namespace_client=stock, table_id=table, storage_options=own).to_table().column("id").to_pylist()
+    answered = {(level, method, path) for level, _event, method, path, _cause, _traceback in _outage_records(caplog)}
     # The catalog's own word that its database was down while the client worked: its readiness names it unavailable.
     with httpx.Client(base_url=url, timeout=60) as catalog:
         during = _once_the_database_reads(lambda: _readiness(catalog.get("/readyz")), "unavailable")
-    assert (sorted(read), during[1]["components"].get("database")) == ([1, 2, 3], "unavailable")
+    assert (sorted(read), sorted(kept), during[1]["components"].get("database")) == ([1, 2], [1, 2], "unavailable")
+    assert answered == {("WARNING", "POST", f"/v1/table/{'$'.join(table)}/version/create")}, "a door that commits nothing read the database"
 
 
 class _Pool(BaseModel):
@@ -153,7 +190,7 @@ class _Pool(BaseModel):
 def pool_metrics(monkeypatch: pytest.MonkeyPatch) -> InMemoryMetricReader:
     """What the catalog's pool exports, its metrics made as the catalog makes them on a meter provider of the test's own."""
     reader = InMemoryMetricReader()
-    monkeypatch.setattr(database, "_INSTRUMENTS", database._pool_instruments(MeterProvider(metric_readers=[reader]).get_meter("lance.catalog")))
+    monkeypatch.setattr(database, "_INSTRUMENTS", database._pool_instruments(MeterProvider(metric_readers=[reader]).get_meter("lance.database")))
     return reader
 
 
@@ -183,7 +220,7 @@ def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the
     # The catalog's pool holds one connection here (`catalog_database`): an offboarding waiting on the test's lock at its
     # insert holds it, so a read asks the pool for a connection it has not got, past the pool's acquire timeout.
     catalog, _ = administered
-    pool = f"127.0.0.1:{postgres.port}/{catalog_database.name}"
+    pool = f"{DATABASE_APPLICATION_NAME}@127.0.0.1:{postgres.port}/{catalog_database.name}"
     before = _exported(pool_metrics)[pool]
     with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=1) as waiting:
         holder.execute("LOCK TABLE rask.principals IN SHARE MODE")

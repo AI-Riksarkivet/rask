@@ -19,9 +19,9 @@ its table's claim, so it never runs beside the table's pass or another check of 
    moves only once a pass cleans the manifests beneath the raise; a check that finds nothing, or only files Lance
    reclaims itself -> min(2I, C); an excluded table (a branch, MemWAL, an unsupported flag, files through a base, a
    history or a file count past the scan's ceilings) or a bucket maintenance does not govern -> C; a table no
-   ``__manifest`` row names, or whose policy record cannot be read as a policy (``policy_unreadable``: it may be a legal
-   hold, so the check neither scans nor raises, as the table's pass parks it) -> F; a read that fails raises, so the
-   worker delivers the check again.
+   ``__manifest`` row names, or the claim on whose bucket, naming the project whose policy may govern it, cannot be read
+   as one (``policy_unreadable``: that policy may be a legal hold, so the check neither scans nor raises, as the table's
+   pass parks it) -> F; a read that fails raises, so the worker delivers the check again.
 
 Tables with branches, MemWAL, unsupported flags or files through a base stay unchecked (excluded): the scan subtracts
 the main branch's references from a listing, which those layouts break.
@@ -35,6 +35,7 @@ from typing import Final
 
 from pydantic import BaseModel
 
+from lakehouse.database import Database
 from lakehouse.records import location_claims, trash
 from lakehouse.storage import objectfs
 from lakehouse.storage.credential import StoreCredentialUnavailableError
@@ -73,7 +74,7 @@ class OrphanCheck(BaseModel):
     table: str | None = None
 
 
-def run_orphan_check(task: Task, settings: MaintenanceSettings, *, now: datetime | None = None) -> OrphanCheck:
+def run_orphan_check(task: Task, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> OrphanCheck:
     """One table's check (the module docstring has the rule), logged as one line and counted.
 
     Raises:
@@ -81,7 +82,7 @@ def run_orphan_check(task: Task, settings: MaintenanceSettings, *, now: datetime
     """
     now = now or datetime.now(UTC)
     try:
-        checked, found = _check(task, settings, now=now)
+        checked, found = _check(task, settings, database=database, now=now)
     except (OrphanCheckIncompleteError, StoreCredentialUnavailableError) as exc:
         # A store session that lapsed decides nothing either, at whichever read of the check it is found.
         record_orphan_check(outcome="incomplete", stranded=0)
@@ -95,7 +96,7 @@ def run_orphan_check(task: Task, settings: MaintenanceSettings, *, now: datetime
     return checked
 
 
-def _check(task: Task, settings: MaintenanceSettings, *, now: datetime) -> tuple[OrphanCheck, DatasetOrphanScan | None]:
+def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now: datetime) -> tuple[OrphanCheck, DatasetOrphanScan | None]:
     ceiling = timedelta(days=settings.orphan_check_ceiling_days)
     if not settings.orphan_check_enabled:
         return OrphanCheck(outcome="disabled", next_check=None), None
@@ -116,7 +117,7 @@ def _check(task: Task, settings: MaintenanceSettings, *, now: datetime) -> tuple
         raise OrphanCheckIncompleteError("the table's warehouse could not be read")
     if not governed:
         return OrphanCheck(outcome="ungoverned", next_check=ceiling), None
-    readings = read_for(task.location, held, settings, now=now)
+    readings = read_for(task.location, held, settings, database=database, now=now)
     if readings is None:
         raise OrphanCheckIncompleteError("the table's __manifest rows or its policy could not be read")
     if readings.policy_unreadable is not None:

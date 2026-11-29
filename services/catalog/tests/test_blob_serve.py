@@ -25,6 +25,7 @@ from catalog.services import blob_serving
 from catalog.services.blob_serving import BlobStream, read_blob
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
@@ -65,14 +66,14 @@ def ns(tmp_path: Path):
     return namespace
 
 
-def _door(ns, tmp_path: Path, table_id: list[str]) -> DoorTable:  # noqa: ANN001
+def _door(ns, tmp_path: Path, table_id: list[str], database: Database) -> DoorTable:  # noqa: ANN001
     """``table_id`` as the blob door resolves it on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), table_id, announces=lambda _operation: True)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), table_id, announces=lambda _operation: True, database=database)
 
 
 @pytest.fixture
-def clips(ns, tmp_path: Path) -> DoorTable:  # noqa: ANN001
-    return _door(ns, tmp_path, ["db", "clips"])
+def clips(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
+    return _door(ns, tmp_path, ["db", "clips"], catalog_pool)
 
 
 # --- full + ranged reads ---------------------------------------------------- #
@@ -121,22 +122,22 @@ def test_read_blob_any_range_on_zero_length_is_unsatisfiable(clips: DoorTable) -
 # --- guards: each probed pylance failure shape → a precise 4xx -------------- #
 
 
-def test_read_blob_declared_only_table_is_404_not_500(ns, tmp_path: Path) -> None:  # noqa: ANN001
+def test_read_blob_declared_only_table_is_404_not_500(ns, tmp_path: Path, catalog_pool: Database) -> None:  # noqa: ANN001
     # A declared-but-never-written table has a location but NO dataset — lance raises a bare
     # ValueError("Dataset at path … was not found"), which must surface as TableNotFound, not 500.
     ns.declare_table(DeclareTableRequest(id=["db", "declared-only"]))
     with pytest.raises(TableNotFoundError, match="no readable dataset"):
-        read_blob(_door(ns, tmp_path, ["db", "declared-only"]), StorageOptions(), column="payload", row=0)
+        read_blob(_door(ns, tmp_path, ["db", "declared-only"], catalog_pool), StorageOptions(), column="payload", row=0)
 
 
-def test_read_blob_rows_are_positional_after_delete(tmp_path: Path) -> None:
+def test_read_blob_rows_are_positional_after_delete(tmp_path: Path, catalog_pool: Database) -> None:
     # The documented contract: `row` is the POSITIONAL index at the served version. After a
     # delete, positions shift (probed: take_blobs indices stay consistent with count_rows).
     namespace = connect("dir", {"root": str(tmp_path)})
     namespace.create_namespace(CreateNamespaceRequest(id=["db"]))
     create_table(namespace, StorageOptions(), ["db", "d"], table=_blob_table([b"first", b"second"]), root=str(tmp_path), mode="create", registry=None)
 
-    table = _door(namespace, tmp_path, ["db", "d"])
+    table = _door(namespace, tmp_path, ["db", "d"], catalog_pool)
     table.open(StorageOptions()).delete("id == 0")
     blob = read_blob(table, StorageOptions(), column="payload", row=0)
     assert _bytes(blob) == b"second"

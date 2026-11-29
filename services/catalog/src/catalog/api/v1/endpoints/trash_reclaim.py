@@ -22,13 +22,13 @@ from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, object_grants
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import ClockDep, Resolver, ResolverDep, SettingsDep, VendorDep
+from catalog.api.dependencies import ClockDep, DatabaseDep, Resolver, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import Caller, CurrentSubject, CurrentToken, actor_of
 from catalog.core.config import CatalogStore
 from catalog.core.identifiers import parse_identifier
 from catalog.core.vending import reclaim_or_refuse, role_session_name
 from catalog.schemas import CredentialResponse, VendedCredentials
-from catalog.services import announcement_intents, trash_reclaim
+from catalog.services import announcement_intents, object_endings, trash_reclaim
 from catalog.services.announcement_intents import Announcement
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -36,7 +36,6 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.maintenance_doors import TrashEndResponse, TrashRefusalRequest, TrashRefusalResponse, TrashReleaseResponse
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import trash
 from lakehouse.records.location_claims import LocationClaim
 from lakehouse.records.trash import TrashKind, TrashRecord
 
@@ -156,7 +155,7 @@ async def vend_reclaim_credentials(
 
 
 @management_router.delete("/{kind}/{uuid}")
-async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, context: AuthzContextDep, clock: ClockDep) -> TrashEndResponse:
+async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, context: AuthzContextDep, database: DatabaseDep, clock: ClockDep) -> TrashEndResponse:
     """End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under
     its uuid, a table's claim and base record, and the record last.
 
@@ -172,7 +171,7 @@ async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, contex
         if (reason := await run_in_threadpool(judged) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
             raise await _noted(context.settings, kind=kind, uuid=uuid, reason=reason)
         revoked = await object_grants.revoke_removed_object(context, fga_ids.object_of(kind, uuid))
-        await run_in_threadpool(partial(trash.end, context.settings.registry_root, context.settings.storage_options(), record, kind=kind, uuid=uuid))
+        await object_endings.end_trashed(context.settings, database, record, kind=kind, uuid=uuid)
     except Exception as failed:
         _audited(AuditAction.TRASH_END, AuditOutcome.FAILURE, context.token, kind=kind, uuid=uuid, reason=f"{type(failed).__name__}: {failed}"[:300])
         raise

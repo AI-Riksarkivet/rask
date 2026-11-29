@@ -1,15 +1,22 @@
-"""Control-root records a test puts in place before the door it drives runs, and one it reads back.
+"""Control-root records and rows of the catalog's database a test puts in place before the door it drives runs, and one
+it reads back.
 
 Each write is whole and unconditional, which no door's is: a door creates a record on its absence and changes it on
-its ETag, so these stand for the state an earlier request left, never for a request.
+its ETag, and a row in a transaction that locks it, so these stand for the state an earlier request left, never for a
+request.
 """
 
 from datetime import UTC, datetime
 from typing import Any
 
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from lakehouse.database import SCHEMA
 from lakehouse.records import control_prefixes, maintenance_due, maintenance_policies, trash
 from lakehouse.records.maintenance_due import DueRecord
-from lakehouse.records.record_store import put_record, record_key
+from lakehouse.records.record_store import put_record
 from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage.options import StorageOptions
 
@@ -34,17 +41,41 @@ def put_project(control_root: str, storage_options: StorageOptions, record: dict
 
 
 def policy(record: dict[str, Any] | maintenance_policies.PolicyRecord) -> maintenance_policies.PolicyRecord:
-    """``record`` as the policy record the registry would read it as."""
-    return record if isinstance(record, maintenance_policies.PolicyRecord) else maintenance_policies.read(record, at="a record of this test's")
+    """``record`` as the policy every reader reads."""
+    return record if isinstance(record, maintenance_policies.PolicyRecord) else maintenance_policies.PolicyRecord.model_validate(record)
 
 
-def put_policy(control_root: str, storage_options: StorageOptions, record: dict[str, Any] | maintenance_policies.PolicyRecord) -> None:
-    """Hold ``record`` as the maintenance policy of the object it names, under the key the policy door writes; a map is
-    held as it is, whatever it holds."""
-    if isinstance(record, maintenance_policies.PolicyRecord):
-        record = record.stored()
-    keyed_by = "uuid" if record["kind"] in ("table", "namespace") else "id"
-    put_record(control_root, storage_options, record_key(maintenance_policies.PREFIX, record["kind"], str(record[keyed_by])), record=record)
+def put_policy(database_url: str, record: dict[str, Any] | maintenance_policies.PolicyRecord, *, set_by: str | None = None) -> None:
+    """Hold ``record`` as the maintenance policy of the object it names, the row the catalog's database at
+    ``database_url`` keeps for it, replacing any."""
+    held = policy(record)
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.maintenance_policies (kind, key, name, location, buckets, settings, set_by)"  # noqa: S608 — the schema is a constant
+            " VALUES (%(kind)s, %(key)s, %(name)s, %(location)s, %(buckets)s, %(settings)s, %(set_by)s)"
+            " ON CONFLICT (kind, key) DO UPDATE SET name = excluded.name, location = excluded.location, buckets = excluded.buckets,"
+            " settings = excluded.settings, set_by = excluded.set_by, set_at = now()",
+            {
+                "kind": held.kind,
+                "key": held.key,
+                "name": held.id,
+                "location": held.location,
+                "buckets": list(held.buckets),
+                "settings": Jsonb(held.model_extra or {}),
+                "set_by": set_by,
+            },
+        )
+
+
+def read_policy(database_url: str, kind: str, key: str) -> maintenance_policies.PolicyRecord | None:
+    """The maintenance policy the catalog's database at ``database_url`` keeps for the ``kind`` object ``key``, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        row = cursor.execute(
+            f"SELECT kind, key, name, location, buckets, settings, set_by, set_at FROM {SCHEMA}.maintenance_policies"  # noqa: S608 — the schema is a constant
+            " WHERE kind = %s AND key = %s",
+            (kind, key),
+        ).fetchone()
+    return None if row is None else maintenance_policies.policy_record(maintenance_policies.PolicyRow(**row))
 
 
 def put_cadence_stamp(

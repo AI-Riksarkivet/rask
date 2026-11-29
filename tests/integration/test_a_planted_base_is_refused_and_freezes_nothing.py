@@ -55,6 +55,7 @@ from catalog.services import clone_ending_records, object_names, table_bases
 from catalog.services import clone_endings as clone_endings_door
 from catalog.services.tables import destroy
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.lancekit.base_refs import normalise
@@ -335,13 +336,14 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     assert (stopped.error or "").startswith("maintain:") and stopped.error_type == "VendUndecided", f"a door that could not decide was signed around: {stopped}"
 
 
-def test_the_victim_is_maintained_and_deletable_under_the_plant(estate: _Estate, planted: str) -> None:
+def test_the_victim_is_maintained_and_deletable_under_the_plant(estate: _Estate, planted: str, maintenance_database: Database) -> None:
     """Closes-when (3), at each consumer of a table's bytes: its own pass and the purge. A table's pass reads no other
     table's manifest, so another table's plant cannot freeze it, and the purge deletes what its record names."""
     settings = estate.maintenance()
 
     for table, location in (("lance_catalog$db$victim", estate.victim), ("lance_catalog$db$bystander", estate.bystander)):
-        (result,) = table_pass.run_table_pass(table_pass.TableTask(uuid=estate.table_uuid(table), location=location), settings).results
+        task = table_pass.TableTask(uuid=estate.table_uuid(table), location=location)
+        (result,) = table_pass.run_table_pass(task, settings, database=maintenance_database).results
         assert result.refused is None, f"{table} is frozen by the plant: {result.refused}"
         assert result.due == "due", f"precondition: {table} had fragments to merge, so its pass lists it for compaction"
 

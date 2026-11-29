@@ -48,10 +48,12 @@ from catalog.core.config import CatalogLineageSettings, Settings
 from catalog.core.identifiers import parse_identifier, with_minted_uuid
 from catalog.core.lineage_emit import COMPACT_TABLE
 from catalog.schemas import PolicyRequest
+from catalog.services import maintenance_policies as kept_policies
 from catalog.services import object_uuids
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import maintenance_policies, protection
+from lakehouse.records import protection
 from lakehouse.records.maintenance_policies import PolicyRecord
 from lakehouse.records.protection import ProtectionRecord
 
@@ -98,42 +100,38 @@ def provenance_tuples(settings: CatalogLineageSettings, *, namespace_uuid: str, 
 def _declared_policy(retain_versions: int, *, canonical: str, namespace_uuid: str) -> PolicyRecord:
     """The maintenance policy this step writes: keep the last ``retain_versions``, every other knob at its default."""
     knobs = PolicyRequest.model_construct(retain_versions=retain_versions).model_dump()
-    return PolicyRecord.model_validate({**knobs, "kind": "namespace", "id": canonical, "uuid": namespace_uuid, "set_by": ACTOR})
+    return PolicyRecord.model_validate({**knobs, "kind": "namespace", "id": canonical, "uuid": namespace_uuid})
 
 
-def keep_declared_retention(settings: Settings, *, canonical: str, namespace_uuid: str) -> None:
+async def keep_declared_retention(settings: Settings, database: Database, *, canonical: str, namespace_uuid: str) -> None:
     """Make the namespace's maintenance policy keep the last ``provenance_retain_versions`` the settings declare.
 
-    The retention is set onto the record stored, conditional on it (``maintenance_policies.set_policy``), as the policy door
-    sets a change: every other knob stands as it is, so a hold set there stands across every boot ([[LH-576]]). With none
-    declared, the policy this step wrote is removed while it stands as written. Blocking.
+    The retention is set onto the policy kept, as the policy door sets a change (``kept_policies.keep_policy``): every
+    other knob stands as it is, so a hold set there stands across every boot ([[LH-576]]). With none declared, the policy
+    this step wrote is removed while it stands as written, by this step.
 
     Raises:
-        lakehouse.storage.conditional_records.RecordChangedError: The record changed under every round of the set.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    root, options = settings.registry_root, settings.storage_options()
     if (retain := settings.provenance_retain_versions) is not None:
         declared = _declared_policy(retain, canonical=canonical, namespace_uuid=namespace_uuid)
-        maintenance_policies.set_policy(
-            root,
-            options,
-            "namespace",
-            key=namespace_uuid,
-            compose=lambda stored: declared if stored is None else PolicyRecord.model_validate({**stored.stored(), "retain_versions": retain}),
-        )
+        async with database.writing() as session:
+            await kept_policies.keep_policy(
+                session,
+                "namespace",
+                key=namespace_uuid,
+                compose=lambda stored: declared if stored is None else PolicyRecord.model_validate({**stored.stored(), "retain_versions": retain}),
+                actor=ACTOR,
+            )
         return
-    try:
-        held = maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid)
-    except maintenance_policies.MalformedPolicyError as exc:
-        # Not the policy this step wrote, so not its to remove; the policy door replaces it.
-        log.warning("provenance_policy_unreadable", extra={"namespace": canonical, "error": str(exc)[:300]})
-        return
-    retain = held.stored().get("retain_versions") if held is not None else None
-    if isinstance(retain, int) and held == _declared_policy(retain, canonical=canonical, namespace_uuid=namespace_uuid):
-        maintenance_policies.delete_policy(root, options, "namespace", key=namespace_uuid)
+    async with database.writing() as session:
+        held = await kept_policies.read_policy(session, "namespace", namespace_uuid)
+        kept = held.stored().get("retain_versions") if held is not None else None
+        if isinstance(kept, int) and held == _declared_policy(kept, canonical=canonical, namespace_uuid=namespace_uuid):
+            await kept_policies.forget_policy(session, "namespace", namespace_uuid, set_by=ACTOR)
 
 
-async def ensure_provenance_namespace(ns: LanceNamespace, settings: Settings, client: OpenFgaClient | None) -> bool:
+async def ensure_provenance_namespace(ns: LanceNamespace, settings: Settings, client: OpenFgaClient | None, *, database: Database) -> bool:
     """Create the provenance namespace if absent, protect it and grant its writers; ``True`` when it was created now."""
     if not settings.provenance_namespace:
         return False
@@ -161,7 +159,7 @@ async def ensure_provenance_namespace(ns: LanceNamespace, settings: Settings, cl
         settings.storage_options(),
         ProtectionRecord(kind="namespace", id=canonical, uuid=namespace_uuid, protected=True, set_by=ACTOR),
     )
-    await run_in_threadpool(keep_declared_retention, settings, canonical=canonical, namespace_uuid=namespace_uuid)
+    await keep_declared_retention(settings, database, canonical=canonical, namespace_uuid=namespace_uuid)
     if settings.fga_enabled and client is not None:
         # A namespace directly in the estate's warehouse hangs off it; a deeper one off its parent namespace's uuid.
         parent = (

@@ -11,9 +11,9 @@ create door leaves ([[LH-593]]): a namespace directly in the warehouse and a nes
 namespace door.
 """
 
-import asyncio
 import uuid
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import lance
@@ -91,7 +91,10 @@ def _through_the_namespace_door(client: TestClient, _settings: Settings) -> str:
 def _at_boot(client: TestClient, settings: Settings) -> str:
     """The provenance namespace, made by the function the catalog's lifespan runs at boot."""
     ns = app_of(client).dependency_overrides[get_namespace]()
-    assert asyncio.run(ensure_provenance_namespace(ns, settings.model_copy(update={"provenance_namespace": "lance_catalog$prov"}), None)) is True
+    declared = settings.model_copy(update={"provenance_namespace": "lance_catalog$prov"})
+    portal = client.portal
+    assert portal is not None, "the client runs no lifespan, so the app holds no database"
+    assert portal.call(partial(ensure_provenance_namespace, ns, declared, None, database=app_of(client).state.database)) is True
     return "/v1/namespace/lance_catalog$prov/describe"
 
 

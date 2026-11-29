@@ -30,13 +30,14 @@ import pytest
 
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import versions
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import record_judge
 
 
 @pytest.fixture
-def compacted(tmp_path: Path) -> DoorTable:
+def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     """A real compaction, never a hand-written operation name.
 
     The defect is invisible to any test that supplies its own operation strings: it lives in what Lance
@@ -55,6 +56,7 @@ def compacted(tmp_path: Path) -> DoorTable:
         judge=record_judge(store),
         announces=lambda _operation: True,
         file_commit=None,
+        database=catalog_pool,
     )
 
 

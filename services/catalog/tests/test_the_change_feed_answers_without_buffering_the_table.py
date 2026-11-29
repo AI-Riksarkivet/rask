@@ -23,6 +23,7 @@ from catalog.api.v1.endpoints import data as door
 from catalog.services.tables.creation import create_table
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.storage.options import StorageOptions
+from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
 
 
@@ -43,7 +44,7 @@ def namespace(tmp_path: Path) -> LanceNamespace:
 @pytest.fixture
 def client(namespace: LanceNamespace, tmp_path: Path) -> Iterator[TestClient]:
     settings = catalog_settings(LANCE_CONTROL_ROOT=str(tmp_path / "control"))
-    application = FastAPI()
+    application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(door.management_router)
 

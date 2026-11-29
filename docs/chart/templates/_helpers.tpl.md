@@ -200,15 +200,15 @@ refused whichever OpenFGA it runs, and one that names both is refused as ambiguo
 ## `{{- define "lance.postgresClients" -}}`
 
 The components whose pods dial the development Postgres, which its ingress policy admits (`network-policy.yaml`, (3c)):
-the catalog, its migration Job, the fixture's own provisioning Job, OpenFGA's migrate Job while the chart runs
-OpenFGA, and the development store while the estate uses it, whose database engine connects as the issuer to issue and
+the catalog, its migration Job, maintenance's worker while maintenance runs, the fixture's own provisioning Job, OpenFGA's
+migrate Job while the chart runs OpenFGA, and the development store while the estate uses it, whose database engine connects as the issuer to issue and
 revoke each credential ([[LH-614]]). OpenFGA's server pods carry no component of rask's and are admitted by their name
 label.
 
 ## `{{- define "lance.databaseCredentialDir" -}}/var/run/secrets/rask/database{{- end -}}`
 
 Where a pod finds its database credential, the files `username` and `password` (ADR 0230 §8): a login role the store's
-database engine issued, which expires. The process reads both at every new connection (`catalog.core.database.connector`),
+database engine issued, which expires. The process reads both at every new connection (`lakehouse.database.connector`),
 so the credential ESO issues next, which the kubelet refreshes in the mounted Secret, is the next connection's with no
 restart.
 
@@ -219,8 +219,8 @@ consumer has a base role of the same name (`postgres.catalog.roles.<consumer>`),
 (`lance.databaseEngineRole`), a store role that issues only that engine role's credentials (`lance.databaseStoreRoles`),
 and a generator and ExternalSecret that log in to it as the consumer's ServiceAccount (`external-secrets.yaml`); every
 one of those reads this table, so a consumer is added in one place. The migration Job's account, `catalog-migrate`, holds
-no store token, so its pod never logs in to the store. Maintenance joins when it opens the database ([[LH-625]]); its
-base role exists already, since the revisions grant to it.
+no store token, so its pod never logs in to the store. Maintenance is the third consumer ([[LH-616]]): its pod reads the
+maintenance policies as `rask_maintenance`.
 
 ## `{{- define "lance.databaseStoreRoles" -}}`
 

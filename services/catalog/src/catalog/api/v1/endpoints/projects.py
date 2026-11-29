@@ -67,7 +67,7 @@ from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.declared import Author, author_of, refuse_what_git_declares
-from catalog.api.dependencies import ControlEmitterDep, SettingsDep
+from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, SettingsDep
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
 from catalog.core.config import CatalogStore, Settings
 from catalog.schemas import (
@@ -78,10 +78,12 @@ from catalog.schemas import (
     ProtectionResponse,
     SetProtectionRequest,
 )
+from catalog.services import maintenance_policies as kept_policies
 from catalog.services import object_labels, role_grants, roles, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, RecordGone, RecordHeld
 from catalog.services.control_records import GIT, ProtectionChange
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_reads, fga_resilience, fga_writes
@@ -89,7 +91,6 @@ from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.naming import CONTROL_ID_RE
-from lakehouse.records import maintenance_policies
 from lakehouse.records.project_records import ProjectRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseStatus
 from lakehouse.storage.conditional_records import RecordExistsError, RecordMissingError
@@ -565,6 +566,7 @@ async def delete_project(
     project_id: str,
     keyed: idem.KeyedDoorDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
     force: bool = False,
 ) -> DeleteProjectResponse:
@@ -584,8 +586,8 @@ async def delete_project(
     (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
 
     **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-    empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its record), so
-    no role of a retired tenant keeps a grant.
+    empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+    role of a retired tenant keeps a grant.
 
     **Emptiness is bottom-up**: a project holding warehouses
     refuses 409 and NAMES them — a refusal that does not say what blocks it just moves the search to the
@@ -633,7 +635,7 @@ async def delete_project(
     writer = caller_subject(context.token)
     announced = actor_of(context.token)
     obj = fga_ids.project_object(project_id)
-    retiring = _Retiring(project_id=project_id, settings=context.settings, so=so, authz=authz, writer=writer, announced=announced)
+    retiring = _Retiring(project_id=project_id, settings=context.settings, so=so, database=database, authz=authz, writer=writer, announced=announced)
     # Whom the revoke reaches is read and filed before it reaches them, so a failure after it still tells them ([[LH-576]]).
     grants = announcing.grant_changes(
         await fga_reads.read_object_tuples(authz, obj) if authz is not None else [], action="grant_revoked", actor=announced, reason="project_deleted"
@@ -687,14 +689,16 @@ async def delete_project(
 
 
 class _Retiring(BaseModel):
-    """The project a delete retires, the store its records are in, and who retires it, in both spellings."""
+    """The project a delete retires, the store and the database its records are in, and who retires it, in both
+    spellings."""
 
-    # `arbitrary_types_allowed` for `authz`: an OpenFgaClient is no pydantic type.
+    # `arbitrary_types_allowed` for `authz` and `database`: neither an OpenFgaClient nor a pool is a pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     project_id: str
     settings: CatalogStore
     so: StorageOptions
+    database: SkipValidation[Database]
     # An OpenFGA client is opaque: what the door was handed is what it uses, a stand-in in a test included.
     authz: SkipValidation[OpenFgaClient | None]
     writer: str
@@ -703,13 +707,13 @@ class _Retiring(BaseModel):
 
 async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
     """End every role of the retiring project, each announced as its own delete door announces it."""
-    # Each role is ended as its own delete door ends it, with authorization off too, so no record outlives its project.
-    for role in await run_in_threadpool(roles.every_role, retiring.settings.registry_root, retiring.so, retiring.project_id):
+    # Each role is ended as its own delete door ends it, with authorization off too, so no row outlives its project.
+    async with retiring.database.reading() as session:
+        standing = await roles.list_roles(session, retiring.project_id)
+    for role in standing:
         ending = await announcing.role_ending(retiring.authz, role, actor=retiring.announced, reason="project_deleted")
         async with announcer.announcing(door="end_role", target=roles.role_object(role.id), announcements=ending.announcements()) as ending_filed:
-            ended = await role_grants.end_role(
-                retiring.authz, role, control_root=retiring.settings.registry_root, storage_options=retiring.so, actor=retiring.writer
-            )
+            ended = await role_grants.end_role(retiring.authz, role, database=retiring.database, actor=retiring.writer)
             await ending.send(ending_filed, ended, actor=retiring.announced, reason="project_deleted")
 
 
@@ -717,7 +721,8 @@ async def _end_its_records(retiring: _Retiring) -> None:
     """End the retiring project's maintenance policy, label definitions and record, in that order."""
     # Its maintenance policy goes before its record ([[LH-562]]): a project created again under the id is another tenant,
     # and a policy kept for the id would govern that tenant's buckets as soon as it named them.
-    await run_in_threadpool(maintenance_policies.delete_policy, retiring.settings.registry_root, retiring.so, "project", key=retiring.project_id)
+    async with retiring.database.writing() as session:
+        await kept_policies.forget_policy(session, "project", retiring.project_id)
     # Its label definitions too, for the same reason (ADR 0211). No object of it carries one by now: every object
     # lay in a warehouse of it, and each ended its labels as it went.
     await run_in_threadpool(object_labels.end_definitions, retiring.settings.registry_root, retiring.so, retiring.project_id)

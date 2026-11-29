@@ -36,19 +36,26 @@ import pyarrow as pa
 from catalog.api import pagination
 from catalog.api.v1.endpoints import versions as versions_ep
 from catalog.services import table_claims
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
 
 
-def _table_with(version_count: int) -> table_claims.DoorTable:
+def _table_with(version_count: int, database: Database) -> table_claims.DoorTable:
     """A table with ``version_count`` versions on a real `dir` namespace, as the listing door resolves it."""
     root = tempfile.mkdtemp()
     uri = str(pathlib.Path(root) / "t.lance")
     lance.write_dataset(pa.table({"id": [1]}), uri)
     for value in range(2, version_count + 1):
         lance.write_dataset(pa.table({"id": [value]}), uri, mode="append")
-    return door_table(ln.connect("dir", {"root": root}), ClaimStore(control_root=str(pathlib.Path(root) / "control")), ["t"], announces=lambda _operation: True)
+    return door_table(
+        ln.connect("dir", {"root": root}),
+        ClaimStore(control_root=str(pathlib.Path(root) / "control")),
+        ["t"],
+        announces=lambda _operation: True,
+        database=database,
+    )
 
 
 def _list(table: table_claims.DoorTable, **kwargs: Any) -> Any:
@@ -64,9 +71,9 @@ def test_descending_pages_downward_and_its_cursor_follows() -> None:
     assert nxt == [3, 2], "a descending cursor that filtered upward would serve the same rows again"
 
 
-def test_paging_twice_over_a_real_table_gets_different_rows() -> None:
+def test_paging_twice_over_a_real_table_gets_different_rows(catalog_pool: Database) -> None:
     """THE GATE, and the test this row asked for. Driven against the `dir` backend, not a double."""
-    table = _table_with(7)
+    table = _table_with(7, catalog_pool)
 
     first = _list(table, limit=3)
     served = [v.version for v in (first.versions or [])]

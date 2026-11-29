@@ -35,6 +35,7 @@ from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, o
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import (
     ControlEmitterDep,
+    DatabaseDep,
     NamespaceDep,
     NamespaceRootDep,
     ObjectUuids,
@@ -58,6 +59,7 @@ from catalog.core.namespace import warn_if_mixed_file_versions
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
 from catalog.services import namespace_subtrees, protections, table_claims, trash_doors, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, NameResolves, NamespaceResolves, Unregistered
+from lakehouse.database import Database
 from lakehouse.events.control_emit import emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
@@ -87,6 +89,7 @@ async def create_namespace(
     keyed: idem.KeyedDoorDep,
     ns: NamespaceDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     control: ControlEmitterDep,
     resolver: ResolverDep,
     body: CreateNamespaceRequest | None = None,
@@ -126,7 +129,7 @@ async def create_namespace(
     # stands without them. They name the minted uuid, so they reach no namespace the request only finds standing: an
     # ExistOk that keeps one, or a create the backend refuses, takes them back.
     await object_grants.seed_namespace_before_write(context, resolver=resolver, segments=segments, uuid=minted)
-    create = _NamespaceCreate(ns=ns, context=context, resolver=resolver, segments=segments, minted=minted)
+    create = _NamespaceCreate(ns=ns, context=context, database=database, resolver=resolver, segments=segments, minted=minted)
     created = await _create_in_its_mode(create, req, create_mode)
     response = created.response
     if created.kept_existing:
@@ -166,9 +169,10 @@ class _NamespaceCreate(BaseModel):
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    # The connection and the resolver are opaque collaborators, not values pydantic can judge.
+    # The connection, the database and the resolver are opaque collaborators, not values pydantic can judge.
     ns: SkipValidation[LanceNamespace]
     context: AuthzContext
+    database: SkipValidation[Database]
     resolver: SkipValidation[Resolver]
     segments: list[str]
     #: The uuid this request minted for the namespace, which its grants are seeded under.
@@ -198,6 +202,7 @@ async def _create_in_its_mode(create: _NamespaceCreate, req: CreateNamespaceRequ
                 await _create_or_replace_empty_namespace(
                     create.ns,
                     context=create.context,
+                    database=create.database,
                     resolver=create.resolver,
                     segments=create.segments,
                     req=req,
@@ -259,7 +264,7 @@ async def create_or_keep_namespace(ns: LanceNamespace, segments: list[str], req:
         return CreateNamespaceResponse(properties=getattr(described, "properties", None)), True
 
 
-async def _forget_namespace(context: AuthzContext, *, namespace_uuid: str | None) -> None:
+async def _forget_namespace(context: AuthzContext, database: Database, *, namespace_uuid: str | None) -> None:
     """Remove what a dropped namespace leaves behind: the records kept under its uuid when the caller read one before
     the drop, and its FGA tuples, with those of every child an earlier attempt removed, which its `child` edges still
     name (``object_grants.end_removed_subtree``).
@@ -268,7 +273,7 @@ async def _forget_namespace(context: AuthzContext, *, namespace_uuid: str | None
     half-finished drop converges. A grant or record left behind governs nothing, since no other namespace holds the
     uuid it is keyed by ([[LH-524]]).
     """
-    async for _ in object_grants.end_removed_subtree(context, root_uuid=namespace_uuid, removed=[]):
+    async for _ in object_grants.end_removed_subtree(context, database=database, root_uuid=namespace_uuid, removed=[]):
         pass
 
 
@@ -303,6 +308,7 @@ async def _create_or_replace_empty_namespace(
     ns: LanceNamespace,
     *,
     context: AuthzContext,
+    database: Database,
     resolver: Resolver,
     segments: list[str],
     req: CreateNamespaceRequest,
@@ -340,7 +346,7 @@ async def _create_or_replace_empty_namespace(
     await hierarchy.require_namespace_as_identified(ns, replaced)
     # A table landing between the listing and this drop is refused by the backend's own Restrict check.
     await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=segments))
-    await _forget_namespace(context, namespace_uuid=replaced.uuid)
+    await _forget_namespace(context, database, namespace_uuid=replaced.uuid)
     return await run_in_threadpool(native.call, ns, "create_namespace", req)
 
 
@@ -413,6 +419,7 @@ async def drop_namespace(
     keyed: idem.KeyedDoorDep,
     ns: NamespaceDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
@@ -494,7 +501,7 @@ async def drop_namespace(
         if plan.recoverable:
             await _settle_a_recoverable_drop(plan, removed, settings=context.settings, filing=filing)
         else:
-            await _end_what_a_destroying_drop_removed(plan, removed, context=context)
+            await _end_what_a_destroying_drop_removed(plan, removed, context=context, database=database)
         # Sent with the count of what this drop removed, under the id the planned event was filed with.
         await filing.send(
             plan.dropped_namespace.model_copy(
@@ -738,7 +745,7 @@ async def _settle_a_recoverable_drop(plan: _DropPlan, removed: list[objects.Gove
             await filing.send(plan.dropped_tables[tuple(item.segments)])
 
 
-async def _end_what_a_destroying_drop_removed(plan: _DropPlan, removed: list[objects.GovernedObject], *, context: AuthzContext) -> None:
+async def _end_what_a_destroying_drop_removed(plan: _DropPlan, removed: list[objects.GovernedObject], *, context: AuthzContext, database: Database) -> None:
     """End what each object a destroying drop removed holds, the descendants first, then the namespace's own."""
     # End what each removed object holds AFTER the drop commits, so a failed or Restrict-refused drop leaves all of it in
     # place: the descendants first, found by the catalog's listing and by the `child` edges a failed earlier attempt
@@ -746,7 +753,7 @@ async def _end_what_a_destroying_drop_removed(plan: _DropPlan, removed: list[obj
     # recoverable cascade (#96, the #75 rule): undrop rebuilds the subtree, and each object must come back configured
     # as it was and reachable by the owner, the one person who needs to undrop it. Those die with the bytes — at
     # purge, or when the sweep's expiry reclaims the trash.
-    async for _ in object_grants.end_removed_subtree(context, root_uuid=plan.drop.dropped.uuid, removed=removed):
+    async for _ in object_grants.end_removed_subtree(context, database=database, root_uuid=plan.drop.dropped.uuid, removed=removed):
         pass
 
 

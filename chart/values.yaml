@@ -1769,15 +1769,17 @@ postgres:
       # -- Seconds between the credentials ESO issues each consumer (its ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`.
       refreshSeconds: 900
     pool:
-      # -- Connections each catalog replica holds open at most to its database; the server's connection limit must cover every replica's.
+      # -- Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.
       size: 4
-      # -- Seconds a request waits for a pooled connection before its door answers unavailable.
+      # -- Connections each maintenance worker replica holds open at most to the catalog's database: it runs one task at a time, and a task reads its table's policy in one transaction.
+      maintenanceSize: 1
+      # -- Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable.
       acquireTimeoutSeconds: 5
-      # -- Seconds after which a pooled connection is replaced at its next use, inside the life of the credential it opened with (`credentials`).
+      # -- Seconds after which a pooled connection, the catalog's or maintenance's, is replaced at its next use, inside the life of the credential it opened with (`credentials`).
       recycleSeconds: 900
     # -- Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.
     schemaWaitSeconds: 600
-  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, maintenance's worker, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
   egress: []
 
 # === Dex — the development OIDC issuer, a fixture (deploy/fixtures/dex) ===========================

@@ -50,6 +50,7 @@ from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.declared import DECLARATION, Author, author_of, refuse_what_git_declares
 from catalog.api.dependencies import (
     ControlEmitterDep,
+    DatabaseDep,
     ObjectUuids,
     ObjectUuidsDep,
     SettingsDep,
@@ -86,6 +87,7 @@ from catalog.services.vend_probe import (
     ProbeReport,
     summarize_probe,
 )
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_writes
@@ -774,6 +776,7 @@ async def delete_warehouse(
     keyed: idem.KeyedDoorDep,
     request: Request,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
     uuids: ObjectUuidsDep,
     cascade: bool = False,
@@ -836,7 +839,14 @@ async def delete_warehouse(
     plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, so=so)
     ns_conn = plan.ns_conn
     delete = _WarehouseDelete(
-        warehouse_id=warehouse_id, project=record.project, bucket=record.bucket, purge_bucket=purge_bucket, so=so, subtrees=plan.subtrees, trashed=plan.trashed
+        warehouse_id=warehouse_id,
+        project=record.project,
+        bucket=record.bucket,
+        purge_bucket=purge_bucket,
+        so=so,
+        database=database,
+        subtrees=plan.subtrees,
+        trashed=plan.trashed,
     )
     announced = await _what_the_delete_announces(delete, announcer=announcer, token=context.token, uuids=uuids)
     async with announcer.announcing(
@@ -922,15 +932,17 @@ class _DeleteAsked(BaseModel):
 
 
 class _WarehouseDelete(BaseModel):
-    """A warehouse delete that passed every refusal, and what it removes."""
+    """A warehouse delete that passed every refusal, what it removes, and the database the rows its objects hold are in."""
 
-    model_config = ConfigDict(frozen=True)
+    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     warehouse_id: str
     project: str
     bucket: str
     purge_bucket: bool
     so: StorageOptions
+    database: SkipValidation[Database]
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
 
@@ -1088,7 +1100,7 @@ async def _cascade_the_delete(delete: _WarehouseDelete, ns_conn: LanceNamespace 
     # is ended from there before the warehouse's own grants go.
     ended = {fga_ids.namespace_object(subtree.uuid) for subtree in delete.subtrees if subtree.uuid is not None}
     for orphan in await object_grants.orphaned_children(context.client, context.settings, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
-        async for count in object_grants.end_removed_subtree(context, root_uuid=orphan, removed=[]):
+        async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=orphan, removed=[]):
             yield _Step(landed=_Landed(revoked=count))
 
     yield _Step(landed=_Landed(revoked=await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))))
@@ -1122,7 +1134,7 @@ async def _end_trashed(entry: TrashRecord, delete: _WarehouseDelete, *, context:
         yield _Step(landed=_Landed(revoked=await object_grants.revoke_removed_object(context, obj)))
     else:
         log.warning("warehouse_cascade_trash_uuid_unread", extra={"warehouse": delete.warehouse_id, "kind": kind, "id": canonical})
-    await warehouse_removal.forget_trashed(context.settings, entry, purge=delete.purge_bucket)
+    await warehouse_removal.forget_trashed(context.settings, delete.database, entry, purge=delete.purge_bucket)
     yield _Step(landed=_Landed(trash_ended=[f"{kind}:{canonical}"]))
 
 
@@ -1149,7 +1161,7 @@ async def _remove_subtree(
             # here would leave records and grants nobody can end, so the catalog's own records still go.
             log.warning("warehouse_cascade_namespace_absent", extra={"warehouse": delete.warehouse_id, "namespace": namespace})
         yield _Step(landed=_Landed(namespaces_dropped=[fga_ids.canonical_object_id(namespace)]))
-    async for count in object_grants.end_removed_subtree(context, root_uuid=subtree.uuid, removed=removed):
+    async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=subtree.uuid, removed=removed):
         yield _Step(landed=_Landed(revoked=count))
 
 

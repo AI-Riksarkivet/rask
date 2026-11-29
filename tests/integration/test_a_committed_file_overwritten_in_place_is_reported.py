@@ -41,6 +41,7 @@ from lance import blob_array
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import file_identities, maintenance_policies
 from lakehouse.storage.client import S3Client
@@ -56,6 +57,7 @@ from maintenance.services.table_pass import TableTask
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, MAINTAIN_TIER_DOOR, VENDED, described_by, maintain_tier_door
 from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 from tests.vend_answers import vended
 
 
@@ -84,12 +86,14 @@ class _HoldingQueue:
 
 
 class _Estate:
-    """The catalog on a fresh bucket, the estate key a vend stands in for, and maintenance on the same store."""
+    """The catalog on a fresh bucket, the estate key a vend stands in for, and maintenance on the same store and database."""
 
-    def __init__(self, url: str, client: httpx.Client, bucket: str) -> None:
+    def __init__(self, url: str, client: httpx.Client, bucket: str, *, database: PostgresDatabase, maintenance: Database) -> None:
         self.url = url
         self.client = client
         self.bucket = bucket
+        self.database = database
+        self.maintenance = maintenance
         self.stock = lance_namespace.connect("rest", {"uri": str(client.base_url)})
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
@@ -161,15 +165,15 @@ class _Estate:
 
     def passed(self, location: str, *, reclaiming: bool = False, door: AbstractContextManager[respx.MockRouter] | None = None) -> DatasetResult:
         """Maintenance's own pass of the table at ``location``, as its task runs it (`table_pass.run_table_pass`), under
-        the policies the store holds, ``door`` answering its maintain-tier vends (by default, each over the table's
+        the policies the catalog's database holds, ``door`` answering its maintain-tier vends (by default, each over the table's
         location); ``reclaiming`` keeps the latest version alone, under the table's own policy. The table's own dataset's
         result."""
         table_uuid = self.table_uuid()
         if reclaiming:
-            seeding.put_policy(f"s3://{self.bucket}", self.key, {"kind": "table", "id": _TABLE, "uuid": table_uuid, "retain_versions": 1})
+            seeding.put_policy(self.database.url, {"kind": "table", "id": _TABLE, "uuid": table_uuid, "retain_versions": 1})
         settings = self.settings(**({"min_versions_to_expire": 1} if reclaiming else {}))
         with door or maintain_tier_door(described_by(self.client)):
-            outcome = table_pass.run_table_pass(TableTask(uuid=table_uuid, location=location), settings)
+            outcome = table_pass.run_table_pass(TableTask(uuid=table_uuid, location=location), settings, database=self.maintenance)
         assert outcome.ended is None and outcome.results, outcome
         result = outcome.results[0]
         assert result.error is None, result.error
@@ -187,7 +191,7 @@ class _Estate:
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, maintenance_database: Database) -> Iterator[_Estate]:
     bucket = f"lh419-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for key, value in {
@@ -206,7 +210,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
     from catalog.main import app
 
     with serve(app) as url, httpx.Client(base_url=url, timeout=120) as client:
-        yield _Estate(moto_url, client, bucket)
+        yield _Estate(moto_url, client, bucket, database=postgres_database, maintenance=maintenance_database)
     get_settings.cache_clear()
 
 
@@ -369,7 +373,7 @@ def _no_policy(estate: _Estate, location: str) -> None:
 def _a_cadence_that_skips_the_pass(estate: _Estate, location: str) -> None:
     """The table's own policy, its cadence stamped a minute ago, so its next pass is cut short by it."""
     policy: dict[str, object] = {"kind": "table", "id": _TABLE, "uuid": estate.table_uuid(), "compact_enabled": True, "compact_interval_hours": 24}
-    seeding.put_policy(f"s3://{estate.bucket}", estate.key, policy)
+    seeding.put_policy(estate.database.url, policy)
     stamped = datetime.now(UTC) - timedelta(minutes=1)
     maintenance_policies.write_state(f"s3://{estate.bucket}", estate.key, seeding.policy(policy), table_uuid=estate.table_uuid(), uri=location, at=stamped)
 

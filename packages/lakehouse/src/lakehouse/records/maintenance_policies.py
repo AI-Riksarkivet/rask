@@ -1,47 +1,46 @@
-"""Maintenance policy registry (#50) — the catalog↔compaction contract, so it lives in lakehouse
-(the same reasoning as the outbox: one service writes the records, another enforces them, and a
-per-service copy of the format would drift).
+"""Maintenance policies (#50, ADR 0230): the catalog↔maintenance contract, so it lives in lakehouse. The catalog writes a
+policy (its owner-gated doors, and its provenance namespace's boot step) and maintenance reads the one that governs a
+table, each in the catalog's database under a role of its own.
 
-Stateless-over-object-store, the same shape as the warehouse registry, written once in
-:mod:`lakehouse.records.record_store`; this module is the policy vocabulary over it. Each policy is one
-JSON record under ``<control_root>/_policies/``, written by the catalog (owner-gated) and read directly off
-the bucket by maintenance:
+Each policy is a row of ``rask.maintenance_policies`` (:class:`PolicyRow`), keyed by its kind and its key:
 
-* table policy — keyed by the table's ``uuid`` (ADR 0173 §8, [[LH-523]]), so a rename keeps it and a table
-  created later under the same name holds none of it;
+* table policy — keyed by the table's ``uuid`` (ADR 0173 §8, [[LH-523]]), so a rename keeps it and a table created later
+  under the same name holds none of it;
 * namespace policy — keyed by the namespace's ``uuid``, governing every table under the namespace;
-* project policy (#84) — the tenant-wide default, keyed by the project id: instead of a uuid it carries
-  ``buckets`` (the project's active warehouse buckets, resolved from the warehouse registry at set time),
-  matched at the bucket level.
+* project policy (#84) — the tenant-wide default, keyed by the project id: it carries ``buckets`` (the project's active
+  warehouse buckets, resolved from the warehouse registry at set time), matched at the bucket level.
 
-A table or namespace record also keeps the object's name under ``id``, as it was when the policy was set, for
-display. Resolution order (:func:`resolve_policy`): a table policy wins over the nearest namespace policy wins
-over a project policy wins over maintenance's global defaults.
+A table or namespace row also keeps the object's name as it was when the policy was set, for display. Resolution
+(:func:`governing_policy`, :func:`resolve_policy`): a table policy wins over the nearest namespace policy wins over a project
+policy wins over maintenance's global defaults.
 
-Trust boundary: like the warehouse registry, who wrote a record is trusted — the write path is the catalog's
-owner-gated API, and a principal with direct write access to the control bucket is already inside the storage trust
-boundary. What a record says is not: a record that reached the store past the door is read back strictly
-(:class:`PolicySettings`), and one that cannot be read refuses what it governs rather than letting the defaults govern
-it. A drop or deregister ends a table's record through :mod:`lakehouse.records.object_records`.
+A row's settings are the policy as the catalog's door validated it when it was set (`catalog.schemas.PolicyRequest`): the
+catalog's role alone writes the table, so a malformed policy is refused when it is set and never stored. Every reader still
+reads a setting through :class:`PolicySettings`, the door's types, so ``"false"`` is never true.
 
-Fields: ``retention_days`` / ``retain_versions`` (old-version cleanup overrides — Lance itself exempts
-tag-pinned versions from cleanup, so every tagged version survives any policy), ``compact_enabled``
-(opt a dataset out of maintenance entirely), ``compact_interval_hours`` (cadence — maintenance skips the
-dataset until the interval has elapsed since its last maintenance; maintenance records that stamp under
-``_policies/state/<table uuid>/``, a separate prefix so the two writers never contend, which the table's ending ends). All IO is blocking; callers
-threadpool it.
+Fields: ``retention_days`` / ``retain_versions`` (old-version cleanup overrides — Lance itself exempts tag-pinned versions
+from cleanup, so every tagged version survives any policy), ``compact_enabled`` (opt a dataset out of maintenance
+entirely), ``compact_interval_hours`` (cadence — maintenance skips the dataset until the interval has elapsed since its last
+maintenance; maintenance records that stamp under ``_policies/state/<table uuid>/`` on the control root, which the table's
+ending ends). The stamps' IO is blocking; callers threadpool it.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import Column, DateTime, Text, and_, func, or_
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlmodel import Field as RowField
+from sqlmodel import SQLModel, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from lakehouse.database import SCHEMA
 from lakehouse.records import control_prefixes, warehouse_records
-from lakehouse.records.record_store import UnreadableRecordError, delete_record, list_records, parse_record, put_record, read_record, record_key
-from lakehouse.storage import conditional_records, stored_objects
+from lakehouse.records.record_store import UnreadableRecordError, put_record, read_record, record_key
+from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
 from lakehouse.storage.uri import split_s3_uri
 
@@ -50,60 +49,70 @@ __all__ = [
     "PREFIX",
     "STATE_PREFIX",
     "CadenceStamp",
-    "MalformedPolicyError",
     "PolicyKind",
     "PolicyRecord",
+    "PolicyRow",
     "PolicySettings",
+    "UnreadableBucketClaimError",
     "cadence_key",
-    "delete_policy",
     "end_table_state",
-    "get_policy",
     "governing_policy",
-    "list_policies",
-    "read",
+    "policy_project",
+    "policy_record",
     "read_state",
     "resolve_policy",
-    "set_policy",
     "write_state",
 ]
 
 
 log = logging.getLogger(__name__)
 
-#: Where the records live on the control root, one per object under ``record_key(PREFIX, kind, record.key)``.
+#: The control-root prefix maintenance's cadence stamps live under (:data:`STATE_PREFIX`).
 PREFIX: Final = control_prefixes.POLICIES
-
-#: The event stem for this registry's store warnings (`<stem>_malformed`, `<stem>_unreadable`).
-_EVENT = "maintenance_policy"
 
 
 #: What a policy governs: one table, a namespace and every table under it, or a project's buckets.
 type PolicyKind = Literal["table", "namespace", "project"]
 
-#: The kinds whose records are keyed by the object's uuid; a project's is keyed by its id.
+#: The kinds whose rows are keyed by the object's uuid; a project's is keyed by its id.
 _UUID_KEYED_KINDS: Final = frozenset({"table", "namespace"})
 
 
-class MalformedPolicyError(UnreadableRecordError):
-    """Raised when a policy record that may govern a table is there and cannot be read as a policy: not JSON, not a record
-    of its kind and key, or a setting no value of its type reads (``retention_days: "30d"``). It may be a legal hold, so
-    nothing that would reclaim the table's history may be decided, and no later read changes it until someone writes the
-    record again."""
+class UnreadableBucketClaimError(UnreadableRecordError):
+    """Raised when the claim on a table's bucket, which names the project whose policy may govern the table, is there and
+    cannot be read as one: the project's policy may be a legal hold, so nothing that would reclaim the table's history
+    may be decided, and no later read changes it until the claim is written again."""
+
+
+class PolicyRow(SQLModel, table=True):
+    """A maintenance policy as the catalog's database keeps it: written by the catalog, read by maintenance under a role
+    that may read it and nothing else. ``settings`` is the policy as the catalog's door validated it; ``name`` the object's
+    name when the policy was set, a project's id."""
+
+    __tablename__ = "maintenance_policies"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    #: Held to the three kinds by the table's CHECK as well.
+    kind: PolicyKind = RowField(sa_column=Column(Text, primary_key=True))
+    key: str = RowField(sa_column=Column(Text, primary_key=True))
+    name: str = RowField(sa_column=Column(Text, nullable=False))
+    location: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    buckets: list[str] = RowField(default_factory=list, sa_column=Column(ARRAY(Text), nullable=False, server_default="{}"))
+    settings: dict[str, Any] = RowField(sa_column=Column(JSONB, nullable=False))
+    set_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    set_at: datetime = RowField(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class PolicySettings(BaseModel):
     """What a stored policy record tells maintenance, parsed strictly: every reader of a setting reads it here, each time
     it reads one (:attr:`PolicyRecord.settings`), so no reader takes a setting the strict parse would refuse.
 
-    A record reaches the store through the catalog's policy door, which types it (``catalog.schemas.PolicyRequest``), or
-    past it: written by hand, by an older build, or by the catalog's own boot step. So the record is parsed again on the
-    way out, with the door's types, and a value they refuse is a record that cannot be read, never a default:
-    ``bool("false")`` is true, and a hold written ``cleanup_enabled: "false"`` read that way would be no hold. Pydantic's
-    lax mode reads ``"false"``, ``"no"`` and ``0`` as false and ``"30"`` as 30, and refuses ``"30d"`` and ``"maybe"``.
-    Of the door's bounds only the floors are kept, each a value below which the setting has no meaning (a retention of
-    no days, a cadence of no hours, a fragment of no rows); its ceilings are the door's to keep for what it is asked.
-    The record's own identity (``kind``, ``id``, ``uuid``, ``buckets``) and the settings only the catalog reads are not
-    maintenance's, and are left to their readers.
+    A row holds the policy as the catalog's door validated it (``catalog.schemas.PolicyRequest``), so this parse never
+    refuses one: every setting the door admits, this reads. It reads them with the door's types all the same, so a
+    reader never takes ``bool("false")`` for true. Of the door's bounds only the floors are kept, each a value below which
+    the setting has no meaning (a retention of no days, a cadence of no hours, a fragment of no rows); its ceilings are the
+    door's to keep for what it is asked. The record's own identity (``kind``, ``id``, ``uuid``, ``buckets``) and the
+    settings only the catalog reads are not maintenance's, and are left to their readers.
     """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -118,13 +127,11 @@ class PolicySettings(BaseModel):
 
 
 class PolicyRecord(BaseModel):
-    """One maintenance policy as the registry keeps it: what it governs, and the settings its door stored.
+    """One maintenance policy: what it governs, and the settings its door stored.
 
-    The identity is typed and checked at the read: a record of no known kind, or one that names nothing its kind is
-    matched by (a table's or a namespace's ``uuid``, a project's ``id`` and ``buckets``), could never match a dataset and
-    is no policy record. The settings ride as the door stored them (``extra="allow"``) and are parsed where one is read
-    (:attr:`settings`): a record whose identity reads and whose setting does not still governs its tables, and refuses
-    them, where a record left out at the read would hand them to the defaults.
+    The identity is typed and checked: a record of no known kind, or one that names nothing its kind is matched by (a
+    table's or a namespace's ``uuid``, a project's ``id`` and ``buckets``), could never match a dataset and is no policy.
+    The settings ride as the door stored them (``extra="allow"``) and are parsed where one is read (:attr:`settings`).
     """
 
     model_config = ConfigDict(extra="allow", frozen=True)
@@ -155,24 +162,13 @@ class PolicyRecord(BaseModel):
 
     @property
     def settings(self) -> PolicySettings:
-        """The settings the record holds, parsed strictly.
-
-        Raises:
-            MalformedPolicyError: A setting holds a value its type and bounds refuse.
-        """
-        try:
-            return PolicySettings.model_validate(self.stored())
-        except ValidationError as exc:
-            raise MalformedPolicyError(f"the {self.kind} policy record {self.key} cannot be read as one: {exc}") from exc
+        """The settings the record holds, read with the door's types."""
+        return PolicySettings.model_validate(self.stored())
 
     @property
     def keeps_whole_history(self) -> bool:
         """Whether the policy keeps the whole version history of what it governs (``cleanup_enabled`` false: a legal hold,
-        or a time-travel window that is the product), so nothing of that history is reclaimed.
-
-        Raises:
-            MalformedPolicyError: The record's settings cannot be read, so whether it is a hold is unknown.
-        """
+        or a time-travel window that is the product), so nothing of that history is reclaimed."""
         return not self.settings.cleanup_enabled
 
     def stored(self) -> dict[str, Any]:
@@ -185,89 +181,57 @@ class PolicyRecord(BaseModel):
         return raw
 
 
-def read(raw: object, *, at: str) -> PolicyRecord:
-    """``raw`` as a policy record; ``at`` names where it sits, for the refusal.
+def policy_record(row: PolicyRow) -> PolicyRecord:
+    """The policy ``row`` keeps, as every reader reads it."""
+    uuid = row.key if row.kind in _UUID_KEYED_KINDS else None
+    return PolicyRecord.model_validate({**row.settings, "kind": row.kind, "id": row.name, "uuid": uuid, "buckets": row.buckets, "location": row.location})
+
+
+def policy_project(claims_root: str, storage_options: StorageOptions, location: str) -> tuple[str, str | None]:
+    """The bucket the table at ``location`` is in, and the project the claim on that bucket names: the one whose policy may
+    govern the table; ``None`` where no warehouse took the bucket or the location is on no bucket. The claim is the one the
+    catalog wrote, under ``claims_root``, when a warehouse first took the bucket.
 
     Raises:
-        MalformedPolicyError: It is no policy record.
-    """
-    return parse_record(PolicyRecord, raw, at=at, error=MalformedPolicyError)
-
-
-#: How many read, merge and conditional-write rounds a set runs before refusing: contention is admins setting one
-#: object's policy at once, so a round that keeps losing is answered as a concurrent change rather than retried for ever.
-_SET_ATTEMPTS: Final = 5
-
-
-def set_policy(
-    control_root: str, storage_options: StorageOptions, kind: PolicyKind, *, key: str, compose: Callable[[PolicyRecord | None], PolicyRecord]
-) -> PolicyRecord:
-    """Write the record ``compose`` makes of the record stored under ``key`` (:attr:`PolicyRecord.key`); the record written.
-
-    The write is conditional on what it merged onto: a replace on the ETag of the record ``compose`` was handed, a first
-    write on there being none. A set or a delete landing between the read and the write refuses that write, and the
-    merge runs again on what stands then, so a partial set never drops a field another set wrote meanwhile and never
-    brings back a record a delete removed. ``compose`` may run once per round, so it is a pure function of its argument.
-    A stored body that is not JSON holds nothing to keep and is replaced: writing a policy again is what clears it. A
-    stored object that is no policy record is refused, since the settings it holds may be a hold a merge onto nothing
-    would drop; deleting the policy is what clears that one.
-
-    Raises:
-        MalformedPolicyError: A JSON object is stored under ``key`` and cannot be read as a policy record.
-        conditional_records.RecordChangedError: Every round lost to another write.
-        OSError: The store refused a read or the write.
-    """
-    full_key = record_key(PREFIX, kind, key)
-    for _ in range(_SET_ATTEMPTS):
-        try:
-            stored = conditional_records.read_json_at(control_root, storage_options, full_key).stored
-        except ValueError:
-            record = compose(None)
-            put_record(control_root, storage_options, full_key, record=record.stored())
-            return record
-        try:
-            if stored is None:
-                record = compose(None)
-                conditional_records.create_json(control_root, storage_options, full_key, record=record.stored())
-            else:
-                record = compose(read(stored.record, at=full_key))
-                conditional_records.replace_json(control_root, storage_options, full_key, record=record.stored(), etag=stored.etag)
-        except conditional_records.RecordExistsError, conditional_records.RecordChangedError:
-            continue
-        return record
-    raise conditional_records.RecordChangedError(f"the {kind} policy {key} kept changing across {_SET_ATTEMPTS} attempts")
-
-
-def get_policy(control_root: str, storage_options: StorageOptions, kind: PolicyKind, *, key: str) -> PolicyRecord | None:
-    """The policy record stored under ``key`` (:attr:`PolicyRecord.key`), or ``None`` when none is set.
-
-    Raises:
-        MalformedPolicyError: A record is stored there and cannot be read as a policy of ``kind`` for ``key``: it may be
-            a hold, so it is never answered as unset.
+        UnreadableBucketClaimError: The claim is there and cannot be read as one, so which project's policy governs is unknown.
         OSError: The store failed the read.
     """
-    return _keyed(control_root, storage_options, kind, key=key)
+    bucket = split_s3_uri(location)[0] if on_s3(location) else ""
+    if not bucket:
+        return bucket, None
+    try:
+        return bucket, warehouse_records.bucket_project(claims_root, storage_options, bucket)
+    except ValueError as exc:
+        raise UnreadableBucketClaimError(
+            f"the claim on bucket {bucket!r}, which names the project whose policy may govern its tables, cannot be read: {exc}"
+        ) from exc
 
 
-def delete_policy(control_root: str, storage_options: StorageOptions, kind: PolicyKind, *, key: str) -> bool:
-    """Remove one policy record; ``False`` when it did not exist (delete is idempotent)."""
-    return delete_record(control_root, storage_options, record_key(PREFIX, kind, key))
+async def governing_policy(session: AsyncSession, *, table_uuid: str, namespace_uuids: Sequence[str], bucket: str, project: str | None) -> PolicyRecord | None:
+    """The policy governing the table ``table_uuid`` names, in one query: the table's own row, else the nearest namespace's
+    in ``namespace_uuids`` (outermost first), else the row of ``project``, the project the claim on the table's ``bucket``
+    names (:func:`policy_project`), where that row names the bucket; ``None`` for the global defaults. The precedence is
+    :func:`resolve_policy`'s; the project level differs only where several project rows name one bucket, which
+    :func:`resolve_policy` refuses to choose between and the claim, written once by the warehouse that took the bucket,
+    settles.
 
-
-def list_policies(control_root: str, storage_options: StorageOptions) -> list[PolicyRecord]:
-    """Every readable policy record (unordered). Absent prefix yields ``[]``.
-
-    State stamps live under ``_policies/state/`` and are excluded (non-recursive listing). One corrupt
-    or unreadable record is SKIPPED with a warning, never allowed to void the others — a tick that
-    silently dropped every policy would maintain opted-out datasets and ignore protective retention.
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+        InternalError: The database refused the read.
     """
-    out: list[PolicyRecord] = []
-    for raw in list_records(control_root, storage_options, PREFIX, event=_EVENT):
-        try:
-            out.append(read(raw, at=PREFIX))
-        except MalformedPolicyError:
-            log.warning("maintenance_policy_malformed", extra={"id": raw.get("id"), "kind": raw.get("kind")})
-    return out
+    wanted = [and_(col(PolicyRow.kind) == "table", col(PolicyRow.key) == table_uuid)]
+    if namespace_uuids:
+        wanted.append(and_(col(PolicyRow.kind) == "namespace", col(PolicyRow.key).in_(list(namespace_uuids))))
+    if project is not None:
+        wanted.append(and_(col(PolicyRow.kind) == "project", col(PolicyRow.key) == project))
+    rows = {(row.kind, row.key): row for row in await session.exec(select(PolicyRow).where(or_(*wanted)))}
+    if (own := rows.get(("table", table_uuid))) is not None:
+        return policy_record(own)
+    for namespace_uuid in reversed(namespace_uuids):
+        if (nearest := rows.get(("namespace", namespace_uuid))) is not None:
+            return policy_record(nearest)
+    tenant = rows.get(("project", project)) if project is not None else None
+    return policy_record(tenant) if tenant is not None and bucket in tenant.buckets else None
 
 
 def resolve_policy(policies: list[PolicyRecord], uri: str, *, table_uuid: str, namespace_uuids: Sequence[str]) -> PolicyRecord | None:
@@ -291,74 +255,6 @@ def resolve_policy(policies: list[PolicyRecord], uri: str, *, table_uuid: str, n
         if namespace_uuid in namespaces:
             return namespaces[namespace_uuid]
     return _project_policy(policies, uri)
-
-
-def governing_policy(
-    control_root: str, storage_options: StorageOptions, *, claims_root: str, location: str, table_uuid: str, namespace_uuids: Sequence[str]
-) -> PolicyRecord | None:
-    """The policy governing the table ``table_uuid`` names at ``location``, read by key: the table's own record, else the
-    nearest namespace's in ``namespace_uuids`` (outermost first), else the record of the project the bucket's claim names
-    as its owner, where that record names the bucket; ``None`` for the global defaults. The precedence is
-    :func:`resolve_policy`'s, which a caller may hand the one record this returns; the project level differs only where
-    several project records name one bucket, which :func:`resolve_policy` refuses to choose between and the store's
-    claim, written once by the warehouse that took the bucket, settles. The policy records are read under
-    ``control_root`` and the bucket's claim under ``claims_root``, the catalog's registry, which a deployment may keep
-    apart from its policies.
-
-    Each record is read by its key, so what this costs is the table's depth, never the estate's policies. STRICT: a record
-    that is there and cannot be read as a policy, and a read the store fails, raise, since the record may be a legal hold,
-    and a caller that went on without it would reclaim history its owner kept. A record that is returned holds settings
-    :attr:`PolicyRecord.settings` reads.
-
-    Raises:
-        MalformedPolicyError: A record, or the claim naming the bucket's project, is there and cannot be read as one.
-        OSError: The store failed a read.
-    """
-    try:
-        if (own := _governing(control_root, storage_options, "table", key=table_uuid)) is not None:
-            return own
-        for namespace_uuid in reversed(namespace_uuids):
-            if (nearest := _governing(control_root, storage_options, "namespace", key=namespace_uuid)) is not None:
-                return nearest
-        bucket = split_s3_uri(location)[0] if on_s3(location) else ""
-        project = warehouse_records.bucket_project(claims_root, storage_options, bucket) if bucket else None
-        tenant = _governing(control_root, storage_options, "project", key=project) if project is not None else None
-    except ValueError as exc:
-        raise MalformedPolicyError(f"a maintenance policy that may govern the table {table_uuid} cannot be read as one: {exc}") from exc
-    return tenant if tenant is not None and bucket in tenant.buckets else None
-
-
-def _governing(control_root: str, storage_options: StorageOptions, kind: PolicyKind, *, key: str) -> PolicyRecord | None:
-    """The record :func:`_keyed` reads, its settings parsed, for a caller about to act on them.
-
-    Raises:
-        MalformedPolicyError: The record is no policy of ``kind`` for ``key``, or holds a setting :class:`PolicySettings` refuses.
-        OSError: The store failed the read.
-    """
-    record = _keyed(control_root, storage_options, kind, key=key)
-    if record is not None:
-        _ = record.settings
-    return record
-
-
-def _keyed(control_root: str, storage_options: StorageOptions, kind: PolicyKind, *, key: str) -> PolicyRecord | None:
-    """The ``kind`` policy record stored under ``key`` (:attr:`PolicyRecord.key`), or ``None`` when none is.
-
-    Raises:
-        MalformedPolicyError: The stored record is not a policy record of ``kind`` for ``key``.
-        OSError: The store failed the read.
-    """
-    full_key = record_key(PREFIX, kind, key)
-    try:
-        raw = read_record(control_root, storage_options, full_key)
-    except ValueError as exc:
-        raise MalformedPolicyError(f"the policy record at {full_key} cannot be read as one: {exc}") from exc
-    if raw is None:
-        return None
-    record = read(raw, at=full_key)
-    if record.kind != kind or record.key != key:
-        raise MalformedPolicyError(f"the {kind} policy record stored for {key} is not one")
-    return record
 
 
 def _by_uuid(policies: list[PolicyRecord], kind: PolicyKind) -> dict[str, PolicyRecord]:

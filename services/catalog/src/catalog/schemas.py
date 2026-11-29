@@ -10,7 +10,7 @@ Domain value objects that are NOT wire schemas stay where they belong: ``VendedS
 """
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema, model_validator
@@ -30,6 +30,11 @@ StoredInstant = Annotated[
     PlainSerializer(datetime.isoformat, return_type=str, when_used="json"),
     WithJsonSchema({"type": "string", "format": "date-time"}),
 ]
+
+
+#: Text the catalog's database can store: Postgres keeps no NUL character in ``text`` or ``jsonb``, so a door refuses one
+#: as the input it is, before a write the database would refuse.
+STORABLE_TEXT: Final = r"^[^\x00]*$"
 
 
 class RequestBody(BaseModel):
@@ -589,7 +594,7 @@ class PolicyRequest(RequestBody):
     # real answer". A dropped index makes `optimize_indices()` a successful no-op — the pass stays green
     # while every query on that column falls back to a full scan — which is exactly the silent-degradation
     # class this whole report exists to surface.
-    index_columns: list[str] | None = Field(default=None, max_length=64)
+    index_columns: list[Annotated[str, Field(pattern=STORABLE_TEXT)]] | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
@@ -1017,8 +1022,8 @@ class GrantRequest(RequestBody):
 class RoleCreateRequest(RequestBody):
     """A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for."""
 
-    name: str = Field(min_length=1, max_length=255)
-    description: str | None = Field(default=None, max_length=1024)
+    name: str = Field(min_length=1, max_length=255, pattern=STORABLE_TEXT)
+    description: str | None = Field(default=None, max_length=1024, pattern=STORABLE_TEXT)
 
 
 class RoleRecord(BaseModel):

@@ -18,24 +18,26 @@ import uuid
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString
 
 import httpx
 import httpx2
+import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from lance_namespace import ConcurrentModificationError, DescribeNamespaceRequest, InternalError, LanceNamespace, connect
+from psycopg import sql
 
 from catalog.core.config import Settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import maintenance_policies
-from lakehouse.records.record_store import put_record, record_key
+from tests import seeding
 from tests.app_state import app_of
 from tests.governed_catalog import ROWS
 from tests.integration.lineage_app import live_catalog, live_lineage, run_event, served_relay_tick
+from tests.postgres_server import ROLES, PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -258,29 +260,34 @@ def test_the_estate_namespaces_task_keeps_the_namespace_another_replica_created_
     assert (raced, tries.counted, _provenance_uuid(settings)) == (["create_namespace"], [], created)
 
 
-def test_the_estate_namespaces_task_holds_on_a_record_it_cannot_read_until_it_is_repaired(
-    real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_the_estate_namespaces_task_holds_on_a_refusal_of_the_database_until_it_is_repaired(
+    real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, catalog_database: PostgresDatabase
 ) -> None:
-    """A stored record at the provenance namespace's policy key that is no namespace policy is a fault every replica
-    meets on every boot: the task holds, counting each try as a fault and logging the traceback once for the same
-    failure, and the replica serves on, with the policy door that repairs the record; once it is removed, the next try
-    keeps the declared retention."""
+    """A database that refuses the step's write of the declared retention, as it refuses the catalog's role a table a
+    revision granted it nothing on, is a fault every replica meets on every boot: the task holds, counting each try as a
+    fault and logging the traceback once for the same failure, and the replica serves on; once the grant is restored, the
+    next try keeps the declared retention."""
     app = real_ns_client.app
     assert isinstance(app, FastAPI)
     settings = _declaring_provenance(app, monkeypatch)
-    root, options = settings.registry_root, settings.storage_options()
     _held_tries(real_ns_client, monkeypatch, _Tries())()
     namespace_uuid = _provenance_uuid(settings)
-    put_record(root, options, record_key(maintenance_policies.PREFIX, "namespace", namespace_uuid), record={"kind": "table", "note": "no namespace policy"})
-    tries = _Tries(partial(maintenance_policies.delete_policy, root, options, "namespace", key=namespace_uuid), repair_at=2)
+    _granted(catalog_database, "REVOKE INSERT, UPDATE ON rask.maintenance_policies FROM {role}")
+    tries = _Tries(partial(_granted, catalog_database, "GRANT INSERT, UPDATE ON rask.maintenance_policies TO {role}"), repair_at=2)
     task = _held_tries(real_ns_client, monkeypatch, tries)
 
     with caplog.at_level(logging.WARNING):
         task()
 
-    kept = maintenance_policies.get_policy(root, options, "namespace", key=namespace_uuid)
+    kept = seeding.read_policy(catalog_database.url, "namespace", namespace_uuid)
     fault = {"lance.catalog.kind": "fault"}
     assert (tries.counted, _logged(caplog), kept.settings.retain_versions if kept else None) == ([fault, fault], [("fault", True), ("fault", False)], 20)
+
+
+def _granted(database: PostgresDatabase, statement: LiteralString) -> None:
+    """Run ``statement`` on the catalog's base role as the database's owner, as an operator applying a grant does."""
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        connection.execute(sql.SQL(statement).format(role=sql.Identifier(ROLES.catalog)))
 
 
 def _answered(status: int, code: str) -> ClientError:

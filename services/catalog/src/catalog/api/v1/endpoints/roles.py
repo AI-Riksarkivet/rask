@@ -26,7 +26,6 @@ rules keep a change of who is in a role from raising anyone's access past what i
 
 import logging
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, status
@@ -37,7 +36,7 @@ from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.dependencies import ControlEmitterDep
+from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.security import actor_of
 from catalog.api.v1.endpoints.members import ProjectId
 from catalog.core.identifiers import require_names
@@ -48,13 +47,13 @@ from lakehouse.events.control_emit import emit_control
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
-from lakehouse.storage.conditional_records import RecordExistsError
+from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 
 
 if TYPE_CHECKING:
     from openfga_sdk.client import OpenFgaClient
 
-    from catalog.core.config import CatalogStore
+    from lakehouse.database import Database
 
 
 log = logging.getLogger(__name__)
@@ -73,7 +72,7 @@ async def _project_gate(*, context: AuthzContext, project_id: str, relation: str
     return decisions.require_fga(context.settings, context.client, feature="roles")
 
 
-async def _role_gate(*, context: AuthzContext, project_id: str, role_id: uuid.UUID, relation: str) -> tuple[OpenFgaClient, RoleRecord]:
+async def _role_gate(*, context: AuthzContext, database: Database, project_id: str, role_id: uuid.UUID, relation: str) -> tuple[OpenFgaClient, RoleRecord]:
     """The client and the role, once the caller holds ``relation`` on standing role ``role_id`` of ``project_id``; else
     the missing role's 404."""
     missing = TableNotFoundError(f"role not found: {role_id}")
@@ -81,9 +80,9 @@ async def _role_gate(*, context: AuthzContext, project_id: str, role_id: uuid.UU
         await door_gates.require_relation(context, relation=relation, obj=roles.role_object(role_id))
     except PermissionDeniedError as exc:
         raise missing from exc
-    if (
-        role := await run_in_threadpool(roles.find_role, context.settings.registry_root, context.settings.storage_options(), project_id, role_id=role_id)
-    ) is None:
+    async with database.reading() as session:
+        role = await roles.read_role(session, project_id, role_id)
+    if role is None:
         raise missing
     return decisions.require_fga(context.settings, context.client, feature="roles"), role
 
@@ -99,14 +98,16 @@ async def create_role(
     project_id: ProjectId,
     body: RoleCreateRequest,
     context: AuthzContextDep,
+    database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> Role:
-    """Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its record.
+    """Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
 
     A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-    when the record cannot be written, so a role is listed only once it can be governed; an edge left by a request that
-    died between the two names a uuid no record holds, which grants nothing. The role starts with no assignee: filling
-    it is the security admins' (``can_manage_assignees``), a different authority from minting it.
+    when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+    between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+    starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+    minting it.
     \f
 
     Raises:
@@ -117,18 +118,21 @@ async def create_role(
     require_names([body.name])
     wired = await _project_gate(context=context, project_id=project_id, relation="can_create_role")
     actor = caller_subject(context.token)
-    record = RoleRecord(id=uuid.uuid4(), project=project_id, name=body.name, description=body.description, created_at=datetime.now(UTC), created_by=actor)
-    obj = roles.role_object(record.id)
+    role_id = uuid.uuid4()
+    obj = roles.role_object(role_id)
     edge = fga_writes.ClientTuple(user=fga_ids.project_object(project_id), relation="project", object=obj)
     await fga_writes.write_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
     try:
-        await run_in_threadpool(roles.create_role_record, context.settings.registry_root, context.settings.storage_options(), record)
-    except RecordExistsError:
-        await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
-        raise NamespaceAlreadyExistsError(f"project {project_id!r} already holds a role named {body.name!r}") from None
+        async with database.writing() as session:
+            record = await roles.create_role(session, role_id=role_id, project=project_id, name=body.name, description=body.description, created_by=actor)
+    except CommitOutcomeUnknownError:
+        raise
     except BaseException:
         await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
         raise
+    if record is None:
+        await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
+        raise NamespaceAlreadyExistsError(f"project {project_id!r} already holds a role named {body.name!r}")
     audit(AuditAction.ROLE_CREATE, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, name=record.name)
     await emit_control(
         control,
@@ -142,17 +146,18 @@ async def create_role(
 
 
 @management_router.get("/{project_id}/roles")
-async def list_roles(*, project_id: ProjectId, context: AuthzContextDep) -> RoleList:
+async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, database: DatabaseDep) -> RoleList:
     """The project's standing roles, ordered by name, gated on ``can_list_roles``; a role's assignees are its own read."""
     await _project_gate(context=context, project_id=project_id, relation="can_list_roles")
-    records = await run_in_threadpool(roles.list_roles, context.settings.registry_root, context.settings.storage_options(), project_id)
+    async with database.reading() as session:
+        records = await roles.list_roles(session, project_id)
     return RoleList(roles=[Role(**record.model_dump()) for record in records])
 
 
 @management_router.get("/{project_id}/roles/{role_id}")
-async def get_role(*, project_id: ProjectId, role_id: uuid.UUID, context: AuthzContextDep) -> Role:
+async def get_role(*, project_id: ProjectId, role_id: uuid.UUID, context: AuthzContextDep, database: DatabaseDep) -> Role:
     """One role and its direct assignees, gated on the role's ``can_read``."""
-    wired, role = await _role_gate(context=context, project_id=project_id, role_id=role_id, relation="can_read")
+    wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_read")
     return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
 
 
@@ -162,10 +167,11 @@ async def delete_role(
     project_id: ProjectId,
     role_id: uuid.UUID,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> RoleDeleted:
     """End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-    reaches the role: every tuple naming it and on it, and its record (:func:`role_grants.end_role`).
+    reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`).
 
     Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
     ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
@@ -176,24 +182,17 @@ async def delete_role(
         TableNotFoundError: The role is absent, or its caller may not delete it.
         ConcurrentModificationError: Ending it would strand a project.
     """
-    wired, role = await _role_gate(context=context, project_id=project_id, role_id=role_id, relation="can_delete")
+    wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_delete")
     actor, announced = caller_subject(context.token), actor_of(context.token)
     ending = await announcing.role_ending(wired, role, actor=announced, reason="role_deleted")
     async with announcer.announcing(door="delete_role", target=roles.role_object(role.id), announcements=ending.announcements()) as filing:
-        removed = await role_grants.end_role(
-            wired,
-            role,
-            control_root=context.settings.registry_root,
-            storage_options=context.settings.storage_options(),
-            actor=actor,
-            permit=_admin_grant(context=context, role=role),
-        )
+        removed = await role_grants.end_role(wired, role, database=database, actor=actor, permit=_admin_grant(context=context, role=role))
         audit(AuditAction.ROLE_DELETE, AuditOutcome.SUCCESS, subject=actor, resource=roles.role_object(role.id), project=project_id, removed=len(removed))
         await ending.send(filing, removed, actor=announced, reason="role_deleted")
     return RoleDeleted(role=role, tuples_revoked=len(removed))
 
 
-async def _assignee(*, settings: CatalogStore, role: RoleRecord, raw: str) -> str:
+async def _assignee(*, database: Database, role: RoleRecord, raw: str) -> str:
     """The OpenFGA user ``raw`` names as an assignee of ``role``: a principal, or another standing role of its project."""
     user = fga_ids.grantee_object(raw)
     if user.startswith("user:"):
@@ -204,7 +203,9 @@ async def _assignee(*, settings: CatalogStore, role: RoleRecord, raw: str) -> st
     nested_id = nested.removeprefix("role:")
     if nested_id == str(role.id):
         raise InvalidInputError(f"role {role.name!r} cannot be its own assignee")
-    if await run_in_threadpool(roles.find_role, settings.registry_root, settings.storage_options(), role.project, role_id=nested_id) is None:
+    async with database.reading() as session:
+        nested_role = await roles.read_role(session, role.project, nested_id)
+    if nested_role is None:
         raise InvalidInputError(f"{raw!r} is not a role of project {role.project!r}")
     return user
 
@@ -230,6 +231,7 @@ async def assign_role(
     role_id: uuid.UUID,
     body: AssigneeRequest,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> Role:
     """Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
@@ -245,8 +247,8 @@ async def assign_role(
         PermissionDeniedError: The assignment would raise the caller's own access.
         ConcurrentModificationError: Who administers the project changed under both of the assignment's reads.
     """
-    wired, role = await _role_gate(context=context, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
-    user = await _assignee(settings=context.settings, role=role, raw=body.user)
+    wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
+    user = await _assignee(database=database, role=role, raw=body.user)
     obj = roles.role_object(role.id)
     if context.token is not None:
         await grant_authority.refuse_self_elevation(wired, user=context.token.subject, grantee=user, relation=roles.ASSIGNEE, obj=obj)
@@ -268,6 +270,7 @@ async def unassign_role(
     role_id: uuid.UUID,
     body: AssigneeRequest,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> Role:
     """Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
@@ -280,7 +283,7 @@ async def unassign_role(
         TableNotFoundError: The role is absent, or its caller may not manage its assignees.
         ConcurrentModificationError: The removal would leave the project nobody administers.
     """
-    wired, role = await _role_gate(context=context, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
+    wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
     user = fga_ids.grantee_object(body.user)
     obj = roles.role_object(role.id)
     actor = caller_subject(context.token)

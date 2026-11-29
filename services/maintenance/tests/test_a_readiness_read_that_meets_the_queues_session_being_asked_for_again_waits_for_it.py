@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, create_autospec
 import pytest
 from nats.aio.client import Client
 
+from lakehouse.database import Database
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.process.supervision import Supervisor
@@ -74,7 +75,7 @@ async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_renewal_that_fails_while_the_worker_drains_ends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_renewal_that_fails_while_the_worker_drains_ends_nothing(monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> None:
     """The worker runs on a queue whose bus answers nothing: its pulls end empty once the renewal has failed, so the
     renewal's failure falls inside the drain, which waits for the loops that pull."""
     monkeypatch.setattr("lakehouse.events.bus._RENEW_MARGIN_SECONDS", (float("inf"), float("inf")))
@@ -108,7 +109,9 @@ async def test_a_renewal_that_fails_while_the_worker_drains_ends_nothing(monkeyp
 
     async with (
         asyncio.timeout(10),
-        tasks.running_worker(settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None, end=end),
+        tasks.running_worker(
+            settings, ready=lambda: True, emitter=NoopEmitter(), control=NoopControlEmitter(), secrets=None, database=maintenance_database, end=end
+        ),
     ):
         draining.set()
 

@@ -56,8 +56,9 @@ def _create(**over: Any) -> Any:
         "so": {},
         "data": encode_arrow_stream(pa.table({"id": [1]})),
         "run": None,
-        # Every refusal here lands before a name is resolved, so the resolver is never asked.
+        # Every refusal here lands before a name is resolved, so neither the resolver nor the database is asked.
         "resolver": None,
+        "database": None,
     }
     kwargs.update(over)
     return asyncio.run(ep.create_table(**kwargs))

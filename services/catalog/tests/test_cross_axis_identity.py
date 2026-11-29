@@ -19,6 +19,7 @@ from catalog.core.config import Settings
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.events.control_emit import NoopControlEmitter
 from tests.callers import person
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
 from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.unit.named_resolver import NamedResolver
@@ -72,28 +73,32 @@ def test_create_handler_keeps_both_name_axes_identical(monkeypatch: pytest.Monke
     monkeypatch.setattr(table_create.creation, "create_table", _facade_create)
 
     emitter = LineageEmitterDouble()
-    asyncio.run(
-        data.create_table(
-            context=AuthzContext(
-                client=cast(Any, object()),
-                settings=_settings(),
-                token=person("alice"),
-            ),
-            id="alpha$bronze$images",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-            ns=cast(Any, object()),
-            root="s3://root",
-            emitter=cast(Any, emitter),
-            control=cast(Any, NoopControlEmitter()),
-            so=cast(Any, {}),  # unused on the native (non-blob) path this test drives
-            data=encode_arrow_stream(pa.table({"id": [1]})),
-            mode=None,
-            properties=None,
-            run=None,
-            uuids=NO_OBJECT_UUIDS,
-            resolver=NamedResolver(),
-        )
-    )
+
+    async def _created() -> object:
+        async with opened_catalog_database() as database:
+            return await data.create_table(
+                database=database,
+                context=AuthzContext(
+                    client=cast(Any, object()),
+                    settings=_settings(),
+                    token=person("alice"),
+                ),
+                id="alpha$bronze$images",
+                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                ns=cast(Any, object()),
+                root="s3://root",
+                emitter=cast(Any, emitter),
+                control=cast(Any, NoopControlEmitter()),
+                so=cast(Any, {}),  # unused on the native (non-blob) path this test drives
+                data=encode_arrow_stream(pa.table({"id": [1]})),
+                mode=None,
+                properties=None,
+                run=None,
+                uuids=NO_OBJECT_UUIDS,
+                resolver=NamedResolver(),
+            )
+
+    asyncio.run(_created())
 
     canonical = "alpha$bronze$images"
     # Lineage axis: the emitted Dataset name + parent namespace.

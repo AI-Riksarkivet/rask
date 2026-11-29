@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 #: imported from there by every site that builds a response.
 __all__ = [
     "CommitOutcomeUnknownError",
+    "DatabaseUnansweredError",
     "PartiallyAppliedError",
     "ProblemExtensions",
     "as_unsupported_if_stub",
@@ -139,6 +140,18 @@ class PartiallyAppliedError(ProblemExtensions, ServiceUnavailableError):
         self.extensions = extensions
 
 
+class DatabaseUnansweredError(ServiceUnavailableError):
+    """The catalog's database gave no connection in time, or none the server answered (`lakehouse.database`).
+
+    Its answer is the spec's own ServiceUnavailable, titled as that class (:func:`error_response`): a client retries an
+    outage whatever it is of, and the title is wire. The type is for the handler, which records the outage as the store's
+    is, one WARN and no traceback.
+    """
+
+    def __init__(self, message: str = "the catalog's database did not answer") -> None:
+        super().__init__(message)
+
+
 class CommitOutcomeUnknownError(InternalError):
     """A write whose commit began and was not seen to end, so it may have applied (ADR 0230 §6).
 
@@ -160,9 +173,8 @@ def error_response(exc: LanceNamespaceError) -> JSONResponse:
     (RFC 6750 § 3), and nothing about why its bearer was refused; a 503 says when to retry.
     """
     status = status_for(int(exc.code))
-    return problem_response(
-        exc.code, status=status, title=type(exc).__name__, detail=_detail(exc, status), headers=_HEADERS.get(status), extensions=_extensions(exc)
-    )
+    title = ServiceUnavailableError.__name__ if isinstance(exc, DatabaseUnansweredError) else type(exc).__name__
+    return problem_response(exc.code, status=status, title=title, detail=_detail(exc, status), headers=_HEADERS.get(status), extensions=_extensions(exc))
 
 
 #: The headers a raised error's answer carries for its status: a 401 the one scheme every governed door admits, and a 503,
@@ -239,6 +251,10 @@ def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
             # error): one WARN, as every other way that outage arrives is recorded. A 503 for anything else, such as this
             # deployment's view of its IdP, keeps its traceback at ERROR below, the cause an operator acts on.
             log.warning("object_store_unavailable", extra={"method": request.method, "path": request.scope["path"], "error": str(exc)[:300]})
+        elif isinstance(exc, DatabaseUnansweredError):
+            # The catalog's database that did not answer: one WARN naming the request and the driver's words, as the store's
+            # outage is recorded. Readiness names the same outage once; a traceback per request would only repeat it.
+            log.warning("database_unavailable", extra={"method": request.method, "path": request.scope["path"], "error": str(exc.__cause__ or exc)[:300]})
         elif status >= 500:
             log.exception("domain_error", extra={"method": request.method, "path": request.scope["path"], "status": status})
         return error_response(exc)

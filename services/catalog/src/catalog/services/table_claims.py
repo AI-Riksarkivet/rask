@@ -43,6 +43,8 @@ from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_
 from catalog.core.version_retention import recorded_branch
 from catalog.services import contracts
 from catalog.services.object_uuids import UnidentifiedObjectError
+from catalog.services.table_governance import TableGovernance, read_governance
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.process.own_threads import ThreadSet
@@ -151,6 +153,7 @@ class DoorTable:
         judge: BaseJudge,
         announces: Callable[[str], bool],
         file_commit: CommitFiler | None,
+        database: Database,
     ) -> None:
         self._ns = ns
         self._claims = claims
@@ -158,6 +161,7 @@ class DoorTable:
         self._judge = judge
         self._announces = announces
         self._file_commit = file_commit
+        self._database = database
 
     @property
     def segments(self) -> list[str]:
@@ -468,16 +472,29 @@ class DoorTable:
         file_identities.record(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), committed=committed)
 
     def contract(self) -> contracts.Contract | None:
-        """The data contract the table holds (ADR 0212), read off the control root its claim is kept on; ``None`` for a
-        table holding none.
+        """The data contract the table holds now (ADR 0212), read from the catalog's database as a commit judges the version
+        it commits, so a contract set before then binds the commit; ``None`` for a table holding none. Blocking: asked from
+        a thread, as a commit's judging runs (`Database.read_blocking`); on the event loop, :meth:`read_governance`.
 
         Raises:
+            TableNotFoundError: The name named no table.
             UnidentifiedObjectError: The table's location carries no claim recording a uuid.
-            ServiceUnavailableError: The store did not answer the read.
-            InternalError: The record is there and is not a contract.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        record = contracts.held(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid())
+        record = self._database.read_blocking(partial(read_governance, table_uuid=self._resolved.require_uuid())).contract
         return record.contract() if record is not None else None
+
+    async def read_governance(self) -> TableGovernance:
+        """What governs the table now (`catalog.services.table_governance`), read in a transaction of its own.
+
+        Raises:
+            TableNotFoundError: The name named no table.
+            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            ServiceUnavailableError: The catalog's database did not answer.
+        """
+        table_uuid = self._resolved.require_uuid()
+        async with self._database.reading() as session:
+            return await read_governance(session, table_uuid)
 
     def forget_committed_files(self, transaction_uuid: str) -> None:
         """Delete the record of what the commit of ``transaction_uuid`` added, a commit that did not land ([[LH-564]]).

@@ -126,9 +126,9 @@ store are reported in `components` the same way and never gate.
 
 **Diagnose.** Catalog pod health and logs; whether the catalog created the provenance namespace at boot (it
 retries until it holds, and every failed try is a `provenance_namespace_error` WARN line, with a traceback when the
-failure changes, and a `kind`: `outage` for the store or OpenFGA not answering, `fault` for anything else, such as a
-store refusing the catalog's credential or a policy record at the namespace's
-key that no reader can parse, which the policy door replaces; `CatalogEstateNamespacesFaulting` and
+failure changes, and a `kind`: `outage` for the store, OpenFGA or the catalog's database not answering, `fault` for
+anything else, such as a store refusing the catalog's credential or a database refusing the write of the namespace's
+retention policy, which a revision missing its grant leaves until the grant is applied; `CatalogEstateNamespacesFaulting` and
 `CatalogEstateNamespacesWaitingOnADependency` page on them); a 403 from the catalog means lineage's subject is not among `LANCE_PROVENANCE_WRITERS`
 or its projected `rask-catalog` token (`RASK_CATALOG_IDENTITY_TOKEN_FILE`) is not mounted.
 
@@ -693,10 +693,11 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   `maintenance_unrecorded_base`, `trash_purge_refused` and `maintenance_orphan_check` logs.
 - `MaintenanceTableParked` (warning): maintenance of a table has been parked in the last day, so its
   versions are not reclaimed. First check: `lance_maintenance_refused_by` — `vend_denied` (403: no `can_maintain` on the id, or a stale
-  `lineage.dataset_id` stamp), `table_not_governed` (404), or `policy_unreadable` (a maintenance policy record of the
-  table, its namespace or its project that cannot be read as a policy, which may be a legal hold: rewrite it through the
-  policy door); the `maintenance_vend_denied` and `maintenance_table_not_governed` WARNING lines name the dataset, and
-  the `maintenance_policy_malformed` ERROR line names the table and the record's fault.
+  `lineage.dataset_id` stamp), `table_not_governed` (404), or `policy_unreadable` (the claim on the table's bucket,
+  which names the project whose policy may govern the table, cannot be read as one, so that policy may be a legal hold:
+  the claim under `_warehouses/bucket-claims/` is the catalog's, written when a warehouse first took the bucket); the
+  `maintenance_vend_denied` and `maintenance_table_not_governed` WARNING lines name the dataset, and the
+  `maintenance_bucket_claim_unreadable` ERROR line names the table and the claim's fault.
 - `MaintenanceDriftRising` (warning): a drift category of the hourly audit's report grew in two hours, so something is
   producing it now; a gating category also blocks the trash purge. First check: the `reconcile_drift` log line for the
   category, which names the objects.

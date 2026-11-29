@@ -39,6 +39,7 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.schema import add_columns, drop_columns
 from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records import base_registry, commit_records, file_identities
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
@@ -79,9 +80,9 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 
 @pytest.fixture
-def table(ns, tmp_path: Path) -> DoorTable:  # noqa: ANN001
+def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
 
 
 def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing(table: DoorTable, tmp_path: Path) -> None:
@@ -241,9 +242,9 @@ def _signed(table: DoorTable, control: str, table_uuid: str, version: int) -> tu
 APPENDED_TO = ["db", "appended"]
 
 
-def _resolved(ns, tmp_path: Path) -> DoorTable:  # noqa: ANN001
+def _resolved(ns, tmp_path: Path, database: Database) -> DoorTable:  # noqa: ANN001
     """``APPENDED_TO`` as a door acts on it, resolved now."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), APPENDED_TO, announces=lambda _operation: True)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), APPENDED_TO, announces=lambda _operation: True, database=database)
 
 
 def _row(row: int) -> pa.Table:
@@ -286,6 +287,7 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     change: Callable[[DoorTable], int | None],
     made: Callable[[lance.LanceDataset], bool],
     kept_first_row: bool,
+    catalog_pool: Database,
 ) -> None:
     """[[LH-259]] A writer the catalog's ``/insert`` commits in-process in a tight loop takes a version every few
     milliseconds, so a door's commit, finalized as exactly the version after the one it planned on, would lose every race:
@@ -305,7 +307,7 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     failed: list[BaseException] = []
 
     def append() -> None:
-        writer, row = _resolved(ns, tmp_path), 1
+        writer, row = _resolved(ns, tmp_path, catalog_pool), 1
         while not stop.is_set():
             try:
                 insert_into_table(
@@ -331,13 +333,13 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
 
     try:
         began = time.monotonic()
-        version = change(_resolved(ns, tmp_path))
+        version = change(_resolved(ns, tmp_path, catalog_pool))
         took = time.monotonic() - began
     finally:
         stop.set()
         thread.join(timeout=60)
 
-    table = _resolved(ns, tmp_path)
+    table = _resolved(ns, tmp_path, catalog_pool)
     ids = table.open(StorageOptions()).to_table(columns=["id"]).column("id").to_pylist()
     assert (failed, sorted(ids)) == ([], sorted([0, *appended] if kept_first_row else appended))
     assert version is not None and made(table.open(StorageOptions(), version=version))

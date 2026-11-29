@@ -67,6 +67,7 @@ from catalog.core.modes import CreateMode
 from catalog.core.run_context import RunContext
 from catalog.services import provenance_namespace, table_bases, table_claims, table_inputs
 from catalog.services.tables import creation, versions
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.governed import fga_ids
 from lakehouse.records import base_registry
@@ -161,6 +162,7 @@ async def create_governed_table(
     uuids: UuidReader,
     control: ControlEmitter,
     resolver: Resolver,
+    database: Database,
     so: StorageOptions,
     table: pa.Table,
     mode: CreateMode,
@@ -237,6 +239,7 @@ async def create_governed_table(
             judge=declared_base_judge(context.settings),
             announces=provenance_namespace.announcer(segments, context.settings),
             file_commit=door_commit_filer(context.settings),
+            database=database,
         )
     operation = OVERWRITE_TABLE if overwrote_existing else CREATE_TABLE
     # The grants of a table this request brings into being are written before the backend records it ([[LH-588]]).

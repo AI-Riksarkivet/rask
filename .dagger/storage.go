@@ -71,6 +71,10 @@ func (m *Rask) SmokeRustfs(
 // tests/e2e-py/test_the_store_answers_maintenance_which_buckets_send_store_events.py reads buckets' event configuration
 // under maintenance's rendered canned policy, as its hourly audit does.
 //
+// The suite's Postgres server is laid out where `make postgres` puts it (`.localbin/postgres` under the source), as Test
+// lays it out: tests/e2e-py/test_maintenance_s3_e2e.py runs maintenance's real pass, which reads the policy that governs a
+// table from the catalog's database.
+//
 //	dagger call rustfs-provisioning
 //
 // The store boots as the fixture boots it (deploy/fixtures/rustfs): the root pair from files through
@@ -87,6 +91,10 @@ func (m *Rask) RustfsProvisioning(
 		return "", err
 	}
 	rootSecret := dag.SetSecret("rustfs-provisioning-root-secret", hex.EncodeToString(raw))
+	postgres, err := postgresInstall(ctx, src.File(postgresValues))
+	if err != nil {
+		return "", err
+	}
 	// A notify target, as the fixture names one, so the store takes a bucket's event configuration: RustFS 1.0.3 refuses
 	// one while it has no target ("No notify targets configured", measured 2026-11-10).
 	bus := dag.Container().From(natsImage).WithExposedPort(4222).AsService()
@@ -107,6 +115,7 @@ func (m *Rask) RustfsProvisioning(
 
 	// The renderable chart: the bucket-events test reads maintenance's canned policy off the render.
 	return withRenderableChart(m.base(src)).
+		WithDirectory("/src/.localbin/postgres", postgres).
 		WithServiceBinding("rustfs", store).
 		WithMountedSecret("/run/secrets/rustfs/secret_key", rootSecret).
 		WithEnvVariable("RASK_RUSTFS_PROVISIONING_ENDPOINT", "http://rustfs:9000").

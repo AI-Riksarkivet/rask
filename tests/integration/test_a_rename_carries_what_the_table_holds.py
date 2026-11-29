@@ -1,17 +1,18 @@
 """A table's records are keyed by its uuid, so a rename moves none of them and a new table under an old name inherits none.
 
 The catalog mints a table's uuid when the table comes into being and a rename keeps it ([[LH-519]], ADR 0173 §2). Every
-control-root record kept for the table names that uuid (ADR 0173 §8, [[LH-523]]): its protection, its maintenance
-policy, its data contract, maintenance's due record and an erasure obligation. A rename changes the table's name and
-writes no record, and every surface that lists one names the table by its name now. A table created later under a
-name another table gave up is given a new uuid, so nothing kept for the old table governs it, even when the drop that
-ended the old table failed to end its records.
+record kept for the table names that uuid (ADR 0173 §8, [[LH-523]], ADR 0230): on the control root its protection,
+maintenance's due record and an erasure obligation, and in the catalog's database its maintenance policy and its data
+contract. A rename changes the table's name and writes no record, and every surface that lists one names the table by
+its name now. A table created later under a name another table gave up is given a new uuid, so nothing kept for the old
+table governs it, even when the drop that ended the old table failed to end its records.
 
 Grants are keyed by the uuid too, so a rename writes no tuple; that half is pinned against a real OpenFGA by
 ``services/catalog/tests/test_a_grant_is_held_by_the_objects_uuid.py``.
 
 The real catalog app over a real `dir` namespace on pylance, the in-memory `TupleStore` behind the real
-`lakehouse.governed.fga_writes` seed and revoke; maintenance's own policy resolution over the same control root.
+`lakehouse.governed.fga_writes` seed and revoke; maintenance's own policy resolution over the same control root and its
+own pool on the same database.
 """
 
 from collections.abc import Iterator
@@ -24,9 +25,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from catalog.api.dependencies import request_settings
+from catalog.services import object_endings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, maintenance_due, object_records
+from lakehouse.records import location_claims, maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, DueRecord
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
@@ -40,7 +43,7 @@ from tests.integration.openfga_grants import TupleStore, act_as
 
 
 #: The control-root registries a table's own records live in.
-_RECORD_PREFIXES = ("_protection", "_policies", "_contracts", "_maintenance_due", "_erasure_obligations")
+_RECORD_PREFIXES = ("_protection", "_maintenance_due", "_erasure_obligations")
 #: A contract naming the one column `ROWS` holds.
 _CONTRACT = {
     "apiVersion": "v3.0.2",
@@ -104,7 +107,7 @@ def _listed(client: TestClient, path: str, field: str) -> list[str]:
 
 
 def test_a_rename_keeps_the_tables_protection_policy_and_contract_and_writes_no_record(
-    real_ns_client: TestClient, governed: TupleStore, tmp_path: Path
+    real_ns_client: TestClient, governed: TupleStore, tmp_path: Path, maintenance_database: Database
 ) -> None:
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/protection", json={"protected": True})
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/policy/set", json={"retention_days": 7})
@@ -125,7 +128,7 @@ def test_a_rename_keeps_the_tables_protection_policy_and_contract_and_writes_no_
     claims = location_claims.ClaimStore(control_root=str(tmp_path))
     held = location_claims.holder(claims, location)
     assert held is not None, "no claim holds the renamed table's location"
-    readings = read_for(location, held, settings, now=datetime.now(UTC))
+    readings = read_for(location, held, settings, database=maintenance_database, now=datetime.now(UTC))
     assert readings is not None, "maintenance cannot read what a pass on the renamed table reads"
     owners = policy_owners(readings.table_ids, "lance_catalog$db$dst", claims=claims)
     assert owners is not None, "maintenance reads no uuid for the renamed table"
@@ -164,7 +167,11 @@ def test_a_table_created_under_a_dropped_name_inherits_none_of_the_old_tables_re
     """Even when the drop's own ending of the old table's records is lost: no record names the new table's uuid."""
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/protection", json={"protected": True})
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/policy/set", json={"retention_days": 7})
-    monkeypatch.setattr(object_records, "end_object_records", lambda *_args, **_kwargs: [])
+
+    async def _lost(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(object_endings, "end_what_it_keeps", _lost)
     _ok(real_ns_client, "/v1/table/lance_catalog$db$src/drop", params={"force": "true"}, json={})
 
     _create(real_ns_client, "lance_catalog$db$src")

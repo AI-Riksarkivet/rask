@@ -8,13 +8,16 @@ are exercised.
 """
 
 import json
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import anyio
 import lance
 import pyarrow as pa
 import pytest
@@ -29,6 +32,7 @@ from lance_namespace import (
     TableVersion,
     TableVersionNotFoundError,
 )
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import table_bases
 from catalog.services.tables.versions import CommitReadback
@@ -39,7 +43,9 @@ from lakehouse.records.location_claims import ClaimStore
 from tests import seeding
 from tests.app_state import app_of
 from tests.callers import person
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.catalog_settings import catalog_settings
+from tests.postgres_server import PostgresDatabase
 
 
 ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -731,75 +737,62 @@ def test_maintenance_policy_crud_round_trips(client: TestClient, fake_ns: MagicM
     assert (unset.status_code, unset.json()) == (200, {"kind": "table", "id": "lance_catalog$db1$users", "uuid": users, "set": False})
 
 
-def test_a_policy_record_that_cannot_be_read_is_a_fault_until_its_owner_deletes_it(
-    client: TestClient, fake_ns: MagicMock, claim_described: Callable[[str], str]
-) -> None:
-    """A record stored for the table that is no policy may be a hold: describe never answers that none is set, and a set
-    never merges onto nothing over it, which would drop the hold. Its owner deletes it and sets the policy they mean."""
-    fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://lance-test-root/u1_db1$users")
-    from catalog.core.config import get_settings
-    from lakehouse.records import maintenance_policies, record_store
-    from lakehouse.records.record_store import record_key
-
-    users = claim_described("lance_catalog$db1$users")
-    settings = get_settings()
-    held = {"kind": "table", "id": ["not", "text"], "uuid": users, "cleanup_enabled": False}
-    seeding.put_policy(settings.registry_root, settings.storage_options(), held)
-    door = "/management/v1/table/lance_catalog$db1$users/policy"
-
-    described = client.post(f"{door}/describe")
-    refused = client.post(f"{door}/set", json={"retention_days": 7})
-    stored = record_store.read_record(settings.registry_root, settings.storage_options(), record_key(maintenance_policies.PREFIX, "table", users))
-    deleted = client.post(f"{door}/delete")
-    replaced = client.post(f"{door}/set", json={"retention_days": 7})
-
-    faults = [(answer.status_code, answer.headers["content-type"], answer.json()["code"]) for answer in (described, refused)]
-    assert faults == [(500, "application/problem+json", 18)] * 2
-    assert stored == held, "the refused set changed the record it could not read"
-    assert (deleted.status_code, replaced.status_code, replaced.json()["retention_days"]) == (200, 200, 7)
+@pytest.fixture
+def pooling_two(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> PostgresDatabase:
+    """`catalog_database` with a pool of two, so two requests each hold a connection at once."""
+    monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
+    return catalog_database
 
 
 @pytest.mark.parametrize(
     ("meanwhile", "kept"),
     [
-        pytest.param("set", {"compact_enabled": False, "scan_batch_size": 64}, id="a-concurrent-set-keeps-its-field"),
-        pytest.param("delete", {"compact_enabled": False, "scan_batch_size": None}, id="a-concurrent-delete-is-not-undone"),
+        pytest.param("set", {"retain_versions": 5, "compact_enabled": False, "scan_batch_size": 64, "set": True}, id="a-waiting-set-merges-onto-the-first"),
+        pytest.param("delete", {"retain_versions": None, "compact_enabled": None, "scan_batch_size": None, "set": False}, id="a-waiting-delete-is-not-undone"),
     ],
 )
-def test_a_policy_set_merges_onto_the_record_it_replaces(
-    client: TestClient, fake_ns: MagicMock, monkeypatch: pytest.MonkeyPatch, meanwhile: str, kept: dict[str, object]
+def test_a_policy_set_holds_its_row_so_a_request_landing_meanwhile_acts_after_it(
+    pooling_two: PostgresDatabase, client: TestClient, fake_ns: MagicMock, monkeypatch: pytest.MonkeyPatch, meanwhile: str, kept: dict[str, object]
 ) -> None:
-    """A partial set merges onto the record as it stands when its write lands, never one it read before: a set landing
-    meanwhile keeps the field it set, and a delete landing meanwhile is not undone by the fields the set read before it."""
-    from catalog.api.v1.endpoints import policies as policy_doors
-    from catalog.core.config import get_settings
-    from lakehouse.records import maintenance_policies
+    """A set holds the row it merges onto from its read until it commits: a set landing meanwhile waits and merges onto
+    the first's policy, and a delete landing meanwhile waits and removes it, so neither is undone by what the first read.
+    The first set is held right after the read that locks its row, before it writes anything."""
+    from catalog.services import maintenance_policies as kept_policies
 
-    assert client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"retain_versions": 5}).status_code == 200
-    real_record = policy_doors._record  # noqa: SLF001 — the merge, where another request's write is landed in between
-    landed: list[str] = []
+    del fake_ns
+    door = "/management/v1/namespace/lance_catalog$served/policy"
+    assert client.post(f"{door}/set", json={"retain_versions": 5}).status_code == 200
+    real_keep = kept_policies.keep_policy
+    holding, released = threading.Event(), threading.Event()
 
-    def _another_request_lands(
-        kind: policy_doors.PolicyKind, canonical: str, body: Any, existing: maintenance_policies.PolicyRecord | None, *, uuid: str | None
-    ) -> maintenance_policies.PolicyRecord:
-        if not landed:
-            landed.append(meanwhile)
-            settings = get_settings()
-            if meanwhile == "set":
-                record = real_record(kind, canonical, policy_doors.PolicyRequest(scan_batch_size=64), existing=existing, uuid=uuid)
-                seeding.put_policy(settings.registry_root, settings.storage_options(), record.stored())
-            else:
-                maintenance_policies.delete_policy(settings.registry_root, settings.storage_options(), kind, key=str(uuid))
-        return real_record(kind, canonical, body, existing=existing, uuid=uuid)
+    async def _the_first_holds_its_row(session: AsyncSession, kind: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — keep_policy's own
+        if holding.is_set():
+            return await real_keep(session, kind, **kwargs)
+        read = session.exec
 
-    monkeypatch.setattr(policy_doors, "_record", _another_request_lands)
+        async def _read_then_hold(statement: Any, *args: Any, **options: Any) -> Any:  # noqa: ANN401 — the session's own
+            result = await read(statement, *args, **options)
+            if not holding.is_set():
+                holding.set()
+                assert await anyio.to_thread.run_sync(released.wait, 20), "the test never released the first set"
+            return result
 
-    answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"compact_enabled": False})
+        monkeypatch.setattr(session, "exec", _read_then_hold)
+        return await real_keep(session, kind, **kwargs)
 
-    described = client.post("/management/v1/namespace/lance_catalog$served/policy/describe").json()
-    assert answer.status_code == 200, answer.text
+    monkeypatch.setattr(kept_policies, "keep_policy", _the_first_holds_its_row)
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(client.post, f"{door}/set", json={"compact_enabled": False})
+        assert holding.wait(20), "the first set never held its row"
+        second = pool.submit(client.post, f"{door}/set", json={"scan_batch_size": 64}) if meanwhile == "set" else pool.submit(client.post, f"{door}/delete")
+        until_waiting_on_a_lock(pooling_two, 1, unless=second.done)
+        released.set()
+        answers = (first.result().status_code, second.result().status_code)
+
+    described = client.post(f"{door}/describe").json()
+    assert answers == (200, 200)
     assert {field: described.get(field) for field in kept} == kept, described
-    assert described.get("retain_versions") == (5 if meanwhile == "set" else None), described
 
 
 def test_namespace_policy_describe_answers_the_policy_its_set_door_wrote(client: TestClient, fake_ns: MagicMock) -> None:
@@ -814,23 +807,35 @@ def test_namespace_policy_describe_answers_the_policy_its_set_door_wrote(client:
     assert (described.status_code, described.json()) == (200, {"kind": "namespace", "id": "lance_catalog$served", "uuid": uuid, **kept, "set": True})
 
 
-def test_a_field_a_rask_door_does_not_define_is_refused_and_nothing_is_written(client: TestClient, fake_ns: MagicMock) -> None:
+@pytest.mark.parametrize(
+    ("body", "refused"),
+    [
+        pytest.param({"retain_versions": 5, "retention_day": 7}, [("body.retention_day", "extra_forbidden")], id="a-field-no-door-defines"),
+        pytest.param(
+            {"retain_versions": 5, "index_columns": ["v\u0000"]}, [("body.index_columns.0", "string_pattern_mismatch")], id="a-nul-the-database-cannot-hold"
+        ),
+    ],
+)
+def test_a_policy_the_door_does_not_admit_is_refused_and_nothing_is_written(
+    client: TestClient, fake_ns: MagicMock, body: dict[str, object], refused: list[tuple[str, str]]
+) -> None:
     # [[LH-576]] E10e: every body of rask's own doors refuses a field it does not define (`schemas.RequestBody`), so a
-    # misspelled bound is refused by name rather than read as absent and answered as if it had been understood.
+    # misspelled bound is refused by name rather than read as absent and answered as if it had been understood. A NUL is
+    # text the catalog's database cannot store, so a policy holding one is refused when it is set ([[LH-616]] R19).
     del fake_ns
-    refused = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"retain_versions": 5, "retention_day": 7})
+    answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json=body)
 
-    assert refused.status_code == 422, refused.text
-    assert refused.json()["code"] == 13
-    assert [(error["field"], error["type"]) for error in refused.json()["errors"]] == [("body.retention_day", "extra_forbidden")]
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["code"] == 13
+    assert [(error["field"], error["type"]) for error in answer.json()["errors"]] == refused
     described = client.post("/management/v1/namespace/lance_catalog$served/policy/describe")
     assert (described.status_code, described.json()["set"]) == (200, False), "a refused set wrote a policy"
 
 
 def _project_policy_settings(tmp_path: object):
 
-    # A LOCAL control root so the warehouse registry + policy records round-trip on the FS per test
-    # (the shared fixture's fixed /tmp root would leak records across tests).
+    # A LOCAL control root so the warehouse registry round-trips on the FS per test (the shared fixture's fixed /tmp root
+    # would leak records across tests).
     return catalog_settings(impl="dir", root="s3://lance-catalog", control_root=f"file://{tmp_path}")
 
 
@@ -931,8 +936,8 @@ def test_project_policy_rejects_a_malformed_project_id(client: TestClient, tmp_p
 
 # --- GET /management/v1/projects/{id}/policies — the #65 project-scoped VIEW -------------------------- #
 #
-# Real stores throughout (a local-FS control root through pyarrow.fs): real warehouse records and real policy records
-# written by the same `put_policy` the catalog uses. The one thing these must prove is that scoping is derived from the
+# Real stores throughout: real warehouse records on a local-FS control root through pyarrow.fs, and real policy rows in the
+# test's own database. The one thing these must prove is that scoping is derived from the
 # warehouse a name begins with ([[LH-593]]) and not from a bucket, because `set_namespace_policy` stores the DEFAULT
 # root on every record (see the policies.py module docstring).
 
@@ -946,7 +951,7 @@ def _list_policies_for(client: TestClient, project: str) -> dict[str, Any]:
     return body
 
 
-def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestClient, tmp_path: object) -> None:
+def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     # CONTRACT (#65): a tenant's policy view carries the tenant's records and NOTHING else, each table's under the
     # name the table holds now ([[LH-523]]). Two warehouses, a table policy in each — the rival's record must never
     # cross, and acme's table, renamed since its policy was set, is listed as `wh-a$db$u`.
@@ -962,15 +967,15 @@ def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestCl
     renamed, location = str(uuid4()), f"s3://acme-wh/{uuid4()}"
     # The rename handed the table's claim, and the uuid it records, to the table's new name.
     location_claims.take(table_claims.claim_store(s), location, "wh-a$db$u", segments=["wh-a", "db", "u"], is_gone=lambda _claim: False, uuid=renamed)
-    seeding.put_policy(s.registry_root, so, {"kind": "table", "id": "wh-a$db$t", "uuid": renamed, "location": location, "retention_days": 7})
-    seeding.put_policy(s.registry_root, so, {"kind": "table", "id": "wh-z$rival$t", "uuid": str(uuid4()), "retention_days": 1})
+    seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-a$db$t", "uuid": renamed, "location": location, "retention_days": 7})
+    seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-z$rival$t", "uuid": str(uuid4()), "retention_days": 1})
 
     body = _list_policies_for(client, "acme")
     assert [p["id"] for p in body["policies"]] == ["wh-a$db$u"]
     assert (body["buckets"], body["warehouses"]) == (["acme-wh"], ["wh-a"])
 
 
-def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client: TestClient, tmp_path: object) -> None:
+def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     # THE decisive one: a namespace's record names no bucket, only the namespace, so the listing finds it
     # through the warehouse its name begins with.
     from catalog.api.dependencies import request_settings
@@ -980,14 +985,14 @@ def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client:
     so = s.storage_options()
     seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     # What set_namespace_policy writes: keyed by the namespace's uuid, with the name it had kept under `id`.
-    seeding.put_policy(s.registry_root, so, {"kind": "namespace", "id": "wh-a$served", "uuid": str(uuid4()), "retention_days": 30})
+    seeding.put_policy(catalog_database.url, {"kind": "namespace", "id": "wh-a$served", "uuid": str(uuid4()), "retention_days": 30})
 
     body = _list_policies_for(client, "acme")
     assert [p["id"] for p in body["policies"]] == ["wh-a$served"]
     assert body["warehouses"] == ["wh-a"]  # the scope the listing was computed from, reported
 
 
-def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: TestClient, tmp_path: object) -> None:
+def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     # Reading coverage is not writing it: `set_project_policy` filters to ACTIVE warehouses because a
     # policy over a dead bucket could never match, but a deactivated warehouse's data — and any policy
     # still governing it — is still the tenant's. Narrowing here would hide the retention record an
@@ -1004,14 +1009,14 @@ def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: 
     location_claims.take(
         table_claims.claim_store(s), location, "wh-old$arch$t", segments=["wh-old", "arch", "t"], is_gone=lambda _claim: False, uuid=table_uuid
     )
-    seeding.put_policy(s.registry_root, so, {"kind": "table", "id": "wh-old$arch$t", "uuid": table_uuid, "location": location, "compact_enabled": False})
+    seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-old$arch$t", "uuid": table_uuid, "location": location, "compact_enabled": False})
 
     body = _list_policies_for(client, "acme")
     assert [p["id"] for p in body["policies"]] == ["wh-old$arch$t"]
     assert body["buckets"] == ["acme-old"]
 
 
-def test_project_policies_list_returns_only_its_own_project_record(client: TestClient, tmp_path: object) -> None:
+def test_project_policies_list_returns_only_its_own_project_record(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     # A project record matches by ID and by nothing else. The rival record here claims acme's own bucket —
     # the contested-registry state `set_project_policy` refuses at write time — so a bucket match would
     # surface another tenant's project policy inside acme's view.
@@ -1021,8 +1026,8 @@ def test_project_policies_list_returns_only_its_own_project_record(client: TestC
     app_of(client).dependency_overrides[request_settings] = lambda: s
     so = s.storage_options()
     seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
-    seeding.put_policy(s.registry_root, so, {"kind": "project", "id": "acme", "buckets": ["acme-wh"], "retention_days": 90})
-    seeding.put_policy(s.registry_root, so, {"kind": "project", "id": "other", "buckets": ["acme-wh"], "retention_days": 1})
+    seeding.put_policy(catalog_database.url, {"kind": "project", "id": "acme", "buckets": ["acme-wh"], "retention_days": 90})
+    seeding.put_policy(catalog_database.url, {"kind": "project", "id": "other", "buckets": ["acme-wh"], "retention_days": 1})
 
     body = _list_policies_for(client, "acme")
     assert [(p["kind"], p["id"]) for p in body["policies"]] == [("project", "acme")]

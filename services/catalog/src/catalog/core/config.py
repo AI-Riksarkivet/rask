@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, Self
 from pydantic import AfterValidator, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from catalog.core.database import DatabaseSettings
+from lakehouse.database import DatabaseSettings
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE, require_dataset_namespace
 from lakehouse.events.signature_doors import SignatureDoorSettings
@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 
 
 _STORAGE_PREFIX = "storage."
+
+#: What every connection the catalog's pods open to its database reports to the server, so an operator tells the
+#: catalog's sessions apart from maintenance's.
+DATABASE_APPLICATION_NAME: Final = "rask-catalog"
 
 #: A KMS key named by its ARN (`arn:<partition>:kms:<region>:<account>:key/<id>`, a multi-region `mrk-` id included). A
 #: policy grants a key's use only through its key ARN; an alias or a bare id names no key there ([[LH-262]]).

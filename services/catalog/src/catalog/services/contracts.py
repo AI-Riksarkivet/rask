@@ -25,27 +25,28 @@ follows and refuses a violation the commit introduces. A violation the table alr
 landed, a branch cut from a version older than the contract) is not the next writer's: its commits land, and the
 owner mends the table or the contract.
 
-One record per table, at ``record_key("_contracts", "table", uuid)``: keyed by the table's uuid as every record kept
-for an object is (ADR 0173 §8), so a rename keeps it and the table's ending ends it (`lakehouse.records.object_records`).
-
-All IO here is blocking; callers threadpool it.
+One row per table in the catalog's database (``rask.contracts``, ADR 0230), keyed by the table's uuid as everything kept
+for an object is (ADR 0173 §8), so a rename keeps it and the table's ending ends it. Every door that takes the table reads
+it with the table's other governance rows (`catalog.services.table_governance`), and a commit judges what that read found.
 """
 
 import re
+import uuid
 from collections.abc import Iterator, Mapping
-from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
+import psycopg
 import pyarrow as pa
-from lance_namespace import InternalError, InvalidInputError, InvalidTableStateError, UnsupportedOperationError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from lance_namespace import ConcurrentModificationError, InvalidInputError, InvalidTableStateError, UnsupportedOperationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import exc as sa_exc
+from sqlalchemy import func, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, select, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import primary_keys
-from lakehouse.problems.outage import store_refusal
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import delete_record, put_record, read_record, record_key
-from lakehouse.storage.conditional_records import RecordExistsError, RecordMissingError, create_json, mutate_json
-from lakehouse.storage.options import StorageOptions
+from catalog.core.rows import ContractRow
 
 
 #: The ODCS keys that state a check on data or on time. The catalog runs neither, so a document carrying one is refused.
@@ -150,14 +151,30 @@ def _unenforced(node: object, path: str) -> Iterator[str]:
             yield from _unenforced(item, f"{path}[{index}]")
 
 
+def _holding_nul(node: object, path: str) -> Iterator[str]:
+    if isinstance(node, str):
+        if "\x00" in node:
+            yield path or "the document"
+    elif isinstance(node, Mapping):
+        for key, value in node.items():
+            here = f"{path}.{key}" if path else str(key)
+            yield from (here,) if "\x00" in str(key) else _holding_nul(value, here)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            yield from _holding_nul(item, f"{path}[{index}]")
+
+
 def parsed(document: Mapping[str, Any]) -> Contract:
     """The contract ``document`` states, read strictly.
 
     Raises:
         UnsupportedOperationError: The document states a quality rule or a service-level property, or ``unique`` on a
             column that is no primary key: checks the catalog does not run.
-        InvalidInputError: The document is not an ODCS v3 contract of the subset the catalog enforces.
+        InvalidInputError: The document is not an ODCS v3 contract of the subset the catalog enforces, or holds a NUL
+            character, which the catalog's database does not store.
     """
+    if held := sorted(_holding_nul(document, "")):
+        raise InvalidInputError(f"the contract holds a NUL character at {', '.join(held)}, which the catalog's database does not store")
     if promised := sorted(_unenforced(document, "")):
         raise UnsupportedOperationError(
             f"the contract states {', '.join(promised)}: a quality or service-level rule is a check on data or on time, and the catalog "
@@ -255,41 +272,18 @@ def require_kept(contract: Contract | None, before: pa.Schema | None, after: pa.
 
 
 class ContractRecord(BaseModel):
-    """The contract a table holds, and who set it."""
+    """The contract a table holds, who set it and when, and the row's version a later set compares."""
 
     model_config = ConfigDict(frozen=True)
 
     table_uuid: str
     document: dict[str, Any]
+    version: int
     set_by: str | None = None
-    set_at: datetime
+    set_at: AwareDatetime
 
     def contract(self) -> Contract:
         return Contract.model_validate(self.document)
-
-
-def _key(table_uuid: str) -> str:
-    return record_key(control_prefixes.CONTRACTS, "table", table_uuid)
-
-
-def held(control_root: str, storage_options: StorageOptions, table_uuid: str) -> ContractRecord | None:
-    """The contract the table ``table_uuid`` holds, or ``None``. A record that is there and cannot be read refuses: it
-    may be the contract a commit breaks.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer the read.
-        InternalError: The record is there and is not a contract.
-    """
-    try:
-        record = read_record(control_root, storage_options, _key(table_uuid))
-        return None if record is None else _checked(ContractRecord.model_validate(record))
-    except (OSError, ValueError) as exc:
-        raise store_refusal(exc, reading="reading the table's data contract", so="nothing was committed or answered") from exc
-
-
-def _checked(record: ContractRecord) -> ContractRecord:
-    record.contract()
-    return record
 
 
 def _breaks(standing: Contract, asked: Contract) -> list[str]:
@@ -325,74 +319,69 @@ def require_evolves(standing: Contract | None, asked: Contract) -> None:
         )
 
 
-#: How often a set is tried again when the record it found was deleted under it.
-_ROUNDS: Final = 3
+#: How long a set waits for another set holding the table's row, which it holds across its own read of the table: past
+#: it the set is told to try again, rather than queued behind a slow one.
+_SET_WAIT: Final = text("SET LOCAL lock_timeout = '10s'")
+#: The server's answer to a wait the lock timeout ended.
+_LOCK_NOT_AVAILABLE: Final = "55P03"
 
 
-def keep(
-    control_root: str, storage_options: StorageOptions, table_uuid: str, *, contract: Contract, document: Mapping[str, Any], actor: str | None
+_COLUMNS: Final = (col(ContractRow.table_uuid), col(ContractRow.document), col(ContractRow.version), col(ContractRow.set_by), col(ContractRow.set_at))
+
+
+def _record(row: Mapping[str, Any]) -> ContractRecord:
+    return ContractRecord.model_validate({**row, "table_uuid": str(row["table_uuid"])})
+
+
+async def held(session: AsyncSession, table_uuid: str) -> ContractRecord | None:
+    """The contract the table ``table_uuid`` holds, or ``None``."""
+    row = (await session.exec(select(ContractRow).where(col(ContractRow.table_uuid) == uuid.UUID(table_uuid)))).first()
+    return None if row is None else _record(row.model_dump())
+
+
+async def keep(
+    session: AsyncSession, table_uuid: str, *, contract: Contract, document: Mapping[str, Any], actor: str | None, seen: ContractRecord | None
 ) -> ContractRecord:
     """Record ``contract`` as the table's, kept as the ``document`` it was read from so a read answers what was set, over
-    the one standing only as :func:`require_evolves` allows. The store arbitrates: the first contract is a put-if-absent,
-    a replacement a write over the record it judged.
+    ``seen``, the contract this transaction read, only as :func:`require_evolves` allows. A first contract is inserted
+    and a later one replaces the row only while its version is still ``seen``'s, so of two sets at once one lands and
+    the other is told to set again.
 
     Raises:
         InvalidInputError: The contract does not evolve from the one the table holds.
-        RecordChangedError: Other sets kept landing first.
+        ConcurrentModificationError: Another set landed since ``seen`` was read, or holds the table's row longer than a
+            set waits.
     """
-    record = ContractRecord(table_uuid=table_uuid, document=dict(document), set_by=actor, set_at=datetime.now(UTC))
-    body = record.model_dump(mode="json")
-
-    def _over(stored: dict[str, Any]) -> dict[str, Any]:
-        require_evolves(_readable(stored), contract)
-        return body
-
-    key = _key(table_uuid)
-    for _ in range(_ROUNDS):
-        try:
-            create_json(control_root, storage_options, key, record=body)
-        except RecordExistsError:
-            pass
-        else:
-            return record
-        try:
-            mutate_json(control_root, storage_options, key, mutate=_over)
-        except RecordMissingError:
-            continue
-        return record
-    raise RecordMissingError(key)
-
-
-def _readable(stored: Mapping[str, Any]) -> Contract | None:
-    """The contract a stored record states, or ``None`` for one that is no contract: its owner replaces or deletes such
-    a record at the contract's own doors, since every commit is refused while it stands."""
-    try:
-        return ContractRecord.model_validate(stored).contract()
-    except ValidationError:
-        return None
-
-
-def standing(control_root: str, storage_options: StorageOptions, table_uuid: str) -> ContractRecord | None:
-    """The record the contract's own doors act on: the one held, or ``None`` for none and for one that cannot be read
-    as a contract, which a set replaces and a delete removes.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer the read.
-    """
-    try:
-        return held(control_root, storage_options, table_uuid)
-    except InternalError:
-        return None
-
-
-def restore(control_root: str, storage_options: StorageOptions, table_uuid: str, *, record: ContractRecord | None) -> None:
-    """Put the table's contract back to ``record``, the one a refused set replaced; none removes it."""
-    if record is None:
-        forget(control_root, storage_options, table_uuid)
+    require_evolves(seen.contract() if seen is not None else None, contract)
+    key = uuid.UUID(table_uuid)
+    if seen is None:
+        statement = (
+            insert(ContractRow)
+            .values(table_uuid=key, document=dict(document), version=1, set_by=actor)
+            .on_conflict_do_nothing(index_elements=["table_uuid"])
+            .returning(*_COLUMNS)
+        )
     else:
-        put_record(control_root, storage_options, _key(table_uuid), record=record.model_dump(mode="json"))
+        statement = (
+            update(ContractRow)
+            .where(col(ContractRow.table_uuid) == key, col(ContractRow.version) == seen.version)
+            .values(document=dict(document), version=seen.version + 1, set_by=actor, set_at=func.now())
+            .returning(*_COLUMNS)
+        )
+    await (await session.connection()).execute(_SET_WAIT)
+    try:
+        row = (await session.exec(statement)).mappings().first()
+    except sa_exc.OperationalError as exc:
+        if isinstance(exc.orig, psycopg.Error) and exc.orig.sqlstate == _LOCK_NOT_AVAILABLE:
+            raise ConcurrentModificationError(f"another set of the contract of table {table_uuid} holds it; set it again") from exc
+        raise
+    if row is None:
+        raise ConcurrentModificationError(f"the contract of table {table_uuid} changed while it was set; set it again")
+    return _record(row)
 
 
-def forget(control_root: str, storage_options: StorageOptions, table_uuid: str) -> bool:
-    """Delete the table's contract; whether it held one."""
-    return delete_record(control_root, storage_options, _key(table_uuid))
+async def forget(session: AsyncSession, table_uuid: str) -> ContractRecord | None:
+    """Delete the table's contract; the one it held, or ``None``."""
+    deleted = await session.exec(delete(ContractRow).where(col(ContractRow.table_uuid) == uuid.UUID(table_uuid)).returning(*_COLUMNS))
+    row = deleted.mappings().first()
+    return None if row is None else _record(row)

@@ -7,13 +7,14 @@ hook. Each table is a catalog table of three commits and three fragments, and a 
 before that commit.
 
 * **A commit's pass** (`table_pass.run_table_pass`) reads its claim, its trash record, its namespace's warehouse, the rows of
-  its bucket's ``__manifest`` naming it and its namespace, the policy records that may govern it and its own datasets,
-  each by key: the same number of requests at 4 tables as at 12, and once eight more warehouses and a policy on every
-  other table are there, since a pass that listed the registries would read each record. The files its commits recorded are
+  its bucket's ``__manifest`` naming it and its namespace, the claim on its bucket and its own datasets, each by key, and
+  the policy that governs it in one query of the catalog's database: the same number of store requests at 4 tables as at
+  12, and once eight more warehouses and a policy on every other table are there, since a pass that listed the registries
+  would read each record. The files its commits recorded are
   checked against one listing of its root, and of the records only the one the commit wrote is read, maintenance's copy
   holding the rest (`lakehouse.records.file_identities.recorded_and_copied`), so a table of 13 commits reads one. The pass opens
   each dataset once before its expiry and once after, and asks Lance's count of its reclaimable versions once where it
-  holds no vend. Measured 2026-11-10: 50 for a table of 4 versions, and 155 for one of 25. What still grows with a table is Lance's
+  holds no vend. Measured 2026-11-29: 46 for a table of 4 versions, and 158 for one of 25. What still grows with a table is Lance's
   own cleanup accounting, which reads each retained version's manifest (`explain_cleanup_old_versions` and `versions`,
   [[LH-562]]), bounded by the table's retention.
 * **An idle estate** runs, besides each table's own schedule (its recheck, a day out), only the hourly audit
@@ -36,6 +37,7 @@ from typing import Any, cast
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import file_identities
 from maintenance.core.config import get_settings as maintenance_settings
@@ -80,9 +82,10 @@ class _IdleQueue:
 class _Estate:
     """One warehouse's raw namespace, grown a table at a time through the catalog's doors."""
 
-    def __init__(self, both: TwoServices, store: CountedStore) -> None:
+    def __init__(self, both: TwoServices, store: CountedStore, *, database: Database) -> None:
         self.both = both
         self.store = store
+        self.database = database
         self.tables: list[TableTask] = []
         ok = both.catalog.post("/management/v1/projects", json={"id": "acme"})
         assert ok.status_code == 200, ok.text
@@ -138,7 +141,7 @@ class _Estate:
 
     def _pass(self, table: int) -> None:
         with catalog_doors(self.both.catalog):
-            outcome = run_table_pass(self.tables[table], maintenance_settings())
+            outcome = run_table_pass(self.tables[table], maintenance_settings(), database=self.database)
         assert [result.error for result in outcome.results] == [None], outcome
 
     def audited(self) -> list[StoreRequest]:
@@ -166,11 +169,13 @@ class _Estate:
         ]
 
 
-def test_a_commits_pass_costs_a_fixed_handful_and_an_idle_estate_opens_no_table(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_commits_pass_costs_a_fixed_handful_and_an_idle_estate_opens_no_table(
+    moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
+) -> None:
     with counted(moto_url) as store:
         env = {"MAINTENANCE_CATALOG_URL": CATALOG_URL, "MAINTENANCE_S3_ENDPOINT": store.url}
         with catalog_and_maintenance(moto_url, monkeypatch, env=env) as both:
-            estate = _Estate(both, store)
+            estate = _Estate(both, store, database=maintenance_database)
             estate.grow(4)
             small_pass, small_audit = estate.a_commits_pass(0), estate.audited()
             estate.grow(12)

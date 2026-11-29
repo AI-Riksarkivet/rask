@@ -37,6 +37,7 @@ from lance_namespace import DescribeTableResponse, TableBranchNotFoundError
 from catalog.api.v1.endpoints.credentials import vend_credentials
 from catalog.core.config import Settings
 from catalog.services.table_claims import DoorTable, ResolvedTable
+from lakehouse.database import Database
 from lakehouse.lancekit.features import TableFileFormat
 from lakehouse.naming import ANONYMOUS
 from lakehouse.records import location_claims
@@ -68,12 +69,20 @@ def _settings() -> Settings:
     return catalog_settings(control_root="/nonexistent/control", root="")
 
 
-def _door(location: str) -> DoorTable:
+def _door(location: str, database: Database) -> DoorTable:
     """The table the door resolved ``ns$t`` to: its location, whose claim records the table's uuid, on a control root beside it."""
     store = ClaimStore(control_root=str(Path(location).parent / "control"))
     location_claims.take(store, location, "ns$t", segments=["ns", "t"], is_gone=lambda _claim: False, uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
     resolved = ResolvedTable(segments=["ns", "t"], location=location, claim=location_claims.read(store, location))
-    return DoorTable(cast("Any", _Namespace(location)), store, resolved, judge=record_judge(store), announces=lambda _operation: True, file_commit=None)
+    return DoorTable(
+        cast("Any", _Namespace(location)),
+        store,
+        resolved,
+        judge=record_judge(store),
+        announces=lambda _operation: True,
+        file_commit=None,
+        database=database,
+    )
 
 
 @pytest.fixture
@@ -86,7 +95,7 @@ def table(tmp_path: Path) -> str:
     return location
 
 
-def _vend(location: str, branch: str) -> tuple[Any, RecordingVendor]:
+def _vend(location: str, branch: str, database: Database) -> tuple[Any, RecordingVendor]:
     vendor = RecordingVendor()
     response = asyncio.run(
         vend_credentials(
@@ -94,7 +103,7 @@ def _vend(location: str, branch: str) -> tuple[Any, RecordingVendor]:
             # CAST, never an ignore: the door reaches `describe_table` and a handful of settings fields,
             # and standing up a real backend and STS endpoint would add two systems that take no part in
             # this defect. Every attribute the door touches IS present on these.
-            table=_door(location),
+            table=_door(location, database),
             settings=cast("Any", _settings()),
             token=None,
             vendor=vendor,
@@ -106,7 +115,7 @@ def _vend(location: str, branch: str) -> tuple[Any, RecordingVendor]:
     return response, vendor
 
 
-def test_the_refusal_happens_before_a_credential_is_minted(table: str) -> None:
+def test_the_refusal_happens_before_a_credential_is_minted(table: str, catalog_pool: Database) -> None:
     """A door that refused after vending would have already handed out the grant. The vendor records
     every call, so an empty list is the assertion — the raise alone cannot tell the two apart."""
     vendor = RecordingVendor()
@@ -114,7 +123,7 @@ def test_the_refusal_happens_before_a_credential_is_minted(table: str) -> None:
         asyncio.run(
             vend_credentials(
                 id="ns$t",
-                table=_door(table),
+                table=_door(table, catalog_pool),
                 settings=cast("Any", _settings()),
                 token=None,
                 vendor=vendor,
@@ -127,10 +136,10 @@ def test_the_refusal_happens_before_a_credential_is_minted(table: str) -> None:
     assert vendor.calls == [], "a credential was minted for a branch that does not exist, then the door raised"
 
 
-def test_a_vend_for_a_branch_the_table_does_have_is_served(table: str) -> None:
+def test_a_vend_for_a_branch_the_table_does_have_is_served(table: str, catalog_pool: Database) -> None:
     """The control, and it is what makes the refusal mean anything: a door that refused every branch
     would satisfy the leg above while breaking the feature the parameter exists for."""
-    response, vendor = _vend(table, "work")
+    response, vendor = _vend(table, "work", catalog_pool)
 
     assert len(vendor.calls) == 1, "an existing branch was not vended for"
     # The writer learns the ref's file version and stable-row-id setting from the vend ([[LH-260]]), since a fragment it
@@ -139,11 +148,11 @@ def test_a_vend_for_a_branch_the_table_does_have_is_served(table: str) -> None:
 
 
 @pytest.mark.parametrize("main", [pytest.param("", id="absent"), pytest.param("main", id="named")])
-def test_a_vend_for_main_is_untouched(table: str, main: str) -> None:
+def test_a_vend_for_main_is_untouched(table: str, main: str, catalog_pool: Database) -> None:
     """Main is the ABSENT branch, not a named one, and `branches.list()` has no entry for it — a lookup
     that did not special-case that would refuse every credential the estate vends today. Spelled `main`, it is
     the same ref ([[LH-258]] (b)), so the credential is main's, never one scoped to a `tree/main` prefix."""
-    response, vendor = _vend(table, main)
+    response, vendor = _vend(table, main, catalog_pool)
 
     assert [call["branch"] for call in vendor.calls] == [""], "main's credential was not the one vended"
     assert response.mode == "direct"

@@ -36,6 +36,7 @@ from catalog.api.authz import door_gates
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import (
     ControlEmitterDep,
+    DatabaseDep,
     DataNamespaceDep,
     DoorTableDep,
     LineageEmitterDep,
@@ -122,6 +123,7 @@ async def create_table(
     so: StorageOptionsDep,
     run: RunDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     mode: str | None = None,
     properties: str | None = None,
@@ -199,6 +201,7 @@ async def create_table(
         uuids=uuids,
         control=control,
         resolver=resolver,
+        database=database,
         so=so,
         table=table,
         mode=create_mode,

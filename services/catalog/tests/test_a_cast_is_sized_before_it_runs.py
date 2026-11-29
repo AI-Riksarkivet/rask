@@ -16,6 +16,7 @@ from catalog.services.cast_size import bytes_after_cast
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import coerce_insert_arrow
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
@@ -72,7 +73,7 @@ def test_a_rare_cast_is_never_under_counted(array: pa.Array, target: pa.DataType
     assert bytes_after_cast(pa.chunked_array([array]), target) >= allocated
 
 
-def test_the_coerced_body_is_held_to_the_cap_where_the_estimate_leaves_off(tmp_path: Path) -> None:
+def test_the_coerced_body_is_held_to_the_cap_where_the_estimate_leaves_off(tmp_path: Path, catalog_pool: Database) -> None:
     """The estimate counts buffers, not IPC framing: 100 int32 rows widen to an estimated 813 bytes and
     encode to 1,080. At a cap between the two only the encoded body's own check refuses, and without it the
     branch arm, which reads the coerced body again, would refuse what main accepts."""
@@ -85,7 +86,7 @@ def test_the_coerced_body_is_held_to_the_cap_where_the_estimate_leaves_off(tmp_p
     cap = (max(len(body), estimate) + encoded) // 2
     assert max(len(body), estimate) < cap < encoded, "no cap separates the estimate from the encoded body, so this tests nothing"
 
-    table = door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "w"], announces=lambda _operation: True)
+    table = door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "w"], announces=lambda _operation: True, database=catalog_pool)
 
     with pytest.raises(InvalidInputError, match="as the table's column types"):
         coerce_insert_arrow(table, StorageOptions(), body, max_bytes=cap)

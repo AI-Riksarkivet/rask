@@ -31,6 +31,7 @@ from lance_namespace import (
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import delete_from_table, update_table
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
@@ -41,12 +42,12 @@ STAMP = {"rask.author": "alice", "rask.operation": "update"}
 
 
 @pytest.fixture
-def table(tmp_path: Path) -> DoorTable:
+def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     """A two-column table (`id`, `v`) in a real dir namespace."""
     ns = connect("dir", {"root": str(tmp_path)})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
     create_table(ns, StorageOptions(), ["db", "t"], table=pa.table({"id": [1, 2, 3], "v": ["a", "b", "c"]}), root=str(tmp_path), mode="create", registry=None)
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True, database=catalog_pool)
 
 
 def test_update_with_an_unknown_column_is_invalid_input(table: DoorTable) -> None:

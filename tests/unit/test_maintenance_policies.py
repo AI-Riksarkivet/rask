@@ -1,6 +1,6 @@
-"""#50 maintenance policies — the shared registry, the sweep's policy logic, and the protection proof.
+"""#50 maintenance policies — the sweep's policy resolution and cadence, and the protection proof.
 
-The registry round-trips against a local filesystem root (``fs_and_base`` falls back to the local FS).
+The cadence stamps round-trip against a local filesystem root (``fs_and_base`` falls back to the local FS).
 The tag-protection test is real Lance, not a mock: it pins the load-bearing claim that a tag-pinned
 version survives any retention policy (``cleanup_old_versions`` exempts tagged versions), because the
 whole feature is unsafe if that ever regresses.
@@ -43,33 +43,6 @@ def _project_policy(id_: str = "acme", buckets: list[str] | None = None, **field
     )
 
 
-def test_registry_round_trips_and_lists(tmp_path: Path) -> None:
-    root = str(tmp_path)
-    seeding.put_policy(root, StorageOptions(), _policy(retention_days=7))
-    seeding.put_policy(root, StorageOptions(), _policy(kind="namespace", id_="cleaned", uuid="ns-cleaned"))
-
-    stored = mp.get_policy(root, StorageOptions(), "table", key=TABLE_UUID)
-    assert stored is not None and stored.stored()["retention_days"] == 7
-    assert mp.get_policy(root, StorageOptions(), "table", key="db$t") is None, "a table's record is keyed by its uuid, never its name"
-    assert len(mp.list_policies(root, StorageOptions())) == 2
-
-    assert mp.delete_policy(root, StorageOptions(), "table", key=TABLE_UUID) is True
-    assert mp.delete_policy(root, StorageOptions(), "table", key=TABLE_UUID) is False  # idempotent
-    assert len(mp.list_policies(root, StorageOptions())) == 1
-
-
-def test_state_stamps_live_apart_from_policies(tmp_path: Path) -> None:
-    # The sweep's cadence stamps must not appear in list_policies (separate writer, separate prefix).
-    root = str(tmp_path)
-    record = _policy(compact_interval_hours=6)
-    uri = "s3://bkt/u1_db$t"
-    seeding.put_policy(root, StorageOptions(), record)
-    assert mp.read_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=uri) is None
-    mp.write_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=uri, at=_STAMPED)
-    assert mp.read_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=uri) == _STAMPED
-    assert len(mp.list_policies(root, StorageOptions())) == 1
-
-
 def test_a_stamp_paces_only_its_dataset_under_the_policy_that_took_it(tmp_path: Path) -> None:
     # CONTRACT (audit 2026-07-16): a per-policy stamp let the first dataset in discovery order starve every sibling, so
     # each dataset (a branch is one of its own under its table's uuid) keeps its own; and a stamp taken under another
@@ -87,17 +60,6 @@ def test_a_stamp_paces_only_its_dataset_under_the_policy_that_took_it(tmp_path: 
     assert read == [_STAMPED, None, None]
 
 
-def test_list_policies_skips_a_corrupt_record(tmp_path: Path) -> None:
-    # CONTRACT (audit 2026-07-16): one corrupt/malformed record must never void the others — the sweep
-    # would otherwise maintain opted-out datasets and GC past protective retention.
-    root = str(tmp_path)
-    seeding.put_policy(root, StorageOptions(), _policy(retention_days=365))
-    (tmp_path / "_policies" / "table-corrupt.json").write_text("{truncated")
-    (tmp_path / "_policies" / "table-nouuid.json").write_text('{"kind": "table"}')
-    records = mp.list_policies(root, StorageOptions())
-    assert len(records) == 1 and records[0].settings.retention_days == 365
-
-
 def test_resolve_precedence_table_over_namespace_over_none() -> None:
     # The table's own record wins; else the NEAREST ancestor namespace's (ancestors outermost first); else none.
     records = [
@@ -112,30 +74,6 @@ def test_resolve_precedence_table_over_namespace_over_none() -> None:
     hit = mp.resolve_policy(records, "s3://bkt/t-other", table_uuid="t-other", namespace_uuids=["ns-cleaned"])
     assert hit is not None and hit.settings.retention_days == 30
     assert mp.resolve_policy(records, "s3://bkt/t-elsewhere", table_uuid="t-elsewhere", namespace_uuids=["ns-served"]) is None
-
-
-def test_project_policy_round_trips_and_lists(tmp_path: Path) -> None:
-    # CONTRACT (#84): a UUID-LESS project record (it matches by buckets, keyed by its id) must survive the
-    # registry round-trip AND list_policies' validation — the sweep only ever sees what list returns.
-    root = str(tmp_path)
-    seeding.put_policy(root, StorageOptions(), _project_policy(retention_days=90))
-    stored = mp.get_policy(root, StorageOptions(), "project", key="acme")
-    assert stored is not None and stored.buckets == ["acme-wh"]
-    listed = mp.list_policies(root, StorageOptions())
-    assert len(listed) == 1 and listed[0].kind == "project"
-    assert mp.delete_policy(root, StorageOptions(), "project", key="acme") is True
-    assert mp.delete_policy(root, StorageOptions(), "project", key="acme") is False  # idempotent
-
-
-def test_list_policies_rejects_a_bucketless_project_record(tmp_path: Path) -> None:
-    # A project record with no buckets could never match a dataset — malformed, skipped with a warning,
-    # and it must not void the well-formed records next to it.
-    root = str(tmp_path)
-    seeding.put_policy(root, StorageOptions(), _project_policy())
-    seeding.put_policy(root, StorageOptions(), {"kind": "project", "id": "ghost", "buckets": []})
-    (tmp_path / "_policies" / "project-nolist.json").write_text('{"kind": "project", "id": "x"}')
-    records = mp.list_policies(root, StorageOptions())
-    assert len(records) == 1 and records[0].id == "acme"
 
 
 def test_resolve_precedence_table_beats_namespace_beats_project_beats_none() -> None:
@@ -210,7 +148,6 @@ def test_the_cadence_skips_inside_the_interval(tmp_path: Path) -> None:
     uri = "s3://bkt/u1_db$t"
 
     cadenced = _policy(compact_interval_hours=6)
-    seeding.put_policy(str(tmp_path), StorageOptions(), cadenced)
     # No stamp yet → maintain (an absent/lost stamp must never silence maintenance).
     assert cadence_skip(cadenced, settings=settings, table_uuid=TABLE_UUID, uri=uri, now=now) is None
     # Fresh stamp → skip; stale stamp → maintain.

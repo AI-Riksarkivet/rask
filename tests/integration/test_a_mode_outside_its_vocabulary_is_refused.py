@@ -35,6 +35,7 @@ from lance_namespace import CreateNamespaceRequest, InsertIntoTableRequest, Inva
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table
@@ -185,13 +186,13 @@ def test_the_refusal_is_a_shape_answer_ahead_of_every_lookup(real_ns_client: Tes
 
 
 @pytest.mark.parametrize("branch", ["work"], ids=["branch"])
-def test_the_data_plane_refuses_it_without_the_door(tmp_path: Path, branch: str | None) -> None:
+def test_the_data_plane_refuses_it_without_the_door(tmp_path: Path, branch: str | None, catalog_pool: Database) -> None:
     """`tables.writes.insert_into_table` is a seam of its own, so its branch arm must not depend on the door
     having parsed first: handed the raw value, pylance's `insert` answers a bare ValueError, which is a 500."""
     ns = connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
     create_table(ns, StorageOptions(), ["db", "t"], table=_id_table(), root=str(tmp_path / "data"), mode="create", registry=None)
-    table = door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True)
+    table = door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], announces=lambda _operation: True, database=catalog_pool)
     if branch is not None:
         table.open(StorageOptions()).create_branch(branch, None)
 
