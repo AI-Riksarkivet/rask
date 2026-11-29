@@ -323,7 +323,7 @@ def _rotated(idp: _IdP, rsa_key: rsa.RSAPrivateKey, new_key: rsa.RSAPrivateKey, 
 
 
 def test_a_burst_meeting_a_key_rotation_waits_for_one_key_set_fetch(
-    idp: _IdP, rsa_key: rsa.RSAPrivateKey, stranger_key: rsa.RSAPrivateKey, joiners: _Joiners
+    idp: _IdP, rsa_key: rsa.RSAPrivateKey, stranger_key: rsa.RSAPrivateKey, joiners: _Joiners, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The IdP rotates its key after the verifier fetched the set (a Dex restart mints new keys), and a page then sends
     several calls at once with a token the new key signed: every one is judged on the set ONE refetch brings, so none is
@@ -332,6 +332,10 @@ def test_a_burst_meeting_a_key_rotation_waits_for_one_key_set_fetch(
     unverified, so the forged ones in the same burst cost no fetch of their own and are refused once the set has landed
     without them, and a forged one after it, inside the interval, is refused at once ([[LH-431]]). The IdP holds its
     answer until every other request of the burst is waiting on that fetch."""
+    # The hold is this test's synchronization, and gathering sixteen joiners can outlast the verifier's own wait for a
+    # flight on a loaded runner (CI's offline lane on c672edd74, 2026-11-29: the forged half answered 503, "did not answer
+    # within 1.0 s"), so a joiner here waits as long as the hold may.
+    monkeypatch.setattr(oidc, "REFRESH_FLIGHT_WAIT_SECONDS", HOLD_CEILING_SECONDS)
     client = _client(idp)
     release = _rotated(idp, rsa_key, stranger_key, client)
     rotated = [_token(idp, stranger_key, "RS256", kid="signing-2") for _ in range(8)]
