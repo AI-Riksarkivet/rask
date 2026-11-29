@@ -26,7 +26,8 @@
     "architecture-diagram@ra-skills": true,
     "svelte-flow@ra-skills": true,
     "dapr-skills@diagrid-labs": true,
-    "mattpocock-skills@claude-plugins-official": true
+    "mattpocock-skills@claude-plugins-official": true,
+    "postgres-skills@postgres-skills": true
   },
   "extraKnownMarketplaces": {
     "ra-skills": {
@@ -69,6 +70,12 @@
       "source": {
         "source": "github",
         "repo": "diagrid-labs/dapr-skills"
+      }
+    },
+    "postgres-skills": {
+      "source": {
+        "source": "github",
+        "repo": "microsoft/postgres-skills"
       }
     }
   }
