@@ -203,7 +203,7 @@ def _checked_at_the_commit(database: PostgresDatabase, check: sql.Composed | Lit
 @pytest.mark.parametrize(
     ("held", "answer"),
     [
-        pytest.param(("LOCK TABLE rask.principals IN SHARE MODE", ()), (503, SERVICE_UNAVAILABLE, "ServiceUnavailableError"), id="at-its-insert"),
+        pytest.param(("LOCK TABLE rask.principals IN SHARE MODE", ()), (503, SERVICE_UNAVAILABLE, "DatabaseUnansweredError"), id="at-its-insert"),
         pytest.param(("SELECT pg_advisory_lock(%s)", (_COMMIT_LOCK,)), (500, INTERNAL, "CommitOutcomeUnknownError"), id="at-its-commit"),
     ],
 )

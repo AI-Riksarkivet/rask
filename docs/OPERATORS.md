@@ -618,6 +618,7 @@ running catalog cannot get a connection for is answered 503 (code 17), with one 
 its method, path and error, and readiness reports `database: unavailable` as `degraded`. A commit reads its table's
 contract where it is judged, so while the database does not answer every commit is answered 503 too (pylance reports it
 as a commit whose outcome it does not know), as is every door that reads or writes a role, a contract or a policy; a
-door that commits nothing (a table's describe, a vend, a query) answers as before. Maintenance's readiness reports the
+door that commits nothing (a table's describe, a vend, a query) answers as it does with the database up. Each such 503 is
+titled `DatabaseUnansweredError`. Maintenance's readiness reports the
 database the same way, and a pass whose policy read it does not answer logs `maintenance_policy_unreadable`, decides
 nothing and is tried again after `MAINTENANCE_RETRY_SECONDS`.

@@ -141,12 +141,8 @@ class PartiallyAppliedError(ProblemExtensions, ServiceUnavailableError):
 
 
 class DatabaseUnansweredError(ServiceUnavailableError):
-    """The catalog's database gave no connection in time, or none the server answered (`lakehouse.database`).
-
-    Its answer is the spec's own ServiceUnavailable, titled as that class (:func:`error_response`): a client retries an
-    outage whatever it is of, and the title is wire. The type is for the handler, which records the outage as the store's
-    is, one WARN and no traceback.
-    """
+    """The catalog's database gave no connection in time, or none the server answered (`lakehouse.database`): 503 code
+    17, which a retry may clear, recorded as the store's outage is, one WARN and no traceback."""
 
     def __init__(self, message: str = "the catalog's database did not answer") -> None:
         super().__init__(message)
@@ -173,8 +169,9 @@ def error_response(exc: LanceNamespaceError) -> JSONResponse:
     (RFC 6750 § 3), and nothing about why its bearer was refused; a 503 says when to retry.
     """
     status = status_for(int(exc.code))
-    title = ServiceUnavailableError.__name__ if isinstance(exc, DatabaseUnansweredError) else type(exc).__name__
-    return problem_response(exc.code, status=status, title=title, detail=_detail(exc, status), headers=_HEADERS.get(status), extensions=_extensions(exc))
+    return problem_response(
+        exc.code, status=status, title=type(exc).__name__, detail=_detail(exc, status), headers=_HEADERS.get(status), extensions=_extensions(exc)
+    )
 
 
 #: The headers a raised error's answer carries for its status: a 401 the one scheme every governed door admits, and a 503,

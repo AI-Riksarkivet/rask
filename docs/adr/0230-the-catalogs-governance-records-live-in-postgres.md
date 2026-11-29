@@ -165,8 +165,8 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
   *Amended 2026-11-29 ([[LH-616]]):* of the three, the contract has moved, and it is read where a commit is judged
   (`catalog.services.table_governance`), not when a door resolves its table, in one transaction the claim and the trash
   state join as their kinds move (#867, #869). Until they do, a door that commits nothing (a describe, a vend, a read)
-  reads no governance record and answers through an outage of the database as before, while a commit answers 503 code
-  17 with `Retry-After`, which pylance reports as a commit whose outcome it does not know.
+  reads no governance record and answers through an outage of the database, while a commit answers 503 code 17 with
+  `Retry-After` (`DatabaseUnansweredError`), which pylance reports as a commit whose outcome it does not know.
 - A create, a drop, an undrop and a rename still span the database and `__manifest`; each is ordered, and finished
   after a crash from a row that says a step is owed. They become one transaction only if the names follow.
 - The measured gain is smaller than the hand-built arbitration's size suggests: of its 19,200 lines, 8,333 serve the

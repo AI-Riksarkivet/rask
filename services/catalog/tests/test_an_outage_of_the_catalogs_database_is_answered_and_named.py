@@ -49,7 +49,7 @@ PRINCIPALS = "/management/v1/access/principals"
 CAROL, DAVE = "dex~carol", "dex~dave"
 #: The answer to a door whose database did not answer: the spec's ServiceUnavailable, which a retry may clear, with how
 #: soon to retry, and words that name no fault of the server's.
-UNAVAILABLE = (503, "application/problem+json", 17, "ServiceUnavailableError", "Service Unavailable", "5")
+UNAVAILABLE = (503, "application/problem+json", 17, "DatabaseUnansweredError", "Service Unavailable", "5")
 #: Far above the five seconds within which the catalog reads each dependency again (ADR 0203).
 _VERDICT_SECONDS = 20
 

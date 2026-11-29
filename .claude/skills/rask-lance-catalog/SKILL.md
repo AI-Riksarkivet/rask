@@ -302,8 +302,9 @@ raises `lance_namespace` typed errors (`InvalidInputError`, `NamespaceNotFoundEr
 `PermissionDenied` → 403, `Unauthenticated` → 401, `Unsupported` → **406** (the spec's own status; Q3, 2026-09-02), `Throttling` → 429).
 There is no second exception family: every failure body is `lakehouse.problems.envelope.problem_body`'s, with `code`,
 and a 5xx `detail` is `Internal Server Error` whatever raised it, its message in the log only. A rask error that needs
-its own name subclasses the spec class whose code it answers (`IdentityTokenUnavailableError`, `ProviderUnavailableError`
-and the mirror's `IssuerUnansweredError` are `ServiceUnavailableError`s, 503 code 17); one that carries what landed of
+its own name subclasses the spec class whose code it answers (`IdentityTokenUnavailableError`, `ProviderUnavailableError`,
+the mirror's `IssuerUnansweredError` and `lakehouse.database`'s `DatabaseUnansweredError` are `ServiceUnavailableError`s,
+503 code 17, each answered under its own name); one that carries what landed of
 the caller's own objects mixes in `ns_errors.ProblemExtensions`, whose members may never name one the envelope owns.
 A client dispatches on the problem's `code`, and where two refusals of one door share a code, on its `type`, which the
 envelope derives from the error's class name: a delete refused for protection is `ProtectedTableError` (code 19) or
