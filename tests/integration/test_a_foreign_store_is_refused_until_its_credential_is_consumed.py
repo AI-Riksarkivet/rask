@@ -24,11 +24,10 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from catalog.services import warehouses
 from lakehouse.storage.client import s3_client
 from lakehouse.storage.credential import S3KeyPair
-from lakehouse.storage.options import StorageOptions
 from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 _ESTATE_KEY_ID = "estate-key-id"
@@ -105,8 +104,8 @@ def _control(tmp_path: Path) -> str:
     return f"file://{tmp_path / 'registry'}"
 
 
-def _seed_project(tmp_path: Path) -> None:
-    seeding.put_project(_control(tmp_path), StorageOptions(), {"id": "acme", "created_at": "t", "created_by": "x"})
+def _seed_project(database_url: str) -> None:
+    seeding.put_project(database_url, {"id": "acme", "created_by": "x"})
 
 
 def _estate_buckets(moto_url: str) -> set[str]:
@@ -122,18 +121,18 @@ def _estate_buckets(moto_url: str) -> set[str]:
         pytest.param("crt-respelled", "{estate_upper}/", 200, None, True, id="estate-respelled"),
     ],
 )
-def test_create_refuses_an_endpoint_that_is_not_the_estates(
+def test_create_refuses_an_endpoint_that_is_not_the_estates(  # noqa: PLR0913 — the fixtures and the case
     catalog: TestClient,
     foreign_store: _ForeignStore,
     moto_url: str,
-    tmp_path: Path,
+    catalog_database: PostgresDatabase,
     warehouse: str,
     endpoint: str,
     status: int,
     code: int | None,
     provisioned: bool,
 ) -> None:
-    _seed_project(tmp_path)
+    _seed_project(catalog_database.url)
     named = endpoint.format(
         foreign=foreign_store.url,
         estate_host=moto_url.removeprefix("http://"),
@@ -144,7 +143,7 @@ def test_create_refuses_an_endpoint_that_is_not_the_estates(
 
     response = catalog.post("/management/v1/warehouses", json={"id": warehouse, "project": "acme", "endpoint": named})
 
-    recorded = warehouses.get_warehouse(_control(tmp_path), StorageOptions(), warehouse) is not None
+    recorded = seeding.read_warehouse(catalog_database.url, warehouse) is not None
     created = _estate_buckets(moto_url) - before
     outcome = (response.status_code, response.json().get("code"), recorded, created, foreign_store.seen)
     assert outcome == (status, code, provisioned, {warehouse} if provisioned else set(), []), response.text
@@ -163,31 +162,19 @@ def test_create_refuses_an_endpoint_that_is_not_the_estates(
         pytest.param("far-list", "GET", "/v1/namespace/{warehouse}$fns/table/list", None, id="table-list"),
     ],
 )
-def test_a_record_naming_another_store_is_refused_at_every_door(
+def test_a_record_naming_another_store_is_refused_at_every_door(  # noqa: PLR0913 — the fixtures and the case
     catalog: TestClient,
     foreign_store: _ForeignStore,
     moto_url: str,
-    tmp_path: Path,
+    catalog_database: PostgresDatabase,
     warehouse: str,
     method: str,
     path: str,
     body: dict[str, str] | None,
 ) -> None:
-    control = _control(tmp_path)
-    _seed_project(tmp_path)
-    seeding.put_warehouse(
-        control,
-        StorageOptions(),
-        {
-            "id": warehouse,
-            "bucket": warehouse,
-            "root_uri": f"s3://{warehouse}",
-            "project": "acme",
-            "status": "active",
-            "created_at": "t",
-            "endpoint": foreign_store.url,
-        },
-    )
+    _seed_project(catalog_database.url)
+    # A row naming another store, which only a write past the doors leaves: every door refuses to reach it ([[LH-205]]).
+    seeding.put_warehouse(catalog_database.url, {"id": warehouse, "project": "acme", "endpoint": foreign_store.url})
     before = _estate_buckets(moto_url)
 
     response = catalog.request(

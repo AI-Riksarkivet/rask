@@ -391,6 +391,8 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert (report["partial"], sorted(said_gone)) == (True, sorted(gone)), "the 503 named other than what is gone"
     assert sorted(report["trash_ended"]) == sorted(ended), "the 503 named other than the trash it ended"
     assert report["tuples_revoked"] == held - len(tenant.store.tuples), "the 503 reported a count the store did not lose"
+    # The row is what the door is addressed by, so it stands until the delete that ends it has removed everything else.
+    assert seeding.read_warehouse(tenant.database.url, tenant.warehouse) is not None, "the partial delete ended the warehouse's row"
     tenant.store.down = None
 
     finished = tenant.delete_warehouse()
@@ -398,7 +400,7 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert finished.status_code == 200, finished.text
     assert tenant.trashed(trash_held) == [], "the re-issue left the warehouse's trash behind"
     assert tenant.store.naming(tenant.fga([*governed, *kept])) == {}, "the re-issue left a grant on an object it removed"
-    assert not tenant.bucket_exists()
+    assert (tenant.bucket_exists(), seeding.read_warehouse(tenant.database.url, tenant.warehouse)) == (False, None), "the re-issue left the bucket or its row"
 
 
 def test_a_cascade_refused_before_anything_landed_answers_its_refusal(tenant: _Tenant) -> None:

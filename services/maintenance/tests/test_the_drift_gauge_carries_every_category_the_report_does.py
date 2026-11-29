@@ -15,12 +15,12 @@ reading the source: drive the real `reconcile()` and require the recorded keys t
 keys. A future pass that adds a category after the recorder reds this the same day.
 """
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from tests.postgres_fixtures import OpenedPool
 
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
@@ -42,23 +42,22 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, int]]:
     return seen
 
 
-def _run(tmp_path: Path, *, walk: bool) -> mod.ReconcileReport:
+def _run(tmp_path: Path, maintenance: OpenedPool, *, walk: bool) -> mod.ReconcileReport:
     settings = MaintenanceSettings(s3_bucket="lance-catalog", s3_access_key_id="unit", s3_secret_access_key=SecretStr("unit"))
     (tmp_path / "control").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
-    return asyncio.run(
-        (mod.reconcile_walking if walk else mod.reconcile)(
-            settings,
-            None,
-            control_root=f"file://{tmp_path / 'control'}",
-            namespace_root=f"file://{tmp_path / 'data'}",
-            bucket_client=_NoBuckets(),
-        )
+    return maintenance.run(
+        mod.reconcile_walking if walk else mod.reconcile,
+        settings,
+        None,
+        control_root=f"file://{tmp_path / 'control'}",
+        namespace_root=f"file://{tmp_path / 'data'}",
+        bucket_client=_NoBuckets(),
     ).report
 
 
-def test_the_gauge_receives_exactly_what_the_report_carries(tmp_path: Path, recorded: list[dict[str, int]]) -> None:
-    report = _run(tmp_path, walk=True)
+def test_the_gauge_receives_exactly_what_the_report_carries(tmp_path: Path, recorded: list[dict[str, int]], opened_maintenance_pool: OpenedPool) -> None:
+    report = _run(tmp_path, opened_maintenance_pool, walk=True)
 
     assert len(recorded) == 1, f"the drift gauge was written {len(recorded)} times, expected once per tick"
     assert recorded[0].keys() == report.counts.keys(), (
@@ -68,10 +67,12 @@ def test_the_gauge_receives_exactly_what_the_report_carries(tmp_path: Path, reco
     assert recorded[0] == report.counts, "the metric carries different VALUES than the report"
 
 
-def test_a_run_that_walks_no_storage_still_records_what_was_checked(tmp_path: Path, recorded: list[dict[str, int]]) -> None:
+def test_a_run_that_walks_no_storage_still_records_what_was_checked(
+    tmp_path: Path, recorded: list[dict[str, int]], opened_maintenance_pool: OpenedPool
+) -> None:
     """The recorder's own discipline: a category that was not checked is OMITTED, never zeroed. The hourly audit walks
     no storage, and must not turn the walk's categories into a false zero on the series an alert fires from."""
-    report = _run(tmp_path, walk=False)
+    report = _run(tmp_path, opened_maintenance_pool, walk=False)
 
     assert recorded, "nothing was recorded on a run that walks no storage"
     assert {"unregistered_datasets", "absent_datasets"}.isdisjoint(recorded[0]), "an unwalked category was recorded as zero, which reads as clean"

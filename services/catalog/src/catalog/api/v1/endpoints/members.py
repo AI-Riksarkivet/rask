@@ -28,6 +28,7 @@ from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContextDep
+from catalog.api.dependencies import ResolverDep
 from catalog.api.security import actor_of
 from catalog.schemas import GRANTABLE, GrantRequest, Member, MemberList
 from catalog.services import project_admins
@@ -105,6 +106,7 @@ async def grant_member(
     payload: GrantRequest,
     context: AuthzContextDep,
     announcer: AnnouncerDep,
+    resolver: ResolverDep,
 ) -> MemberList:
     """Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
 
@@ -128,7 +130,7 @@ async def grant_member(
     wired = _client_or_conflict(context.client, context.settings)
     user = _user_string(payload.user)
     actor = caller_subject(context.token)
-    await grant_authority.refuse_a_cross_tenant_role_grant(wired, user, fga_type="project", segments=[project_id], settings=context.settings)
+    await grant_authority.refuse_a_cross_tenant_role_grant(wired, user, fga_type="project", segments=[project_id], resolver=resolver)
 
     existing = await fga_reads.read_object_tuples(wired, obj)
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
@@ -158,6 +160,7 @@ async def revoke_member(
     payload: GrantRequest,
     context: AuthzContextDep,
     announcer: AnnouncerDep,
+    resolver: ResolverDep,
 ) -> MemberList:
     """Revoke one tenant rung — gated identically to granting it.
 

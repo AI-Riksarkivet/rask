@@ -6,9 +6,9 @@ dir so the registry round-trips on the local FS with no object storage. Covers: 
 the real model in `services/catalog/tests/test_a_door_the_router_leaves_open_decides_for_itself.py`.
 """
 
-import json
+from collections.abc import Callable
+from datetime import UTC, datetime
 from fnmatch import fnmatchcase
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,12 +22,14 @@ from catalog.api.v1.endpoints import warehouses as wh_ep
 from catalog.core.config import Settings
 from catalog.core.vending import EncryptionAtRest, SessionTier, VendedSession, build_session_policy, split_s3_location
 from catalog.services import warehouses as wh_svc
+from lakehouse.database import SCHEMA
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage.credential import S3KeyPair
-from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import catalog_settings
+from tests.database_statements import statements_naming
+from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
 
 
@@ -51,6 +53,46 @@ def _mk_projects(client: TestClient, *project_ids: str) -> None:
         assert resp.status_code == 200, f"project {project_id}: {resp.text}"
 
 
+def _project_row(database_url: str, row_id: str, created_at: datetime) -> None:
+    seeding.put_project(database_url, {"id": row_id, "created_at": created_at})
+
+
+def _warehouse_row(database_url: str, row_id: str, created_at: datetime) -> None:
+    seeding.put_warehouse(database_url, {"id": row_id, "project": "acme", "created_at": created_at})
+
+
+@pytest.mark.parametrize(
+    ("door", "table", "put", "key"),
+    [
+        pytest.param("/management/v1/projects", "projects", _project_row, "project", id="projects"),
+        pytest.param("/management/v1/warehouses", "warehouses", _warehouse_row, "id", id="warehouses"),
+    ],
+)
+def test_a_registry_listing_pages_by_creation_and_id_reading_one_page_of_rows(  # noqa: PLR0913 — the fixtures and the case
+    client: TestClient, catalog_database: PostgresDatabase, door: str, table: str, put: Callable[[str, str, datetime], None], key: str
+) -> None:
+    """[[LH-617]] A registry's listing reads a page by its key, from the page's token on: the rows it serves and one more,
+    which tells whether any remain, and never the registry whole. Two rows created at the same instant are ordered by
+    id, and a page ending between them resumes at the second."""
+    created = [datetime(2026, 7, day, tzinfo=UTC) for day in (1, 2, 2, 3, 4)]
+    for row_id, at in zip(["r-c", "r-b", "r-a", "r-d", "r-e"], created, strict=True):
+        put(catalog_database.url, row_id, at)
+    pages: list[list[str]] = []
+    rows: list[list[int]] = []
+    token: str | None = None
+
+    for _ in range(4):
+        with statements_naming(f"{SCHEMA}.{table}") as ran:
+            answer = client.get(door, params={"limit": 2, **({"page_token": token} if token else {})})
+        assert answer.status_code == 200, answer.text
+        pages.append([item[key] for item in answer.json()[table]])
+        rows.append([statement.rows for statement in ran])
+        if (token := answer.json().get("page_token")) is None:
+            break
+
+    assert (pages, rows) == ([["r-c", "r-a"], ["r-b", "r-d"], ["r-e"]], [[3], [3], [1]])
+
+
 def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     s = _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[request_settings] = lambda: s
@@ -70,11 +112,14 @@ def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: 
 
     listed = client.get("/management/v1/warehouses")
     assert listed.status_code == 200
-    assert "wh-a" in [w["id"] for w in listed.json()]
+    assert "wh-a" in [w["id"] for w in listed.json()["warehouses"]]
 
     got = client.get("/management/v1/warehouses/wh-a")
     assert got.status_code == 200
     assert (got.json()["bucket"], got.json().get("primary")) == ("wh-a", True)
+    # A re-POST naming no mark leaves the one standing: a reconciler re-applying a declaration demotes nothing.
+    again = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"})
+    assert (again.status_code, again.json().get("primary")) == (200, True), again.text
 
 
 def test_a_project_holding_warehouses_refuses_its_delete_naming_each_one(
@@ -235,8 +280,9 @@ class _ScopedVendor:
         ),
     ],
 )
-def test_a_warehouse_is_routable_only_on_a_store_that_passes_the_storage_probe(
+def test_a_warehouse_is_routable_only_on_a_store_that_passes_the_storage_probe(  # noqa: PLR0913 — the fixtures and the case
     client: TestClient,
+    catalog_database: PostgresDatabase,
     tmp_path: Any,
     moto_url: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -266,7 +312,7 @@ def test_a_warehouse_is_routable_only_on_a_store_that_passes_the_storage_probe(
 
     resp = client.post("/management/v1/warehouses", json={"id": "wh-p", "project": "acme"})
 
-    registered = wh_svc.get_warehouse(f"file://{tmp_path}", StorageOptions(), "wh-p") is not None
+    registered = seeding.read_warehouse(catalog_database.url, "wh-p") is not None
     assert (resp.status_code, registered) == (status, status == 200), resp.text
     if code is not None:
         assert (resp.headers["content-type"], resp.json()["code"]) == ("application/problem+json", code), resp.text
@@ -287,37 +333,18 @@ def test_create_warehouse_cross_project_collision_409(client: TestClient, tmp_pa
     assert client.post("/management/v1/warehouses", json={"id": "wh-x", "project": "acme"}).status_code == 200
 
 
-def test_create_warehouse_bucket_claimed_by_another_project_409(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_warehouse_bucket_claimed_by_another_warehouse_409(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     # Mallory layer 1 (audit 2026-07-23): the bucket is caller-chosen and provisioning an EXISTING bucket
     # is a silent no-op, so a rival project could register its OWN warehouse id over the victim's bucket —
-    # then set a project policy governing (and destroying version history in) the victim's data. The
-    # bucket-claim scan mirrors the warehouse-id guard: a DIFFERENT project's claim → 409; the same
-    # project re-claiming its own bucket under another warehouse id stays allowed.
+    # then set a project policy governing (and destroying version history in) the victim's data. A bucket backs one
+    # warehouse (R14), so a second warehouse on it is refused 409 before any bucket is provisioned or probed, its
+    # project's or another's.
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "evil")
     assert client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme", "bucket": "acme-wh"}).status_code == 200
-    r = client.post("/management/v1/warehouses", json={"id": "wh-evil", "project": "evil", "bucket": "acme-wh"})
-    assert r.status_code == 409, r.text
+    rival = client.post("/management/v1/warehouses", json={"id": "wh-evil", "project": "evil", "bucket": "acme-wh"})
     same = client.post("/management/v1/warehouses", json={"id": "wh-a2", "project": "acme", "bucket": "acme-wh"})
-    assert same.status_code == 200, same.text
-
-
-def test_a_bucket_claim_nobody_can_read_refuses_the_create_as_a_fault_no_retry_clears(
-    client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The claim is there and is no claim: the bucket is not free, and only a write to the record changes that, so the
-    answer is the spec's Internal (18) and not the ServiceUnavailable (17) that asks a caller to try again."""
-    app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
-    _mk_projects(client, "acme", "evil")
-    assert client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme", "bucket": "acme-wh"}).status_code == 200
-    (held,) = Path(tmp_path).glob("**/bucket-claims/acme-wh.json")
-    # A claim no warehouse record stands behind, as a create that ended between its claim and its record leaves one.
-    (held.parent / "orphan-wh.json").write_text(json.dumps({"bucket": "orphan-wh", "project": ["acme"]}))
-    faulted = TestClient(client.app, raise_server_exceptions=False)
-
-    refused = faulted.post("/management/v1/warehouses", json={"id": "wh-evil", "project": "evil", "bucket": "orphan-wh"})
-
-    assert (refused.status_code, refused.json()["code"]) == (500, 18), refused.text
+    assert ((rival.status_code, rival.json()["code"]), (same.status_code, same.json()["code"])) == ((409, 2), (409, 2)), (rival.text, same.text)
 
 
 def test_create_warehouse_reserved_bucket_refused(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,19 +359,6 @@ def test_create_warehouse_reserved_bucket_refused(client: TestClient, tmp_path: 
         r = client.post("/management/v1/warehouses", json={"id": "wh-evil", "project": "evil", "bucket": bucket})
         assert r.status_code == 400, r.text
     assert provisioned == []  # refused before any bucket/registry/FGA side effect
-
-
-def test_list_warehouses_tolerates_a_corrupt_record(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # One corrupt registry object must not 500 the listing (nor void the project-policy resolution that
-    # consumes the same list) — skip-with-warning, keep the readable records.
-    app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
-    _mk_projects(client, "acme")
-    assert client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"}).status_code == 200
-    (tmp_path / "_warehouses" / "zzz-corrupt.json").write_text("{truncated")
-    (tmp_path / "_warehouses" / "zzz-idless.json").write_text('{"bucket": "x"}')
-    listed = client.get("/management/v1/warehouses")
-    assert listed.status_code == 200, listed.text
-    assert [w["id"] for w in listed.json()] == ["wh-a"]
 
 
 def test_explicit_bucket_name(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -425,21 +439,31 @@ def test_a_warehouse_declared_protected_refuses_its_delete(client: TestClient, t
     assert (client.get("/management/v1/warehouses/wh-a").status_code, purged) == (200, [])
 
 
-def test_a_purged_buckets_claim_goes_with_its_last_warehouse(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A warehouse delete that purged its bucket releases the bucket's claim, so another project may register the bucket
-    once its bytes are gone; a delete keeping the bytes keeps the claim, so no other project adopts what the bucket holds."""
+def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes_back_or_its_bytes_go(
+    client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain delete keeps the bucket's bytes, so the deleted warehouse keeps the bucket (ADR 0230 §1): no other
+    warehouse is registered on it, the project that owns it is not deleted from under it, and only the same warehouse,
+    its id, project and bucket, comes back on it. A delete that purges the bucket ends the warehouse, and another project
+    may then register the bucket."""
     monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so: 0)
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "globex")
-    for warehouse, bucket in (("wh-kept", "kept-bkt"), ("wh-purged", "purged-bkt")):
-        assert client.post("/management/v1/warehouses", json={"id": warehouse, "project": "acme", "bucket": bucket}).status_code == 200
+    assert client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"}).status_code == 200
     assert client.delete("/management/v1/warehouses/wh-kept").status_code == 200
-    assert client.delete("/management/v1/warehouses/wh-purged", params={"purge_bucket": "true"}).status_code == 200
 
-    kept = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
-    purged = client.post("/management/v1/warehouses", json={"id": "wh-g2", "project": "globex", "bucket": "purged-bkt"})
+    gone = client.get("/management/v1/warehouses/wh-kept").status_code
+    rival = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
+    beside = client.post("/management/v1/warehouses", json={"id": "wh-two", "project": "acme", "bucket": "kept-bkt"})
+    moved = client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "other-bkt"})
+    retired = client.delete("/management/v1/projects/acme")
+    back = client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"})
+    purged = client.delete("/management/v1/warehouses/wh-kept", params={"purge_bucket": "true"})
+    adopted = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
 
-    assert (kept.status_code, purged.status_code) == (409, 200), purged.text
+    answers = [(answer.status_code, answer.json().get("code")) for answer in (rival, beside, moved, retired, back, purged, adopted)]
+    expected = [(409, 2), (409, 2), (409, 2), (409, 3), (200, None), (200, None), (200, None)]
+    assert (gone, answers, retired.json().get("holds")) == (404, expected, ["wh-kept"]), [answer.text for answer in (rival, beside, moved, retired, back)]
 
 
 def test_a_replayed_delete_answers_the_first_one_and_leaves_a_warehouse_registered_since(
@@ -490,80 +514,3 @@ def test_a_purge_that_fails_is_finished_by_the_same_call_again(client: TestClien
 def test_deactivate_missing_warehouse_404(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     assert client.post("/management/v1/warehouses/ghost/deactivate").status_code == 404
-
-
-# --------------------------------------------------------------------------- #
-# The mint race is closed AT THE STORE
-# --------------------------------------------------------------------------- #
-
-
-def test_create_warehouse_lost_race_cannot_take_over(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The TOCTOU the conditional create closes: the takeover guard's read happens BEFORE the rival's
-    # record lands (simulated by a first read that returns None), so the guard passes for BOTH
-    # creates — only store arbitration can refuse the second. Before F1 this ended in a silent
-    # last-writer-wins overwrite: evil's record replaced acme's, with both projects' FGA edges live.
-    app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
-    _mk_projects(client, "acme", "evil")
-    assert client.post("/management/v1/warehouses", json={"id": "wh-race", "project": "acme"}).status_code == 200
-
-    real_get = wh_svc.get_warehouse
-    reads = {"n": 0}
-
-    def racy_get(root: str, so: StorageOptions, wid: str) -> WarehouseRecord | None:
-        reads["n"] += 1
-        if reads["n"] == 1:  # the guard's read: the rival's write is "not yet visible"
-            return None
-        return real_get(root, so, wid)  # the post-conflict re-read sees the truth
-
-    # F4 moved the post-conflict re-read OUT of `get_warehouse` and INTO the conditional write
-    # (`upsert_warehouse` → `mutate_json` → `read_json`), so counting `get_warehouse` calls stopped
-    # measuring anything. Count where the work actually happens now; the property under test —
-    # "the store, not the guard, refused" — is unchanged.
-    from lakehouse.storage import conditional_records as rec
-
-    real_read_json = rec.read_json
-    conditional_reads = {"n": 0}
-
-    def counting_read_json(root: str, so: StorageOptions, key: str) -> Any:
-        conditional_reads["n"] += 1
-        return real_read_json(root, so, key)
-
-    monkeypatch.setattr(wh_svc, "get_warehouse", racy_get)
-    monkeypatch.setattr(rec, "read_json", counting_read_json)
-    # evil names a DIFFERENT bucket so the (unblinded) bucket-claim scan cannot catch this — the
-    # id-mint conditional create is the only remaining defense, which is the point of the test.
-    r = client.post("/management/v1/warehouses", json={"id": "wh-race", "project": "evil", "bucket": "evil-bkt"})
-    assert r.status_code == 409, r.text
-    assert conditional_reads["n"] >= 1, "the conditional write never re-read — the guard refused, not the store"
-    assert reads["n"] == 1, "the guard read more than once; the blinding no longer models the race"
-    monkeypatch.setattr(wh_svc, "get_warehouse", real_get)
-    assert wh_svc.get_warehouse(f"file://{tmp_path}", StorageOptions(), "wh-race").project == "acme"
-
-
-def test_create_warehouse_lost_race_same_project_converges(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Same race, same project (a GitOps controller re-POSTing concurrently): must converge like the
-    # sequential idempotent path — 200, and the winner's mutable lifecycle fields carried forward.
-    # The quarantine rule is the load-bearing half: the loser's rebuilt record must NOT resurrect a
-    # deactivated warehouse (the F4 interleaving, closed on the racing-create path by the re-read).
-    app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
-    _mk_projects(client, "acme")
-    assert client.post("/management/v1/warehouses", json={"id": "wh-conv", "project": "acme"}).status_code == 200
-    root = f"file://{tmp_path}"
-    wh_svc.set_warehouse_status(root, StorageOptions(), "wh-conv", status="deactivated")
-
-    real_get = wh_svc.get_warehouse
-    reads = {"n": 0}
-
-    def racy_get(rt: str, so: StorageOptions, wid: str) -> WarehouseRecord | None:
-        reads["n"] += 1
-        if reads["n"] == 1:
-            return None
-        return real_get(rt, so, wid)
-
-    monkeypatch.setattr(wh_svc, "get_warehouse", racy_get)
-    r = client.post("/management/v1/warehouses", json={"id": "wh-conv", "project": "acme"})
-    assert r.status_code == 200, r.text
-    monkeypatch.setattr(wh_svc, "get_warehouse", real_get)
-    surviving = wh_svc.get_warehouse(root, StorageOptions(), "wh-conv")
-    assert surviving is not None, "the loser's rebuild must not have DELETED the record it lost the race for"
-    assert surviving.status == "deactivated"

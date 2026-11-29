@@ -88,6 +88,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -656,6 +657,23 @@ def _read(http: httpx.Client, path: str) -> tuple[object | None, str]:
         return None, f"GET {path} -> HTTP {response.status_code} with a body that is not JSON: {(response.text or '')[:200]!r}"
 
 
+def _read_every_page(http: httpx.Client, path: str, *, key: str) -> tuple[list[object] | None, str]:
+    """Every item a paged listing at ``path`` answers under ``key``, following its ``page_token`` to the end; ``None`` and
+    the note of the first page that could not be read."""
+    items: list[object] = []
+    token: str | None = None
+    while True:
+        payload, note = _read(http, path if token is None else f"{path}?page_token={quote(token, safe='')}")
+        page = _as_record(payload)
+        if not isinstance(page.get(key), list):
+            return None, note or f"GET {path} answered {type(payload).__name__}, not a page of {key}"
+        items.extend(_as_list(page.get(key)))
+        following = page.get("page_token")
+        if not isinstance(following, str) or not following:
+            return items, ""
+        token = following
+
+
 def _as_list(value: object) -> list[object]:
     """``value`` when it really is a list, else empty.
 
@@ -688,11 +706,11 @@ def summarize(http: httpx.Client, estate: Estate) -> list[str]:
         print(f"  !! {note}", file=sys.stderr)
         problems.append(note)
 
-    payload, note = _read(http, "/management/v1/projects")
-    if not isinstance(payload, list):
-        absent(note or f"GET /management/v1/projects answered {type(payload).__name__}, not a list of projects")
+    listed_projects, note = _read_every_page(http, "/management/v1/projects", key="projects")
+    if listed_projects is None:
+        absent(note)
         return problems
-    records = [_as_record(item) for item in payload]
+    records = [_as_record(item) for item in listed_projects]
     listed = {str(record["project"]): record for record in records if "project" in record}
 
     for project in estate.projects:

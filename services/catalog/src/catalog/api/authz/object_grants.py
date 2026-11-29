@@ -220,6 +220,20 @@ async def name_namespace_child(context: AuthzContext, *, resolver: Resolver, seg
         log.error("namespace_arrival_not_settled", extra={"object": obj, "name": fga_ids.canonical_object_id(segments), "error": str(exc)})
 
 
+async def take_back_created(settings: Settings, client: OpenFgaClient | None, *, obj: str, actor: str) -> None:
+    """Revoke every tuple a create wrote on the project or warehouse ``obj``, whose row the database did not keep.
+
+    Best effort, and never raised: the caller is answering the failure that brought it here. A tuple left behind names an
+    object no row holds, which the drift repair revokes. ``actor`` is who made the create, the declaration included.
+    """
+    if (authz := wired(settings, client)) is None:
+        return
+    try:
+        await fga_writes.revoke_object_tuples(authz, obj, actor=actor, origin="create")  # noqa: TID251
+    except Exception as exc:  # noqa: BLE001 — the create's own failure is what the caller is told
+        log.warning("seed_not_taken_back", extra={"object": obj, "error": str(exc)[:300]})
+
+
 async def take_back_seed(
     context: AuthzContext,
     *,

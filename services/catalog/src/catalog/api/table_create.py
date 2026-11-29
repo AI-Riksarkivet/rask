@@ -201,7 +201,7 @@ async def create_governed_table(
         table.schema,
         approved=context.settings.external_blob_bases_for(parse_identifier(id)[0]),
         warehouse=parse_identifier(id)[0],
-        governed=governed_storage(context.settings),
+        governed=governed_storage(context.settings, database),
     )
     segments = parse_identifier(id)
     table_id = fga_ids.canonical_object_id(segments)
@@ -236,7 +236,7 @@ async def create_governed_table(
             ns,
             table_claims.claim_store(context.settings),
             overwritten,
-            judge=declared_base_judge(context.settings),
+            judge=declared_base_judge(context.settings, database),
             announces=provenance_namespace.announcer(segments, context.settings),
             file_commit=door_commit_filer(context.settings),
             database=database,
@@ -313,7 +313,7 @@ async def create_governed_table(
         overwrote_existing=overwrote_existing,
         existok_kept_existing=existok_kept_existing,
     )
-    await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings))
+    await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings, database))
     await _announce_the_create_on_the_control_lane(created, control=control, token=context.token, table_uuid=table_uuid)
     return response
 

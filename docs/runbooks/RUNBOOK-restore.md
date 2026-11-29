@@ -15,14 +15,14 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 | Artifact | What | Where | Template |
 |---|---|---|---|
 | **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data, and lineage's provenance tables) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
-| **control-root records** | the governance objects: `_projects/`, `_warehouses/` (registry + bucket claims), `_declared_grants/` (the tuples the catalog wrote from git's declaration), `_trash/`, `_protection/`, `_policies/` (maintenance's cadence stamps), `_labels/`, `_label_definitions/`, `_transforms/`, `_tasks/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
-| **the catalog's database** | principals, roles, data contracts and maintenance policies: the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
+| **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_trash/`, `_branch_trash/`, `_protection/`, `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_table_inputs/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
+| **the catalog's database** | principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration: the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
 > cluster: `kubectl get volumesnapshotclass` answers *"the server doesn't have a resource type"*, and
 > `backups.volumeSnapshot` is off in the live release — so on this cluster the registry data in that row
 > is covered by **nothing**. That is why the control-root row exists: it needs no CSI, and it restores
-> RECORDS rather than a whole store, which is the right granularity for "somebody deleted the warehouse
+> RECORDS rather than a whole store, which is the right granularity for "somebody deleted the trash
 > records".
 
 **Not backed up** (accept the loss window or externalize — see [docs/adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md "P4/P7"](../adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md) and

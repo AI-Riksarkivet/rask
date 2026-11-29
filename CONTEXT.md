@@ -81,7 +81,7 @@ _Avoid_: tenant (as a type name), organisation, workspace, realm
 **Warehouse**:
 The storage-and-naming scope inside a project: one bucket and the one directory catalog at its root, whose id is the
 first segment of every name in it. The estate's own warehouse, `lance_catalog`, is served from the catalog's own root,
-has no registry record and belongs to no project; it holds the lakehouse's `provenance` namespace.
+has no registry row and belongs to no project; it holds the lakehouse's `provenance` namespace.
 _Avoid_: bucket (for the warehouse), catalog, binding
 
 **Name**:

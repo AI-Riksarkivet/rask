@@ -7,7 +7,7 @@ is audited and announced as a door's is, authored by the declaration. The catalo
 already the authorization store's only client: converging adds no workload and no identity.
 
 It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the replica count; a tick that
-overlaps another all the same repeats idempotent writes (conditional registry records, a grant record created once,
+overlaps another all the same repeats idempotent writes (registry rows the database arbitrates, a grant recorded once,
 tuple writes that ignore duplicates).
 
 One object's failure is logged and counted and leaves every other object to this tick; the next tick tries again.
@@ -17,7 +17,6 @@ A declaration that cannot be read converges nothing and releases nothing.
 import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
-from pathlib import PurePosixPath
 
 from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
@@ -40,11 +39,14 @@ from catalog.core.vending import CredentialVendor
 from catalog.schemas import CreateWarehouseRequest, DeleteProfile
 from catalog.services import declaration, project_admins, warehouses
 from catalog.services import projects as project_registry
-from catalog.services.control_records import GIT, ProtectionChange
 from catalog.services.declaration import Declaration, DeclaredProject, DeclaredWarehouse, GrantTuple
+from catalog.services.registries import GIT, ProtectionChange
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
-from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord
+from lakehouse.records import warehouse_records
+from lakehouse.records.project_records import standing_projects
+from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus
 
 
 log = logging.getLogger(__name__)
@@ -76,16 +78,23 @@ class _Converger:
     """One tick's work: the collaborators a door would be handed, and the tick it fills in."""
 
     def __init__(
-        self, request: Request, settings: Settings, *, client: OpenFgaClient | None, control: ControlEmitter, announcer: Announcer, vendor: CredentialVendor
+        self,
+        request: Request,
+        settings: Settings,
+        *,
+        client: OpenFgaClient | None,
+        database: Database,
+        control: ControlEmitter,
+        announcer: Announcer,
+        vendor: CredentialVendor,
     ) -> None:
         self._request = request
         self._settings = settings
         self._client = decisions.wired(settings, client)
+        self._database = database
         self._control = control
         self._announcer = announcer
         self._vendor = vendor
-        self._root = settings.registry_root
-        self._so = settings.storage_options()
         self.tick = ConvergeTick()
 
     async def run(self, declared: Declaration) -> ConvergeTick:
@@ -110,25 +119,28 @@ class _Converger:
         return True
 
     async def _project(self, declared: DeclaredProject) -> None:
-        record = await run_in_threadpool(project_registry.get_project, self._root, self._so, declared.id)
+        async with self._database.reading() as session:
+            record = await project_registry.get_project(session, declared.id)
         changed = False
         if record is None:
             record = await project_doors.establish_project(
-                self._settings, self._client, self._announcer, project_id=declared.id, admin=None, author=DECLARATION
+                self._settings, self._client, self._announcer, database=self._database, project_id=declared.id, admin=None, author=DECLARATION
             )
             changed = True
-        if record.is_protected != declared.protected:
+        if record.protected != declared.protected:
             change = _PROTECTED_BY if declared.protected else _UNPROTECTED_BY
-            await project_doors.protect_project(self._settings, self._control, declared.id, change=change, actor=DECLARATION.actor)
+            await project_doors.protect_project(self._database, self._control, declared.id, change=change, actor=DECLARATION.actor)
             changed = True
         if record.managed_by != GIT:
-            await run_in_threadpool(project_registry.set_project_manager, self._root, self._so, declared.id, manager=GIT)
+            async with self._database.writing() as session:
+                await project_registry.set_manager(session, declared.id, manager=GIT)
             changed = True
         if changed:
             self.tick.converged.append(fga_ids.project_object(declared.id))
 
     async def _warehouse(self, declared: DeclaredWarehouse) -> None:
-        record = await run_in_threadpool(warehouses.get_warehouse, self._root, self._so, declared.id)
+        async with self._database.reading() as session:
+            record = await warehouse_records.get_warehouse(session, declared.id)
         if record is not None and record.project != declared.project:
             # Refused before its status, protection or mark is touched: converging it would quarantine or lock one
             # project's warehouse on the word of a declaration that places it in another.
@@ -137,8 +149,8 @@ class _Converger:
                 "a warehouse does not move between projects"
             )
         changed = False
-        # The mark is written only once an establish has run to its end, so a warehouse whose establish failed after
-        # its record (its catalog row, its grants) is established again by the next tick and is not locked meanwhile.
+        # The mark is written only once an establish has run to its end, so a warehouse whose establish failed is
+        # established again by the next tick and is not locked meanwhile.
         if record is None or record.managed_by != GIT or _spec_drifted(record, declared):
             body = CreateWarehouseRequest(
                 id=declared.id,
@@ -146,28 +158,30 @@ class _Converger:
                 bucket=declared.bucket,
                 delete_profile=declared.delete_profile or DeleteProfile(mode=DeleteMode.ESTATE),
             )
-            ids = warehouse_doors.validated_ids(self._settings, body)
-            await hierarchy.require_project_exists(self._settings, declared.project)
+            wanted = warehouse_doors.wanted_warehouse(self._settings, body)
+            await hierarchy.require_project_exists(self._database, declared.project)
             record = await warehouse_doors.establish_warehouse(
                 self._request,
                 AuthzContext(client=self._client, settings=self._settings, token=None),
                 body,
-                ids=ids,
+                wanted=wanted,
+                database=self._database,
                 control=self._control,
                 vendor=self._vendor,
                 author=DECLARATION,
             )
             if record.managed_by != GIT:
-                await run_in_threadpool(warehouses.set_warehouse_manager, self._root, self._so, declared.id, manager=GIT)
+                async with self._database.writing() as session:
+                    await warehouses.set_manager(session, declared.id, manager=GIT)
             changed = True
-        status: warehouse_doors.WarehouseStatus = "active" if declared.active else "deactivated"
-        if record.is_deactivated != (status == "deactivated"):
-            await warehouse_doors.change_warehouse_status(self._settings, self._control, declared.id, status=status, actor=DECLARATION.actor)
+        status = WarehouseStatus.ACTIVE if declared.active else WarehouseStatus.DEACTIVATED
+        if record.is_deactivated != (status is WarehouseStatus.DEACTIVATED):
+            await warehouse_doors.change_warehouse_status(self._database, self._control, declared.id, status=status, actor=DECLARATION.actor)
             changed = True
-        if record.is_protected != declared.protected:
+        if record.protected != declared.protected:
             change = _PROTECTED_BY if declared.protected else _UNPROTECTED_BY
             await warehouse_doors.protect_warehouse(
-                self._settings, self._control, declared.id, project=declared.project, change=change, actor=DECLARATION.actor
+                self._database, self._control, declared.id, project=declared.project, change=change, actor=DECLARATION.actor
             )
             changed = True
         if changed:
@@ -175,16 +189,10 @@ class _Converger:
 
     async def _release(self, declared: Declaration) -> None:
         """Hand back to its own doors each project and warehouse git stopped declaring; its data and grants stay."""
-        projects = {project.id for project in declared.projects}
-        for record in await run_in_threadpool(project_registry.list_projects, self._root, self._so):
-            if record.managed_by == GIT and record.id not in projects:
-                await run_in_threadpool(project_registry.set_project_manager, self._root, self._so, record.id, manager=None)
-                self.tick.released.append(fga_ids.project_object(record.id))
-        declared_warehouses = {warehouse.id for warehouse in declared.warehouses}
-        for record in await run_in_threadpool(warehouses.list_warehouses, self._root, self._so):
-            if record.managed_by == GIT and record.id not in declared_warehouses:
-                await run_in_threadpool(warehouses.set_warehouse_manager, self._root, self._so, record.id, manager=None)
-                self.tick.released.append(fga_ids.warehouse_object(record.id))
+        async with self._database.writing() as session:
+            projects = await project_registry.release_undeclared(session, [project.id for project in declared.projects])
+            released = await warehouses.release_undeclared(session, [warehouse.id for warehouse in declared.warehouses])
+        self.tick.released.extend([*map(fga_ids.project_object, projects), *map(fga_ids.warehouse_object, released)])
 
     async def _grants(self, declared: Declaration) -> None:
         """Write each declared tuple the store lacks, and revoke each one written from a declaration git no longer makes.
@@ -201,7 +209,9 @@ class _Converger:
         if self._client is None:
             return
         wanted = self._wanted(declared)
-        recorded = await run_in_threadpool(declaration.recorded_grants, self._root, self._so)
+        async with self._database.reading() as session:
+            recorded = await declaration.recorded_grants(session)
+            standing = await standing_projects(session)
         held = {obj: await _held(self._client, obj) for obj in sorted({grant.object for grant in wanted | recorded})}
         ungranted: set[str] = set()
         for grant in sorted(wanted, key=_order):
@@ -209,24 +219,14 @@ class _Converger:
                 continue
             if not await self._attempt(f"grant:{grant.object}#{grant.relation}", partial(self._grant, self._client, grant)):
                 ungranted.add(grant.object)
-        standing, unread = await run_in_threadpool(project_registry.read_projects, self._root, self._so)
         released = {fga_ids.project_object(record.id) for record in standing if not record.is_being_deleted} - {
             fga_ids.project_object(project.id) for project in declared.projects
         }
-        # A project whose record cannot be read may be a released one, whose admins are handed over, or one that is
-        # gone, whose admins are revoked: its admins are left as they are and the tick says so. Every other revoke runs.
-        unjudged = {fga_ids.project_object(PurePosixPath(path).stem) for path in unread}
         for grant in sorted(recorded - wanted, key=_order):
             if grant.object in ungranted:
                 continue
-            if grant.relation == project_admins.ADMIN and grant.object in unjudged:
-                what = f"unreadable:{grant.object}"
-                log.warning("declaration_converge_failed", extra={"object": what})
-                _failed.add(1, {"lance.catalog.object": what})
-                self.tick.failed.append(what)
-                continue
             if grant.relation == project_admins.ADMIN and grant.object in released:
-                await run_in_threadpool(declaration.forget_grant, self._root, self._so, grant)
+                await self._forget(grant)
                 continue
             await self._attempt(f"revoke:{grant.object}#{grant.relation}", partial(self._revoke, self._client, grant))
         for obj in self._estate_objects:
@@ -265,7 +265,7 @@ class _Converger:
                 client, declared, obj=obj, relation=relation, own=own, actor=DECLARATION.subject, origin="declaration"
             )
             for gone in revoked:
-                await run_in_threadpool(declaration.forget_grant, self._root, self._so, GrantTuple(user=gone.user, relation=gone.relation, object=gone.object))
+                await self._forget(GrantTuple(user=gone.user, relation=gone.relation, object=gone.object))
             self.tick.grants_revoked += len(revoked)
 
     async def _grant(self, client: OpenFgaClient, grant: GrantTuple) -> None:
@@ -277,7 +277,8 @@ class _Converger:
         if (grant.user, grant.relation) in await _held(client, grant.object):
             return
         # Recorded before the tuple: a tuple written and never recorded would outlive its declaration.
-        await run_in_threadpool(declaration.record_grant, self._root, self._so, grant)
+        async with self._database.writing() as session:
+            await declaration.record_grant(session, grant)
         told = announcing.grant_announcement(grant.client_tuple, action="grant_added", actor=DECLARATION.actor, extra={"reason": "declared"})
         async with self._announcer.announcing(door="declaration_converge", target=grant.object, announcements=[told]) as filing:
             if grant.relation == project_admins.ADMIN and grant.object.startswith("project:"):
@@ -297,16 +298,21 @@ class _Converger:
             else:
                 await fga_writes.delete_tuples(client, [grant.client_tuple], actor=DECLARATION.subject, origin="declaration")  # noqa: TID251
             await filing.send(told)
-        await run_in_threadpool(declaration.forget_grant, self._root, self._so, grant)
+        await self._forget(grant)
         self.tick.grants_revoked += 1
+
+    async def _forget(self, grant: GrantTuple) -> None:
+        async with self._database.writing() as session:
+            await declaration.forget_grant(session, grant)
 
     async def _stands(self, obj: str) -> bool:
         if obj in self._estate_objects:
             return True
         kind, _, object_id = obj.partition(":")
-        if kind == "project":
-            return await run_in_threadpool(project_registry.get_project, self._root, self._so, object_id) is not None
-        return await run_in_threadpool(warehouses.get_warehouse, self._root, self._so, object_id) is not None
+        async with self._database.reading() as session:
+            if kind == "project":
+                return await project_registry.get_project(session, object_id) is not None
+            return await warehouse_records.get_warehouse(session, object_id) is not None
 
 
 async def _held(client: OpenFgaClient, obj: str) -> set[tuple[str, str]]:
@@ -321,14 +327,12 @@ def _order(grant: GrantTuple) -> tuple[str, str, str]:
 def _spec_drifted(record: WarehouseRecord, declared: DeclaredWarehouse) -> bool:
     """Whether a standing warehouse's bucket or delete profile differs from what git declares of it.
 
-    A record naming no delete mode and one naming the estate's are the same profile: a new record is written with the
-    mode, and a merge into a standing one removes it.
+    A declaration naming no profile and one naming the estate's ask for the same row: one keeping no profile of its own.
     """
     profile = declared.delete_profile
-    mode = None if profile is None or profile.mode is DeleteMode.ESTATE else str(profile.mode)
-    grace = None if profile is None or profile.grace_days is None else str(profile.grace_days)
-    held_mode = None if record.delete_mode in (None, DeleteMode.ESTATE) else str(record.delete_mode)
-    return (record.bucket, held_mode, record.trash_grace_days) != (declared.bucket or declared.id, mode, grace)
+    mode = None if profile is None or profile.mode is DeleteMode.ESTATE else profile.mode
+    grace = None if profile is None else profile.grace_days
+    return (record.bucket, record.delete_mode, record.trash_grace_days) != (declared.bucket or declared.id, mode, grace)
 
 
 async def tick(ctx: Tick) -> ConvergeTick:
@@ -343,18 +347,20 @@ async def tick(ctx: Tick) -> ConvergeTick:
         _failed.add(1, {"lance.catalog.object": "declaration"})
         return ConvergeTick(failed=["declaration"])
     client = await get_fga_client(request)
+    database = await get_database(request)
     # A door's announcer, for a change no caller made: the tick's scope carries no originator and no bearer.
     resolver = Resolver(request, settings)
     announcer = await get_announcer(
         request,
         settings=settings,
         client=client,
-        database=await get_database(request),
+        database=database,
         resolver=resolver,
         control=ctx.control,
         uuids=ObjectUuids(request, settings, resolver=resolver),
     )
-    converged = await _Converger(request, settings, client=client, control=ctx.control, announcer=announcer, vendor=await get_vendor(request)).run(declared)
+    converger = _Converger(request, settings, client=client, database=database, control=ctx.control, announcer=announcer, vendor=await get_vendor(request))
+    converged = await converger.run(declared)
     if converged.converged or converged.released or converged.grants_written or converged.grants_revoked or converged.failed:
         log.info("declaration_converged", extra=converged.model_dump())
     return converged

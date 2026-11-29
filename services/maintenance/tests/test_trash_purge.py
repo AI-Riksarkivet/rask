@@ -30,6 +30,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pyarrow as pa
 import pytest
 import respx
@@ -42,12 +43,15 @@ from lance_namespace import (
     RegisterTableRequest,
     connect,
 )
+from psycopg import sql
 from pydantic import SecretStr
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.exported_points import Exported
 from tests.integration.maintenance_vend_doors import CATALOG_URL, end_door, trash_doors
+from tests.postgres_server import ROLES, PostgresDatabase
 
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import SCHEMA, Database
 from lakehouse.maintenance_doors import TrashRefusalRequest
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import base_registry, location_claims, trash
@@ -99,10 +103,12 @@ def _clean_report() -> ReconcileReport:
 
 
 class _Estate:
-    """A real ``dir``-backend Lance estate plus a real trash registry on a local control root."""
+    """A real ``dir``-backend Lance estate plus a real trash registry on a local control root, and maintenance's pool on
+    the catalog's database, which holds the warehouses."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, database: Database) -> None:
         self.tmp_path = tmp_path
+        self.database = database
         self.data = tmp_path / "data"
         self.data.mkdir(parents=True, exist_ok=True)
         self.control_root = f"file://{tmp_path / 'control'}"
@@ -206,6 +212,7 @@ def _run(
     return asyncio.run(
         mod.purge_expired_trash(
             settings or _settings(estate.tmp_path),
+            database=estate.database,
             report=report or _clean_report(),
             control=cast(Any, control) if control is not None else None,
             control_root=estate.control_root,
@@ -219,14 +226,14 @@ def _run(
 # --------------------------------------------------------------------------- #
 
 
-def test_purge_is_off_by_default(tmp_path: Path) -> None:
+def test_purge_is_off_by_default(maintenance_database: Database, tmp_path: Path) -> None:
     """The shipped configuration reclaims NOTHING.
 
     Reclamation is opt-in for the same reason the grace period is: turning it on changes what a drop
     means for every caller (past the deadline, unrecoverable). The estate must come out byte-identical
     and the record must survive, so "off" is proven behaviourally rather than by reading the flag back.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders")
     before = _fingerprint(tmp_path)
 
@@ -255,7 +262,7 @@ def test_purge_is_off_by_default(tmp_path: Path) -> None:
     ],
     ids=["drift", "unavailable", "incomplete"],
 )
-def test_a_drifting_report_blocks_the_purge(tmp_path: Path, mutate: Callable[[ReconcileReport], object], needle: str) -> None:
+def test_a_drifting_report_blocks_the_purge(maintenance_database: Database, tmp_path: Path, mutate: Callable[[ReconcileReport], object], needle: str) -> None:
     """Three ways a report fails to certify the estate, and all three stop reclamation.
 
     Findings block for the obvious reason. UNAVAILABLE and INCOMPLETE block for the less obvious one:
@@ -263,7 +270,7 @@ def test_a_drifting_report_blocks_the_purge(tmp_path: Path, mutate: Callable[[Re
     half-failed is precisely the failure the report-first rule exists to prevent. A permanently-broken
     FGA connection must never read as "no drift, go ahead and delete".
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders")
     report = _clean_report()
     mutate(report)
@@ -283,9 +290,9 @@ def test_a_drifting_report_blocks_the_purge(tmp_path: Path, mutate: Callable[[Re
 # --------------------------------------------------------------------------- #
 
 
-def test_an_unexpired_record_survives(tmp_path: Path) -> None:
+def test_an_unexpired_record_survives(maintenance_database: Database, tmp_path: Path) -> None:
     """Inside the grace window nothing happens — the deadline is the whole contract with the dropper."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders", grace_days=7, dropped_at=datetime.now(UTC))
 
     out = _run(estate)
@@ -297,14 +304,14 @@ def test_an_unexpired_record_survives(tmp_path: Path) -> None:
     assert estate.record(canonical) is not None
 
 
-def test_a_namespace_record_is_ended_and_deletes_nothing(tmp_path: Path, doors: respx.MockRouter) -> None:
+def test_a_namespace_record_is_ended_and_deletes_nothing(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
     """#96: a recoverable CASCADE trashes namespaces too, and a namespace owns no bytes.
 
     Its record carries ``location=""`` — a manifest ROW is all there ever was — so the purge asks no session, touches
     the data root not at all, and has the catalog end the record under its own kind: a record ended under the wrong kind
     hashes the wrong key, silently no-ops, and re-purges every tick forever.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     estate.create_table("team", "orders")  # a live sibling, so "nothing deleted" is a real claim
     estate.put_record("archive", uuid=_ARCHIVE_UUID, location="", kind="namespace", properties={UUID_PROPERTY: _ARCHIVE_UUID})
     before = _fingerprint(estate.data)
@@ -322,14 +329,14 @@ def test_a_namespace_record_is_ended_and_deletes_nothing(tmp_path: Path, doors: 
 # --------------------------------------------------------------------------- #
 
 
-def test_an_unreadable_manifest_refuses_every_record(tmp_path: Path) -> None:
+def test_an_unreadable_manifest_refuses_every_record(maintenance_database: Database, tmp_path: Path) -> None:
     """A manifest we cannot READ is not a manifest that says "nothing is live".
 
     Collapsing those two is how a broken index authorises deleting the whole estate. The probe that lets
     a FRESH root answer ``set()`` must not also swallow a corrupt one, so this points the purge at a root
     whose ``__manifest`` has a ``_versions`` directory full of garbage: present, unreadable, refuse all.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     broken = tmp_path / "broken"
     (broken / "__manifest" / "_versions").mkdir(parents=True)
     (broken / "__manifest" / "_versions" / "1.manifest").write_bytes(b"not a lance manifest")
@@ -347,14 +354,14 @@ def test_an_unreadable_manifest_refuses_every_record(tmp_path: Path) -> None:
     assert estate.record("team$orders") is not None
 
 
-def test_a_location_outside_the_maintained_estate_is_refused(tmp_path: Path) -> None:
+def test_a_location_outside_the_maintained_estate_is_refused(maintenance_database: Database, tmp_path: Path) -> None:
     """A record's ``location`` is DATA, not a promise. Nothing constrains what the catalog wrote there.
 
     A location under a bucket this service does not maintain (another deployment's, a typo, a tampered
     record) is refused rather than deleted — the maintained estate is the boundary of what a reclaimer
     may touch at all.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     elsewhere = tmp_path / "not-ours" / "team$orders"
     elsewhere.mkdir(parents=True)
     (elsewhere / "data.lance").write_bytes(b"payload")
@@ -368,8 +375,8 @@ def test_a_location_outside_the_maintained_estate_is_refused(tmp_path: Path) -> 
     assert estate.record("team$orders") is not None
 
 
-def test_a_refusal_whose_reason_is_longer_than_a_note_takes_is_counted_and_reported_in_full(tmp_path: Path) -> None:
-    estate = _Estate(tmp_path)
+def test_a_refusal_whose_reason_is_longer_than_a_note_takes_is_counted_and_reported_in_full(maintenance_database: Database, tmp_path: Path) -> None:
+    estate = _Estate(tmp_path, maintenance_database)
     location = f"file://{tmp_path / 'not-ours' / ('x' * 2000)}"
     estate.put_record("team$orders", location=location)
 
@@ -388,9 +395,9 @@ def test_a_refusal_whose_reason_is_longer_than_a_note_takes_is_counted_and_repor
     assert f" [{len(out.refused[0].reason)} characters, cut here to {len(noted)}] " in noted
 
 
-def test_a_store_root_location_is_refused(tmp_path: Path) -> None:
+def test_a_store_root_location_is_refused(maintenance_database: Database, tmp_path: Path) -> None:
     """``location = "s3://bkt"`` would ``delete_dir`` a whole bucket. One malformed record, one estate."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     estate.create_table("team", "orders")
     before = _fingerprint(estate.data)
     estate.put_record("team$orders_bad", location=estate.data_root)
@@ -404,7 +411,7 @@ def test_a_store_root_location_is_refused(tmp_path: Path) -> None:
     assert _fingerprint(estate.data) == before
 
 
-def test_a_control_prefix_location_is_refused(tmp_path: Path) -> None:
+def test_a_control_prefix_location_is_refused(maintenance_database: Database, tmp_path: Path) -> None:
     """The estate's OWN state lives under those prefixes — the registries, the trash, the manifest.
 
     Checked on EVERY path segment, not just the last: ``…/_trash/x.json`` names a file inside the trash
@@ -413,7 +420,7 @@ def test_a_control_prefix_location_is_refused(tmp_path: Path) -> None:
     Judged at the place the purge deletes, the location as it decodes ([[LH-319]]): ``%5Ftrash`` opens ``_trash``,
     and a spelling that names no single place once decoded (``x/%2e%2e``) is refused before any path rule.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     estate.create_table("team", "orders")
     before = _fingerprint(estate.data)
     estate.put_record("evil_manifest", location=f"{estate.data_root}/__manifest")
@@ -433,7 +440,9 @@ def test_a_control_prefix_location_is_refused(tmp_path: Path) -> None:
     assert _fingerprint(estate.data) == before
 
 
-def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(tmp_path: Path) -> None:
+def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(
+    maintenance_database: Database, tmp_path: Path, catalog_database: PostgresDatabase
+) -> None:
     """Deactivate is offboarding step one: the resolver already 403s every operation on that tenant.
 
     Reclaiming its dropped tables would be the one process still destroying data the estate has said
@@ -441,18 +450,11 @@ def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(tmp_pa
     warehouse, because naming findings changes nothing on disk), this one deletes.
     """
 
-    control_root = f"file://{tmp_path / 'control'}"
-    seeding.put_warehouse(
-        control_root, StorageOptions(), {"id": "wh-live", "bucket": "bkt-live", "root_uri": "s3://bkt-live", "project": "acme", "created_at": "t"}
-    )
-    seeding.put_warehouse(
-        control_root,
-        StorageOptions(),
-        {"id": "wh-gone", "bucket": "bkt-quarantined", "root_uri": "s3://bkt-quarantined", "project": "acme", "created_at": "t", "status": "deactivated"},
-    )
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-live", "bucket": "bkt-live", "project": "acme"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-gone", "bucket": "bkt-quarantined", "project": "acme", "status": "deactivated"})
     settings = _settings(tmp_path)
 
-    roots = mod.maintained_roots(settings, StorageOptions())
+    roots = mod.maintained_roots(settings, maintenance_database)
 
     assert "s3://bkt-live" in roots
     assert "s3://bkt-quarantined" not in roots, "a quarantined tenant's bucket entered the reclaimable estate"
@@ -460,7 +462,7 @@ def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(tmp_pa
     # ...and a record pointing into it is refused end-to-end, not merely absent from a set. Driven over
     # a readable local root, because an s3:// root this process cannot reach would refuse for the
     # OTHER reason (unreadable manifest) and prove nothing about the quarantine rule.
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     estate.put_record("q$table", location="s3://bkt-quarantined/uuid_q$table")
     out = _run(estate, data_roots={estate.data_root})
     assert out.purged == []
@@ -468,20 +470,20 @@ def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(tmp_pa
 
 
 def _purges(estate: _Estate) -> tuple[bool, str | None]:
-    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), report=_clean_report(), control_root=estate.control_root))
+    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), database=estate.database, report=_clean_report(), control_root=estate.control_root))
     return out.ran, out.reason
 
 
 def _releases(estate: _Estate) -> tuple[bool, str | None]:
-    out = asyncio.run(trash_release.release_expired_trash(_settings(estate.tmp_path), control_root=estate.control_root, now=_NOW))
+    out = asyncio.run(trash_release.release_expired_trash(_settings(estate.tmp_path), database=estate.database, control_root=estate.control_root, now=_NOW))
     return out.ran, out.reason
 
 
-def test_one_records_failed_release_is_reported_as_failed_and_the_step_goes_on(tmp_path: Path, doors: respx.MockRouter) -> None:
+def test_one_records_failed_release_is_reported_as_failed_and_the_step_goes_on(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
     """The release promises "never raises" as the purge does, by construction: a record whose release fails in a way the
     catalog's client answers for nothing is reported failed with its cause, and the record after it is released ([[LH-572]]).
     Namespace records under no root, so each reaches the release door with nothing else deciding it first."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     for name, days in (("team", 60), ("archive", 50)):
         estate.put_record(name, location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=days))
     answer = cast(Callable[..., httpx.Response], doors.routes["release"].side_effect)
@@ -494,7 +496,9 @@ def test_one_records_failed_release_is_reported_as_failed_and_the_step_goes_on(t
 
     doors.routes["release"].side_effect = _fails_once
 
-    out = asyncio.run(trash_release.release_expired_trash(_settings(tmp_path, s3_bucket=""), control_root=estate.control_root, now=_NOW))
+    out = asyncio.run(
+        trash_release.release_expired_trash(_settings(tmp_path, s3_bucket=""), database=estate.database, control_root=estate.control_root, now=_NOW)
+    )
 
     # Which of the two is asked first follows the uuids they are filed under.
     assert ([one.error for one in out.failed], {one.id for one in (*out.failed, *out.released)}, len(out.released), out.refused) == (
@@ -505,20 +509,22 @@ def test_one_records_failed_release_is_reported_as_failed_and_the_step_goes_on(t
     ), out
 
 
-def test_the_backstop_releases_at_most_its_cap_and_says_how_many_it_left(tmp_path: Path, doors: respx.MockRouter) -> None:
-    estate = _Estate(tmp_path)
+def test_the_backstop_releases_at_most_its_cap_and_says_how_many_it_left(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
+    estate = _Estate(tmp_path, maintenance_database)
     for name in ("a", "b", "c"):
         estate.put_record(name, location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=60))
     settings = _settings(tmp_path, s3_bucket="", trash_release_max_per_tick=2)
 
-    out = asyncio.run(trash_release.release_expired_trash(settings, control_root=estate.control_root, now=_NOW))
+    out = asyncio.run(trash_release.release_expired_trash(settings, database=estate.database, control_root=estate.control_root, now=_NOW))
 
     assert (len(out.released), out.capped, doors.routes["release"].call_count) == (2, 1, 2), out
 
 
-def test_a_record_the_catalog_refuses_run_after_run_frees_its_slot_to_the_one_behind_it(tmp_path: Path, doors: respx.MockRouter) -> None:
+def test_a_record_the_catalog_refuses_run_after_run_frees_its_slot_to_the_one_behind_it(
+    maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter
+) -> None:
     """The catalog counts each refusal it judges on the record, as its release door does (``trash.note_refusal``)."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     stuck = estate.put_record("stuck", location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=60))
     estate.put_record("behind", location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=50))
     answer = cast(Callable[..., httpx.Response], doors.routes["release"].side_effect)
@@ -533,18 +539,18 @@ def test_a_record_the_catalog_refuses_run_after_run_frees_its_slot_to_the_one_be
     doors.routes["release"].side_effect = _refusing_the_stuck_one
     settings = _settings(tmp_path, s3_bucket="", trash_release_max_per_tick=1)
 
-    runs = [asyncio.run(trash_release.release_expired_trash(settings, control_root=estate.control_root, now=_NOW)) for _ in range(2)]
+    runs = [asyncio.run(trash_release.release_expired_trash(settings, database=estate.database, control_root=estate.control_root, now=_NOW)) for _ in range(2)]
 
     assert [([one.id for one in run.refused], [one.id for one in run.released], run.capped) for run in runs] == [(["stuck"], [], 1), ([], ["behind"], 1)]
 
 
-def test_a_record_the_backstop_holds_itself_takes_no_request_of_the_cap(tmp_path: Path, doors: respx.MockRouter) -> None:
-    estate = _Estate(tmp_path)
+def test_a_record_the_backstop_holds_itself_takes_no_request_of_the_cap(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
+    estate = _Estate(tmp_path, maintenance_database)
     estate.put_record("unnamed", uuid="", location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=60))
     estate.put_record("behind", location="", kind="namespace", released=False, dropped_at=_NOW - timedelta(days=50))
     settings = _settings(tmp_path, s3_bucket="", trash_release_max_per_tick=1)
 
-    out = asyncio.run(trash_release.release_expired_trash(settings, control_root=estate.control_root, now=_NOW))
+    out = asyncio.run(trash_release.release_expired_trash(settings, database=estate.database, control_root=estate.control_root, now=_NOW))
 
     assert ([one.id for one in out.refused], [one.id for one in out.released], out.capped) == (["unnamed"], ["behind"], 0), out
 
@@ -552,26 +558,28 @@ def test_a_record_the_backstop_holds_itself_takes_no_request_of_the_cap(tmp_path
 @pytest.mark.parametrize(
     ("act", "released", "stopped_by"),
     [
-        pytest.param(_purges, True, "the maintained estate or the trash listing could not be read (UnreadableRecordError: the records at ", id="the-purge"),
-        pytest.param(
-            _releases, False, "the trash, the warehouse registry or the estate could not be read (UnreadableRecordError: the records at ", id="the-release"
-        ),
+        pytest.param(_purges, True, "the maintained estate or the trash listing could not be read (InternalError: ", id="the-purge"),
+        pytest.param(_releases, False, "the trash, the warehouse registry or the estate could not be read (InternalError: ", id="the-release"),
     ],
 )
-def test_a_reclaimer_whose_warehouse_registry_holds_an_unreadable_record_does_not_run(
-    tmp_path: Path, doors: respx.MockRouter, act: Callable[[_Estate], tuple[bool, str | None]], released: bool, stopped_by: str
+def test_a_reclaimer_that_cannot_read_the_warehouses_does_not_run(  # noqa: PLR0913 — the fixtures and the case
+    tmp_path: Path,
+    doors: respx.MockRouter,
+    catalog_database: PostgresDatabase,
+    maintenance_database: Database,
+    act: Callable[[_Estate], tuple[bool, str | None]],
+    released: bool,
+    stopped_by: str,
 ) -> None:
-    """The purge's maintained estate and the release's roots are built from every warehouse record, and a record either
-    cannot read may name the bucket a live table's location is under: a root left out reads every live table under it
-    as gone. So one unreadable record stops the step with its reason, before a record is judged, rather than leaving
-    that warehouse out of the map."""
-
-    estate = _Estate(tmp_path)
-    seeding.put_warehouse(
-        estate.control_root, StorageOptions(), {"id": "wh-live", "bucket": "bkt-live", "root_uri": "s3://bkt-live", "project": "acme", "created_at": "t"}
-    )
-    (tmp_path / "control" / "_warehouses" / "wh-torn.json").write_text('{"id": "wh-torn", "bucket": "bkt-')
+    """The purge's maintained estate and the release's roots are built from every warehouse, and a warehouse either
+    cannot read may hold the bucket a live table's location is under: a root left out reads every live table under it
+    as gone. So a database refusing the read stops the step with its reason, before a record is judged, rather than
+    leaving that warehouse out of the map. Staged as an operator would: maintenance's grant on the warehouses revoked."""
+    estate = _Estate(tmp_path, maintenance_database)
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-live", "bucket": "bkt-live", "project": "acme"})
     estate.drop_recoverably("team", "orders", released=released)
+    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
+        owner.execute(sql.SQL("REVOKE SELECT ON {} FROM {}").format(sql.Identifier(SCHEMA, "warehouses"), sql.Identifier(ROLES.maintenance)))
     before = _fingerprint(estate.data)
 
     ran, reason = act(estate)
@@ -594,13 +602,15 @@ def test_a_reclaimer_whose_warehouse_registry_holds_an_unreadable_record_does_no
         pytest.param("", "keeps no uuid", id="the-objects-uuid-cannot-be-read"),
     ],
 )
-def test_a_record_the_catalog_does_not_end_keeps_its_record(tmp_path: Path, doors: respx.MockRouter, uuid: str, needle: str) -> None:
+def test_a_record_the_catalog_does_not_end_keeps_its_record(
+    maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter, uuid: str, needle: str
+) -> None:
     """An end the catalog does not make leaves the record, and the purge reports why rather than claiming a purge.
 
     The record is all that names what the object kept (its records, its claim, its base record), so it must survive for
     the next tick to end, whatever happened to the bytes before.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, _ = estate.drop_recoverably("team", "orders", uuid=uuid)
     doors.routes["end"].mock(return_value=httpx.Response(503, json={"code": 17, "detail": "the store did not answer"}))
 
@@ -611,10 +621,10 @@ def test_a_record_the_catalog_does_not_end_keeps_its_record(tmp_path: Path, door
     assert estate.record(canonical) is not None
 
 
-def test_the_record_is_ended_only_once_its_bytes_are_gone(tmp_path: Path, doors: respx.MockRouter) -> None:
+def test_the_record_is_ended_only_once_its_bytes_are_gone(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
     """The ordering stated positively, so a swap fails even on the SUCCESS path: the end door probes the recorded path
     at the moment it is asked, and delete-then-end means it finds nothing there."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     _, location = estate.drop_recoverably("team", "orders", uuid=_ORDERS_UUID)
     path = Path(location.removeprefix("file://"))
     bytes_at_the_end: list[bool] = []
@@ -631,11 +641,11 @@ def test_the_record_is_ended_only_once_its_bytes_are_gone(tmp_path: Path, doors:
     assert ([p.id for p in out.purged], bytes_at_the_end) == (["team$orders"], [False]), "the record was ended while its bytes were still there"
 
 
-def test_an_expired_record_the_catalog_has_not_released_is_not_purged(tmp_path: Path, doors: respx.MockRouter) -> None:
+def test_an_expired_record_the_catalog_has_not_released_is_not_purged(maintenance_database: Database, tmp_path: Path, doors: respx.MockRouter) -> None:
     """The catalog vends a record's bytes session and ends it only once the release has run ([[XC-084]]): the settle an
     undrop admitted at the deadline needs, and the telling of each person who loses access, come first. So the purge
     leaves an expired record the catalog has not released for the tick that releases it, and asks no door of it."""
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     _, location = estate.drop_recoverably("team", "orders", uuid=_ORDERS_UUID, released=False)
 
     out = _run(estate)
@@ -649,14 +659,14 @@ def test_an_expired_record_the_catalog_has_not_released_is_not_purged(tmp_path: 
 # --------------------------------------------------------------------------- #
 
 
-def test_the_purge_is_capped_per_tick_oldest_first(tmp_path: Path) -> None:
+def test_the_purge_is_capped_per_tick_oldest_first(maintenance_database: Database, tmp_path: Path) -> None:
     """A backlog is drained over ticks, not turned into one unbounded delete storm.
 
     The remainder is REPORTED (``capped``), never silently dropped — a cap that reads as "that was all of
     them" is the same class of lie as a truncated scan reporting an estate clean. Oldest-first, so a
     capped run is reproducible rather than a lottery.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     oldest, oldest_path = estate.drop_recoverably("team", "a", dropped_at=_NOW - timedelta(days=90))
     middle, middle_path = estate.drop_recoverably("team", "b", dropped_at=_NOW - timedelta(days=60))
     newest, newest_path = estate.drop_recoverably("team", "c", dropped_at=_NOW - timedelta(days=30))
@@ -682,7 +692,7 @@ def test_the_purge_is_capped_per_tick_oldest_first(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_one_control_event_per_purged_record(tmp_path: Path) -> None:
+def test_one_control_event_per_purged_record(maintenance_database: Database, tmp_path: Path) -> None:
     """A reclamation is a governance change, so it lands on the control stream — one event per record.
 
     The verbs are the PURGE's own, `table_purged` / `namespace_purged`, not the drop actions: under `table_dropped` an
@@ -695,7 +705,7 @@ def test_one_control_event_per_purged_record(tmp_path: Path) -> None:
     Each event names its object's uuid and its namespace's (ADR 0173 §10), both as the trash record keeps them from the
     drop: a namespace dropped since names no live row to read its uuid from.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, _ = estate.drop_recoverably("team", "orders", uuid=_ORDERS_UUID, namespace_uuid=_TEAM_UUID)
     orphaned, _ = estate.drop_recoverably("gone", "t", uuid=_T_UUID, namespace_uuid=_GONE_UUID)
     estate.ns.drop_namespace(DropNamespaceRequest(id=["gone"]))
@@ -725,14 +735,14 @@ def test_one_control_event_per_purged_record(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_a_second_refusal_counts_up_rather_than_looking_like_the_first(tmp_path: Path) -> None:
+def test_a_second_refusal_counts_up_rather_than_looking_like_the_first(maintenance_database: Database, tmp_path: Path) -> None:
     """The whole point of the row: two refusals must be distinguishable from one.
 
     `attempts` accumulates and `last_refusal` is replaced, so the record answers both "how long has
     this been stuck" and "what is the current reason" — the second matters because a record can move
     between refusal causes (a store that answers again turns an unreadable location into a still-registered table).
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
     estate.reregister("team", "orders", location=location)
     settings = _settings(tmp_path, trash_purge_enabled=True)
@@ -776,6 +786,7 @@ def _a_data_directory_claim_that_is_no_claim(estate: _Estate, _doors: respx.Mock
     ],
 )
 def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
+    maintenance_database: Database,
     tmp_path: Path,
     doors: respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
@@ -789,7 +800,7 @@ def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
     half."""
     from maintenance.core import metrics as metrics_mod
 
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     refused, purged = arrange(estate, doors)
     counted: list[tuple[int, dict[str, object]]] = []
     monkeypatch.setattr(metrics_mod._trash_refused, "add", lambda value, attributes=None, **_: counted.append((value, dict(attributes or {}))))
@@ -809,7 +820,7 @@ def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
 # --------------------------------------------------------------------------- #
 
 
-def test_a_dry_run_names_what_it_would_purge_and_deletes_nothing(tmp_path: Path) -> None:
+def test_a_dry_run_names_what_it_would_purge_and_deletes_nothing(maintenance_database: Database, tmp_path: Path) -> None:
     """CONTRACT: with the dry run on and the purge OFF, the tick reports its plan and mutates nothing.
 
     The estate's rule is that a reclaimer earns its delete permission by first proving its report runs
@@ -823,7 +834,7 @@ def test_a_dry_run_names_what_it_would_purge_and_deletes_nothing(tmp_path: Path)
     a second mechanism that drifts from the one it is previewing, and the drift would be discovered by
     deleting the wrong thing.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
     before = _fingerprint(tmp_path)
 
@@ -839,7 +850,7 @@ def test_a_dry_run_names_what_it_would_purge_and_deletes_nothing(tmp_path: Path)
     assert estate.record(canonical) is not None, "the dry run cleared the trash record"
 
 
-def test_a_dry_run_does_not_write_the_refusal_memory_either(tmp_path: Path) -> None:
+def test_a_dry_run_does_not_write_the_refusal_memory_either(maintenance_database: Database, tmp_path: Path) -> None:
     """The subtlest way a dry run stops being dry: the refusal annotation.
 
     A refusal persists `attempts` and `last_refusal` onto the trash record, which is a WRITE. A preview
@@ -847,7 +858,7 @@ def test_a_dry_run_does_not_write_the_refusal_memory_either(tmp_path: Path) -> N
     the records that are stuck, i.e. exactly the ones being inspected. The refusal is still REPORTED;
     only the memory of it is withheld.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
     estate.reregister("team", "orders", location=location)  # still registered: the refusal case
 
@@ -859,7 +870,7 @@ def test_a_dry_run_does_not_write_the_refusal_memory_either(tmp_path: Path) -> N
     assert "attempts" not in record, f"the dry run wrote the refusal memory: {record}"
 
 
-def test_the_dry_run_reports_the_same_gate_that_would_block_a_real_purge(tmp_path: Path) -> None:
+def test_the_dry_run_reports_the_same_gate_that_would_block_a_real_purge(maintenance_database: Database, tmp_path: Path) -> None:
     """A preview that ignores the gates would promise reclamation the real purge refuses to perform.
 
     `report_is_clean` is the permission: on a drifting estate the purge does nothing, and that is the
@@ -867,7 +878,7 @@ def test_the_dry_run_reports_the_same_gate_that_would_block_a_real_purge(tmp_pat
     drift report is not clean" is a visible answer rather than an empty list that reads as "nothing to
     reclaim".
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
     drifting = _clean_report()
     drifting.counts["ghost_projects"] = 1
@@ -880,14 +891,14 @@ def test_the_dry_run_reports_the_same_gate_that_would_block_a_real_purge(tmp_pat
     assert out.would_purge == []
 
 
-def test_the_dry_run_never_widens_a_real_purge(tmp_path: Path) -> None:
+def test_the_dry_run_never_widens_a_real_purge(maintenance_database: Database, tmp_path: Path) -> None:
     """Both flags on must still be a real purge — the dry run may only ever SUBTRACT capability.
 
     Stated as a gate because the opposite wiring is an easy mistake with a severe cost: a deployment
     that means to reclaim and quietly previews forever looks identical to a healthy one, and the backlog
     it is not draining is exactly what nobody notices.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
 
     out = _run(estate, settings=_settings(tmp_path, trash_purge_enabled=True, trash_purge_dry_run=True))
@@ -961,7 +972,9 @@ def test_the_purge_blocker_names_only_the_categories_that_actually_block() -> No
     assert "unreachable_namespaces" not in reason, f"the blocker names a non-gating category: {reason}"
 
 
-def test_a_table_recovered_after_the_liveness_snapshot_is_still_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_table_recovered_after_the_liveness_snapshot_is_still_refused(
+    maintenance_database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """THE RACE the neighbouring test does not drive, and the one the docstring promises to close.
 
     `test_a_recovered_id_is_REFUSED` registers the table BEFORE the tick, so the once-per-tick
@@ -977,7 +990,7 @@ def test_a_table_recovered_after_the_liveness_snapshot_is_still_refused(tmp_path
     Driven deterministically rather than by timing: the undrop is re-registered from inside the snapshot's own read,
     right after it returns, which lands it exactly in the window. Nothing here is a sleep or a thread.
     """
-    estate = _Estate(tmp_path)
+    estate = _Estate(tmp_path, maintenance_database)
     canonical, location = estate.drop_recoverably("team", "orders")
 
     real_liveness = mod.liveness_across

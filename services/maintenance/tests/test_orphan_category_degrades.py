@@ -6,13 +6,13 @@ you nothing about the other six." The walk's filesystem construction is a storag
 transient S3 failure there reports its categories unavailable and keeps the store categories that completed.
 """
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
 import pyarrow.fs as pafs
 import pytest
 from pydantic import SecretStr
+from tests.postgres_fixtures import OpenedPool
 
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
@@ -26,7 +26,7 @@ class _NoBuckets:
         return {"Buckets": []}
 
 
-def _run(tmp_path: Path) -> mod.ReconcileReport:
+def _run(tmp_path: Path, maintenance: OpenedPool) -> mod.ReconcileReport:
     settings = MaintenanceSettings(
         s3_bucket="lance-catalog",
         # BOTH halves. The key used to default to the RustFS tenant root, so this fixture got a working
@@ -37,18 +37,17 @@ def _run(tmp_path: Path) -> mod.ReconcileReport:
     )
     (tmp_path / "control").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
-    return asyncio.run(
-        mod.reconcile_walking(
-            settings,
-            None,
-            control_root=f"file://{tmp_path / 'control'}",
-            namespace_root=f"file://{tmp_path / 'data'}",
-            bucket_client=_NoBuckets(),
-        )
+    return maintenance.run(
+        mod.reconcile_walking,
+        settings,
+        None,
+        control_root=f"file://{tmp_path / 'control'}",
+        namespace_root=f"file://{tmp_path / 'data'}",
+        bucket_client=_NoBuckets(),
     ).report
 
 
-def test_a_filesystem_that_cannot_be_built_degrades_the_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_filesystem_that_cannot_be_built_degrades_the_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened_maintenance_pool: OpenedPool) -> None:
     real = mod.fs_and_base
 
     def _boom(uri: str, storage_options: StorageOptions) -> tuple[pafs.FileSystem, str]:
@@ -60,7 +59,7 @@ def test_a_filesystem_that_cannot_be_built_degrades_the_walk(tmp_path: Path, mon
 
     monkeypatch.setattr(mod, "fs_and_base", _boom)
 
-    report = _run(tmp_path)
+    report = _run(tmp_path, opened_maintenance_pool)
 
     assert {"unregistered_datasets", "absent_datasets"}.isdisjoint(report.counts), "a category whose walk blew up must not report a count"
     assert {"unregistered_datasets", "absent_datasets"} <= {u.category for u in report.unavailable}

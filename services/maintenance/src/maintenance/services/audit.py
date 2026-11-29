@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.records import location_claims, trash
 from lakehouse.records.base_registry import BaseRegistry
@@ -62,10 +63,12 @@ class Reconciling(Protocol):
     """How a run builds its drift report: the audit's (:func:`reconcile`), or the scan's with the storage walk
     (:func:`reconcile_walking`)."""
 
-    async def __call__(self, settings: MaintenanceSettings, grants: GrantCensusReader | None = None, *, control_root: str | None = None) -> Reconciled: ...
+    async def __call__(
+        self, settings: MaintenanceSettings, grants: GrantCensusReader | None = None, *, database: Database, control_root: str | None = None
+    ) -> Reconciled: ...
 
 
-async def run_audit(settings: MaintenanceSettings, *, queue: TaskQueue | None) -> dict[str, Any]:
+async def run_audit(settings: MaintenanceSettings, *, queue: TaskQueue | None, database: Database) -> dict[str, Any]:
     """The hourly audit: the drift report without the storage walk, its repairs, the release of every drop past its
     deadline (ADR 0146), and last the tasks and the orphan checks no schedule holds.
 
@@ -73,15 +76,15 @@ async def run_audit(settings: MaintenanceSettings, *, queue: TaskQueue | None) -
     noticed. It leaves the walk to the daily scan (:func:`run_scan`, owner 2026-11-09), and with it the purge, whose gate
     refuses a report whose run walked no storage (:func:`maintenance.services.purge.report_is_clean`).
     """
-    payload, found = await _report_and_repair(settings, reconcile)
-    if settings.store_events_expected and (bucket_events := await run_in_threadpool(report_bucket_events, settings)) is not None:
+    payload, found = await _report_and_repair(settings, reconcile, database=database)
+    if settings.store_events_expected and (bucket_events := await run_in_threadpool(report_bucket_events, settings, database)) is not None:
         payload["store_events"] = bucket_events.model_dump()
     if queue is not None:
         payload["unscheduled"] = await _queue_what_holds_nothing(settings, queue, found.sources)
     return payload
 
 
-async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter) -> dict[str, Any]:
+async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter, database: Database) -> dict[str, Any]:
     """The daily scan: the drift report WITH the storage walk, its repairs and the release, then the #79 expired-trash
     purge, then the catalog's reclaim of the `Idempotency-Key` records past their lifetime.
 
@@ -90,10 +93,11 @@ async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter) ->
     reading a stored or previous report would certify a state that no longer exists. Reclamation is off by default
     (`MAINTENANCE_TRASH_PURGE_ENABLED`), so on the shipped configuration this adds one report key and deletes nothing.
     """
-    payload, found = await _report_and_repair(settings, reconcile_walking)
+    payload, found = await _report_and_repair(settings, reconcile_walking, database=database)
     purged = await purge_expired_trash(
         settings,
         report=found.report,
+        database=database,
         control=control,
         control_root=settings.resolved_control_root,
     )
@@ -144,11 +148,11 @@ async def _reclaim_idempotency_keys(settings: MaintenanceCatalogDoor) -> dict[st
     return {"reclaimed": reclaimed, "kept": kept, "left": left, "unreadable": unreadable}
 
 
-async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconciling) -> tuple[dict[str, Any], Reconciled]:
+async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconciling, *, database: Database) -> tuple[dict[str, Any], Reconciled]:
     """One cross-store drift REPORT as ``reconciling`` builds it (the audit's, or the scan's with the storage walk), the
     repairs it justifies and the release of every drop past its deadline; the payload to log, and the report with the
     stores it read, for a caller whose next step either gates."""
-    found = await reconciling(settings, partial(grant_census, settings), control_root=settings.resolved_control_root)
+    found = await reconciling(settings, partial(grant_census, settings), database=database, control_root=settings.resolved_control_root)
     report = found.report
     payload = report.model_dump(mode="json")
     summary = {
@@ -242,7 +246,7 @@ async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconci
     # ADR 0146: every run asks the catalog to release the drops past their deadline, at most
     # `MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK` of them and the rest reported capped, ungated by the report and by the
     # purge's opt-in, since a release deletes no byte. Before the purge, which then finds nothing left to revoke.
-    payload["trash_release"] = await _release_expired_trash(settings)
+    payload["trash_release"] = await _release_expired_trash(settings, database)
     # ADR 0198 §1: a clone's tag a door could not release is released by the catalog, asked here; it deletes no byte.
     payload["clone_endings"] = (await finish_clone_endings(settings)).model_dump(mode="json")
     # ADR 0188 as amended ([[LH-576]]): what a failed door left to announce is sent by the catalog, asked here.
@@ -277,10 +281,10 @@ async def _finish_announcement_intents(settings: MaintenanceCatalogDoor) -> dict
     return {"finished": finished, "sent": sent, "unlanded": unlanded, "left": left}
 
 
-async def _release_expired_trash(settings: MaintenanceSettings) -> dict[str, Any]:
+async def _release_expired_trash(settings: MaintenanceSettings, database: Database) -> dict[str, Any]:
     """One tick's release of the drops past their deadline, logged NAMED at WARNING when it did or kept anything: each
     entry removed every grant on an object, and a count names no one to check."""
-    released = await release_expired_trash(settings, control_root=settings.resolved_control_root)
+    released = await release_expired_trash(settings, database=database, control_root=settings.resolved_control_root)
     if released.released or released.kept or released.capped or released.reason:
         log.warning(
             "trash_release_result",

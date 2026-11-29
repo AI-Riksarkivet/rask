@@ -18,7 +18,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerialize
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.lancekit.features import TableFileFormat
 from lakehouse.records.maintenance_due import CompactionDue, IndexDue
-from lakehouse.records.warehouse_records import DeleteMode, WarehouseStatus
+from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus
 
 
 #: An instant a registry record keeps as ``datetime.isoformat`` text, served as that text (``+00:00`` for UTC, where an
@@ -740,42 +740,51 @@ class WarehouseResponse(BaseModel):
     bucket: str
     root_uri: str
     project: str
-    #: Absent on a record that names none, which is active.
-    status: WarehouseStatus | None = None
-    # #123: the delete-door safety, finally OBSERVABLE — records carry "true" (string), coerced here.
-    # None on unprotected/pre-protection records (exclude_none keeps them byte-identical on the wire).
+    status: WarehouseStatus
+    #: True while the warehouse's delete is refused without `force=true`; absent while it is unprotected.
     protected: bool | None = None
     #: Who armed the protection (the OpenFGA user they are, `system:declaration`, or `anonymous` where no caller was
     #: verified), so a refused delete can be traced to its armer ([[LH-548]]); None while unprotected.
     protected_by: str | None = None
-    # Which warehouse the project marked primary, made OBSERVABLE: an operator has to be able to read back which
-    # record they marked. None on unmarked records (exclude_none keeps them byte-identical on the wire).
+    #: True on the warehouse its project marked primary, so an operator reads back which one they marked; absent on the
+    #: others.
     primary: bool | None = None
-    # [[LH-067]] Which object store this warehouse is reached at. Readable back for the same reason
-    # `primary` is: an operator who set it must be able to confirm what the record now says, and
-    # "which store" is the field whose being wrong looks like a missing table rather than like
-    # misconfiguration. None on records using the estate endpoint.
+    #: The object store the warehouse is reached at ([[LH-067]]), where a create named it: "which store" is the field
+    #: whose being wrong looks like a missing table rather than like misconfiguration. Absent for the estate's.
     endpoint: str | None = None
-    # [[LH-067]] The NAME of the secret holding this warehouse's credential, never the credential, and
-    # safe to expose precisely because it is a reference: it identifies a key in the secret store,
-    # and holding it grants nothing without access to that store. No request sets it and no door reads
-    # it ([[LH-205]]), which is why a record naming another store is refused rather than served.
-    credential_ref: str | None = None
-    created_at: StoredInstant | None = None
+    created_at: StoredInstant
     # `git` while git declares the warehouse ([[XC-213]]): its doors then refuse a change to its status, protection,
     # delete profile and its delete, which the declaration owns. `self` for a warehouse its own doors manage.
     managed_by: Literal["git", "self"] = "self"
     #: The warehouse's own delete profile; None where it takes the estate's.
     delete_profile: DeleteProfile | None = None
 
-    @model_validator(mode="before")
     @classmethod
-    def _profile_from_record(cls, data: Any) -> Any:  # noqa: ANN401 — the record or a model, as pydantic hands it
-        """A record keeps its profile as the strings ``delete_mode`` and ``trash_grace_days``."""
-        if isinstance(data, dict) and data.get("delete_mode") not in (None, DeleteMode.ESTATE) and "delete_profile" not in data:
-            grace = data.get("trash_grace_days")
-            return {**data, "delete_profile": {"mode": data["delete_mode"], "grace_days": float(grace) if grace else None}}
-        return data
+    def of(cls, record: WarehouseRecord) -> Self:
+        """The answer a door gives for the warehouse ``record``."""
+        mode = record.delete_mode
+        return cls(
+            id=record.id,
+            bucket=record.bucket,
+            root_uri=record.root_uri,
+            project=record.project,
+            status=record.status,
+            protected=True if record.protected else None,
+            protected_by=record.protected_by,
+            primary=True if record.primary else None,
+            endpoint=record.endpoint,
+            created_at=record.created_at,
+            managed_by="git" if record.managed_by == "git" else "self",
+            delete_profile=None if mode in (None, DeleteMode.ESTATE) else DeleteProfile(mode=mode, grace_days=record.trash_grace_days),
+        )
+
+
+class WarehouseListing(BaseModel):
+    """A page of the warehouses the caller may see, and the token that resumes the listing after it; no token once the
+    listing is done."""
+
+    warehouses: list[WarehouseResponse]
+    page_token: str | None = None
 
 
 class VendedCredentials(BaseModel):
@@ -1111,7 +1120,7 @@ class DeleteWarehouseResponse(BaseModel):
 
 
 class ProjectWarehouse(BaseModel):
-    """One warehouse owned by the project — the registry facts an estate observer needs at a glance."""
+    """One warehouse of the project: what an estate observer needs at a glance."""
 
     id: str
     bucket: str
@@ -1119,14 +1128,14 @@ class ProjectWarehouse(BaseModel):
 
 
 class ProjectResponse(BaseModel):
-    """A derived tenant: its name, the warehouses claiming it, its effective FGA admins (``[]`` when
-    FGA is off/unavailable — degraded, never fabricated), and its deletion protection."""
+    """A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off or
+    unavailable: degraded, never fabricated), and its deletion protection."""
 
     project: str
     warehouses: list[ProjectWarehouse]
     admins: list[str]
     #: Whether the project's delete is refused without `force=true` ([[LH-549]]), set and cleared through
-    #: `POST /management/v1/projects/{project_id}/protection`; a tenant no registry record names is never protected.
+    #: `POST /management/v1/projects/{project_id}/protection`.
     protected: bool = False
     #: Who armed the protection (the OpenFGA user they are, `system:declaration`, or `anonymous` where no caller was
     #: verified); None while the project is unprotected.
@@ -1134,6 +1143,14 @@ class ProjectResponse(BaseModel):
     #: `git` while git declares the project ([[XC-213]]): its doors then refuse a change to its protection and its
     #: delete, which the declaration owns. `self` for a project its own doors manage.
     managed_by: Literal["git", "self"] = "self"
+
+
+class ProjectListing(BaseModel):
+    """A page of the projects the caller may see, and the token that resumes the listing after it; no token once the
+    listing is done."""
+
+    projects: list[ProjectResponse]
+    page_token: str | None = None
 
 
 class CreateProjectRequest(RequestBody):

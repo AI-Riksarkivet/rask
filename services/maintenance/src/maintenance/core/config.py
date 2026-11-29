@@ -110,9 +110,9 @@ class MaintenanceStore(StoreIdentitySettings):
     # BOUNDED at both ends deliberately. 0 walks nothing; an unbounded walk is not a freedom but a
     # foot-gun, because the walk lists every directory it descends into, in every bucket.
     discovery_max_depth: int = Field(default=3, ge=1, le=16, alias="MAINTENANCE_DISCOVERY_MAX_DEPTH")
-    # The reconciler reads the catalog's registries (`_projects/`, `_warehouses/`) off the control root.
-    # Defaults to the primary bucket, matching the catalog's own LANCE_CONTROL_ROOT default; override
-    # only when the catalog's control root has been moved.
+    # The reconciler reads the catalog's records kept on the control root (the trash, the location claims); the
+    # project and warehouse registries are rows of the catalog's database. Defaults to the primary bucket, matching the
+    # catalog's own LANCE_CONTROL_ROOT default; override only when the catalog's control root has been moved.
     control_root: str = Field(default="", alias="MAINTENANCE_CONTROL_ROOT")
     #: THE CATALOG'S ``LANCE_EXTERNAL_BLOB_BASES``, under the same name the catalog and ingest read ([[LH-279]]).
     #: A base inside one of these, declared as a plain base, is sanctioned by configuration as a pointer

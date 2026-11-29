@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, status
 from lance_namespace import InvalidInputError, NamespaceAlreadyExistsError, PermissionDeniedError, TableNotFoundError
-from starlette.concurrency import run_in_threadpool
 
 from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep
@@ -61,13 +60,15 @@ log = logging.getLogger(__name__)
 management_router = APIRouter(prefix="/management/v1/projects", tags=["roles"])
 
 
-async def _project_gate(*, context: AuthzContext, project_id: str, relation: str) -> OpenFgaClient:
+async def _project_gate(*, context: AuthzContext, database: Database, project_id: str, relation: str) -> OpenFgaClient:
     """The client, once the caller holds ``relation`` on an existing ``project_id``; else the missing project's 404."""
     try:
         await door_gates.require_relation(context, relation=relation, obj=fga_ids.project_object(project_id))
     except PermissionDeniedError as exc:
         raise TableNotFoundError(f"project not found: {project_id}") from exc
-    if await run_in_threadpool(project_registry.get_project, context.settings.registry_root, context.settings.storage_options(), project_id) is None:
+    async with database.reading() as session:
+        registered = await project_registry.get_project(session, project_id)
+    if registered is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     return decisions.require_fga(context.settings, context.client, feature="roles")
 
@@ -116,7 +117,7 @@ async def create_role(
         NamespaceAlreadyExistsError: A standing role of the project holds the name.
     """
     require_names([body.name])
-    wired = await _project_gate(context=context, project_id=project_id, relation="can_create_role")
+    wired = await _project_gate(context=context, database=database, project_id=project_id, relation="can_create_role")
     actor = caller_subject(context.token)
     role_id = uuid.uuid4()
     obj = roles.role_object(role_id)
@@ -148,7 +149,7 @@ async def create_role(
 @management_router.get("/{project_id}/roles")
 async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, database: DatabaseDep) -> RoleList:
     """The project's standing roles, ordered by name, gated on ``can_list_roles``; a role's assignees are its own read."""
-    await _project_gate(context=context, project_id=project_id, relation="can_list_roles")
+    await _project_gate(context=context, database=database, project_id=project_id, relation="can_list_roles")
     async with database.reading() as session:
         records = await roles.list_roles(session, project_id)
     return RoleList(roles=[Role(**record.model_dump()) for record in records])

@@ -12,17 +12,20 @@ backend reloads a held ``__manifest`` by probing only the version after it (lanc
 import importlib.util
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from secrets import token_hex
 from typing import TYPE_CHECKING, cast
 
+import boto3
 import lance
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import CreateNamespaceRequest, DropNamespaceRequest, connect
+from lance_namespace import CreateNamespaceRequest, DropNamespaceRequest, LanceNamespace, connect
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.storage.options import StorageOptions
-from tests import seeding
+from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import seeding, served_warehouses
 from tests.app_state import app_of
+from tests.postgres_server import PostgresDatabase
 
 
 if TYPE_CHECKING:
@@ -30,38 +33,46 @@ if TYPE_CHECKING:
 
 
 class Catalog(BaseModel):
-    """The catalog app over a ``dir`` estate root, and a registered warehouse's root beside it."""
+    """The catalog app over a ``dir`` estate root, a registered warehouse on its bucket, and the database its row is in."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     client: TestClient
     estate: str
-    warehouse: str
+    warehouse: WarehouseRecord
+    database_url: str
 
 
 @pytest.fixture
-def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Catalog]:
-    """The catalog with its own namespace connections, keeping no ``__manifest`` version but the latest."""
-    estate, warehouse = tmp_path / "estate", tmp_path / "warehouse"
+def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Catalog]:
+    """The catalog with its own namespace connections, keeping no ``__manifest`` version but the latest, its tenant's
+    warehouse on a bucket of a moto server."""
+    estate = tmp_path / "estate"
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(estate),
+        "LANCE_S3_ENDPOINT": moto_url,
         "LANCE_S3_ACCESS_KEY_ID": "test",
         "LANCE_S3_SECRET_ACCESS_KEY": "test",
         "LANCE_MANIFEST_RETAIN_SECONDS": "0",
     }.items():
         monkeypatch.setenv(key, value)
     from catalog.core.config import get_settings
-    from catalog.services import warehouses
 
     get_settings.cache_clear()
     from catalog.main import app
 
-    seeding.put_warehouse(str(estate), StorageOptions(), {"id": "tenant", "bucket": "tenant", "project": "p", "root_uri": str(warehouse)})
-    warehouses.ensure_catalog_row(connect("dir", {"root": str(warehouse)}), "tenant")
+    served = served_warehouses.serve_warehouse(catalog_database.url, get_settings(), {"id": "tenant", "project": "p"})
     with TestClient(app) as client:
-        yield Catalog(client=client, estate=str(estate), warehouse=str(warehouse))
+        yield Catalog(client=client, estate=str(estate), warehouse=served, database_url=catalog_database.url)
     get_settings.cache_clear()
+
+
+def _tenant(catalog: Catalog) -> LanceNamespace:
+    """The tenant warehouse's directory catalog, as a second writer to its root opens it."""
+    from catalog.core.config import get_settings
+
+    return served_warehouses.catalog_of(get_settings(), catalog.warehouse)
 
 
 def _reclaim(catalog: Catalog) -> ManifestReclaimTick:
@@ -109,12 +120,19 @@ def failed_roots(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[int]]:
     return counts
 
 
+def _index(root: str, version: int | None = None) -> lance.LanceDataset:
+    """The ``__manifest`` index at ``root``, at ``version`` or its latest, opened on the catalog's own store options."""
+    from catalog.core.config import get_settings
+
+    return lance.dataset(f"{root}/__manifest", version=version, storage_options=get_settings().storage_options().in_clear())
+
+
 def _object_ids(root: str, version: int) -> list[str]:
-    return lance.dataset(f"{root}/__manifest", version=version).to_table(columns=["object_id"]).column(0).to_pylist()
+    return _index(root, version).to_table(columns=["object_id"]).column(0).to_pylist()
 
 
 def _versions(root: str) -> list[int]:
-    return [int(v["version"]) for v in lance.dataset(f"{root}/__manifest").versions()]
+    return [int(v["version"]) for v in _index(root).versions()]
 
 
 def test_the_reclaim_keeps_each_roots_history_bounded_and_the_catalog_reads_the_latest(catalog: Catalog) -> None:
@@ -125,30 +143,31 @@ def test_the_reclaim_keeps_each_roots_history_bounded_and_the_catalog_reads_the_
     replica.create_namespace(CreateNamespaceRequest(id=["lance_catalog", "other"]))
     replica.create_namespace(CreateNamespaceRequest(id=["lance_catalog", "gone"]))
     replica.drop_namespace(DropNamespaceRequest(id=["lance_catalog", "gone"]))
-    tenant = connect("dir", {"root": catalog.warehouse})
+    tenant = _tenant(catalog)
     for name in ("w_kept", "w_gone"):
         tenant.create_namespace(CreateNamespaceRequest(id=["tenant", name]))
     tenant.drop_namespace(DropNamespaceRequest(id=["tenant", "w_gone"]))
 
     _reclaim(catalog)
 
-    assert {root: len(_versions(root)) for root in (catalog.estate, catalog.warehouse)} == {catalog.estate: 1, catalog.warehouse: 1}
+    warehouse = catalog.warehouse.root_uri
+    assert {root: len(_versions(root)) for root in (catalog.estate, warehouse)} == {catalog.estate: 1, warehouse: 1}
     assert [v for v in _versions(catalog.estate) if "lance_catalog$gone" in _object_ids(catalog.estate, v)] == []
-    assert [v for v in _versions(catalog.warehouse) if "tenant$w_gone" in _object_ids(catalog.warehouse, v)] == []
+    assert [v for v in _versions(warehouse) if "tenant$w_gone" in _object_ids(warehouse, v)] == []
     listed = catalog.client.get("/v1/namespace/lance_catalog/list")
     assert listed.status_code == 200, listed.text
     assert sorted(listed.json()["namespaces"]) == ["kept", "other"]
 
 
-def test_a_root_the_reclaim_cannot_read_is_counted_and_leaves_the_others(failed_roots: Callable[[], list[int]], catalog: Catalog, tmp_path: Path) -> None:
+def test_a_root_the_reclaim_cannot_read_is_counted_and_leaves_the_others(failed_roots: Callable[[], list[int]], catalog: Catalog, moto_url: str) -> None:
     """A root whose index Lance cannot open fails alone: the tick still completes, reclaims every other root, and counts
     the failure on a series the catalog created at 0 when it started, so the first failure is an increase."""
-
-    broken = tmp_path / "broken"
-    (broken / "__manifest" / "_versions").mkdir(parents=True)
-    (broken / "__manifest" / "_versions" / "1.manifest").write_bytes(b"not a Lance manifest")
-    seeding.put_warehouse(catalog.estate, StorageOptions(), {"id": "broken", "bucket": "broken", "project": "p", "root_uri": str(broken)})
-    tenant = connect("dir", {"root": catalog.warehouse})
+    broken = f"broken-{token_hex(4)}"
+    store = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
+    store.create_bucket(Bucket=broken)
+    store.put_object(Bucket=broken, Key="__manifest/_versions/1.manifest", Body=b"not a Lance manifest")
+    seeding.put_warehouse(catalog.database_url, {"id": "broken", "bucket": broken, "project": "p"})
+    tenant = _tenant(catalog)
     for name in ("one", "two"):
         tenant.create_namespace(CreateNamespaceRequest(id=["tenant", name]))
 
@@ -156,7 +175,8 @@ def test_a_root_the_reclaim_cannot_read_is_counted_and_leaves_the_others(failed_
 
     tick = _reclaim(catalog)
 
-    assert (at_start, tick.failed, [done.root for done in tick.reclaimed], failed_roots()) == ([0], 1, [catalog.estate, catalog.warehouse], [1])
+    expected = ([0], 1, [catalog.estate, catalog.warehouse.root_uri], [1])
+    assert (at_start, tick.failed, [done.root for done in tick.reclaimed], failed_roots()) == expected
 
 
 class _Clock:

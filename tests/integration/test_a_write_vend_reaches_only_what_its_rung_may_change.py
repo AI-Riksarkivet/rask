@@ -46,10 +46,9 @@ from moto.sts.models import sts_backends
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import control_prefixes, file_identities, history_fences, location_claims, trash
+from lakehouse.records import file_identities, history_fences, location_claims, trash
 from lakehouse.records.record_store import record_key
 from tests.iam_verdict import permits
-from tests.integration import store_requests
 from tests.live_server import serve
 
 
@@ -225,43 +224,6 @@ def test_a_held_table_is_vended_no_maintain_tier(estate: _Estate, tier: _Tier, a
     vended = estate.client.post(f"/management/v1/table/{_TABLE}/credentials", params={"tier": tier})
 
     assert (vended.status_code, vended.headers["content-type"], vended.json().get("code")) == answer, vended.text
-
-
-def test_a_claim_on_the_tables_bucket_that_cannot_be_read_is_vended_no_maintain_tier(estate: _Estate) -> None:
-    """[[XC-084]] The claim on the table's bucket names the project whose policy may govern the table, so a claim that
-    cannot be read as one may hide that policy's hold: whether the table's history may be reclaimed is unknown. The
-    maintain tier is refused with the hold's own code, since no retry reads the claim otherwise until someone writes it
-    again, and nothing is vended that could delete what the hold keeps."""
-    estate.s3.put_object(Bucket=estate.bucket, Key=f"{control_prefixes.BUCKET_CLAIMS}/{estate.bucket}.json", Body=b'{"project": ')
-
-    vended = estate.client.post(f"/management/v1/table/{_TABLE}/credentials", params={"tier": "maintain"})
-
-    assert (vended.status_code, vended.headers["content-type"], vended.json().get("code")) == (
-        409,
-        "application/problem+json",
-        ErrorCode.INVALID_TABLE_STATE,
-    ), vended.text
-
-
-def test_a_claim_read_the_store_does_not_answer_is_vended_no_maintain_tier(estate: _Estate, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read of the claim on the table's bucket that the store did not answer says nothing about whether the table is
-    held: no maintain-tier credential is vended, and the caller is told to retry (503, code 17), where a claim that cannot
-    be read as one is refused with the hold's own code ([[LH-572]]). The store answers every claim read 503 and forwards
-    the rest."""
-    from catalog.core.config import get_settings
-
-    with store_requests.counted(moto_url) as store, store.answering_unavailable(lambda request: f"/{control_prefixes.BUCKET_CLAIMS}/" in request.path):
-        monkeypatch.setenv("LANCE_S3_ENDPOINT", store.url)
-        get_settings.cache_clear()
-        vended = estate.client.post(f"/management/v1/table/{_TABLE}/credentials", params={"tier": "maintain"})
-    monkeypatch.setenv("LANCE_S3_ENDPOINT", moto_url)
-    get_settings.cache_clear()
-
-    assert (vended.status_code, vended.headers["content-type"], vended.json().get("code")) == (
-        503,
-        "application/problem+json",
-        ErrorCode.SERVICE_UNAVAILABLE,
-    ), vended.text
 
 
 def _dropped(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, grace_days: str, name: str = "gone") -> tuple[str, str]:

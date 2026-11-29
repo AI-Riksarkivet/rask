@@ -50,6 +50,27 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    policies, cadence stamps and the due list, data contracts, labels, erasure obligations and releases, clone endings,
    idempotency keys, timer claims, and the announcement intents with both outboxes. Protection and trash are columns of
    one row a governed object, keyed by its uuid (ADR 0173); a bucket claim is a unique column of its warehouse's row.
+   *Amended 2026-11-29 ([[LH-617]]):* the project and warehouse registries, the bucket claims and the declared grants
+   are rows (`rask.projects`, `rask.warehouses`, `rask.declared_grants`, revision 0005). A warehouse's row holds its
+   bucket under a unique constraint, a deleted row included, so a bucket backs one warehouse, of one project or of two,
+   and of two creates naming one bucket or one id at once the database admits one: the other is refused 409 (code 2)
+   and leaves no row, tuple or catalog row. Its root is its bucket's, `s3://<bucket>`, derived and never stored. A
+   delete that keeps the bucket's bytes keeps the row with `deleted_at` set: the warehouse is absent at every door, its
+   bucket stays claimed, a create of the same id, project and bucket brings it back, and the purge of its bytes removes
+   the row. A warehouse names its project by a foreign key and its create holds the project's row `FOR SHARE` until it
+   commits, so no project is deleted from under a warehouse: the delete refuses 409 naming each, kept ones included.
+   A warehouse's delete marks the row it read (`deleting_by`) before its first destructive step, so a create of the id
+   is refused 409 (code 14) until the delete has ended it, and the delete's end acts only on the row it marked: that
+   row's grants and the row end in one transaction holding it, after the bytes when it purges them. A project's or a
+   warehouse's mark is the delete's compare of what it judged: it lands only while the row is the one the delete read,
+   unchanged in its protection and in git's declaration of it, so a delete whose object was protected or declared in git
+   after its checks changes nothing and answers 409 (code 14). A marked row takes no door's change (status,
+   protection) and no tick's adoption: each answers 409 (code 14), so nothing is left marked under git's declaration,
+   where neither the delete's re-issue nor a tick could finish it. Both listings page
+   by `(created_at, id)` (`limit`, `page_token`) and read one page of rows. Residual, carried to #869 (owner,
+   2026-11-29): two deletes of one warehouse or project at once are not exclusive, since the mark names no attempt;
+   once one ends and a create makes the object again, the other's steps before its end (its catalog row's drop, its
+   purge) act on the new one. A delete that runs alone, and the finishing of one that crashed, are #869's.
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The
@@ -71,6 +92,12 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    failure; a tuple that removes access on a move is written before the commit; tuples of a dropped object go after
    it; bytes are deleted by a task, never in the request. A commit whose outcome is unknown is an error of its own, and
    nothing is cleaned up after one.
+   *Amended 2026-11-29 ([[LH-617]]):* a project's or a warehouse's create takes its id's advisory lock first, so creates
+   of one id are ordered (`catalog.services.granted_creates`). A grant that fails is taken back while the transaction
+   still holds the id, before a create waiting on it has written anything; a commit the database refuses is taken back
+   under the id's lock, and only while no row of the id stands, so no failed create takes back the grants of one that
+   committed since. A create of a project that stands holds its row `FOR SHARE`, so a delete starting meanwhile takes
+   the grant it writes with the rest.
 7. **An event owed is a row written in the transaction of the change it announces**, relayed to the bus and marked
    sent. Events are not sent best effort after the commit: provenance is built from them, maintenance is driven by
    them, and Phase 1's fourth criterion is that they are correct.
@@ -113,6 +140,10 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     closed by a unique constraint, by a lock and a compare in one statement, or by an advisory lock taken before the
     check, and never by a stricter level. A transaction is never held open across a call to Lance, the object store or
     OpenFGA unless the step's order requires it, and no second connection is taken inside one.
+    *Amended 2026-11-29 ([[LH-617]]):* a create's grant and a delete's last revoke are such steps, written in OpenFGA
+    while their transaction holds the row and the id's advisory lock, so every session the catalog's and maintenance's
+    pools open carries `idle_in_transaction_session_timeout` (`postgres.catalog.pool.idleInTransactionTimeoutSeconds`,
+    300 s): the server ends a transaction its process stopped driving, and the locks with it, within that bound.
 11. **The schema is applied by the release**: a Job runs the migrations as a hook of the upgrade, every migration in
     one transaction behind an advisory lock; a pod waits for it and refuses to start against a schema behind or ahead
     of its own; there are no down migrations.
@@ -139,6 +170,13 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     stock client keeps opening, appending to and reading its table on the credentials the catalog vends throughout,
     since no door on its path reads the database. Pinned by
     `services/catalog/tests/test_an_outage_of_the_catalogs_database_is_answered_and_named.py`.
+    *Amended 2026-11-29 ([[LH-617]]):* a door on a tenant's warehouse routes by that warehouse's row, so through an
+    outage every such door answers (a)'s 503, a describe, a vend and a listing included, and only the doors on the
+    estate's own warehouse (`lance_catalog`, which has no row) that commit nothing answer as with the database up. (b)'s
+    reason therefore reads: every tenant's doors need the database, and readiness still reports it and never gates, since
+    a replica out of rotation answers nothing, the estate's own warehouse included. (d) holds for a table of the estate's
+    own warehouse, and for its reads only: a stock client opens and reads it throughout, and its commit, judged by the
+    table's contract (the consequences, [[LH-616]]), lands nothing, which pylance reports as an unknown outcome.
 13. **Nothing is migrated.** The estate is pre-production: the records are rebuilt (projects, warehouses and grants
     from the git declaration), and each kind's object-store code, its repairer and their tests are deleted in the
     change that replaces it. The move goes kind by kind, each change deployed and read back before the next.
@@ -167,6 +205,9 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
   state join as their kinds move (#867, #869). Until they do, a door that commits nothing (a describe, a vend, a read)
   reads no governance record and answers through an outage of the database, while a commit answers 503 code 17 with
   `Retry-After` (`DatabaseUnansweredError`), which pylance reports as a commit whose outcome it does not know.
+  *Amended 2026-11-29 ([[LH-617]]):* a door on a tenant's warehouse routes by the warehouse's row, so that door
+  answers 503 code 17 through an outage too, a describe, a vend and a read included; only the estate's own warehouse,
+  which has no row, answers through one (decision 12).
 - A create, a drop, an undrop and a rename still span the database and `__manifest`; each is ordered, and finished
   after a crash from a row that says a step is owed. They become one transaction only if the names follow.
 - The measured gain is smaller than the hand-built arbitration's size suggests: of its 19,200 lines, 8,333 serve the

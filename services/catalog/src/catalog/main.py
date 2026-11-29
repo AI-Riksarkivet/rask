@@ -151,12 +151,14 @@ async def _ensure_estate_namespaces(app: FastAPI) -> None:
         delay = min(delay * 2, _PROVENANCE_RETRY_MAX_SECONDS)
 
 
-async def _backfill_warehouse_grants(app: FastAPI, threads: ThreadSet) -> None:
+async def _backfill_warehouse_grants(app: FastAPI) -> None:
     """Run the warehouse-grant backfill, reporting rather than raising. See its call site for why."""
     from catalog.api.warehouse_grant_backfill import backfill
 
     try:
-        seen, written, failures = await backfill(app_wire(app, "settings", Settings), app_wire(app, "fga", OpenFgaClient, none_is_off=True), threads=threads)
+        seen, written, failures = await backfill(
+            app_wire(app, "settings", Settings), app_wire(app, "fga", OpenFgaClient, none_is_off=True), database=app_wire(app, "database", Database)
+        )
     except Exception as exc:
         log.warning("warehouse_grant_backfill_error", extra={"error": str(exc)}, exc_info=exc)
         return
@@ -267,7 +269,7 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     #     exactly as it was, which is the state this repairs, not a worse one.
     #   * Per-replica repetition is harmless: every write is idempotent (`write_tuples` retries
     #     one-by-one past a duplicate), so replicas racing land the same tuples.
-    loops.start("warehouse-grant-backfill", partial(_backfill_warehouse_grants, app, loops.threads))
+    loops.start("warehouse-grant-backfill", partial(_backfill_warehouse_grants, app))
     # The estate's own warehouse row and the namespace lineage keeps its tables in, in the background for the
     # backfill's reasons: lineage retries its tables until the namespace exists, so a slow OpenFGA or store must not
     # delay this catalog's readiness. A name under the estate's warehouse is absent until the row is there.
@@ -389,10 +391,11 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     # key. Without it a notifier skips the watcher loop entirely and every catalog write in the
     # estate reaches its author and nobody else.
     #
-    # A name's project is its warehouse's, one registry read in the threadpool (pyarrow's filesystem is
-    # blocking). Best-effort by construction: `project_for` swallows a failure and degrades to `None`.
+    # A name's project is its warehouse's, one read of its row. Best-effort by construction: `project_for` swallows a
+    # failure and degrades to `None`.
     async def _resolve_project(warehouse_id: str) -> str | None:
-        return await run_in_threadpool(warehouses.project_of, settings.registry_root, settings.storage_options(), warehouse_id)
+        async with app_wire(app, "database", Database).reading() as session:
+            return await warehouses.project_of(session, warehouse_id)
 
     app.state.lineage_emitter = make_emitter(
         enabled=settings.lineage_emit_enabled,

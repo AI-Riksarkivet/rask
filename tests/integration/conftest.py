@@ -133,7 +133,15 @@ def claim_described(client: TestClient, fake_ns: MagicMock) -> Callable[[str], s
 
 
 @pytest.fixture
-def governed_catalog(openfga_store: Any, dex_issuer: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[GovernedCatalog]:  # noqa: ANN401 — the root conftest's fixtures
-    """The catalog on a real ``dir`` namespace, signed-in callers only, each decision OpenFGA's on a store of this test's own."""
-    with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch, held_namespace=True) as catalog:
+def governed_catalog(  # noqa: PLR0913 — the root conftest's fixtures
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+) -> Iterator[GovernedCatalog]:
+    """The catalog on a real ``dir`` namespace, signed-in callers only, each decision OpenFGA's on a store of this test's own;
+    a tenant warehouse is served from its bucket on a moto server (`GovernedCatalog.serve_warehouse`)."""
+    with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch, database_url=catalog_database.url, LANCE_S3_ENDPOINT=moto_url) as catalog:
         yield catalog

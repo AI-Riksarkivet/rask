@@ -5,7 +5,7 @@ the table, namespace and warehouse doors. Protection is a statement about the pr
 what the delete it guards asks, `can_administer` on the project. A member of the project and the estate's owner, who
 administers no project by that alone, are each answered the not-found a missing project gets, so the door tells nobody
 which ids exist. The project's read answers the flag and who armed it, and its delete refuses a protected project
-unless it is forced, and any project while a warehouse record it must judge cannot be read. A delete that failed after
+unless it is forced. A delete that failed after
 its revoke took its caller's own admin grant is finished by that caller asking again, or by the estate's owner.
 
 Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
@@ -29,7 +29,6 @@ from lakehouse.governed.audit import AUDIT_LOGGER, AuditOutcome
 from lakehouse.naming import CONTROL_ID_RE
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from lakehouse.records import control_prefixes
-from lakehouse.storage import conditional_records
 from lakehouse.storage.objectfs import fs_and_base
 from tests import seeding
 from tests.control_emitter_double import ControlEmitterDouble
@@ -185,8 +184,9 @@ def test_a_protected_projects_delete_is_refused_unless_forced(
         pytest.param(MEMBER, 404, False, id="a-member-is-refused"),
     ],
 )
-def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(
+def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(  # noqa: PLR0913 — the fixtures and the case
     estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     finisher: str,
@@ -198,7 +198,6 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(
     authorizes, or of the estate's owner, and by nobody else: an unfinished delete would leave a project no admin can
     reach. The finished delete is announced as the finisher's. The failure here is the catalog's database not answering
     the delete's read of the project's roles."""
-    settings = get_settings()
     listing = roles.list_roles
 
     async def unanswered_once(session: AsyncSession, project: str) -> list[RoleRecord]:
@@ -224,7 +223,7 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(
         if record.name == AUDIT_LOGGER and record.__dict__.get("audit.resource") == "estate:rask"
     }
     assert asked_on_the_estate == ESTATE_ASKED[finisher]
-    assert (conditional_records.read_json(settings.registry_root, settings.storage_options(), f"_projects/{PROJECT}.json") is None) is finished
+    assert (seeding.read_project(catalog_database.url, PROJECT) is None) is finished
     deleted = [(event.object_id, event.actor) for event in announced.events if event.action == "project_deleted"]
     assert deleted == ([(f"project:{PROJECT}", estate.person(finisher))] if finished else [])
     # The failed attempt's filing is finished once its door is gone: each change it filed is told under the id the retry
@@ -241,30 +240,16 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(
     assert sorted(late) == [("grant_revoked", estate.person(who)) for who in sorted((ADMIN, CO_ADMIN, MEMBER))]
 
 
-def test_a_project_that_still_holds_a_warehouse_is_refused_and_names_it_in_a_member_a_client_parses(estate: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+def test_a_project_that_still_holds_a_warehouse_is_refused_and_names_it_in_a_member_a_client_parses(
+    estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+) -> None:
     """The same door answers the same code (3) for a protected project, so the refusal's problem type tells the two
     apart and its `holds` member names what to delete first: no client reads either out of the sentence."""
-    settings = get_settings()
-    record = {"id": "acme-wh", "project": PROJECT, "bucket": "acme-lake", "root_uri": settings.registry_root}
-    seeding.put_warehouse(settings.registry_root, settings.storage_options(), record)
+    seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": PROJECT, "bucket": "acme-lake"})
 
     answer = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN))
 
     problem = answer.json()
     assert (answer.status_code, problem["code"], problem["type"], problem["holds"]) == (409, 3, "https://lance.org/problems/containerholdserror", ["acme-wh"])
-    assert estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN)).status_code == 200
-
-
-def test_a_projects_delete_is_refused_while_a_warehouse_record_cannot_be_read(estate: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """A project is deleted only once it holds no warehouse, and a record that cannot be read may be one of its own
-    ([[LH-572]]): read as absent, the project would go with a warehouse still naming it."""
-    settings = get_settings()
-    fs, base = fs_and_base(settings.registry_root, settings.storage_options())
-    fs.create_dir(f"{base}/_warehouses", recursive=True)
-    with fs.open_output_stream(f"{base}/_warehouses/wh-unreadable.json") as stream:
-        stream.write(b"{not json")
-
-    answer = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN))
-
-    assert (answer.status_code, answer.headers["content-type"], answer.json().get("code")) == (500, "application/problem+json", 18)
     assert estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN)).status_code == 200

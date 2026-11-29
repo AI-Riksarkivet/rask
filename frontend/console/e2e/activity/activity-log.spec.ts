@@ -34,7 +34,7 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 			},
 		},
 		'DELETE /management/v1/projects/acme?force=true': { project: 'acme', tuples_revoked: 1 },
-		'GET /management/v1/projects': [],
+		'GET /management/v1/projects': { projects: [] },
 	});
 
 	await page.goto('/projects/acme');

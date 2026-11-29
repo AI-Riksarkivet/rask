@@ -34,6 +34,7 @@ const WAREHOUSE = {
 	project: 'acme',
 	bucket: 'acme-bucket',
 	root_uri: 's3://acme-bucket',
+	created_at: '2026-07-01T00:00:00Z',
 	status: 'active',
 };
 
@@ -51,7 +52,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await signIn(context, { token });
 	await page.route('**/api/catalog/management/v1/me', (route) => json(route, ME_ALICE));
 	await seed(page, {
-		'GET /management/v1/projects': PROJECTS,
+		'GET /management/v1/projects': { projects: PROJECTS },
 		// No `GET /management/v1/projects/acme` seed: the only page that read it was `/catalog/projects/<p>`,
 		// which is deleted (see the drill test below).
 		// Wrapped in the seed's explicit {status, body} form ON PURPOSE: a bare object carrying its own

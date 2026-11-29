@@ -213,16 +213,8 @@ def _nested(catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCa
 
 
 def _in_a_warehouse(catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """acme's warehouse ``wh-a`` on the catalog's own root, holding ``wh-a$db$t``."""
-    import lance_namespace
-
-    from catalog.services import warehouses
-    from lakehouse.records.warehouse_records import WarehouseRecord
-
-    settings = get_settings()
-    record = {"id": "wh-a", "bucket": "wh-a", "root_uri": settings.root, "project": "acme", "status": "active", "created_at": "2026-11-20T00:00:00+00:00"}
-    warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(record))
-    warehouses.ensure_catalog_row(lance_namespace.connect("dir", {"root": settings.root}), "wh-a")
+    """acme's warehouse ``wh-a`` on a bucket of its own, holding ``wh-a$db$t``."""
+    catalog.serve_warehouse({"id": "wh-a", "project": "acme"})
     catalog.store.write(("project:acme", "project", "warehouse:wh-a"))
     made = catalog.client.post("/v1/namespace/wh-a$db/create", json={}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text

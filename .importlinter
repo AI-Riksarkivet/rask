@@ -268,6 +268,7 @@ ignore_imports =
     lakehouse.records.maintenance_policies -> lakehouse.storage.stored_objects
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri
     lakehouse.records.object_records -> lakehouse.storage.options
+    lakehouse.records.project_records -> lakehouse.database
     lakehouse.records.protection -> lakehouse.storage.options
     lakehouse.records.record_store -> lakehouse.storage.errors
     lakehouse.records.record_store -> lakehouse.storage.objectfs
@@ -279,8 +280,8 @@ ignore_imports =
     lakehouse.records.trash -> lakehouse.storage.conditional_records
     lakehouse.records.trash -> lakehouse.storage.objectfs
     lakehouse.records.trash -> lakehouse.storage.options
+    lakehouse.records.warehouse_records -> lakehouse.database
     lakehouse.records.warehouse_records -> lakehouse.naming
-    lakehouse.records.warehouse_records -> lakehouse.storage.options
 
 [importlinter:contract:the-lakehouse-is-not-built-on-a-workflow-engine]
 name = Phase 1 (3): no lakehouse service and nothing in the lakehouse library imports a workflow engine

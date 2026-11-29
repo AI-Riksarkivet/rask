@@ -49,6 +49,7 @@ from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims, protection
 from lakehouse.storage.options import StorageOptions
+from tests.app_state import app_holding
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
 from tests.unit.named_resolver import door_resolver
@@ -60,9 +61,9 @@ from tests.unit.no_uuids import NO_OBJECT_UUIDS
 _ROOT = "/nonexistent/bkt"
 
 
-def _resolver(settings: Settings, ns: Any, monkeypatch: pytest.MonkeyPatch) -> Resolver:
+def _resolver(settings: Settings, ns: Any, monkeypatch: pytest.MonkeyPatch, *, database: Database | None = None) -> Resolver:
     """The catalog's own request resolver, routing every name to the stand-in backend ``ns``, as the lifespan's estate
-    connection would."""
+    connection would; a request routed by a warehouse's row reads it from ``database``."""
     from starlette.requests import Request
 
     from catalog.api import dependencies
@@ -71,7 +72,8 @@ def _resolver(settings: Settings, ns: Any, monkeypatch: pytest.MonkeyPatch) -> R
         return ns
 
     monkeypatch.setattr(dependencies, "estate_namespace", _estate)
-    return Resolver(Request({"type": "http", "query_string": b"", "headers": []}), settings)
+    scope: dict[str, Any] = {"type": "http", "query_string": b"", "headers": []}
+    return Resolver(Request(scope if database is None else {**scope, "app": app_holding(database=database)}), settings)
 
 
 def _settings(tmp_path: Any, *, grace_days: int = 0) -> Settings:
@@ -732,18 +734,20 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
     _drop_namespace_cascade(settings, ns)
     ns.calls.clear()
 
-    asyncio.run(
-        n_ep.undrop_namespace(
-            id="bronze",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-            ns=ns,
-            root=_ROOT,
-            settings=settings,
-            token=None,
-            announcer=unfiled(NoopControlEmitter()),
-            resolver=_resolver(settings, ns, monkeypatch),
-        )
-    )
+    async def _undropped() -> None:
+        async with opened_catalog_database() as database:
+            await n_ep.undrop_namespace(
+                id="bronze",
+                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                ns=ns,
+                root=_ROOT,
+                settings=settings,
+                token=None,
+                announcer=unfiled(NoopControlEmitter()),
+                resolver=_resolver(settings, ns, monkeypatch, database=database),
+            )
+
+    asyncio.run(_undropped())
 
     creates = [c for c in ns.calls if c.startswith("create_namespace:")]
     assert creates == ["create_namespace:bronze:exist_ok", "create_namespace:bronze$inner:exist_ok"], "parents must exist before children"

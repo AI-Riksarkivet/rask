@@ -22,8 +22,10 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from botocore.exceptions import BotoCoreError, ClientError  # noqa: TID251 — every failure of the client's is one answer here: the bucket is unknown
+from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel, Field
 
+from lakehouse.database import Database
 from lakehouse.records import warehouse_records
 from lakehouse.storage.credential import StoreCredentialUnavailableError
 from lakehouse.storage.options import object_client
@@ -57,20 +59,21 @@ def covers_every_write(configuration: Mapping[str, Any]) -> bool:
     return False
 
 
-def report_bucket_events(settings: MaintenanceStore) -> BucketEventsReport | None:
+def report_bucket_events(settings: MaintenanceStore, database: Database) -> BucketEventsReport | None:
     """Ask the store about every governed bucket's event configuration, log each bucket with no rule for every object
     write (``maintenance_bucket_without_store_events``, WARNING) and each it could not ask about
     (``maintenance_bucket_store_events_unknown``, WARNING), and count each bucket on
     ``maintenance.store_event_buckets.checked`` by outcome: ``configured``, ``without`` or ``unknown``. A store refusing
     the read for every bucket counts every one unknown, which pages as surely as one missing its events.
 
-    None, counting nothing, when the governed set itself cannot be read (the warehouse registry or the store session):
-    a count over part of the set would read as fewer buckets missing their events.
+    None, counting nothing, when the governed set itself cannot be read (the catalog's database or the store session):
+    a count over part of the set would read as fewer buckets missing their events. Run on a thread of its own, which
+    reads the warehouses through ``database``.
     """
     try:
         options = settings.storage_options()
-        records = warehouse_records.read_warehouse_records(settings.resolved_control_root, options)
-    except (OSError, ValueError, StoreCredentialUnavailableError) as exc:
+        records = database.read_blocking(warehouse_records.standing_warehouses)
+    except (LanceNamespaceError, StoreCredentialUnavailableError) as exc:
         log.warning("maintenance_bucket_store_events_unchecked", extra={"error": f"{type(exc).__name__}: {exc}"[:300]})
         return None
     roots = (*settings.sweep_buckets, *warehouse_records.maintainable_buckets(records))

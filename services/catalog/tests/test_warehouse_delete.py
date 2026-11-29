@@ -22,7 +22,6 @@ from fastapi import Request
 from lance_namespace import (
     DescribeNamespaceRequest,
     DescribeNamespaceResponse,
-    InternalError,
     InvalidInputError,
     ListNamespacesRequest,
     ListNamespacesResponse,
@@ -42,11 +41,11 @@ from catalog.services import warehouses
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import request_on
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings, governed_settings
+from tests.postgres_server import PostgresDatabase
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 
@@ -111,28 +110,15 @@ def _request(root_uri: str = "s3://acme-bkt", ns: _FakeNamespace | None = None) 
     return request_on(connections=_Connections(root_uri, ns if ns is not None else _FakeNamespace()))
 
 
-def _seed(
-    settings: Settings,
-    *,
-    warehouse_id: str = "acme-wh",
-    project: str = "acme",
-    bucket: str = "acme-bkt",
-    protected: bool = False,
-) -> dict[str, str]:
-    """Write a warehouse record straight into the registry."""
-    so = settings.storage_options()
-    record = {
-        "id": warehouse_id,
-        "bucket": bucket,
-        "root_uri": f"s3://{bucket}",
-        "project": project,
-        "status": "active",
-        "created_at": "t",
-    }
-    if protected:
-        record["protected"] = "true"
-    seeding.put_warehouse(settings.registry_root, so, record)
-    return record
+def _seed(database_url: str, *, protected: bool = False) -> None:
+    """Hold warehouse ``acme-wh`` of acme on bucket ``acme-bkt`` as a row of the catalog's database at ``database_url``."""
+    seeding.put_warehouse(database_url, {"id": "acme-wh", "bucket": "acme-bkt", "project": "acme", "protected": protected})
+
+
+def _stands(database_url: str, warehouse_id: str = "acme-wh") -> bool:
+    """Whether the warehouse ``warehouse_id`` stands: held, and no delete of it finished."""
+    row = seeding.read_warehouse(database_url, warehouse_id)
+    return row is not None and row.deleted_at is None
 
 
 def _delete(
@@ -176,11 +162,11 @@ def test_deleting_a_warehouse_the_registry_never_heard_of_is_a_404(tmp_path: Any
         _delete(_settings(tmp_path), _request(), warehouse_id="ghost-wh")
 
 
-def test_a_warehouse_that_still_holds_namespaces_refuses_and_names_every_one_of_them(tmp_path: Any) -> None:
+def test_a_warehouse_that_still_holds_namespaces_refuses_and_names_every_one_of_them(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     # A 409 that does not say WHAT blocks it just moves the search to the user, so the refusal lists the
     # contents and the flag that would take them — and nothing is deleted behind it.
     settings = _settings(tmp_path)
-    _seed(settings)
+    _seed(catalog_database.url)
     ns = _FakeNamespace(held=("bronze", "silver"))
     with pytest.raises(NamespaceNotEmptyError) as exc:
         _delete(settings, _request(ns=ns))
@@ -190,20 +176,20 @@ def test_a_warehouse_that_still_holds_namespaces_refuses_and_names_every_one_of_
     # The names ride the problem as a member a client parses, so no client reads them out of the sentence.
     assert isinstance(exc.value, ContainerHoldsError)
     assert exc.value.extensions == {"holds": ["acme-wh$bronze", "acme-wh$silver"]}
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-wh") is not None
+    assert _stands(catalog_database.url)
     assert ns.dropped == []
 
 
-def test_a_delete_survives_a_warehouse_whose_own_row_is_already_gone(tmp_path: Any) -> None:
-    # Drift (a half-finished earlier delete dropped the warehouse's row last): refusing here would make the record
-    # undeletable by anyone, so the warehouse holds nothing and its registry record is still removed.
+def test_a_delete_survives_a_warehouse_whose_own_row_is_already_gone(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
+    # Drift (a half-finished earlier delete dropped the warehouse's row in its catalog last): refusing here would make the
+    # warehouse undeletable by anyone, so the warehouse holds nothing and its delete still finishes.
     settings = _settings(tmp_path)
-    _seed(settings)
+    _seed(catalog_database.url)
     ns = _FakeNamespace(missing=frozenset({"acme-wh"}))
     result = _delete(settings, _request(ns=ns), cascade=True)
     assert ns.dropped == []
     assert result.namespaces_dropped == []
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-wh") is None
+    assert not _stands(catalog_database.url)
 
 
 # --------------------------------------------------------------------------- #
@@ -211,11 +197,11 @@ def test_a_delete_survives_a_warehouse_whose_own_row_is_already_gone(tmp_path: A
 # --------------------------------------------------------------------------- #
 
 
-def test_the_bucket_survives_a_plain_delete(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_bucket_survives_a_plain_delete(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     # A catalog entry is recoverable, a customer's bucket is not — the two never share a default. The
     # purge primitive must not be reached AT ALL, not merely called with a flag that spares the data.
     settings = _settings(tmp_path)
-    _seed(settings)
+    _seed(catalog_database.url)
     purged: list[str] = []
     monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
 
@@ -227,9 +213,9 @@ def test_the_bucket_survives_a_plain_delete(tmp_path: Any, monkeypatch: pytest.M
     assert result.objects_purged == 0
 
 
-def test_purge_bucket_true_removes_the_bytes_and_reports_the_count(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_purge_bucket_true_removes_the_bytes_and_reports_the_count(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     settings = _settings(tmp_path)
-    _seed(settings)
+    _seed(catalog_database.url)
     purged: list[str] = []
 
     def fake_purge(bucket: str, _so: object) -> int:
@@ -244,61 +230,13 @@ def test_purge_bucket_true_removes_the_bytes_and_reports_the_count(tmp_path: Any
     assert result.objects_purged == 7  # the count the purge really returned, not the flag restated
 
 
-def test_a_purge_refuses_while_a_sibling_warehouse_still_claims_the_same_bucket(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The create door lets ONE project back two warehouses with one bucket (its cross-claim guard subtracts
-    the caller's own project, so one project may keep several warehouses on one bucket). A purge deletes
-    every object AND the bucket, so without a symmetric guard here, deleting one of the pair destroys the
-    other's data and leaves its record pointing at a bucket that no longer exists. Refuse, and name it."""
-    settings = _settings(tmp_path)
-    _seed(settings, warehouse_id="acme-work", bucket="acme-bkt")
-    _seed(settings, warehouse_id="acme-gold", bucket="acme-bkt")
-    purged: list[str] = []
-    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
-
-    with pytest.raises(NamespaceNotEmptyError) as exc:
-        _delete(settings, _request(), warehouse_id="acme-work", purge_bucket=True)
-
-    assert "acme-gold" in str(exc.value)
-    assert purged == []
-    # The refusal lands before ANY step: the warehouse the caller named is still registered.
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-work") is not None
-
-
-def test_a_purge_refuses_while_a_warehouse_record_cannot_be_read(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A record that cannot be read may be a sibling's claim on the same bucket ([[LH-572]]): read as absent, the purge
-    would delete the sibling's data, so it refuses before anything changes, as it refuses a sibling it can read."""
-    settings = _settings(tmp_path)
-    _seed(settings, warehouse_id="acme-work", bucket="acme-bkt")
-    (tmp_path / "_warehouses" / "acme-gold.json").write_text('{"id": "acme-gold", "bucket": "acme-')
-    purged: list[str] = []
-    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
-
-    with pytest.raises(InternalError, match="cannot be read as one"):
-        _delete(settings, _request(), warehouse_id="acme-work", purge_bucket=True)
-
-    assert purged == []
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-work") is not None
-
-
-def test_the_same_warehouse_deletes_fine_without_the_purge_flag(tmp_path: Any) -> None:
-    # The sibling guard bounds the BYTES, not the record — a shared bucket must not make a warehouse
-    # undeletable, only unpurgeable through this door.
-    settings = _settings(tmp_path)
-    _seed(settings, warehouse_id="acme-work", bucket="acme-bkt")
-    _seed(settings, warehouse_id="acme-gold", bucket="acme-bkt")
-    result = _delete(settings, _request(), warehouse_id="acme-work")
-    assert result.bucket_purged is False
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-work") is None
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-gold") is not None
-
-
-def test_a_purge_refuses_a_bucket_that_is_reserved_platform_storage(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_purge_refuses_a_bucket_that_is_reserved_platform_storage(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     """``create_warehouse`` refuses a warehouse over the catalog root/registry or a medallion zone bucket —
     but a record written before that guard existed still names one, and purging it would delete the whole
     estate's registry. The destroy door re-checks rather than trusting the create door's history."""
     settings = _settings(tmp_path)
     monkeypatch.setattr(type(settings), "reserved_bucket_set", property(lambda _self: frozenset({"acme-bkt"})))
-    _seed(settings)
+    _seed(catalog_database.url)
     purged: list[str] = []
     monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
 
@@ -307,7 +245,7 @@ def test_a_purge_refuses_a_bucket_that_is_reserved_platform_storage(tmp_path: An
 
     assert "reserved platform storage" in str(exc.value)
     assert purged == []
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-wh") is not None
+    assert _stands(catalog_database.url)
 
 
 # --------------------------------------------------------------------------- #
@@ -315,13 +253,8 @@ def test_a_purge_refuses_a_bucket_that_is_reserved_platform_storage(tmp_path: An
 # --------------------------------------------------------------------------- #
 
 
-def test_force_true_overrides_the_protection_flag(tmp_path: Any) -> None:
+def test_force_true_overrides_the_protection_flag(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     settings = _settings(tmp_path)
-    _seed(settings, protected=True)
+    _seed(catalog_database.url, protected=True)
     _delete(settings, _request(), force=True)
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-wh") is None
-
-
-# --------------------------------------------------------------------------- #
-# the gate
-# --------------------------------------------------------------------------- #
+    assert not _stands(catalog_database.url)

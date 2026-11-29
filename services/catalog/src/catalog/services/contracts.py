@@ -35,18 +35,17 @@ import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any, Final, Literal
 
-import psycopg
 import pyarrow as pa
 from lance_namespace import ConcurrentModificationError, InvalidInputError, InvalidTableStateError, UnsupportedOperationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import exc as sa_exc
-from sqlalchemy import func, text
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import primary_keys
 from catalog.core.rows import ContractRow
+from catalog.services.row_locks import waiting_at_most
 
 
 #: The ODCS keys that state a check on data or on time. The catalog runs neither, so a document carrying one is refused.
@@ -319,13 +318,6 @@ def require_evolves(standing: Contract | None, asked: Contract) -> None:
         )
 
 
-#: How long a set waits for another set holding the table's row, which it holds across its own read of the table: past
-#: it the set is told to try again, rather than queued behind a slow one.
-_SET_WAIT: Final = text("SET LOCAL lock_timeout = '10s'")
-#: The server's answer to a wait the lock timeout ended.
-_LOCK_NOT_AVAILABLE: Final = "55P03"
-
-
 _COLUMNS: Final = (col(ContractRow.table_uuid), col(ContractRow.document), col(ContractRow.version), col(ContractRow.set_by), col(ContractRow.set_at))
 
 
@@ -368,13 +360,9 @@ async def keep(
             .values(document=dict(document), version=seen.version + 1, set_by=actor, set_at=func.now())
             .returning(*_COLUMNS)
         )
-    await (await session.connection()).execute(_SET_WAIT)
-    try:
+    # A set holds the table's row across its own read of the table, so another waits for it only so long.
+    async with waiting_at_most(session, what=f"the contract of table {table_uuid}"):
         row = (await session.exec(statement)).mappings().first()
-    except sa_exc.OperationalError as exc:
-        if isinstance(exc.orig, psycopg.Error) and exc.orig.sqlstate == _LOCK_NOT_AVAILABLE:
-            raise ConcurrentModificationError(f"another set of the contract of table {table_uuid} holds it; set it again") from exc
-        raise
     if row is None:
         raise ConcurrentModificationError(f"the contract of table {table_uuid} changed while it was set; set it again")
     return _record(row)

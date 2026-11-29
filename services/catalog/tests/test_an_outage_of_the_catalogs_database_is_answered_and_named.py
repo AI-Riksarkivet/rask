@@ -1,7 +1,9 @@
 """An outage of the catalog's database is answered by each door that reads it, and named by readiness ([[LH-615]]).
 
-The database holds the catalog's governance records, and only a door that reads one needs it (a commit reads its table's
-contract as it is judged), so its outage is no outage of the catalog (ADR 0230 §12). A door that needs it answers the spec's ServiceUnavailable, 503 with code 17, saying when
+The database holds the catalog's governance records and its tenants' warehouses, so a door needs it when it reads a
+record (a commit reads its table's contract as it is judged) or routes to a tenant's warehouse by that warehouse's row;
+a door on the estate's own warehouse that commits nothing does not, so its outage is no outage of the whole catalog
+(ADR 0230 §12). A door that needs it answers the spec's ServiceUnavailable, 503 with code 17, saying when
 to come back (`lance_docs/ns_catalog/spec.yaml`, ServiceUnavailableErrorResponse: "The client should wait and retry. The
 service may additionally send a Retry-After header"), and never a server error, in its status or its words. Readiness
 names the database and keeps the replica in rotation, since a replica out of rotation answers nothing at all; liveness
@@ -47,6 +49,9 @@ from tests.postgres_server import PostgresDatabase, PostgresServer
 PRINCIPALS = "/management/v1/access/principals"
 #: A door that reads a governance record from the database, and one that writes one.
 CAROL, DAVE = "dex~carol", "dex~dave"
+#: A door on a name in a tenant's warehouse, whose route is its warehouse's row: unread, the name is never answered as
+#: absent, or it would be served as though no such warehouse stood.
+TENANT_TABLE = "/v1/table/wh-a$db$t/describe"
 #: The answer to a door whose database did not answer: the spec's ServiceUnavailable, which a retry may clear, with how
 #: soon to retry, and words that name no fault of the server's.
 UNAVAILABLE = (503, "application/problem+json", 17, "DatabaseUnansweredError", "Service Unavailable", "5")
@@ -102,6 +107,7 @@ def test_a_stopped_database_is_answered_unavailable_with_a_retry_hint_and_named_
     answers = [
         _answer(catalog.client.get(f"{PRINCIPALS}/{CAROL}", headers=catalog.bearer("root"))),
         _answer(catalog.client.delete(f"{PRINCIPALS}/{DAVE}", headers=catalog.bearer("root"))),
+        _answer(catalog.client.post(TENANT_TABLE, json={}, headers=catalog.bearer("root"))),
     ]
     recorded = _outage_records(caplog)
     during = _once_the_database_reads(lambda: _readiness(catalog.client.get("/readyz")), "unavailable")
@@ -115,10 +121,11 @@ def test_a_stopped_database_is_answered_unavailable_with_a_retry_hint_and_named_
         liveness.status_code,
     ) == (
         (200, "ready"),
-        [UNAVAILABLE, UNAVAILABLE],
+        [UNAVAILABLE, UNAVAILABLE, UNAVAILABLE],
         [
             ("WARNING", "database_unavailable", "GET", f"{PRINCIPALS}/{CAROL}", True, False),
             ("WARNING", "database_unavailable", "DELETE", f"{PRINCIPALS}/{DAVE}", True, False),
+            ("WARNING", "database_unavailable", "POST", TENANT_TABLE, True, False),
         ],
         (200, "degraded", "unavailable"),
         200,

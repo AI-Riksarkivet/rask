@@ -1,70 +1,65 @@
-"""The project registry's record: a tenant, as the catalog writes it and every reader holds it.
+"""The project registry: one row of ``rask.projects`` a tenant, in the catalog's database (ADR 0230).
 
-One JSON object per project under ``<control_root>/_projects/``, written by the catalog's project doors and the
-declaration converge. The catalog owns the writes (`catalog/services/projects.py`); the model lives here because
-maintenance reads the same records for its drift report and tenancy rebuild, and a per-service copy of the shape would
-drift.
+A tenant exists while its row stands. The catalog owns the writes (``catalog.services.projects``); the row and its read
+live here because maintenance reads the projects too, for its drift report and its tenancy rebuild.
 """
 
-from typing import Any
+from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import Boolean, Column, DateTime, Text, false, func
+from sqlmodel import Field as RowField
+from sqlmodel import SQLModel, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from lakehouse.records.record_store import UnreadableRecordError, parse_record
-
-
-__all__ = [
-    "ProjectRecord",
-    "UnreadableProjectRecordError",
-    "read",
-]
+from lakehouse.database import SCHEMA
 
 
-class UnreadableProjectRecordError(UnreadableRecordError):
-    """Raised when a project record is stored and cannot be read as one, so whether the tenant stands, is being deleted,
-    is protected or is git's is unknown. Names where the record sits and the fields that are not a record's."""
+__all__ = ["ProjectRecord", "ProjectRow", "project_record", "standing_projects"]
+
+
+class ProjectRow(SQLModel, table=True):
+    """A tenant as the catalog's database keeps it, shaped as revision 0005 creates it."""
+
+    __tablename__ = "projects"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    id: str = RowField(sa_column=Column(Text, primary_key=True))
+    created_at: datetime = RowField(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+    created_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    protected: bool = RowField(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    protected_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: Who owns the project's declaration (``git``); ``None``, its own doors do.
+    managed_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: The principal key of the caller who started the project's delete, while that delete is unfinished ([[LH-576]]).
+    deleting_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
 
 
 class ProjectRecord(BaseModel):
-    """A tenant. Existence lives in the record, so the id is the whole of its identity.
+    """A tenant as its row holds it."""
 
-    The fields a reader keys on are declared; every other field its writer stored rides along (``extra="allow"``), and
-    :meth:`stored` writes back exactly the fields the record was read with.
-    """
+    model_config = ConfigDict(frozen=True)
 
-    model_config = ConfigDict(extra="allow", frozen=True)
-
-    id: str = Field(min_length=1)
-    #: The principal key of the caller who started its delete, while that delete is unfinished ([[LH-576]]). From then
-    #: on the project is absent to every door but its delete.
-    deleting_by: str | None = Field(default=None, min_length=1)
-    created_at: str | None = None
+    id: str
+    created_at: datetime
     created_by: str | None = None
-    #: The deletion-protection flag (``true`` when armed) and who armed it.
-    protected: str | None = None
+    protected: bool = False
     protected_by: str | None = None
-    #: Who owns the project's declaration (``git``); absent, its own doors do.
     managed_by: str | None = None
+    #: From the start of its delete until the delete finishes the project is absent to every door but that delete.
+    deleting_by: str | None = None
 
     @property
     def is_being_deleted(self) -> bool:
         """Whether a delete of the project has started and not finished."""
         return self.deleting_by is not None
 
-    @property
-    def is_protected(self) -> bool:
-        """Whether deletion protection is armed: the flag reads ``true`` in any case."""
-        return (self.protected or "").lower() == "true"
 
-    def stored(self) -> dict[str, Any]:
-        """The record as it is written: the fields it was built or read with, and no other."""
-        return self.model_dump(mode="json", exclude_unset=True)
+def project_record(row: ProjectRow) -> ProjectRecord:
+    """The tenant ``row`` keeps, as every reader reads it."""
+    return ProjectRecord.model_validate(row.model_dump())
 
 
-def read(raw: object, *, at: str) -> ProjectRecord:
-    """``raw`` as a project record; ``at`` names where it sits, for the refusal.
-
-    Raises:
-        UnreadableProjectRecordError: It is no project record.
-    """
-    return parse_record(ProjectRecord, raw, at=at, error=UnreadableProjectRecordError)
+async def standing_projects(session: AsyncSession) -> list[ProjectRecord]:
+    """Every project the registry holds, by id, those being deleted among them."""
+    return [project_record(row) for row in await session.exec(select(ProjectRow).order_by(col(ProjectRow.id)))]

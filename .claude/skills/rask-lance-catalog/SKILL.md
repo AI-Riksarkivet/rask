@@ -255,9 +255,10 @@ Two contracts stack here, and confusing them is how bugs happen:
 - **A name's first segment is its warehouse** ([[LH-593]], ADR 0206): `acme$bronze$t` is table `t` in namespace
   `bronze` of warehouse `acme`. The catalog routes every `{id}` by that segment (`catalog.api.dependencies._route_for`,
   `get_namespace`, `NamespaceRootDep`): the estate's own warehouse (`settings.estate_warehouse`, the id of
-  `RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`, default `lance_catalog`) is served from `settings.root` and has no registry
-  record; any other is its record's `root_uri`, read once per request (`dependencies.ServedWarehouse`; a registry that
-  does not answer 503); a first segment naming no warehouse is served from no catalog (`core.namespace.NO_WAREHOUSE`,
+  `RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`, default `lance_catalog`) is served from `settings.root` and has no row in
+  `rask.warehouses`; any other is served from its row's bucket, `s3://<bucket>`, read once per request
+  (`dependencies.ServedWarehouse`, kept on `request.state`; a database that does not answer is 503 code 17, so through
+  an outage every tenant's door answers it); a first segment naming no warehouse is served from no catalog (`core.namespace.NO_WAREHOUSE`,
   every name absent), so nobody learns which warehouses exist. A deactivated warehouse refuses every operation beneath
   it 403, told only after the router's permission check passed (`route_guard.authorize`, then
   `dependencies.require_active_warehouse`; `Resolver` resolves its names without refusing), so a caller holding
@@ -341,12 +342,12 @@ Three layers, each owned in ONE place:
 
 | Layer | Owner |
 | --- | --- |
-| shape (what can exist) | the guards in `catalog/api/authz/` — `hierarchy.require_parent` (a table must have a namespace; rename destinations too), `request_reads._require_a_name_inside_a_warehouse` (a namespace id names a warehouse first and a table or view id has three segments; a one-segment namespace id reaches only the warehouse's read doors), `hierarchy.require_rename_within_its_warehouse`, `hierarchy.require_project_exists` (a warehouse's project must have a registry record — 404 naming `POST /management/v1/projects`), `hierarchy.require_not_protected` (deletion protection — the `force` rule is under Lifecycle) |
+| shape (what can exist) | the guards in `catalog/api/authz/` — `hierarchy.require_parent` (a table must have a namespace; rename destinations too), `request_reads._require_a_name_inside_a_warehouse` (a namespace id names a warehouse first and a table or view id has three segments; a one-segment namespace id reaches only the warehouse's read doors), `hierarchy.require_rename_within_its_warehouse`, `hierarchy.require_project_exists` (a warehouse's project must have a row whose delete has not started — 404 naming `POST /management/v1/projects`), `hierarchy.require_not_protected` (deletion protection — the `force` rule is under Lifecycle) |
 | who | the FGA model's `can_*` relations (`lakehouse/governed/auth/model.fga`) — the app never invents policy |
-| what is possible NOW | the registries, checked BEFORE the native write: **project records** (`catalog/services/projects.py`, `_projects/<id>.json`), warehouse records (`catalog/services/warehouses.py`, `_warehouses/<id>.json`), each naming its project, bucket and `root_uri`, read by a name's first segment |
+| what is possible NOW | the registries, checked BEFORE the native write: **project rows** (`rask.projects`: `lakehouse.records.project_records`, written by `catalog/services/projects.py`) and warehouse rows (`rask.warehouses`: `lakehouse.records.warehouse_records`, written by `catalog/services/warehouses.py`), each warehouse naming its project by a foreign key and its bucket under a unique constraint, its root its bucket's, read by a name's first segment |
 
-**A tenant EXISTS when its registry record does** — not when a warehouse implies it and not when FGA
-holds tuples for it. `POST /management/v1/projects` writes the record AND the `project#admin` tuple (the creator's; a
+**A tenant EXISTS when its row does** — not when a warehouse implies it and not when FGA
+holds tuples for it. `POST /management/v1/projects` writes the row AND the `project#admin` tuple (the creator's; a
 machine identity names the person in `admin` and is never admin itself, LH-433, `object_grants.project_admin_for`; a
 service account's subject is never a person, `is_person_subject`) in
 one operation (gated on `can_create_project` at the estate root: the estate admin or an operator, ADR 0143), which is what stops existence
@@ -599,20 +600,20 @@ tables are never declared.
   its grants) is completed by the next tick. One whose record names another project than git does is refused whole
   (`InvalidInputError`, counted), nothing about it touched.
 - **`managed_by: git` and the lock.** The tick marks each declared project and warehouse `managed_by: git`
-  (`control_records.MANAGED_BY`/`GIT`, `projects.set_project_manager`, `warehouses.set_warehouse_manager`), and
+  (`catalog.services.registries.GIT` in the row's `managed_by`, `projects.set_manager`, `warehouses.set_manager`), and
   `ProjectResponse.managed_by`/`WarehouseResponse.managed_by` answer it (`git`, else `self`). `catalog.api.declared.refuse_what_git_declares`
   refuses a door's change, after that door's own authorization, 403 code 15 audited `managed_by_git`: on a warehouse its
   re-`POST /management/v1/warehouses` (whoever makes it but the declaration, a stack with no caller included), `deactivate`, `activate`, `protection` and `DELETE`
   (`warehouse_its_doors_manage`), on a project its `protection` and `DELETE` (`project_its_doors_protect`,
   `project_its_doors_delete`). A project's re-`POST` changes no declared field and is not locked.
-- **Release on removal.** A record still `managed_by: git` that git no longer names has the marker cleared and keeps
-  its data, records and doors (`_release`).
-- **The grant ledger** `_declared_grants/` (`control_prefixes.DECLARED_GRANTS`, one record per tuple keyed by its
-  sha256): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
+- **Release on removal.** A row still `managed_by: git` that git no longer names has the marker cleared and keeps
+  its data, records and doors (`_release`: `projects.release_undeclared`, `warehouses.release_undeclared`).
+- **The grant ledger** `rask.declared_grants` (`catalog.core.rows.DeclaredGrantRow`, one row per tuple, keyed by its
+  object, relation and grantee): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
   never outlives its declaration unrecorded; a declared tuple the store already holds is not recorded, so a grant made at
-  a door is never taken. A recorded tuple git no longer asks for is revoked, then its record forgotten. A project
+  a door is never taken. A recorded tuple git no longer asks for is revoked, then its row deleted. A project
   `admin` goes through `project_admins.withdraw`, which keeps a project its last administrator: that revoke fails,
-  and is counted on every tick, until another admin is granted. A grant on an object with no registry record is not
+  and is counted on every tick, until another admin is granted. A grant on an object with no row is not
   written (`LookupError`, counted). With FGA off no grant is converged.
 - **The estate's own grants** ([[XC-011]]). The declaration's `estate` section carries `admins` (people:
   `auth.bootstrapAdmin`, which the chart renders there) and `roles` (`{relation, principal}`, a machine relation of the
@@ -622,7 +623,7 @@ tables are never declared.
   (`RASK_FGA_ROOT_OBJECT`) and `owner` of the estate's own warehouse (`RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`); a role is
   held on the root; `LANCE_FGA_MAINTAINERS` are `maintenance` on the estate's own warehouse, which has no record for
   `cascade_tuples` to be written with (`Declaration.tuples(root=..., estate_warehouse=...)`, `_Converger._wanted`).
-  Both objects stand with no registry record. They go through the same ledger, so a fresh install's grants are each
+  Both objects stand with no row. They go through the same ledger, so a fresh install's grants are each
   audited `access_tuple_write` as `system:declaration`, a tick as declared writes and audits nothing, and a changed
   `auth.bootstrapAdmin` revokes the old principal's two tuples and grants the new one's, each audited. Beyond the ledger,
   each machine role on those two objects held by one of the release's own accounts (`LANCE_OWN_ACCOUNTS`) that git does
@@ -641,7 +642,7 @@ estate's admin and roles) and, live,
 | State | Store |
 | --- | --- |
 | table data + versions | Lance datasets on object storage (rustfs) |
-| project registry (`_projects/<id>.json`), warehouse registry (`_warehouses/<id>.json`, its bucket claims under `_warehouses/bucket-claims/`), the declared-grant ledger (`_declared_grants/`) | JSON records on the control root. **Id-MINTING creates are conditional** (`If-None-Match: *` via `lakehouse.storage.conditional_records.create_json`): project mint, warehouse mint and a declared grant's record are store-arbitrated, a lost race surfaces as 409, never last-writer-wins. **Mutable-field read-modify-writes are CONDITIONAL too** as of 2026-08-15 — `warehouses.upsert_warehouse` / `set_warehouse_status` / `projects.upsert_project` go through `conditional_records.mutate_json` (read + ETag-guarded replace, bounded retry), so an idempotent re-POST can no longer silently revert a concurrent quarantine or protection change. No unconditional registry write exists in the catalog: a test that needs a record to stand writes it with `tests/seeding.py`. Protection and trash records are still plain overwrites and correctly so: they carry no read-modify-write, so there is no carried-forward field to lose. |
+| project registry, warehouse registry (each warehouse holding its bucket's claim), the declared-grant ledger | rows of `rask.projects`, `rask.warehouses` and `rask.declared_grants` in the catalog's database (`lakehouse.records.project_records.ProjectRow`, `lakehouse.records.warehouse_records.WarehouseRow`, `catalog.core.rows.DeclaredGrantRow`; revision 0005). Their races are the database's (ADR 0230 §1, §10): a warehouse's id and its bucket are unique, a row deleted with its bytes kept among them, so of two creates naming either the second's insert waits on the first's row and is refused 409 code 2 once it commits, leaving no row, tuple or catalog row (`services/catalog/tests/test_writes_racing_on_a_project_or_warehouse_are_decided_by_the_database.py`); a create holds its project's row `FOR SHARE` and a project's delete marks its row before it reads the warehouses naming it, so neither outruns the other; a warehouse's delete marks its row (`deleting_by`) before its first destructive step, every create refuses a marked row (409 code 14), and the delete's end acts only on the row it marked; a project's or warehouse's mark lands only on the row its delete read, unchanged in `protected` and `managed_by`, and a marked row takes no status, protection or adoption write (`_updated` in both services answers 409 code 14); a create's grants are taken back by `catalog.services.granted_creates` (inside its transaction when the grant fails, under the id's advisory lock and only while no row of the id stands when the commit is refused), so no failed create takes back another's; every field change is one `UPDATE` of the fields it names, so a re-POST never reverts a concurrent deactivation or arming. A row is typed by its columns and checks, so none is unreadable. A test arranges a row with `tests/seeding.py` (`put_project`, `put_warehouse`). Protection and trash records of tables and namespaces stay plain overwrites on the control root: they carry no read-modify-write, so there is no carried-forward field to lose. |
 | principals' offboarding records | rows of `rask.principals` in the catalog's database (`catalog.core.rows.PrincipalRow`): written once, never updated or deleted; the catalog's role holds `SELECT, INSERT` on the table and nothing more |
 | roles, data contracts, maintenance policies | rows of `rask.roles`, `rask.contracts` and `rask.maintenance_policies` in the catalog's database (`catalog.core.rows.RoleRow` and `ContractRow`; `lakehouse.records.maintenance_policies.PolicyRow`, the library's since maintenance reads it): each written only by the catalog's role, through its doors, which validate what they write, so no row is unreadable; maintenance's role holds `SELECT` on the policies and nothing else. A table's contract and policy and a namespace's policy are keyed by the object's uuid and ended with it, beside its records on the control root (`catalog.services.object_endings`); a role delete revokes its grants before it removes its row, so a failure leaves a grant missing, never one too many |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
@@ -682,11 +683,9 @@ uuids `__manifest` and the location claims record (`maintenance.services.naming.
 an ancestor's, cannot be read is refused (gate `unidentified`), never maintained under the defaults, since the record it
 cannot find may be a legal hold. Every reader of a setting reads it through
 `lakehouse.records.maintenance_policies.PolicySettings` (the door's types, so `"false"` reads false). A policy is a row only
-the catalog's role writes, each validated by its door, so none is unreadable; the claim on the table's bucket, which names
-the project whose policy may govern the table, is a record on the control root, and one that is there and cannot be read
-as one (`UnreadableBucketClaimError`) PARKS the table (gate `policy_unreadable`, counted on `maintenance.tables.parked`,
-which `MaintenanceTableParked` pages on) until it is written again, while a policy read the database, or a claim read the
-store, did not answer decides nothing and is retried after `retrySeconds`. Any surface showing an effective policy must say
+the catalog's role writes, each validated by its door, so none is unreadable, and the project whose policy may govern the
+table is its bucket's warehouse's, read in the same query (`lakehouse.records.maintenance_policies.governing_policy`); a
+policy read the database did not answer decides nothing and is retried after `retrySeconds`. Any surface showing an effective policy must say
 which record won; an inherited value rendered identically to a set one is how nobody can tell what is
 governing their data. The project-scoped surface is the console's project page, `frontend/console/src/routes/projects/[project]/+page.svelte`, § Maintenance.
 
@@ -781,7 +780,7 @@ governing their data. The project-scoped surface is the console's project page, 
   row. Declared-only tables (no recorded location) are skipped by undrop with a warning: no bytes
   were lost.
 - **Protection covers EVERY rung since #73** (2026-08-04): warehouses/projects carry `protected` on
-  their registry records. A warehouse's is set and cleared through `POST /management/v1/warehouses/{warehouse_id}/protection`
+  their rows. A warehouse's is set and cleared through `POST /management/v1/warehouses/{warehouse_id}/protection`
   on its project's `can_administer`, a denial answered the missing warehouse's 404, and recorded beside `protected_by`;
   the create door applies a `protected` it names and carries it forward when it names none ([[LH-548]],
   `services/catalog/tests/test_a_warehouses_protection_is_set_and_cleared_by_its_project_admin.py`). A project's is set
@@ -789,7 +788,7 @@ governing their data. The project-scoped surface is the console's project page, 
   gate its delete shares (`administered_project`), a denial answered the missing project's 404; its reads answer
   `protected` and `protected_by`, and a re-POST of the create carries it forward ([[LH-549]],
   `services/catalog/tests/test_a_project_is_protected_and_retired_by_its_admins.py`). Both registries apply one
-  rule, `control_records.with_protection`: arming an armed record keeps its armer, and clearing removes both fields.
+  rule, `catalog.services.registries.protection_values`: arming an armed row keeps its armer, and clearing removes both fields.
   Tables/namespaces carry it as a **control-root `_protection/` record**
   (`lakehouse.records.protection`) gating drop/deregister/rename
   (table) and drop (namespace), and no write of rows: an overwrite, a delete and a merge ask nothing of it (ADR 0221). It guards no history reclaim (ADR 0150, [[LH-300]]): `version/delete`, `tags/delete`,
@@ -841,18 +840,15 @@ governing their data. The project-scoped surface is the console's project page, 
   ([[LH-436]]): the holder is a table the caller may hold no grant on, so a register at a held location answers
   the overlap judge's own sentence (`table_bases.occupied_location_refusal`), and the undrop, rename, destructive
   drop and data-directory refusals say "another table". Each logs the holder at WARNING for the operator.
-- **A purge must prove sole ownership first.** One project may back two warehouses with one bucket
-  (`projects_claiming_bucket` subtracts the caller's own project on purpose — the work+gold pair),
-  so `?purge_bucket=true` checks same-project siblings AND the reserved platform buckets before the
-  cascade. Without it, deleting the work warehouse wiped gold's data.
-- Anything making a DESTRUCTIVE decision reads strictly, and only enumeration reads tolerantly. The warehouse registry
-  and the trash each have the pair ([[LH-572]]): `warehouses.every_warehouse` refuses while a record cannot be read (a project delete, the purge's
-  sibling guard, a project policy set) where `list_warehouses` skips it, and `trash.every_record` raises where
-  `trash.list_all` skips (`trash.named`, an undrop restoring its cascade, `warehouses.trash_owned_by`, a cascade's
+- **A purge empties a bucket only one warehouse names.** A bucket backs one warehouse, by the registry's unique
+  constraint (ADR 0230 §1), so no sibling shares what a purge deletes, and `?purge_bucket=true` refuses the reserved
+  platform buckets before the cascade.
+- Anything making a DESTRUCTIVE decision reads strictly, and only enumeration reads tolerantly. The trash has the pair
+  ([[LH-572]]): `trash.every_record` raises where `trash.list_all` skips (`trash.named`, an undrop restoring its cascade, `warehouses.trash_owned_by`, a cascade's
   `objects.trashed_objects`). A record you cannot read may be the one the decision is about. Every such refusal tells
   an outage from a record (`lakehouse.problems.outage.store_refusal`): a store that did not answer is 503 code 17, which a retry
   may clear; a record that is there and cannot be read as one is 500 code 18, which only writing it again clears.
-  Every registry listing reads through one reader (`lakehouse.records.record_store.read_listing`): a record deleted
+  Every listing of records on the control root reads through one reader (`lakehouse.records.record_store.read_listing`): a record deleted
   since the listing named it is no record, and one the store did not answer raises, so even a tolerant listing never
   reads one as a corrupt record.
 - `deactivate` = offboarding step one (quarantine; routing 403s every name whose first segment is the warehouse).
@@ -1560,7 +1556,7 @@ governing their data. The project-scoped surface is the console's project page, 
   every tenant's data in the shared catalog bucket**. The reservation is DEFENCE IN DEPTH in three
   places: `reserved_bucket_set` (`catalog/core/config.py` — the catalog root, the control/registry root,
   every approved multi-base data bucket, and `LANCE_RESERVED_BUCKETS`), the
-  warehouse-create and bucket-claim refusals (`warehouses.py`), and `policies.py`, which subtracts
+  warehouse create's refusal (`warehouses.py`), and `policies.py`, which subtracts
   reserved buckets from the project-policy MATCH set rather than trusting the registry. A dataset in
   platform storage that needs retention or protection gets a platform-level mechanism or moves into a
   tenant warehouse, never a warehouse over the reserved bucket.

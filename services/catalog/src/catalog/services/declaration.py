@@ -6,29 +6,27 @@ the roles the release's services hold on its root, [[XC-011]]). The catalog conv
 so an install from git holds its tenants with no call to any door. People's grants, namespaces and tables are not
 declared: they stay with their doors.
 
-A project or warehouse the declaration names carries ``managed_by: git`` on its record, and its doors refuse a change to
-what git declares of it. A tuple written from the declaration is recorded under ``_declared_grants/`` before it is
-written, one record per tuple, so the tuple git stops declaring is revoked and a grant of the same shape that somebody
-made at a door, which no record names, is never taken.
+A project or warehouse the declaration names carries ``managed_by: git`` on its row, and its doors refuse a change to
+what git declares of it. A tuple written from the declaration is recorded as a row of ``rask.declared_grants`` before it
+is written, so the tuple git stops declaring is revoked and a grant of the same shape that somebody made at a door, which
+no row names, is never taken.
 """
 
-import hashlib
-import json
 import logging
 from pathlib import Path
 from typing import Annotated, Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.rows import DeclaredGrantRow
 from catalog.schemas import DeleteProfile
 from lakehouse.governed import fga_ids, fga_model, fga_writes
 from lakehouse.governed.principal import PrincipalKey
 from lakehouse.governed.subjects import is_person_subject
 from lakehouse.naming import CONTROL_ID_PATTERN, CONTROL_ID_RE
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import delete_record, list_every_record
-from lakehouse.storage.conditional_records import RecordExistsError, create_json
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -186,32 +184,21 @@ def load(path: str) -> Declaration:
         raise DeclarationUnreadableError(f"the declaration at {path!r} cannot be read as one: {exc}") from exc
 
 
-def _grant_key(grant: GrantTuple) -> str:
-    digest = hashlib.sha256(json.dumps([grant.user, grant.relation, grant.object]).encode()).hexdigest()
-    return f"{control_prefixes.DECLARED_GRANTS}/{digest}.json"
+async def recorded_grants(session: AsyncSession) -> set[GrantTuple]:
+    """The tuples the catalog wrote from a declaration and has not revoked."""
+    rows = await session.exec(select(DeclaredGrantRow))
+    return {GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows}
 
 
-def recorded_grants(control_root: str, storage_options: StorageOptions) -> set[GrantTuple]:
-    """The tuples the catalog wrote from a declaration and has not revoked.
-
-    Strict: a record skipped would be a tuple git no longer declares that is never revoked.
-
-    Raises:
-        OSError: The store failed a read.
-        ValueError: A record is there and cannot be read as one.
-    """
-    records = list_every_record(control_root, storage_options, control_prefixes.DECLARED_GRANTS, event="declared_grant")
-    return {GrantTuple.model_validate(record) for record in records}
-
-
-def record_grant(control_root: str, storage_options: StorageOptions, grant: GrantTuple) -> None:
+async def record_grant(session: AsyncSession, grant: GrantTuple) -> None:
     """Record ``grant`` as the declaration's, before its tuple is written; one already recorded stays as it is."""
-    try:
-        create_json(control_root, storage_options, _grant_key(grant), record=grant.model_dump())
-    except RecordExistsError:
-        return
+    await session.exec(insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user).on_conflict_do_nothing())
 
 
-def forget_grant(control_root: str, storage_options: StorageOptions, grant: GrantTuple) -> None:
+async def forget_grant(session: AsyncSession, grant: GrantTuple) -> None:
     """Remove the record of ``grant``, once its tuple is revoked."""
-    delete_record(control_root, storage_options, _grant_key(grant))
+    await session.exec(
+        delete(DeclaredGrantRow).where(
+            col(DeclaredGrantRow.object) == grant.object, col(DeclaredGrantRow.relation) == grant.relation, col(DeclaredGrantRow.grantee) == grant.user
+        )
+    )

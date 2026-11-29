@@ -18,9 +18,11 @@ from fastapi import Request
 
 from catalog.core import namespace as namespace_module
 from catalog.core.config import Settings
-from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import seeding
 from tests.app_state import request_on
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
+from tests.postgres_server import PostgresDatabase
 
 
 _STORAGE = "storage."
@@ -59,29 +61,18 @@ def _req() -> Request:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("record_endpoint", "expected"),
-    [("http://tenant.store:9000", "http://tenant.store:9000"), ("", None)],
-)
-async def test_the_resolver_carries_the_records_endpoint(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch, record_endpoint: str | None, expected: str | None
-) -> None:
-    """The wiring leg. The builder honouring an endpoint proves nothing if the record's never reaches it.
-
-    The empty-string case is not padding: a record written with `endpoint: ""` must mean "the estate's",
-    not an override to the empty endpoint, which would build a connection pointing nowhere.
-    """
+@pytest.mark.parametrize("endpoint", [pytest.param("http://tenant.store:9000", id="its-own"), pytest.param(None, id="the-estates")])
+async def test_the_resolver_carries_the_rows_endpoint(settings: Settings, catalog_database: PostgresDatabase, endpoint: str | None) -> None:
+    """The wiring leg. The builder honouring an endpoint proves nothing if the row's never reaches it; a row naming none
+    is reached at the estate's (the create door writes none for ``endpoint: ""``)."""
     from catalog.api import dependencies
 
-    stored: dict[str, str] = {"id": "wh-1", "bucket": "tenant-bucket", "project": "acme", "status": "active", "root_uri": "s3://tenant-bucket"}
-    if record_endpoint is not None:
-        stored["endpoint"] = record_endpoint
-    record = WarehouseRecord.model_validate(stored)
-    monkeypatch.setattr(dependencies.warehouses, "get_warehouse", lambda *a, **k: record)
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-1", "bucket": "tenant-bucket", "project": "acme", "endpoint": endpoint})
 
-    resolved = await dependencies._resolve_warehouse_root(_req(), settings, "wh-1")
+    async with opened_catalog_database() as database:
+        resolved = await dependencies._resolve_warehouse_root(request_on(database=database), settings, "wh-1")
 
-    assert resolved == dependencies.ServedWarehouse(root_uri="s3://tenant-bucket", endpoint=expected)
+    assert resolved == dependencies.ServedWarehouse(root_uri="s3://tenant-bucket", endpoint=endpoint, project="acme")
 
 
 def test_an_unreachable_store_is_503_naming_it_not_a_500() -> None:

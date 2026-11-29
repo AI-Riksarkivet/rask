@@ -20,9 +20,12 @@ import pytest
 from pydantic import SecretStr
 from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
+from lakehouse.database import Database
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.bucket_events import report_bucket_events
+from tests import seeding
 from tests.chart.chart_render import DEFAULT_ARGS, render
+from tests.postgres_server import PostgresDatabase
 
 
 pytestmark = pytest.mark.rustfs_provisioning
@@ -38,7 +41,9 @@ def _maintenance_policy() -> str:
     return next(arg.split("=", 1)[1] for arg in args if arg.startswith("system:serviceaccount:") and arg.split("=", 1)[0].endswith("-sa-maintenance"))
 
 
-def test_the_store_answers_maintenance_which_buckets_send_store_events(rustfs_store: ThrowawayStore, tmp_path: Path) -> None:
+def test_the_store_answers_maintenance_which_buckets_send_store_events(
+    rustfs_store: ThrowawayStore, tmp_path: Path, postgres_database: PostgresDatabase, maintenance_database: Database
+) -> None:
     suffix = uuid.uuid4().hex[:8]
     configured, unconfigured = f"events-on-{suffix}", f"events-off-{suffix}"
     root = s3_client(rustfs_store, rustfs_store.root_access_key, rustfs_store.root_secret())
@@ -50,8 +55,7 @@ def test_the_store_answers_maintenance_which_buckets_send_store_events(rustfs_st
     store_admin.put("add-canned-policy", {"name": f"rask-test-maintenance-{suffix}"}, _maintenance_policy().encode())
     store_admin.put("add-user", {"accessKey": user}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": f"rask-test-maintenance-{suffix}", "userOrGroup": user, "isGroup": "false"}, b"")
-    (tmp_path / "_warehouses").mkdir()
-    (tmp_path / "_warehouses" / "w.json").write_text(json.dumps({"id": "w", "bucket": unconfigured, "root_uri": f"s3://{unconfigured}", "project": "acme"}))
+    seeding.put_warehouse(postgres_database.url, {"id": "w", "bucket": unconfigured, "project": "acme"})
     settings = MaintenanceSettings.model_validate(
         {
             "MAINTENANCE_S3_BUCKET": configured,
@@ -62,6 +66,6 @@ def test_the_store_answers_maintenance_which_buckets_send_store_events(rustfs_st
         }
     )
 
-    report = report_bucket_events(settings)
+    report = report_bucket_events(settings, maintenance_database)
 
     assert report is not None and (report.without, report.unknown) == ([unconfigured], [])

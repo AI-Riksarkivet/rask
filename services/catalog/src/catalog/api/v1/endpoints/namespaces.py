@@ -300,7 +300,7 @@ async def _judge_run_rule_declaration(
     replaced = await write_judge.declared_on(partial(resolver.namespace_properties, ns=ns), segments) if mode is CreateMode.OVERWRITE else False
     if not declared and not replaced:
         return
-    project = await run_in_threadpool(warehouses.project_of, context.settings.registry_root, context.settings.storage_options(), segments[0])
+    project = await resolver.project_of(segments[0])
     await door_gates.require_run_rule_authority(context, project=project)
 
 
@@ -357,6 +357,7 @@ async def list_namespaces(
     ns: NamespaceDep,
     context: AuthzContextDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     limit: ListLimit,
     page_token: str | None = None,
 ) -> ListNamespacesResponse:
@@ -383,16 +384,21 @@ async def list_namespaces(
     filter removed.
     """
     segments = parse_identifier(id)
-    # THE ROOT'S CHILDREN ARE THE WAREHOUSES ([[LH-593]]): the estate's own and each registered one. Each is judged
-    # below like any other item, on `can_get_metadata`, so a caller is shown exactly the warehouses they may see.
-    if segments:
-        response, names = await namespace_subtrees.drain_namespaces(ns, segments)
-    else:
-        response = ListNamespacesResponse(namespaces=[])
-        names = await run_in_threadpool(
-            partial(warehouses.served_ids, context.settings.registry_root, context.settings.storage_options(), estate=context.settings.estate_warehouse)
-        )
+    if not segments:
+        # THE ROOT'S CHILDREN ARE THE WAREHOUSES ([[LH-593]]): the estate's own and each that stands, read by name from the
+        # token on. Each is judged like any other item, on `can_get_metadata`, so a caller is shown exactly the warehouses
+        # they may see.
+        estate = context.settings.estate_warehouse
 
+        async def fetch(after: str | None, size: int) -> list[tuple[str, list[str]]]:
+            async with database.reading() as session:
+                return [(name, [name]) for name in await warehouses.served_ids_after(session, estate=estate, after=after, limit=size)]
+
+        namespaces, token = await visible_pages.authorized_rows(
+            decisions.authorization(context), resolver, kind="namespace", fetch=fetch, page_token=page_token, limit=limit
+        )
+        return ListNamespacesResponse(namespaces=namespaces, page_token=token)
+    response, names = await namespace_subtrees.drain_namespaces(ns, segments)
     response.namespaces, response.page_token = await visible_pages.authorized_page(
         decisions.authorization(context),
         resolver,
@@ -481,7 +487,7 @@ async def drop_namespace(
     )
     if isinstance(identified, DropNamespaceResponse):
         return identified
-    plan = await _plan_the_drop(identified, uuids=uuids, settings=context.settings, announcer=announcer, token=context.token)
+    plan = await _plan_the_drop(identified, uuids=uuids, settings=context.settings, database=database, announcer=announcer, token=context.token)
     async with announcer.announcing(
         door="drop_namespace", target=identified.dropped.fga_object(), announcements=[*plan.dropped_tables.values(), plan.dropped_namespace]
     ) as filing:
@@ -597,7 +603,9 @@ async def _skipped(converge: idem.Converge) -> DropNamespaceResponse:
     return answer
 
 
-async def _plan_the_drop(drop: _IdentifiedDrop, *, uuids: ObjectUuids, settings: Settings, announcer: Announcer, token: Caller | None) -> _DropPlan:
+async def _plan_the_drop(
+    drop: _IdentifiedDrop, *, uuids: ObjectUuids, settings: Settings, database: Database, announcer: Announcer, token: Caller | None
+) -> _DropPlan:
     """The grace an identified drop is kept under and the announcements it files before removing anything."""
     # What every announcement below names the objects by, read while they still stand (ADR 0173 §10).
     own = await uuids.namespace(drop.target.segments)
@@ -605,7 +613,7 @@ async def _plan_the_drop(drop: _IdentifiedDrop, *, uuids: ObjectUuids, settings:
     # #96: with a grace period, a cascade DETACHES the subtree (trash record per child) instead of
     # destroying it inside the one native call — see `namespace_subtrees.trash_subtree` for why the native cascade and a
     # trash record cannot coexist. `purge=true` is the explicit destroy-now, as at the table door.
-    grace = 0.0 if drop.target.purge or not drop.target.cascade else await trash_doors.drop_grace_days(settings, drop.target.segments)
+    grace = 0.0 if drop.target.purge or not drop.target.cascade else await trash_doors.drop_grace_days(database, settings, drop.target.segments)
     recoverable = grace > 0
     # The tables this cascade removes itself. A listed table that left before its turn ([[LH-586]]: a drop of its own,
     # or a rename that carried it out alive) is not among them, so no step below announces, tracks or ends it.

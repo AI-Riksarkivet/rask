@@ -34,7 +34,9 @@ from catalog.core.config import Settings
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
+from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.postgres_server import PostgresDatabase
 from tests.unit.named_resolver import NamedResolver
 
 
@@ -71,8 +73,9 @@ def _settings(tmp_path: object) -> Settings:
     return catalog_settings(root=f"file://{tmp_path}", registry_root=f"file://{tmp_path}")
 
 
-def _get(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, _DirLike | Exception]) -> httpx2.Response:
-    """`GET /v1/table` over the estate's catalog and a registry holding a record for every other warehouse in ``catalogs``.
+def _get(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, _DirLike | Exception], *, database_url: str) -> httpx2.Response:
+    """`GET /v1/table` over the estate's catalog and the catalog's database at ``database_url`` holding a row for every other
+    warehouse in ``catalogs``.
 
     Each warehouse resolves to its own catalog, or raises for one that cannot be reached, through the seam the route
     uses, so the merge under test is the production one.
@@ -80,8 +83,7 @@ def _get(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, 
     settings = _settings(tmp_path)
     for warehouse_id in catalogs:
         if warehouse_id != settings.estate_warehouse:
-            record = {"id": warehouse_id, "bucket": f"{warehouse_id}-bkt", "root_uri": f"s3://{warehouse_id}-bkt", "project": "acme", "created_at": "t"}
-            seeding.put_warehouse(settings.registry_root, StorageOptions(), record)
+            seeding.put_warehouse(database_url, {"id": warehouse_id, "bucket": f"{warehouse_id}-bkt", "project": "acme"})
 
     async def _resolve(request: Request, settings: Settings, warehouse_id: str) -> LanceNamespace:
         del request, settings
@@ -91,7 +93,7 @@ def _get(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, 
         return cast(LanceNamespace, target)
 
     monkeypatch.setattr(t_ep, "namespace_for_warehouse", _resolve)
-    application = FastAPI()
+    application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(t_ep.spec_router)
     application.dependency_overrides[get_authz_context] = lambda: AuthzContext(client=None, settings=settings, token=None)
@@ -101,16 +103,17 @@ def _get(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, 
         return client.get("/v1/table")
 
 
-def _list(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, _DirLike | Exception]) -> list[str]:
-    answer = _get(monkeypatch, tmp_path, catalogs)
+def _list(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalogs: dict[str, _DirLike | Exception], *, database_url: str) -> list[str]:
+    answer = _get(monkeypatch, tmp_path, catalogs, database_url=database_url)
     assert answer.status_code == 200, answer.text
     return answer.json()["tables"]
 
 
-def test_a_namespace_dropped_mid_walk_is_left_out_of_the_listing(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> None:
+def test_a_namespace_dropped_mid_walk_is_left_out_of_the_listing(monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     """A namespace its parent listed and that is gone by its own listing holds no table, so the rest is answered."""
     dropped = NamespaceNotFoundError("Namespace not found: media$silver")
-    got = _list(monkeypatch, tmp_path, {"lance_catalog": _ESTATE, "media": _DirLike(_MEDIA, _MEDIA_CHILDREN, unreadable="media$silver", fault=dropped)})
+    media = _DirLike(_MEDIA, _MEDIA_CHILDREN, unreadable="media$silver", fault=dropped)
+    got = _list(monkeypatch, tmp_path, {"lance_catalog": _ESTATE, "media": media}, database_url=catalog_database.url)
 
     assert got == ["lance_catalog$bronze$pages", "media$bronze$chunks", "media$bronze$documents"]
 
@@ -124,8 +127,10 @@ def test_a_namespace_dropped_mid_walk_is_left_out_of_the_listing(monkeypatch: py
         pytest.param(RuntimeError("warehouse deactivated"), id="a-warehouse-that-cannot-be-reached"),
     ],
 )
-def test_a_walk_that_fails_is_answered_unavailable_not_a_short_listing(monkeypatch: pytest.MonkeyPatch, tmp_path: object, media: _DirLike | Exception) -> None:
+def test_a_walk_that_fails_is_answered_unavailable_not_a_short_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object, catalog_database: PostgresDatabase, media: _DirLike | Exception
+) -> None:
     """A failure proves nothing about the tables it hides, so the listing is the spec's ServiceUnavailable."""
-    answer = _get(monkeypatch, tmp_path, {"lance_catalog": _ESTATE, "media": media})
+    answer = _get(monkeypatch, tmp_path, {"lance_catalog": _ESTATE, "media": media}, database_url=catalog_database.url)
 
     assert (answer.status_code, answer.json().get("code")) == (503, 17), answer.text

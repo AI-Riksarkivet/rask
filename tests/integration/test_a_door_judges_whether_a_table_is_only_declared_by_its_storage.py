@@ -36,22 +36,23 @@ import httpx
 import lance
 import numpy as np
 import pyarrow as pa
+import pyarrow.fs as pafs
 import pytest
 from fastapi.testclient import TestClient
 from lance.arrow import bfloat16_array
-from lance_namespace import CreateNamespaceRequest, DescribeTableRequest, connect
+from lance_namespace import CreateNamespaceRequest, DescribeTableRequest
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core.identifiers import with_minted_uuid
-from catalog.services import warehouses
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.storage.options import StorageOptions
+from lakehouse.storage.objectfs import fs_and_base
 from lineage.services.provenance import ProvenanceStore
-from tests import seeding
+from tests import served_warehouses
 from tests.integration import store_requests
 from tests.integration.lineage_app import catalog_clients, ensure_tables
 from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 
 
 #: Where the table registered at a nested location lives, relative to its warehouse's root. A non-ASCII segment, which
@@ -134,18 +135,19 @@ def _ok(client: TestClient, path: str, **kwargs: Any) -> dict[str, Any]:  # noqa
 
 
 @pytest.fixture
-def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Held]:
-    """The catalog as the estate runs it: ``wh-a$db`` is a namespace in warehouse ``wh-a``, whose root is a directory of its
-    own, never the catalog's default root. In it ``wh-a$db$held`` is registered over data at a nested location,
+def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Held]:
+    """The catalog as the estate runs it: ``wh-a$db`` is a namespace in warehouse ``wh-a``, whose root is its own bucket's,
+    never the catalog's default root. In it ``wh-a$db$held`` is registered over data at a nested location,
     ``wh-a$db$twin`` over the same data at a single-segment one, ``wh-a$db$decl`` is declared, and ``wh-a$db$staged`` is
     declared with a first commit staged and never finalized."""
-    default_root, root, registry = tmp_path / "default", tmp_path / "warehouse", tmp_path / "registry"
-    for directory in (default_root, root, registry):
+    default_root, registry = tmp_path / "default", tmp_path / "registry"
+    for directory in (default_root, registry):
         directory.mkdir()
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(default_root),
         "LANCE_CONTROL_ROOT": f"file://{registry}",
+        "LANCE_S3_ENDPOINT": moto_url,
         "LANCE_S3_ACCESS_KEY_ID": "test",
         "LANCE_S3_SECRET_ACCESS_KEY": "test",
     }.items():
@@ -156,26 +158,37 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Held]:
     from catalog.main import app
 
     with TestClient(app) as client:
-        # The warehouse with its own row in its root, as the create door leaves it, and a namespace in it.
-        seeding.put_warehouse(f"file://{registry}", StorageOptions(), {"id": "wh-a", "bucket": "wh-a", "root_uri": str(root), "project": "acme"})
-        warehouses.ensure_catalog_row(connect("dir", {"root": str(root)}), "wh-a")
-        connect("dir", {"root": str(root)}).create_namespace(CreateNamespaceRequest(id=["wh-a", "db"], properties=with_minted_uuid(None)))
+        # The warehouse as its create door provisions it, and a namespace in it.
+        settings = get_settings()
+        served = served_warehouses.serve_warehouse(catalog_database.url, settings, {"id": "wh-a", "project": "acme"})
+        backend = served_warehouses.catalog_of(settings, served)
+        backend.create_namespace(CreateNamespaceRequest(id=["wh-a", "db"], properties=with_minted_uuid(None)))
+        store = settings.storage_options()
         for location in (_NESTED, "twin"):
-            lance.write_dataset(_every_stored_type(), str(root / location), data_storage_version="2.2", enable_stable_row_ids=True)
+            lance.write_dataset(
+                _every_stored_type(),
+                f"{served.root_uri}/{location}",
+                data_storage_version="2.2",
+                enable_stable_row_ids=True,
+                storage_options=store.in_clear(),
+            )
         _ok(client, "/v1/table/wh-a$db$held/register", json={"location": _NESTED})
         _ok(client, "/v1/table/wh-a$db$twin/register", json={"location": "twin"})
         _ok(client, "/v1/table/wh-a$db$decl/declare", json={})
-        staged = Path(_ok(client, "/v1/table/wh-a$db$staged/declare", json={})["location"].removeprefix("file://"))
+        staged = _ok(client, "/v1/table/wh-a$db$staged/declare", json={})["location"]
         # A refused stock commit leaves its manifest staged under its version and a uuid; the bytes are a manifest Lance wrote.
-        (staged / "_versions").mkdir()
-        (staged / "_versions" / f"1.manifest-{uuid.uuid4()}").write_bytes(next((root / "twin" / "_versions").glob("*.manifest")).read_bytes())
-        twin = connect("dir", {"root": str(root)}).describe_table(DescribeTableRequest(id=["wh-a", "db", "twin"], load_detailed_metadata=True))
-        assert twin.var_schema is not None, "precondition: the backend loads the twin's metadata"
+        fs, twin = fs_and_base(f"{served.root_uri}/twin", store)
+        (written,) = [info.path for info in fs.get_file_info(pafs.FileSelector(f"{twin}/_versions")) if info.path.endswith(".manifest")]
+        _fs, staged_base = fs_and_base(staged, store)
+        with fs.open_input_stream(written) as source, fs.open_output_stream(f"{staged_base}/_versions/1.manifest-{uuid.uuid4()}") as sink:
+            sink.write(source.read())
+        twin_described = backend.describe_table(DescribeTableRequest(id=["wh-a", "db", "twin"], load_detailed_metadata=True))
+        assert twin_described.var_schema is not None, "precondition: the backend loads the twin's metadata"
         nested = _ok(client, "/v1/table/wh-a$db$held/describe", json={})["location"]
         yield Held(
             client=client,
             locations={"held": nested, "moved": nested, "staged": _ok(client, "/v1/table/wh-a$db$staged/describe", json={})["location"]},
-            twin_schema=twin.var_schema.model_dump(by_alias=True, exclude_none=True),
+            twin_schema=twin_described.var_schema.model_dump(by_alias=True, exclude_none=True),
         )
     get_settings.cache_clear()
 

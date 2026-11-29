@@ -22,7 +22,6 @@ __all__ = [
     "BACKUPS",
     "BASES",
     "BRANCH_TRASH",
-    "BUCKET_CLAIMS",
     "CLONE_ENDINGS",
     "COMMIT_AUTHORS",
     "COMMIT_MARKS",
@@ -30,7 +29,6 @@ __all__ = [
     "COMMIT_TURNS",
     "CONTROL_OUTBOX",
     "CONTROL_PREFIXES",
-    "DECLARED_GRANTS",
     "ERASURE_OBLIGATIONS",
     "ERASURE_RELEASES",
     "FILE_IDENTITIES",
@@ -45,7 +43,6 @@ __all__ = [
     "MAINTENANCE_FILES",
     "NAMESPACE_INDEX",
     "POLICIES",
-    "PROJECTS",
     "PROTECTION",
     "QUEUE_PREFIXES",
     "RECORD_PREFIXES",
@@ -53,7 +50,6 @@ __all__ = [
     "TABLE_INPUTS",
     "TIMERS",
     "TRASH",
-    "WAREHOUSES",
 ]
 
 
@@ -61,10 +57,6 @@ __all__ = [
 TRASH: Final = "_trash"
 #: The branches a recoverable delete hid, one record a branch under its table's uuid ([[LH-429]]).
 BRANCH_TRASH: Final = "_branch_trash"
-PROJECTS: Final = "_projects"
-WAREHOUSES: Final = "_warehouses"
-#: Which project owns each bucket, one write-once claim a bucket, under the warehouse registry's own prefix.
-BUCKET_CLAIMS: Final = f"{WAREHOUSES}/bucket-claims"
 POLICIES: Final = "_policies"
 PROTECTION: Final = "_protection"
 BASES: Final = "_bases"
@@ -82,8 +74,6 @@ ERASURE_RELEASES: Final = "_erasure_releases"
 LABEL_DEFINITIONS: Final = "_label_definitions"
 LABELS: Final = "_labels"
 TABLE_INPUTS: Final = "_table_inputs"
-#: The tuples the catalog wrote from what git declares, one record each ([[XC-213]]).
-DECLARED_GRANTS: Final = "_declared_grants"
 
 # The queues: events staged before they are published.
 LINEAGE_OUTBOX: Final = "_lineage_outbox"
@@ -112,8 +102,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
     {
         TRASH,
         BRANCH_TRASH,
-        PROJECTS,
-        WAREHOUSES,
         POLICIES,
         PROTECTION,
         BASES,
@@ -127,7 +115,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         ERASURE_OBLIGATIONS,
         ERASURE_RELEASES,
         TABLE_INPUTS,
-        DECLARED_GRANTS,
         LABEL_DEFINITIONS,
         LABELS,
     }

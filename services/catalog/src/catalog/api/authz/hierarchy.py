@@ -21,6 +21,7 @@ from catalog.core.identifiers import MAX_NAMESPACE_DEPTH
 from catalog.services import object_uuids, protections
 from catalog.services import projects as project_registry
 from catalog.services.table_claims import ResolvedTable
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import ProblemExtensions
@@ -276,24 +277,30 @@ async def require_namespace_unprotected(settings: CatalogStore, namespace: Gover
     require_not_protected(guard is not None and guard.protected, kind="namespace", obj_id=fga_ids.canonical_object_id(namespace.segments), force=False)
 
 
-async def require_project_exists(settings: CatalogStore, project: str) -> None:
-    """Refuse an operation naming a project the registry does not know.
+async def require_project_exists(database: Database, project: str) -> None:
+    """Refuse an operation naming a project the registry does not know, or one whose delete has started.
 
     Existence is a LAYER-3 invariant: it comes from the project
-    registry, not from FGA tuples and not from warehouse records implying a tenant. Checked before
+    registry, not from FGA tuples and not from warehouses implying a tenant. Checked before
     authz on purpose — the answer is the same for every caller, discloses nothing, and a 404 here
     tells an authorized admin the actual fix (create the project) instead of a misleading 403.
 
     Raises the same ``TableNotFoundError`` (spec code 4 → HTTP 404 problem body) the project detail
     route already answers for an unknown tenant, so one client error path covers both.
     """
-    record = await run_in_threadpool(project_registry.get_project, settings.registry_root, settings.storage_options(), project)
+    async with database.reading() as session:
+        record = await project_registry.get_project(session, project)
     if record is None:
-        raise TableNotFoundError(
-            f"project not found: {project}. A warehouse must belong to an existing project "
-            f"(project > warehouse > namespace > table) — create it first: POST /management/v1/projects "
-            f'with {{"id": "{project}"}}.'
-        )
+        raise project_not_found(project)
+
+
+def project_not_found(project: str) -> TableNotFoundError:
+    """The refusal of a warehouse naming a project the registry does not know, naming the door that makes one."""
+    return TableNotFoundError(
+        f"project not found: {project}. A warehouse must belong to an existing project "
+        f"(project > warehouse > namespace > table) — create it first: POST /management/v1/projects "
+        f'with {{"id": "{project}"}}.'
+    )
 
 
 def require_rename_within_its_warehouse(source: list[str], destination: list[str]) -> None:

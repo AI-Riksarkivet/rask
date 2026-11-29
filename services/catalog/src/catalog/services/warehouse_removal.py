@@ -17,7 +17,6 @@ from lance_namespace import (
     InvalidInputError,
     InvalidTableStateError,
     LanceNamespace,
-    NamespaceNotEmptyError,
     NamespaceNotFoundError,
     TableNotFoundError,
 )
@@ -231,23 +230,14 @@ async def forget_trashed(settings: CatalogStore, database: Database, entry: Tras
     await object_endings.end_trashed(settings, database, entry, kind=entry.kind, uuid=uuid)
 
 
-def require_bucket_purgeable(settings: Settings, records: list[WarehouseRecord], record: WarehouseRecord, *, warehouse_id: str) -> None:
-    """Refuse a ``?purge_bucket=true`` that would destroy bytes this warehouse does not solely own.
+def require_bucket_purgeable(settings: Settings, record: WarehouseRecord) -> None:
+    """Refuse a ``?purge_bucket=true`` of reserved platform storage, which no warehouse owns.
 
-    ``create_warehouse`` carries two bucket-claim guards, and NEITHER of them survives into the destroy
-    path on its own:
-
-    * A bucket may back TWO warehouses of the SAME project — the cross-claim guard subtracts the caller's
-      own project on purpose, so one project may keep several warehouses on one bucket. A purge
-      deletes every object AND the bucket, so deleting one of the pair would silently destroy the other's
-      data and leave its record pointing at a bucket that no longer exists.
-    * The reserved platform buckets (the catalog root and registry, the data bases) are refused at create — but a
-      record written before that guard existed, or by anything else with registry write access, still names
-      one, and purging it would take the whole estate's registry with it.
-
-    ``NamespaceNotEmptyError`` (409) is the refusal: the container still holds something that is not this
-    warehouse's to destroy. The reserved case is ``InvalidInputError`` (400), matching create's own wording
-    for the same bucket. Both run BEFORE any irreversible step, so a refusal costs nothing.
+    The create door refuses a warehouse over one of the reserved buckets (the catalog root and registry, the data bases),
+    and the purge asks again rather than trusting the create's history, since purging one would take the whole estate's
+    registry with it. ``InvalidInputError`` (400), matching create's own wording for the same bucket, BEFORE any
+    irreversible step, so a refusal costs nothing. A bucket backs one warehouse (ADR 0230 §1), so no other warehouse's
+    data is in it.
     """
     bucket = record.bucket
     if bucket in settings.reserved_bucket_set:
@@ -255,15 +245,3 @@ def require_bucket_purgeable(settings: Settings, records: list[WarehouseRecord],
             f"bucket {bucket!r} is reserved platform storage (the catalog root or registry, or a platform bucket) "
             f"and must not be purged — delete the warehouse without ?purge_bucket=true"
         )
-    rivals = [r for r in records if r.bucket == bucket and r.id != warehouse_id]
-    if not rivals:
-        return
-    # Name only SAME-project siblings. A cross-project claim is drift, and this caller cleared the bar for
-    # THIS warehouse's project only — enumerating another tenant's warehouse ids is the disclosure the
-    # create-side guard already declines to make.
-    named = sorted(r.id for r in rivals if r.project == record.project)
-    holder = f"warehouse(s) {', '.join(named)}" if len(named) == len(rivals) else "another project's warehouse"
-    raise NamespaceNotEmptyError(
-        f"bucket {bucket!r} still backs {holder}, whose data the purge would destroy. "
-        f"Delete this warehouse without ?purge_bucket=true, or delete the other warehouse(s) first."
-    )

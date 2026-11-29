@@ -29,7 +29,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
-import lance_namespace
 import pytest
 import router_walk
 from fastapi.testclient import TestClient
@@ -39,13 +38,11 @@ from catalog.api.authz import route_guard
 from catalog.api.dependencies import get_fga_client
 from catalog.api.security import authenticate
 from catalog.core.config import get_settings
-from catalog.services import warehouses
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, DueRecord
-from lakehouse.records.warehouse_records import WarehouseRecord
 from tests.governed_catalog import ROWS
 from tests.traces import trace_named, traceparent_named
 
@@ -246,8 +243,8 @@ _DOORS: list[_Door] = [
         body={"user": "dex~alice", "relation": "can_read_data", "tables": [TABLE]},
         shown={"allowed": {}, "tables": {TABLE: {"allowed": False, "table_uuid": None, "namespace_uuid": None}}},
     ),
-    _Listing(method="GET", route="/management/v1/projects", shown=[]),
-    _Listing(method="GET", route="/management/v1/warehouses", shown=[]),
+    _Listing(method="GET", route="/management/v1/projects", shown={"projects": [], "page_token": None}),
+    _Listing(method="GET", route="/management/v1/warehouses", shown={"warehouses": []}),
     _Listing(method="GET", route="/v1/table", shown={"tables": []}),
     _Listing(method="GET", route="/management/v1/erasures", shown={"obligations": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/maintenance/due", shown={"tables": [], "page_token": None}),
@@ -289,8 +286,8 @@ def estate(request: pytest.FixtureRequest) -> Any:
 
     alice owns the estate, as the catalog's declaration grants it, and makes ``acme``, the two namespaces in its
     warehouse, a table in one, an erasure obligation on that table and bob's grant on the other namespace through the
-    doors. What no door on a ``dir`` estate makes is written where its writer keeps it: the warehouse's record, its row in
-    its root's catalog and its project edge (its door provisions a bucket and probes the store), and maintenance's due record.
+    doors. What a door here does not make is made as its writer makes it: the warehouse as its create door provisions one
+    (its bucket, its row and its row in its bucket's catalog) and its project edge, and maintenance's due record.
     """
     catalog = request.getfixturevalue("governed_catalog")
     client, alice = catalog.client, catalog.bearer("alice")
@@ -298,9 +295,7 @@ def estate(request: pytest.FixtureRequest) -> Any:
     _ok(client.post("/management/v1/projects", json={"id": PROJECT}, headers=alice))
     settings = get_settings()
     root, so, now = settings.registry_root, settings.storage_options(), datetime.now(UTC)
-    record = {"id": WAREHOUSE, "bucket": WAREHOUSE, "root_uri": settings.root, "project": PROJECT, "status": "active", "created_at": now.isoformat()}
-    warehouses.create_warehouse_record(root, so, WarehouseRecord.model_validate(record))
-    warehouses.ensure_catalog_row(lance_namespace.connect("dir", {"root": settings.root}), WAREHOUSE)
+    catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
     catalog.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"))
     for namespace in (NAMESPACE, SIDE):
         _ok(client.post(f"/v1/namespace/{namespace}/create", json={}, headers=alice))

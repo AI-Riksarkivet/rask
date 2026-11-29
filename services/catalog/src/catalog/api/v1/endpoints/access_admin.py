@@ -17,7 +17,7 @@ Tuple writes/deletes are additionally audited (``access_tuple_write`` / ``access
 """
 
 import logging
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, Path, Query
@@ -61,6 +61,7 @@ from catalog.schemas import (
 )
 from catalog.services import object_names, principals, subject_tuples
 from catalog.services.announcement_intents import Announcement, ControlMessage, PrincipalRecorded
+from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -198,12 +199,13 @@ async def _held_object(resolver: Resolver, obj: str) -> str:
     return held
 
 
-async def _named(resolver: Resolver, settings: CatalogStore, obj: str) -> tuple[str, str | None]:
+async def _named(resolver: Resolver, settings: CatalogStore, obj: str, *, database: Database) -> tuple[str, str | None]:
     """The object a caller named as OpenFGA holds it (:func:`_held_object`), and the name it holds now, so an answer reads
     the same whichever form the caller asked in.
 
     A name the request's :class:`Resolver` just resolved is the name the object holds; only an object named by its uuid
-    is looked up (:func:`object_names.current_names`), which reads every root's index.
+    is looked up (:func:`object_names.current_names`), which reads every root's index, each root a warehouse ``database``
+    holds.
     """
     held = await _held_object(resolver, obj)
     obj_type, _, obj_id = obj.partition(":")
@@ -211,7 +213,8 @@ async def _named(resolver: Resolver, settings: CatalogStore, obj: str) -> tuple[
         return held, None
     if not is_spelled_as_a_uuid(obj_id):
         return held, fga_ids.canonical_object_id(parse_identifier(obj_id))
-    names = await run_in_threadpool(object_names.current_names, settings, [held])
+    roots = await object_names.index_roots(database, settings)
+    names = await run_in_threadpool(partial(object_names.current_names, settings, [held], roots=roots))
     return held, names.get(held)
 
 
@@ -293,6 +296,7 @@ async def read_access_tuples(
     client: EstateFgaClient,
     resolver: ResolverDep,
     settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     object_type: Annotated[str | None, Query(description="with user=, that subject's tuples on the objects of this type (e.g. 'table')")] = None,
     user: Annotated[str | None, Query(description="filter by subject (bare id = user:<id>)")] = None,
@@ -343,7 +347,8 @@ async def read_access_tuples(
     # #41: the raw-tuple listing is an estate-wide ACL disclosure — audit it distinctly from the gate's
     # allow, exactly like access_review on the per-object surface.
     audit(AuditAction.ACCESS_TUPLES_READ, AuditOutcome.SUCCESS, subject=subject, resource=resource, delivered=len(tuples))
-    names = await run_in_threadpool(object_names.current_names, settings, [t.object for t in tuples])
+    roots = await object_names.index_roots(database, settings)
+    names = await run_in_threadpool(partial(object_names.current_names, settings, [t.object for t in tuples], roots=roots))
     return AccessTuplesPage(
         tuples=[_as_access_tuple(t, name=names.get(t.object)) for t in tuples],
         continuation=next_token,
@@ -493,7 +498,7 @@ async def get_access_model(client: EstateFgaClient) -> AccessModelResponse:
 
 @management_router.post("/check")
 async def check_access(
-    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessCheckBody
+    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessCheckBody
 ) -> AccessCheckResult:
     """One ``(user, relation, object)`` OpenFGA Check over ANY model type — the estate-wide extension of
     the per-object ``…/access/check`` playground (#68), which stays as-is for table/namespace owners.
@@ -510,7 +515,7 @@ async def check_access(
     fga_type = _validated_object(body.object).partition(":")[0]
     if body.relation not in _defined_relations(fga_type):
         raise InvalidInputError(f"{body.relation!r} is not a relation the model defines on {fga_type}")
-    obj, name = await _named(resolver, settings, body.object)
+    obj, name = await _named(resolver, settings, body.object, database=database)
     user = _qualified_subject(body.user)
     subject = caller_subject(token)
     try:
@@ -534,7 +539,7 @@ def _validated_relation(obj_or_type: str, relation: str) -> str:
 
 @management_router.post("/list-objects")
 async def list_access_objects(
-    *, client: EstateFgaClient, settings: SettingsDep, token: CurrentToken, body: AccessListObjectsRequest
+    *, client: EstateFgaClient, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessListObjectsRequest
 ) -> AccessListObjectsResponse:
     """ "What can this subject reach?" — every ``type`` object on which ``user`` holds ``relation``.
 
@@ -568,13 +573,14 @@ async def list_access_objects(
         delivered=len(listing.objects),
         truncated=listing.truncated,
     )
-    names = await run_in_threadpool(object_names.current_names, settings, listing.objects)
+    roots = await object_names.index_roots(database, settings)
+    names = await run_in_threadpool(partial(object_names.current_names, settings, listing.objects, roots=roots))
     return AccessListObjectsResponse(objects=listing.objects, user=user, relation=relation, type=body.type, truncated=listing.truncated, names=names)
 
 
 @management_router.post("/list-users")
 async def list_access_users(
-    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessListUsersRequest
+    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessListUsersRequest
 ) -> AccessListUsersResponse:
     """ "Who can do this?" — every subject holding ``relation`` on ``object``, effective access included.
 
@@ -584,7 +590,7 @@ async def list_access_users(
     named by its name or its uuid; ``object`` names the uuid object asked about and ``name`` its name ([[LH-591]]).
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
-    obj, name = await _named(resolver, settings, body.object)
+    obj, name = await _named(resolver, settings, body.object, database=database)
     if body.user_type not in _model_types():
         raise InvalidInputError(f"{body.user_type!r} is not a type the authorization model defines")
     if body.user_relation is not None and body.user_relation not in _defined_relations(body.user_type):
@@ -617,7 +623,7 @@ async def list_access_users(
 
 @management_router.post("/expand")
 async def expand_access(
-    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessExpandRequest
+    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessExpandRequest
 ) -> AccessExpandResponse:
     """WHY a relation resolves — the userset tree, optionally followed through the cascade.
 
@@ -633,7 +639,7 @@ async def expand_access(
     and ``name`` its name ([[LH-591]]).
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
-    obj, name = await _named(resolver, settings, body.object)
+    obj, name = await _named(resolver, settings, body.object, database=database)
     depth = max(1, min(body.depth, fga_reads.MAX_EXPAND_TREE_DEPTH))
     subject = caller_subject(token)
     try:
@@ -655,7 +661,7 @@ async def expand_access(
 
 @management_router.post("/simulate")
 async def simulate_access(
-    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessSimulateRequest
+    *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessSimulateRequest
 ) -> AccessSimulateResult:
     """ "Would this grant do what I think?" — a Check evaluated as if ``hypothetical`` existed.
 
@@ -677,7 +683,7 @@ async def simulate_access(
     named by its name or its uuid, and is asked about as its uuid object ([[LH-591]]).
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
-    obj, name = await _named(resolver, settings, body.object)
+    obj, name = await _named(resolver, settings, body.object, database=database)
     user = _qualified_subject(body.user)
     # Validated, not merely parsed — same gate a real write clears.
     hypothetical = [_validated_write_tuple(t.model_copy(update={"object": await _held_object(resolver, t.object)}), evaluated=True) for t in body.hypothetical]

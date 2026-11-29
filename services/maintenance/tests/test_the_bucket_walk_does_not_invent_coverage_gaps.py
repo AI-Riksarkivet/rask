@@ -26,7 +26,6 @@ The depth bound stays a POLICY LEVER rather than a rescue — it reveals no hidd
 is unchanged. It is bounded at both ends because the walk lists every directory it descends into, in every bucket.
 """
 
-import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,6 +38,7 @@ import pyarrow as pa
 import pyarrow.fs as pafs
 import pytest
 from pydantic import SecretStr, ValidationError
+from tests.postgres_fixtures import OpenedPool
 
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.discovery import Discovery, discover_datasets
@@ -101,7 +101,7 @@ def _capture_depth(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[int | N
     return seen
 
 
-def test_the_reconciler_walks_the_configured_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_reconciler_walks_the_configured_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened_maintenance_pool: OpenedPool) -> None:
     """The other call site. It is the one that files the `IncompleteScan` blocking the purge, so a
     bound it cannot be told is a gate nobody can open."""
     from maintenance.services import reconcile as reconcile_mod
@@ -116,14 +116,13 @@ def test_the_reconciler_walks_the_configured_bound(tmp_path: Path, monkeypatch: 
     (tmp_path / "control").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
 
-    asyncio.run(
-        reconcile_mod.reconcile_walking(
-            settings,
-            None,
-            control_root=f"file://{tmp_path / 'control'}",
-            namespace_root=f"file://{tmp_path / 'data'}",
-            bucket_client=_NoBuckets(),
-        )
+    opened_maintenance_pool.run(
+        reconcile_mod.reconcile_walking,
+        settings,
+        None,
+        control_root=f"file://{tmp_path / 'control'}",
+        namespace_root=f"file://{tmp_path / 'data'}",
+        bucket_client=_NoBuckets(),
     )
 
     assert seen and set(seen) == {5}, f"the reconciler took the function default instead of the configured bound: {seen}"

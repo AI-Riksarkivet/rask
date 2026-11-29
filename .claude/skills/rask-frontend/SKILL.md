@@ -142,7 +142,7 @@ on `/workbench` (ADR 0202). The rows are the estate-wide read the catalog alread
 the filter narrows them in the browser. A row's project is its warehouse's: every namespace and table id begins with its
 warehouse (ADR 0206), so `projectOf` (`project-filter.ts`) reads the project of the warehouse an id opens with
 (`warehouseOf`, `#lib/api/identifiers.ts`) from an index of the warehouses read (`ProjectIndexRead`). The estate's own
-warehouse, `lance_catalog`, has no registry record and belongs to no project, so what lies in it (the lakehouse's
+warehouse, `lance_catalog`, has no registry row and belongs to no project, so what lies in it (the lakehouse's
 `provenance` namespace) shows a dash. While that
 index loads a filtered list shows its loading state; when it failed, `ProjectFilterNotice` says why and offers to clear
 the filter, with no rows. A project's page (`/projects/[project]`) links each list filtered to it.

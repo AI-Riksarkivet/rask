@@ -828,7 +828,8 @@ def test_a_claim_the_store_does_not_answer_leaves_its_table_unnamed_and_the_rest
     )
 
     with caplog.at_level(logging.WARNING, logger=object_names.__name__):
-        named = object_names.current_names(get_settings(), [table, namespace])
+        # The estate's own root is the one index this estate holds, as `object_names.index_roots` reads them.
+        named = object_names.current_names(get_settings(), [table, namespace], roots=[get_settings().root])
 
     assert named == {namespace: "lance_catalog$db"}
     assert "object_name_claim_unread" in caplog.messages
@@ -1324,7 +1325,7 @@ def _registered(estate: _Estate, table: str, location: str) -> str:
     return uri
 
 
-def _purge_expired(estate: _Estate, table: str, location: str) -> None:
+def _purge_expired(estate: _Estate, table: str, location: str, *, database: Database) -> None:
     """The maintenance purge of the trash record ``table``'s recoverable drop filed, re-stamped long expired, under a clean drift report."""
     from lakehouse.records import trash
     from maintenance.services.reconcile import CATEGORIES, ReconcileReport
@@ -1342,11 +1343,11 @@ def _purge_expired(estate: _Estate, table: str, location: str) -> None:
     )
     settings = estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL)
     with catalog_doors(estate.client):
-        out = asyncio.run(purge.purge_expired_trash(settings, report=report, control_root=estate.root, data_roots={estate.root}))
+        out = asyncio.run(purge.purge_expired_trash(settings, database=database, report=report, control_root=estate.root, data_roots={estate.root}))
     assert [record.id for record in out.purged] == [table], f"precondition: the purge reclaimed {table}: {out}"
 
 
-def test_a_table_location_is_exclusive(estate: _Estate) -> None:
+def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Database) -> None:
     """The register door's location-exclusivity: the only thing keeping ``_bases/`` out of every vend.
 
     The ``dir`` backend accepts a register at the namespace root, at a control prefix and at another table's
@@ -1443,7 +1444,7 @@ def test_a_table_location_is_exclusive(estate: _Estate) -> None:
     purged = _registered(estate, "lance_catalog$db$purged", "purged")
     assert estate.client.post("/v1/table/lance_catalog$db$purged/drop").status_code == 200, "a recoverable drop, which keeps the record for an undrop"
     assert base_registry.read_base_record(estate.registry, purged) is not None, "precondition: the recoverable drop kept the record"
-    _purge_expired(estate, "lance_catalog$db$purged", purged)
+    _purge_expired(estate, "lance_catalog$db$purged", purged, database=maintenance_database)
 
     for destroyed in (dropped, cascaded, purged):
         assert base_registry.read_base_record(estate.registry, destroyed) is None, f"{destroyed} left its base record behind"

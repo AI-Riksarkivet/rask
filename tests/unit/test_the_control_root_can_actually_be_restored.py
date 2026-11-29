@@ -52,19 +52,16 @@ BUCKET = "lance-catalog"
 ROOT = f"s3://{BUCKET}"
 
 #: One record per governed prefix, plus an outbox entry that must NOT travel — and the ZERO-BYTE
-#: DIRECTORY MARKERS a real S3 store can keep. The live estate's store held `_projects/` as an object; moto does not, and
-#: that difference is not cosmetic: it broke the first version of this tool on the live estate while
-#: every test here passed. The path join stripped the trailing slash, so `_projects/` became the key
-#: `_projects` and all 92 records under it overwrote that one object — 1,464 copies landed as 9.
-#: The double now carries the shape the real store has.
+#: DIRECTORY MARKERS a real S3 store can keep. Measured on the live estate 2026-09-14: its store held a record prefix's
+#: marker as an object; moto does not, and that difference is not cosmetic: it broke the first version of this tool on
+#: the live estate while every test here passed. The path join stripped the trailing slash, so the marker became the key
+#: of the prefix's bare name and all 92 records under it overwrote that one object — 1,464 copies landed as 9.
+#: The double carries the shape the real store has.
 SEED: Final = frozendict(
     {
-        "_projects/": b"",
-        "_warehouses/": b"",
         "_trash/": b"",
+        "_protection/": b"",
         "_policies/state/": b"",
-        "_projects/acme.json": b'{"id": "acme"}',
-        "_warehouses/acme-wh.json": b'{"id": "acme-wh", "root_uri": "s3://acme-bucket"}',
         "_trash/table/acme-wh$raw$events.json": b'{"expires_at": "2026-10-01"}',
         "_protection/table/acme-wh$raw$events.json": b'{"protected": true}',
         "_policies/state/acme.json": b'{"retention_days": 30}',
@@ -164,6 +161,10 @@ def test_a_restore_over_the_live_root_is_refused_without_force(s3: Any, crb: Mod
     assert "--force" in str(excinfo.value), excinfo.value
 
 
+#: A record the backup copies, whose bytes a test changes under it.
+_PROTECTED: Final = "_protection/table/acme-wh$raw$events.json"
+
+
 def test_verify_detects_a_backup_that_has_rotted(s3: Any, crb: ModuleType) -> None:
     """`verify` answers "is this backup intact" BEFORE an incident. A check that passed on a corrupted
     backup would be worse than no check, so the corruption is introduced and the check must catch it."""
@@ -171,11 +172,11 @@ def test_verify_detects_a_backup_that_has_rotted(s3: Any, crb: ModuleType) -> No
     assert crb.do_verify(s3, backup=backup)["intact"]
 
     _, prefix = crb.split_uri(backup)
-    s3.put_object(Bucket=BUCKET, Key=f"{prefix}/_projects/acme.json", Body=b'{"id": "TAMPERED"}')
+    s3.put_object(Bucket=BUCKET, Key=f"{prefix}/{_PROTECTED}", Body=b'{"protected": false}')
 
     report = crb.do_verify(s3, backup=backup)
     assert not report["intact"], report
-    assert "_projects/acme.json" in report["changed"], report
+    assert _PROTECTED in report["changed"], report
 
 
 def test_a_record_written_during_the_backup_is_captured_as_copied_and_reported(s3: Any, monkeypatch: pytest.MonkeyPatch, crb: ModuleType) -> None:
@@ -193,13 +194,13 @@ def test_a_record_written_during_the_backup_is_captured_as_copied_and_reported(s
     def stale(client: Any, bucket: str, prefix: str) -> dict[str, str]:  # noqa: ANN401
         listed = real(client, bucket, prefix)
         # Exactly the live shape: the listing reports a version that is no longer current by copy time.
-        return {k: ("stale-etag" if k == "_projects/acme.json" else v) for k, v in listed.items()}
+        return {k: ("stale-etag" if k == _PROTECTED else v) for k, v in listed.items()}
 
     monkeypatch.setattr(crb, "list_objects", stale)
     result = crb.do_backup(s3, root=ROOT, dest=None, stamp="20260914T000000Z")
     monkeypatch.setattr(crb, "list_objects", real)
 
-    assert result["raced"] == ["_projects/acme.json"], result
+    assert result["raced"] == [_PROTECTED], result
     assert crb.do_verify(s3, backup=result["backup"])["intact"], "a raced record must not make the backup read as corrupt"
     restored = crb.do_restore(s3, backup=result["backup"], into=f"s3://{BUCKET}/_probe2", force=False)
     assert restored["verified"], restored

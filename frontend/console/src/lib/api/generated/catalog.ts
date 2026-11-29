@@ -611,10 +611,10 @@ export interface paths {
         put?: never;
         /**
          * Rebuild Warehouse Tenancy
-         * @description Write each warehouse's tenancy edge, ``project:<p> project warehouse:<id>``, as its registry record names it.
+         * @description Write each warehouse's tenancy edge, ``project:<p> project warehouse:<id>``, as its row names it.
          *
-         *     A structural edge confers nothing on its own, so rebuilding it re-grants no one; a warehouse whose record names no
-         *     project, or no record at all, is answered unjustified.
+         *     A structural edge confers nothing on its own, so rebuilding it re-grants no one; a warehouse that does not stand is
+         *     answered unjustified.
          */
         post: operations["rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post"];
         delete?: never;
@@ -1132,11 +1132,8 @@ export interface paths {
          *     way too: a warehouse deactivated AFTER this set stays on the stored record — the policy keeps
          *     governing that bucket's datasets until the policy is re-set (or deleted); a deactivation does not
          *     rewrite existing policy records. A project with no active warehouse is refused — a policy that
-         *     could never match anything should fail loudly at set time, not lie dormant.
-         *
-         *     Defense in depth (audit 2026-07-23): a resolved bucket that ANOTHER project's warehouse also claims
-         *     is refused with 409 — even if a rival claim somehow got past ``create_warehouse``'s guards, it must
-         *     not become a policy governing (and destroying version history in) the other tenant's data.
+         *     could never match anything should fail loudly at set time, not lie dormant. A bucket backs one warehouse, by the
+         *     registry's own constraint (ADR 0230 §1), so no bucket resolved here is another tenant's.
          */
         post: operations["set_project_policy_management_v1_project__id__policy_set_post"];
         delete?: never;
@@ -1154,23 +1151,24 @@ export interface paths {
         };
         /**
          * List Projects
-         * @description The caller's tenants: every tenant for the estate admin, else the ones the caller is a member of.
+         * @description A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the
+         *     caller is a member of; and the token that resumes after it.
          *
          *     ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable — the registry
-         *     facts still serve; the visibility decision itself fails closed (``_visible_projects``).
+         *     facts still serve; the visibility decision itself fails closed (``_sees_every_project``).
          */
         get: operations["list_projects_management_v1_projects_get"];
         put?: never;
         /**
          * Create Project
-         * @description Mint a tenant: registry record + the creator's ``admin`` tuple, in one operation. Estate-admin gated.
+         * @description Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
          *
          *     The gate is ``can_create_project`` on the fixed root object: the estate admin, or a provisioning identity
-         *     holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id carries ``created_at``/``created_by`` and the deletion
-         *     protection forward and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a partial-failure retry
-         *     (record written, tuple write failed) converges instead of erroring. The grant is audited and published
-         *     like any other ACL change, only when it was actually written; what the create announces is filed before the record,
-         *     so a create that fails after it still announces it ([[LH-576]]).
+         *     holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id keeps its ``created_at``/``created_by``
+         *     and its deletion protection and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a retry converges
+         *     instead of erroring. The grant is audited and published like any other ACL change, only when it was actually
+         *     written; what the create announces is filed before the row, so a create that fails after it still announces it
+         *     ([[LH-576]]).
          */
         post: operations["create_project_management_v1_projects_post"];
         delete?: never;
@@ -1390,9 +1388,6 @@ export interface paths {
          *     READS coverage, and a deactivated warehouse's data — plus any policy still governing it — remains the
          *     tenant's. Narrowing here would hide exactly the retention record an operator is looking for while
          *     offboarding.
-         *
-         *     Tolerant like every other listing: an unreadable warehouse record is skipped with a warning by the registry
-         *     primitives themselves.
          */
         get: operations["list_project_policies_management_v1_projects__id__policies_get"];
         put?: never;
@@ -1422,16 +1417,16 @@ export interface paths {
         post?: never;
         /**
          * Delete Project
-         * @description Retire a tenant: refuse while it still holds warehouses, else revoke its tuples, end its roles and its maintenance
-         *     policy, and drop its record.
+         * @description Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+         *     and drop its row.
          *
          *     Gated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate
          *     observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
          *     id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-         *     emptiness (409) → the delete recorded on the project's record → revoke tuples → end its roles → end its maintenance
-         *     policy → delete record → audit + event.
+         *     emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+         *     policy → delete its row → audit + event.
          *
-         *     **A delete that failed part-way is finished by asking again** ([[LH-576]]): the record names the caller who started
+         *     **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
          *     it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
          *     not reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness
          *     were judged when the delete was recorded: from then on the project is absent to every other door
@@ -1441,9 +1436,9 @@ export interface paths {
          *     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
          *     role of a retired tenant keeps a grant.
          *
-         *     **Emptiness is bottom-up**: a project holding warehouses
-         *     refuses 409 and NAMES them — a refusal that does not say what blocks it just moves the search to the
-         *     user. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
+         *     **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+         *     bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+         *     the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
          *     reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
          *     destroy a tenant's storage transitively. Emptying goes one rung at a time through
          *     ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
@@ -1520,8 +1515,8 @@ export interface paths {
          *
          *     Gated on the project's ``can_administer``: arming or clearing the lock on a tenant's destruction is the authority
          *     that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-         *     the delete answers one, so the door tells nobody which tenants exist. The write is conditional on the record as it
-         *     stands. Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+         *     the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+         *     Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
          *     ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
          */
         post: operations["set_project_protection_management_v1_projects__project_id__protection_post"];
@@ -2686,8 +2681,10 @@ export interface paths {
         };
         /**
          * List Warehouses
-         * @description Every warehouse the caller can read. Governed like the metadata feeds: with FGA on, filtered to the
-         *     warehouses the caller has ``can_get_metadata`` on (never discloses another tenant's bucket names).
+         * @description A page of the warehouses the caller can read, in their order of creation, and the token that resumes after it.
+         *     Governed like the metadata feeds: with FGA on, each warehouse a page considers is judged on ``can_get_metadata``
+         *     ([[LH-223]]), so the listing never discloses another tenant's bucket names. Each page reads its candidates by key,
+         *     from the token on, and no more of them than it judges.
          */
         get: operations["list_warehouses_management_v1_warehouses_get"];
         put?: never;
@@ -2699,7 +2696,7 @@ export interface paths {
          *     ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
          *     it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
          *     makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is, and the catalog converges
-         *     it. A re-run with the same id is idempotent (bucket + record overwrite-safe).
+         *     it. A re-run with the same id is idempotent.
          */
         post: operations["create_warehouse_management_v1_warehouses_post"];
         delete?: never;
@@ -2717,15 +2714,15 @@ export interface paths {
         };
         /**
          * Get Warehouse
-         * @description One warehouse record — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage).
+         * @description One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage).
          */
         get: operations["get_warehouse_management_v1_warehouses__warehouse_id__get"];
         put?: never;
         post?: never;
         /**
          * Delete Warehouse
-         * @description Delete a warehouse: its namespaces (on ``?cascade=true``), its trash, its tuples and its registry record — and
-         *     its BUCKET only if asked.
+         * @description Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
+         *     goes only if asked, and its row with it.
          *
          *     Gated on ``project#can_administer``, NOT on a relation of the
          *     warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
@@ -2733,7 +2730,8 @@ export interface paths {
          *
          *     Order, and every step is load-bearing:
          *
-         *     1. The record must exist (404), read by :func:`administered_warehouse`.
+         *     1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
+         *        earlier delete ended with its bytes kept, whose purge this delete is.
          *     2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
          *        caller never learns whether the warehouse is protected or what it holds — a 409 listing another
          *        tenant's namespace names is a disclosure a 403 must beat to.
@@ -2756,18 +2754,20 @@ export interface paths {
          *        refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
          *        yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
          *        so re-issuing the call finishes it.
-         *     6. Tuples on ``warehouse:<id>``, then the bucket's purge and claim (step 7), then the registry record last: the
-         *        record is what this door is addressed by, so a failure before it leaves the warehouse for the re-issue.
-         *     7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not,
-         *        so the two never share a default; a record-less bucket is reported by the reconciler, not lost. And a
-         *        purge that would take bytes this warehouse does not solely own — a bucket a same-project sibling
-         *        still claims, or reserved platform storage — refuses BEFORE the cascade
-         *        (:func:`warehouse_removal.require_bucket_purgeable`). A purge then releases the bucket's claim
-         *        (``warehouses.release_bucket_claim``), so another project may register the emptied bucket; a delete keeping
-         *        the bytes keeps the claim, so no other project adopts what the bucket still holds.
+         *     6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+         *        other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+         *        with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+         *        delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
+         *        one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+         *        the warehouse marked for the re-issue that finishes it.
+         *     7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
+         *        never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+         *        (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+         *        deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+         *        this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
          *
-         *     Routing reads the warehouse's record on every request, so once the record is gone no name beneath the warehouse
-         *     reaches its bucket.
+         *     Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+         *     bucket.
          */
         delete: operations["delete_warehouse_management_v1_warehouses__warehouse_id__delete"];
         options?: never;
@@ -2834,8 +2834,8 @@ export interface paths {
          *     Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
          *     lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
          *     without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-         *     nobody which ids exist. The write is conditional on the record as it stands and refuses a record that moved to
-         *     another project since the decision. Re-arming an armed warehouse keeps who armed it. Announced as
+         *     nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+         *     warehouse keeps who armed it. Announced as
          *     ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
          */
         post: operations["set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post"];
@@ -2864,9 +2864,9 @@ export interface paths {
          *     about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
          *     is listed to no one ([[LH-534]]).
          *
-         *     The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), so a sibling
-         *     warehouse's drops on a shared bucket are never listed. They sort by name and then uuid, the key the opaque page token
-         *     resumes after (``trash_doors.listing_key``, `lance_docs/ns_catalog/spec.yaml` PageToken).
+         *     The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``). They sort by name
+         *     and then uuid, the key the opaque page token resumes after (``trash_doors.listing_key``,
+         *     `lance_docs/ns_catalog/spec.yaml` PageToken).
          */
         get: operations["list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get"];
         put?: never;
@@ -6645,7 +6645,7 @@ export interface components {
         };
         /**
          * DeleteMode
-         * @description What a drop under a warehouse does (ADR 0146), as its record's ``delete_mode`` keeps it.
+         * @description What a drop under a warehouse does (ADR 0146), as its row's ``delete_mode`` keeps it.
          * @enum {string}
          */
         DeleteMode: "hard" | "soft" | "estate";
@@ -8891,6 +8891,17 @@ export interface components {
             type: string;
         };
         /**
+         * ProjectListing
+         * @description A page of the projects the caller may see, and the token that resumes the listing after it; no token once the
+         *     listing is done.
+         */
+        ProjectListing: {
+            /** Page Token */
+            page_token?: string | null;
+            /** Projects */
+            projects: components["schemas"]["ProjectResponse"][];
+        };
+        /**
          * ProjectPoliciesResponse
          * @description Every maintenance policy record governing data inside ONE project (#65) — the tenant-scoped VIEW.
          *
@@ -8918,8 +8929,8 @@ export interface components {
         };
         /**
          * ProjectResponse
-         * @description A derived tenant: its name, the warehouses claiming it, its effective FGA admins (``[]`` when
-         *     FGA is off/unavailable — degraded, never fabricated), and its deletion protection.
+         * @description A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off or
+         *     unavailable: degraded, never fabricated), and its deletion protection.
          */
         ProjectResponse: {
             /** Admins */
@@ -8944,7 +8955,7 @@ export interface components {
         };
         /**
          * ProjectWarehouse
-         * @description One warehouse owned by the project — the registry facts an estate observer needs at a glance.
+         * @description One warehouse of the project: what an estate observer needs at a glance.
          */
         ProjectWarehouse: {
             /** Bucket */
@@ -10034,14 +10045,26 @@ export interface components {
              */
             start_version: number;
         };
+        /**
+         * WarehouseListing
+         * @description A page of the warehouses the caller may see, and the token that resumes the listing after it; no token once the
+         *     listing is done.
+         */
+        WarehouseListing: {
+            /** Page Token */
+            page_token?: string | null;
+            /** Warehouses */
+            warehouses: components["schemas"]["WarehouseResponse"][];
+        };
         /** WarehouseResponse */
         WarehouseResponse: {
             /** Bucket */
             bucket: string;
-            /** Created At */
-            created_at?: string | null;
-            /** Credential Ref */
-            credential_ref?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
             delete_profile?: components["schemas"]["DeleteProfile"] | null;
             /** Endpoint */
             endpoint?: string | null;
@@ -10063,7 +10086,7 @@ export interface components {
             protected_by?: string | null;
             /** Root Uri */
             root_uri: string;
-            status?: components["schemas"]["WarehouseStatus"] | null;
+            status: components["schemas"]["WarehouseStatus"];
         };
         /**
          * WarehouseStatus
@@ -12901,8 +12924,11 @@ export interface operations {
     list_projects_management_v1_projects_get: {
         parameters: {
             query?: {
+                page_token?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
             };
             header?: never;
             path?: never;
@@ -12916,7 +12942,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectResponse"][];
+                    "application/json": components["schemas"]["ProjectListing"];
                 };
             };
             /** @description Validation Error */
@@ -16539,8 +16565,11 @@ export interface operations {
     list_warehouses_management_v1_warehouses_get: {
         parameters: {
             query?: {
+                page_token?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
             };
             header?: never;
             path?: never;
@@ -16554,7 +16583,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WarehouseResponse"][];
+                    "application/json": components["schemas"]["WarehouseListing"];
                 };
             };
             /** @description Validation Error */

@@ -84,8 +84,8 @@ its record's is refused for that warehouse on every tick (`warehouse:<id>` under
 and mark stay as they are: correct the declaration, or delete the warehouse and declare it anew.
 
 **Removal from git.** A project or warehouse removed from the lists is released: its `managed_by` clears, its data and
-records stay, and its doors change it again. A declared grant is recorded under `_declared_grants/` on the control root
-before its tuple is written, and only a recorded tuple is revoked once git stops declaring it; a tuple the store already
+records stay, and its doors change it again. A declared grant is recorded as a row of the catalog's database
+(`rask.declared_grants`) before its tuple is written, and only a recorded tuple is revoked once git stops declaring it; a tuple the store already
 held when the declaration asked for it is not recorded, so a grant made at a door is never taken. A project's declared
 admin is revoked through the members door's own rule, which keeps a project its last administrator: that revoke is
 refused, and counted as a failure on each tick, until another admin is granted.
@@ -584,7 +584,9 @@ and replaces a pooled connection after `postgres.catalog.pool.recycleSeconds` (9
 its credential's life with no restart; the render refuses `recycleSeconds + refreshSeconds + 120 +
 catalog.requestDeadlineSeconds >= ttlSeconds`. Every connection acts as its base role
 (`-c role=`, `RASK_DATABASE_ROLE`), so what the migrator creates belongs to `rask_migrator` and a dropped credential owns
-nothing. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its
+nothing. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
+(`postgres.catalog.pool.idleInTransactionTimeoutSeconds`, 300 s): a process that stops driving an open transaction loses
+its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its
 sessions end, its role is dropped, and the catalog answers 503 until ESO writes the next one (its `force-sync`
 annotation issues one at once).
 
@@ -617,8 +619,9 @@ A pod whose database never answered in that time prints `the catalog's database 
 running catalog cannot get a connection for is answered 503 (code 17), with one WARN line `database_unavailable` naming
 its method, path and error, and readiness reports `database: unavailable` as `degraded`. A commit reads its table's
 contract where it is judged, so while the database does not answer every commit is answered 503 too (pylance reports it
-as a commit whose outcome it does not know), as is every door that reads or writes a role, a contract or a policy; a
-door that commits nothing (a table's describe, a vend, a query) answers as it does with the database up. Each such 503 is
+as a commit whose outcome it does not know), as is every door that reads or writes a role, a contract or a policy, and
+every door on a tenant's warehouse, which routes by that warehouse's row; only a door on the estate's own warehouse
+(`lance_catalog`) that commits nothing (a table's describe, a vend, a query) answers as it does with the database up. Each such 503 is
 titled `DatabaseUnansweredError`. Maintenance's readiness reports the
 database the same way, and a pass whose policy read it does not answer logs `maintenance_policy_unreadable`, decides
 nothing and is tried again after `MAINTENANCE_RETRY_SECONDS`.

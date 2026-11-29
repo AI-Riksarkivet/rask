@@ -1019,12 +1019,14 @@ maintenance:
 
 # === Backups: the control root's, OFF by default. A platform backs up its own Postgres and S3. ================
 backups:
-  # THE CONTROL ROOT — the registry that holds every project, warehouse and bucket claim. Lose
-  # it and the Lance data survives while nothing can route to it. `scripts/control_root_backup.py`
-  # ships backup/verify/restore/prune and `docs/runbooks/RUNBOOK-restore.md` documents the drill; this
-  # is the scheduled lane, which is what was missing.
+  # THE CONTROL ROOT — the governance records still on the object store: trash, protection, location
+  # claims, base records and the records about each table's commits. Lose it and the Lance data
+  # survives while what keeps, protects and claims it is gone. Projects, warehouses and the grants git
+  # declares are rows of the catalog's database, which its platform backs up.
+  # `scripts/control_root_backup.py` ships backup/verify/restore/prune and
+  # `docs/runbooks/RUNBOOK-restore.md` documents the drill; this is the scheduled lane.
   controlRoot:
-    # -- Schedule a CronJob that backs up the control root (project, warehouse and bucket-claim registries). Off by default.
+    # -- Schedule a CronJob that backs up the control root (the governance records still on the object store). Off by default.
     enabled: false
     # -- Cron schedule of the control-root backup (default daily 01:00).
     schedule: "0 1 * * *" # daily 01:00
@@ -1777,6 +1779,8 @@ postgres:
       acquireTimeoutSeconds: 5
       # -- Seconds after which a pooled connection, the catalog's or maintenance's, is replaced at its next use, inside the life of the credential it opened with (`credentials`).
       recycleSeconds: 900
+      # -- Seconds the database lets a session of the catalog's or maintenance's pool sit idle inside a transaction before it ends the session and its locks: a bound on a process that stopped driving its transaction, far above any wait a transaction makes between two statements (a grant or a revoke in OpenFGA).
+      idleInTransactionTimeoutSeconds: 300
     # -- Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.
     schemaWaitSeconds: 600
   # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, maintenance's worker, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.

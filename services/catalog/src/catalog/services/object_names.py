@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from catalog.core.config import CatalogStore, shared_lance_session
 from catalog.core.identifiers import is_spelled_as_a_uuid
 from catalog.services import manifest_reclaim, table_claims
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.naming import uuid_of
@@ -64,18 +65,18 @@ class _Row(BaseModel):
         return stored if "://" in stored else f"{root}/{stored}"
 
 
-def current_names(settings: CatalogStore, objects: Iterable[str]) -> dict[str, str]:
+def current_names(settings: CatalogStore, objects: Iterable[str], *, roots: list[str]) -> dict[str, str]:
     """The name each ``table:<uuid>`` and ``namespace:<uuid>`` in ``objects`` holds now, keyed by the object.
 
-    An object of any other type, one whose id is not a uuid, and one no root names now (gone, trashed, or unread) is
-    absent from the answer.
+    An object of any other type, one whose id is not a uuid, and one no root of ``roots`` names now (gone, trashed, or
+    unread) is absent from the answer.
     """
     asked = list(objects)
     tables = {ident for obj in asked if (ident := _uuid_of("table", obj)) is not None}
     namespaces = {ident for obj in asked if (ident := _uuid_of("namespace", obj)) is not None}
     if not tables and not namespaces:
         return {}
-    rows = [(root, row) for root in _roots(settings) for row in _rows(root, settings.storage_options())]
+    rows = [(root, row) for root in roots for row in _rows(root, settings.storage_options())]
     locations = [location for root, row in rows if (location := row.table_location(root)) is not None]
     return _namespace_names([row for _, row in rows], namespaces) | _table_names(table_claims.claim_store(settings), locations, tables)
 
@@ -126,10 +127,11 @@ def _last_segment(location: str) -> str:
     return location.rstrip("/").rsplit("/", 1)[-1]
 
 
-def _roots(settings: CatalogStore) -> list[str]:
-    """Every root an index can be at (:func:`manifest_reclaim.roots`); none when the warehouse registry cannot be read."""
+async def index_roots(database: Database, settings: CatalogStore) -> list[str]:
+    """Every root an index can be at (:func:`manifest_reclaim.roots`) for :func:`current_names`; none while the catalog's
+    database does not answer, since a name shown beside an object is best effort."""
     try:
-        return manifest_reclaim.roots(settings)
+        return await manifest_reclaim.roots(database, settings)
     except (ServiceUnavailableError, InternalError) as exc:
         log.warning("object_name_roots_unread", extra={"error": f"{type(exc).__name__}: {exc}"})
         return []

@@ -42,10 +42,11 @@ from functools import partial
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import location_within
 from lakehouse.records import trash, warehouse_records
 from lakehouse.records.trash import TrashRecord
-from lakehouse.storage.options import StorageOptions, on_s3
+from lakehouse.storage.options import on_s3
 from lakehouse.storage.uri import split_s3_uri
 from maintenance.core.config import MaintenanceCatalogDoor, MaintenanceSettings, MaintenanceStore
 from maintenance.services.credentials import MaintenanceDenied, TableNotGoverned, VendUndecided, release_trash
@@ -105,13 +106,13 @@ def _report(judged: list[_Judged], *, capped: int = 0) -> TrashReleaseReport:
     )
 
 
-def roots_read(settings: MaintenanceStore, storage_options: StorageOptions, control_root: str) -> set[str]:
-    """Every root whose manifest tells whether a trashed object stands again: the swept buckets and every warehouse's.
+def roots_read(settings: MaintenanceStore, database: Database) -> set[str]:
+    """Every root whose manifest tells whether a trashed object stands again: the swept buckets and every standing
+    warehouse's, read from the thread the release runs on.
 
-    Raises if the registry, or any one record in it, cannot be read (:func:`lakehouse.records.warehouse_records
-    .read_warehouse_records`): a root left out would read every live table under it as gone.
+    Raises while the catalog's database does not answer: a root left out would read every live table under it as gone.
     """
-    records = warehouse_records.read_warehouse_records(control_root, storage_options)
+    records = database.read_blocking(warehouse_records.standing_warehouses)
     buckets = {*settings.sweep_buckets, *(record.bucket for record in records)}
     return {f"s3://{bucket}" for bucket in buckets if bucket}
 
@@ -169,7 +170,9 @@ async def _asked_of_the_catalog(record: TrashRecord, settings: MaintenanceCatalo
     )
 
 
-async def release_expired_trash(settings: MaintenanceSettings, *, control_root: str | None = None, now: datetime | None = None) -> TrashReleaseReport:
+async def release_expired_trash(
+    settings: MaintenanceSettings, *, database: Database, control_root: str | None = None, now: datetime | None = None
+) -> TrashReleaseReport:
     """Release the drops :data:`lakehouse.records.trash.RELEASE_SETTLE` past their deadline that this step may release:
     the audit's and the scan's backstop for a record no task released. Never raises.
 
@@ -182,7 +185,7 @@ async def release_expired_trash(settings: MaintenanceSettings, *, control_root: 
         # Read here, once, so a credential outage stops the step with its reason as an unreadable registry does.
         storage_options = settings.storage_options()
         records = await run_in_threadpool(trash.list_all, resolved_control_root, storage_options)
-        roots = await run_in_threadpool(roots_read, settings, storage_options, resolved_control_root)
+        roots = await run_in_threadpool(roots_read, settings, database)
         due = [record for record in records if record.releasable(now=at) and not record.is_released]
         live = await run_in_threadpool(liveness_across, roots, storage_options) if due else None
     except Exception as exc:  # noqa: BLE001 — an unreadable session, registry or estate stops the step, it does not fail the tick
@@ -196,7 +199,7 @@ async def release_expired_trash(settings: MaintenanceSettings, *, control_root: 
     return _report([*held, *[await _asked_or_failed(record, settings) for record in taken]], capped=len(askable) - len(taken))
 
 
-async def release_record(record: TrashRecord, settings: MaintenanceSettings, *, now: datetime | None = None) -> TrashReleaseReport:
+async def release_record(record: TrashRecord, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> TrashReleaseReport:
     """Release the one drop ``record`` keeps, read by its key, once it is :data:`lakehouse.records.trash.RELEASE_SETTLE` past its
     deadline: a trash task's release at its own deadline. Never raises.
 
@@ -211,7 +214,7 @@ async def release_record(record: TrashRecord, settings: MaintenanceSettings, *, 
     try:
         storage_options = settings.storage_options()
         own = root_of(record)
-        roots = {own} if own is not None else await run_in_threadpool(roots_read, settings, storage_options, settings.resolved_control_root)
+        roots = {own} if own is not None else await run_in_threadpool(roots_read, settings, database)
         live = await run_in_threadpool(liveness_across, roots, storage_options)
     except Exception as exc:  # noqa: BLE001 — an unreadable session, registry or estate stops the step, it does not fail the task
         reason = f"the warehouse registry or the estate could not be read ({type(exc).__name__}: {exc})"

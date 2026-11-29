@@ -21,7 +21,8 @@ store does differently.
    reclaimable).
 
 And the pass half: #81 taught maintenance to govern a warehouse bucket the REGISTRY names beside its configured ones,
-while a DEACTIVATED warehouse's is not passed (`table_pass.governs`).
+while a DEACTIVATED warehouse's is not passed (`table_pass.governs`). The registry is the warehouses' rows in the
+catalog's database, here a database of this module's own.
 
 The passes run first and the scan over what they left, as a table's orphan check scans a table its passes have
 maintained.
@@ -34,18 +35,16 @@ control root, so this suite never points at an existing bucket: it creates four 
 passes only its own tables, and deletes them. ``LANCE_E2E_S3_BUCKET`` is deliberately NOT read —
 that variable names the shared catalog bucket the CAS suite uses.
 
-**Scope, stated plainly.** The warehouse registry records are written as JSON directly to the control
-root rather than through ``POST /management/v1/warehouses``. That contradicts seed_estate.py's "drive the real
-doors" rule and is a deliberate bound: what is under test is the READER
-(``warehouse_records.warehouse_record``, and the listing the scan's bucket set is built on), not catalog
-provisioning — which ``test_warehouses_e2e.py`` already drives, and which would re-gate this suite
-behind a deployed catalog and two tokens. This suite proves nothing about warehouse creation.
+**Scope, stated plainly.** The warehouse rows are written directly to the module's database rather than through
+``POST /management/v1/warehouses``. That contradicts seed_estate.py's "drive the real doors" rule and is a deliberate
+bound: what is under test is the READER (``warehouse_records.get_warehouse``, the row a pass reads by its table's first
+segment), not catalog provisioning — which ``test_warehouses_e2e.py`` already drives, and which would re-gate this
+suite behind a deployed catalog and two tokens. This suite proves nothing about warehouse creation.
 
 It makes and removes buckets of its own, which no identity on the shared estate may ([[XC-081]]), so it runs on the
 throwaway RustFS `dagger call rustfs-provisioning` binds (`rustfs_store`), signed with that store's own root pair.
 """
 
-import json
 import time
 import uuid
 from collections.abc import Iterator
@@ -75,7 +74,7 @@ from maintenance.services.orphans import OrphanFile
 from maintenance.services.table_pass import PassOutcome, TableTask, run_table_pass
 from tests import database_credentials, seeding
 from tests.postgres_fixtures import opened_pool
-from tests.postgres_server import ROLES, PostgresServer
+from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
 pytestmark = [pytest.mark.e2e, pytest.mark.rustfs_provisioning]
@@ -135,8 +134,17 @@ def s3(rustfs_store: ThrowawayStore) -> Any:
 
 
 @pytest.fixture(scope="module")
-def estate(s3: Any, rustfs_store: ThrowawayStore) -> Iterator[Estate]:
-    """Four fresh buckets carrying six real Lance datasets, plus two warehouse registry records.
+def module_database(postgres: PostgresServer) -> Iterator[PostgresDatabase]:
+    """A catalog database of this module's own: the warehouses' rows, and no policy, so every table here is passed under
+    maintenance's defaults, as on an estate where none is set."""
+    database = postgres.create_database()
+    yield database
+    postgres.drop_database(database)
+
+
+@pytest.fixture(scope="module")
+def estate(s3: Any, rustfs_store: ThrowawayStore, module_database: PostgresDatabase) -> Iterator[Estate]:
+    """Four fresh buckets carrying six real Lance datasets, plus two warehouses' rows.
 
     Bucket names are lowercase/hyphen/uuid — the S3 legal set, which excludes the ``$`` and ``_`` a
     catalog table id carries, so nothing here may be derived from one.
@@ -213,14 +221,10 @@ def estate(s3: Any, rustfs_store: ThrowawayStore) -> Iterator[Estate]:
             claims, normalise(uri), f"{warehouse}$e2e${name}", segments=[warehouse, "e2e", name], is_gone=lambda _claim: False, uuid=built.uuids[uri]
         )
 
-    # The warehouse REGISTRY, on the control root — the record shape `catalog/services/warehouses.py` writes, which a pass
-    # reads by a table's first segment (`warehouse_records.warehouse_record`). `reg` is active, `deact` quarantined.
+    # The warehouse REGISTRY, as the catalog's rows hold it, which a pass reads by a table's first segment
+    # (`warehouse_records.get_warehouse`). `reg` is active, `deact` quarantined.
     for wid, bucket, status in (("wh-reg", built.reg, "active"), ("wh-deact", built.deact, "deactivated")):
-        s3.put_object(
-            Bucket=built.ctl,
-            Key=f"_warehouses/{wid}.json",
-            Body=json.dumps({"id": wid, "project": "e2e-maint", "bucket": bucket, "root_uri": f"s3://{bucket}", "status": status}).encode(),
-        )
+        seeding.put_warehouse(module_database.url, {"id": wid, "project": "e2e-maint", "bucket": bucket, "status": status})
 
     yield built
 
@@ -248,24 +252,21 @@ def settings(estate: Estate, rustfs_store: ThrowawayStore) -> MaintenanceSetting
 
 
 @pytest.fixture(scope="module")
-def maintenance_pool(postgres: PostgresServer, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Database]:
-    """Maintenance's pool on a database of this module's own, holding no policy: every table here is passed under
-    maintenance's defaults, as on an estate where none is set."""
-    database = postgres.create_database()
-    credential = database_credentials.issue(database.issuer_url, base=ROLES.maintenance)
+def maintenance_pool(postgres: PostgresServer, module_database: PostgresDatabase, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Database]:
+    """Maintenance's pool on the module's database, on a credential of maintenance's own."""
+    credential = database_credentials.issue(module_database.issuer_url, base=ROLES.maintenance)
     try:
         with opened_pool(
             postgres,
-            database,
+            module_database,
             tmp_path_factory.mktemp("maintenance-credential"),
             credential,
             role=ROLES.maintenance,
             application_name=DATABASE_APPLICATION_NAME,
-        ) as pool:
-            yield pool
+        ) as opened:
+            yield opened.database
     finally:
-        database_credentials.revoke(database.issuer_url, credential)
-        postgres.drop_database(database)
+        database_credentials.revoke(module_database.issuer_url, credential)
 
 
 @pytest.fixture(scope="module")

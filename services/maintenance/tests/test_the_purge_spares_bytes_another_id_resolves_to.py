@@ -11,7 +11,6 @@ Driven on a real pylance ``dir`` estate: through the real purge with a real tras
 control root, and through the real catalog app.
 """
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -23,6 +22,7 @@ import respx
 from fastapi.testclient import TestClient
 from lance_namespace import CreateNamespaceRequest, CreateTableRequest, DeregisterTableRequest, DescribeTableRequest, RegisterTableRequest, connect
 from pydantic import SecretStr
+from tests.postgres_fixtures import OpenedPool
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.records import trash
@@ -35,7 +35,7 @@ from maintenance.services.reconcile import CATEGORIES, ReconcileReport
 CATALOG = "http://catalog.test"
 
 
-def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_path: Path) -> None:
+def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_path: Path, opened_maintenance_pool: OpenedPool) -> None:
     data = tmp_path / "data"
     control_root = f"file://{tmp_path / 'control'}"
     ns = connect("dir", {"root": str(data)})
@@ -62,7 +62,7 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_pat
     # The refusal under test is maintenance's own, which the catalog notes on the record ([[XC-084]]): no session is asked.
     with respx.mock() as door:
         door.post(url__regex=rf"^{CATALOG}/management/v1/trash/table/[^/]+/refusals").mock(return_value=httpx.Response(200, json={"attempts": 1}))
-        out = asyncio.run(purge_expired_trash(settings, report=report, control_root=control_root, data_roots={f"file://{data}"}))
+        out = opened_maintenance_pool.run(purge_expired_trash, settings, report=report, control_root=control_root, data_roots={f"file://{data}"})
 
     assert out.purged == [], f"the purge deleted bytes table lance_catalog$team$renamed resolves to: {out.purged}"
     assert [(refused.id, "still registered" in refused.reason) for refused in out.refused] == [("lance_catalog$team$orders", True)], out.refused

@@ -41,7 +41,6 @@ from catalog.api.dependencies import (
     ResolverDep,
     StorageOptionsDep,
     TurnReadsDep,
-    declared_base_judge,
 )
 from catalog.api.pagination import ListLimit, paginate_versions
 from catalog.api.security import CurrentToken
@@ -322,7 +321,7 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
         await door_gates.require_staged_operation(
             context, segments=commit.segments, location=commit.location, operation=commit.staged.operation, creates=commit.staged.creates
         )
-        judge = declared_base_judge(context.settings)
+        judge = commit.table.judge
         record = await run_in_threadpool(judge.read_record, commit.location)
         run = run_context.from_properties(commit.staged.properties)
         run_context.require_caller_authored(commit.staged.properties, caller=context.token.subject if context.token is not None else None)

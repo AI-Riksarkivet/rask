@@ -14,6 +14,7 @@ const WAREHOUSE = (id: string, project: string) => ({
 	project,
 	bucket: `${id}-bucket`,
 	root_uri: `s3://${id}-bucket`,
+	created_at: '2026-07-01T00:00:00Z',
 	status: 'active',
 });
 
@@ -45,11 +46,12 @@ async function seedWorld(page: Page): Promise<{ dlqAsked: () => boolean }> {
 		data: {
 			bearer,
 			routes: {
-				'GET /management/v1/warehouses': [
-					WAREHOUSE('acme-wh', 'acme'),
-					WAREHOUSE('globex-wh', 'globex'),
-				],
-				'GET /management/v1/projects': [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+				'GET /management/v1/warehouses': {
+					warehouses: [WAREHOUSE('acme-wh', 'acme'), WAREHOUSE('globex-wh', 'globex')],
+				},
+				'GET /management/v1/projects': {
+					projects: [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+				},
 				'GET /v1/table': {
 					tables: [
 						'acme-wh$bronze$orders',

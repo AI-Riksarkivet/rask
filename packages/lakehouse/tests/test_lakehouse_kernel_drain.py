@@ -8,13 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from lakehouse.records import control_prefixes, maintenance_policies, project_records, trash, warehouse_records
+from lakehouse.records import trash
 from lakehouse.records.base_registry import BaseRegistry, UnreadableBaseRecordError, read_base_record, record_key_for
-from lakehouse.records.maintenance_policies import UnreadableBucketClaimError
-from lakehouse.records.project_records import UnreadableProjectRecordError
 from lakehouse.records.record_store import UnreadableRecordError
 from lakehouse.records.trash import UnreadableTrashRecordError
-from lakehouse.records.warehouse_records import UnreadableWarehouseRecordError
 from lakehouse.storage.options import StorageOptions
 
 
@@ -46,21 +43,6 @@ def _a_base_record(root: Path) -> object:
     return read_base_record(BaseRegistry(control_root=str(root), storage_options=StorageOptions()), location)
 
 
-def _a_bucket_claim(root: Path) -> object:
-    claim = root / control_prefixes.BUCKET_CLAIMS / "b.json"
-    claim.parent.mkdir(parents=True)
-    claim.write_text(json.dumps({"project": 7}))
-    return maintenance_policies.policy_project(str(root), StorageOptions(), "s3://b/t")
-
-
-def _a_project_record(_root: Path) -> object:
-    return project_records.read({"status": 7}, at="_projects/p.json")
-
-
-def _a_warehouse_record(_root: Path) -> object:
-    return warehouse_records.read({"id": "w"}, at="_warehouses/w.json")
-
-
 def _a_trash_record(_root: Path) -> object:
     return trash.read({"id": 7}, at="_trash/table-x.json")
 
@@ -69,9 +51,6 @@ def _a_trash_record(_root: Path) -> object:
     ("reader", "refusal"),
     [
         pytest.param(_a_base_record, UnreadableBaseRecordError, id="base"),
-        pytest.param(_a_bucket_claim, UnreadableBucketClaimError, id="bucket-claim"),
-        pytest.param(_a_project_record, UnreadableProjectRecordError, id="project"),
-        pytest.param(_a_warehouse_record, UnreadableWarehouseRecordError, id="warehouse"),
         pytest.param(_a_trash_record, UnreadableTrashRecordError, id="trash"),
     ],
 )

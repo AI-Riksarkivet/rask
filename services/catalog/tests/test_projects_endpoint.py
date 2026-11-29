@@ -1,11 +1,10 @@
-"""Unit tests for the derived-tenant endpoints (``GET /management/v1/projects[/{id}]``, endpoints/projects.py).
+"""The tenant read doors (``GET /management/v1/projects[/{id}]``, endpoints/projects.py), each project a row of the
+catalog's database with the warehouses that stand in it.
 
-Drives the handlers directly (no TestClient) with fake registry records + settings, mirroring the repo's
-direct-call style (``test_events_endpoint.py``). Pins the design decisions: the list is the caller's
-projects (every tenant for an estate observer, ``can_list_all_projects`` on the fixed root object; otherwise
-the registry's projects the caller is a ``member`` of); with FGA off one tenant's read answers the list's shape,
-and a malformed id is refused before any lookup; grouping tolerates a corrupt record (skip-with-warning,
-never a 500); ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable.
+Drives the handlers directly (no TestClient) over the test's own database. Pins the design decisions: the list is the
+caller's projects (every tenant for an estate observer, ``can_list_all_projects`` on the fixed root object; otherwise the
+projects the caller is a ``member`` of); with FGA off one tenant's read answers the list's shape, and a malformed id is
+refused before any lookup; ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable.
 """
 
 import asyncio
@@ -17,31 +16,37 @@ from lance_namespace import InvalidInputError, ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
+from catalog.api.pagination import MAX_LIST_LIMIT
 from catalog.api.v1.endpoints import projects as ep
 from catalog.core.config import Settings
 from lakehouse.governed import fga_provision
-from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import seeding
 from tests.callers import person
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings, governed_settings
+from tests.postgres_server import PostgresDatabase
 
 
 def _settings(*, fga_enabled: bool = False, fga_root_object: str = "warehouse:lance_catalog") -> Settings:
     # fga_enabled=False: every authorization decision allows (``decisions.authorization`` answers None) and
-    # _admins_for degrades to []; the list's own check is asserted with FGA on below. The control root feeds the
-    # (patched) list_warehouses call.
+    # _admins_for degrades to []; the list's own check is asserted with FGA on below.
     build = governed_settings if fga_enabled else catalog_settings
-    return build(fga_root_object=fga_root_object, control_root="file:///unused")
+    return build(fga_root_object=fga_root_object)
 
 
-_RECORDS: list[dict[str, str]] = [
-    {"id": "wh-b", "bucket": "bkt-b", "root_uri": "s3://bkt-b", "project": "acme", "status": "deactivated"},
-    {"id": "wh-a", "bucket": "bkt-a", "root_uri": "s3://bkt-a", "project": "acme"},  # no status → "active"
-    {"id": "wh-g", "bucket": "bkt-g", "root_uri": "s3://bkt-g", "project": "globex", "status": "active"},
+#: acme's two warehouses and globex's one, acme made first; a row naming no status stands active.
+_WAREHOUSES: list[dict[str, str]] = [
+    {"id": "wh-b", "bucket": "bkt-b", "project": "acme", "status": "deactivated"},
+    {"id": "wh-a", "bucket": "bkt-a", "project": "acme"},
+    {"id": "wh-g", "bucket": "bkt-g", "project": "globex", "status": "active"},
 ]
 
 
-def _patch_records(monkeypatch: pytest.MonkeyPatch, records: list[dict[str, str]]) -> None:
-    monkeypatch.setattr(ep.warehouses, "list_warehouses", lambda _root, _so: [WarehouseRecord.model_validate(record) for record in records])
+@pytest.fixture
+def tenants(catalog_database: PostgresDatabase) -> None:
+    """``_WAREHOUSES`` as rows of the catalog's database, each with its project's."""
+    for record in _WAREHOUSES:
+        seeding.put_warehouse(catalog_database.url, record)
 
 
 _BOB = person("bob")
@@ -52,21 +57,37 @@ def _client() -> OpenFgaClient:
     return create_autospec(OpenFgaClient, instance=True)
 
 
-def _list(settings: Any, *, token: Any = None, client: Any = None) -> list[ep.ProjectResponse]:
-    return asyncio.run(ep.list_projects(context=AuthzContext(client=client, settings=settings, token=token)))
+async def _listed(context: AuthzContext) -> list[ep.ProjectResponse]:
+    """Every page of the project listing ``context``'s caller is answered."""
+    shown: list[ep.ProjectResponse] = []
+    token: str | None = None
+    async with opened_catalog_database() as database:
+        while True:
+            page = await ep.list_projects(context=context, database=database, limit=MAX_LIST_LIMIT, page_token=token)
+            shown.extend(page.projects)
+            if (token := page.page_token) is None:
+                return shown
 
 
-def _get(project_id: str, settings: Any, *, token: Any = None, client: Any = None) -> ep.ProjectResponse:
-    return asyncio.run(ep.get_project(context=AuthzContext(client=client, settings=settings, token=token), project_id=project_id))
+def _list(settings: Any, *, token: Any = None, client: Any = None) -> list[ep.ProjectResponse]:  # noqa: ANN401 — a caller and an OpenFGA client of any kind
+    return asyncio.run(_listed(AuthzContext(client=client, settings=settings, token=token)))
 
 
-# ── grouping: registry records → derived tenants ─────────────────────────────────────────────────────
+def _get(project_id: str, settings: Any, *, token: Any = None, client: Any = None) -> ep.ProjectResponse:  # noqa: ANN401 — a caller and an OpenFGA client of any kind
+    async def _got() -> ep.ProjectResponse:
+        async with opened_catalog_database() as database:
+            return await ep.get_project(context=AuthzContext(client=client, settings=settings, token=token), database=database, project_id=project_id)
+
+    return asyncio.run(_got())
 
 
-def test_grouping_from_registry_records(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_records(monkeypatch, _RECORDS)
+# ── each project with the warehouses that stand in it ─────────────────────────────────────────────────
+
+
+@pytest.mark.usefixtures("tenants")
+def test_each_project_is_listed_in_its_order_of_creation_with_its_warehouses() -> None:
     result = _list(_settings())
-    # Deterministic: projects sorted by name, warehouses by id; a status-less record reads "active".
+    # Deterministic: projects in their order of creation, warehouses by id; a row naming no status reads "active".
     assert [p.project for p in result] == ["acme", "globex"]
     acme, globex = result
     assert [(w.id, w.bucket, w.status) for w in acme.warehouses] == [
@@ -77,14 +98,14 @@ def test_grouping_from_registry_records(monkeypatch: pytest.MonkeyPatch) -> None
     assert acme.admins == [] and globex.admins == []  # FGA off → degraded, never fabricated
 
 
-def test_malformed_project_id_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_records(monkeypatch, _RECORDS)
+@pytest.mark.usefixtures("tenants")
+def test_malformed_project_id_rejected() -> None:
     with pytest.raises(InvalidInputError):  # DNS-safe id shape enforced before any lookup
         _get("Bad_ID!", _settings())
 
 
-def test_get_project_returns_list_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_records(monkeypatch, _RECORDS)
+@pytest.mark.usefixtures("tenants")
+def test_get_project_returns_list_shape() -> None:
     result = _get("acme", _settings())
     assert result.project == "acme"
     assert [w.id for w in result.warehouses] == ["wh-a", "wh-b"] and result.admins == []
@@ -103,10 +124,10 @@ def _an_estate_observer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ep.fga_reads, "check", _observes)
 
 
-def test_admins_are_the_projects_effective_administrators(monkeypatch: pytest.MonkeyPatch, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+@pytest.mark.usefixtures("tenants")
+def test_admins_are_the_projects_effective_administrators(openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     """``admins`` is ``can_administer`` on each project as the real model derives it: a direct admin and a role's
     assignee alike, and nobody who is only a member. bob observes the estate, so he lists every tenant."""
-    _patch_records(monkeypatch, _RECORDS)
     openfga_store.write(
         ("user:dex~bob", "owner", "estate:rask"),
         ("user:dex~alice", "admin", "project:acme"),
@@ -116,20 +137,20 @@ def test_admins_are_the_projects_effective_administrators(monkeypatch: pytest.Mo
     )
     settings = _settings(fga_enabled=True, fga_root_object="estate:rask")
 
-    async def _listed() -> list[ep.ProjectResponse]:
+    async def _as_bob() -> list[ep.ProjectResponse]:
         async with fga_provision.make_client(openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None) as client:
-            return await ep.list_projects(context=AuthzContext(client=client, settings=settings, token=_BOB))
+            return await _listed(AuthzContext(client=client, settings=settings, token=_BOB))
 
-    result = asyncio.run(_listed())
+    result = asyncio.run(_as_bob())
 
     assert [(p.project, sorted(p.admins)) for p in result] == [("acme", ["dex~alice", "dex~carol"]), ("globex", [])]
 
 
+@pytest.mark.usefixtures("tenants")
 def test_admins_degrade_on_fga_outage(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An OpenFGA outage during the admins lookup degrades to [] — the registry-derived facts still serve;
+    # An OpenFGA outage during the admins lookup degrades to [] — the rows' facts still serve;
     # it must never surface as a 500/503 (the estate gate already ran fail-closed before this point).
     _an_estate_observer(monkeypatch)
-    _patch_records(monkeypatch, _RECORDS)
 
     async def _outage(*_a: Any, **_k: Any) -> list[str]:
         raise ServiceUnavailableError("authorization service unavailable")
@@ -140,11 +161,11 @@ def test_admins_degrade_on_fga_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all(p.admins == [] for p in result)
 
 
+@pytest.mark.usefixtures("tenants")
 def test_admins_degrade_on_a_slow_fga(monkeypatch: pytest.MonkeyPatch) -> None:
     # A BROWNOUT (slow, not down): a lookup that outlives the per-call budget must degrade to [] on
     # expiry — never ride the wrapper's retry ladder toward the caller's request deadline.
     _an_estate_observer(monkeypatch)
-    _patch_records(monkeypatch, _RECORDS)
     monkeypatch.setattr(ep, "_ADMINS_TIMEOUT_SECONDS", 0.05)
 
     async def _slow(*_a: Any, **_k: Any) -> list[str]:

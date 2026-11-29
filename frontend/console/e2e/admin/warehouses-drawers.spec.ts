@@ -21,6 +21,7 @@ const WAREHOUSES = [
 		project: 'acme',
 		bucket: 'acme-gold-bucket',
 		root_uri: 's3://acme-gold-bucket',
+		created_at: '2026-07-01T00:00:00Z',
 		status: 'active',
 	},
 ];
@@ -36,7 +37,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}`;
 	await signIn(context, { token });
 	await mockMe(page);
-	await seed(page, { 'GET /management/v1/warehouses': WAREHOUSES });
+	await seed(page, { 'GET /management/v1/warehouses': { warehouses: WAREHOUSES } });
 });
 
 test('a warehouse row opens the full record with its project jump link', async ({ page }) => {
@@ -96,7 +97,7 @@ test('a person who is not an estate admin never reads the estate-only events fee
 	await context.clearCookies();
 	await signIn(context, { token });
 	await mockMe(page, ME_MEMBER);
-	await seed(page, { 'GET /management/v1/warehouses': WAREHOUSES });
+	await seed(page, { 'GET /management/v1/warehouses': { warehouses: WAREHOUSES } });
 	const polled: string[] = [];
 	page.on('request', (req) => {
 		const path = new URL(req.url()).pathname;

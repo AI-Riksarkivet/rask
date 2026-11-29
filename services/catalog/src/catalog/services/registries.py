@@ -1,0 +1,49 @@
+"""What the project and warehouse registries share, as their rows keep it: the declaration's mark, a change to deletion
+protection, and the key their listings page by (ADR 0230, ADR 0206)."""
+
+from datetime import datetime
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import case
+from sqlalchemy.orm import Mapped
+
+
+#: The one value of a row's ``managed_by``: git declares it, so its doors refuse a change to what the declaration owns
+#: ([[XC-213]]). ``None`` leaves it to its doors.
+GIT: Final = "git"
+
+
+class ProtectionChange(BaseModel):
+    """A request to arm or clear a warehouse's or project's deletion protection ([[LH-548]], [[LH-549]]).
+
+    Attributes:
+        protected: Arm the protection when true, clear it when false.
+        by: Who makes the change, the OpenFGA user they are (``system:declaration`` for the declaration, ``anonymous``
+            where no caller was verified), kept as ``protected_by`` when it arms.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    protected: bool
+    by: str
+
+
+def protection_values(change: ProtectionChange, *, protected: Mapped[bool], protected_by: Mapped[str | None]) -> dict[str, Any]:
+    """The column values ``change`` writes on a row whose protection columns are ``protected`` and ``protected_by``.
+
+    Arming an armed row keeps who armed it, so a declaration applied again on every converge writes nothing new; clearing
+    removes both, as on a row never armed.
+    """
+    if not change.protected:
+        return {"protected": False, "protected_by": None}
+    return {"protected": True, "protected_by": case((protected, protected_by), else_=change.by)}
+
+
+class ListingKey(BaseModel):
+    """Where a registry's listing resumes: after the row created at ``created_at`` with id ``id``, its keyset order."""
+
+    model_config = ConfigDict(frozen=True)
+
+    created_at: datetime
+    id: str

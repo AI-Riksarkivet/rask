@@ -13,6 +13,7 @@ const WAREHOUSE = (id: string, project: string) => ({
 	project,
 	bucket: `${id}-bucket`,
 	root_uri: `s3://${id}-bucket`,
+	created_at: '2026-07-01T00:00:00Z',
 	status: 'active',
 });
 
@@ -23,20 +24,21 @@ test.beforeEach(async ({ context, request }, testInfo) => {
 		data: {
 			bearer,
 			routes: {
-				'GET /management/v1/warehouses': [
-					WAREHOUSE('acme-wh', 'acme'),
-					WAREHOUSE('globex-wh', 'globex'),
-				],
+				'GET /management/v1/warehouses': {
+					warehouses: [WAREHOUSE('acme-wh', 'acme'), WAREHOUSE('globex-wh', 'globex')],
+				},
 				'GET /v1/table': {
 					tables: ['acme-wh$db1$t', 'globex-wh$db2$u', 'lance_catalog$provenance$events'],
 				},
 				// The projects the caller can see: `globex` is one this caller holds no role on, and
 				// `initech` one with no warehouse, so nothing in any list.
-				'GET /management/v1/projects': [
-					{ project: 'acme', warehouses: [{ id: 'acme-wh' }] },
-					{ project: 'globex', warehouses: [{ id: 'globex-wh' }] },
-					{ project: 'initech', warehouses: [] },
-				],
+				'GET /management/v1/projects': {
+					projects: [
+						{ project: 'acme', warehouses: [{ id: 'acme-wh' }] },
+						{ project: 'globex', warehouses: [{ id: 'globex-wh' }] },
+						{ project: 'initech', warehouses: [] },
+					],
+				},
 			},
 		},
 	});
@@ -150,7 +152,9 @@ test('a filter to a project the reader holds rows in, though no member of it, sh
 	await request.post(`${MOCK_CATALOG}/__mock/seed`, {
 		data: {
 			bearer,
-			routes: { 'GET /management/v1/projects': [{ project: 'acme', warehouses: [] }] },
+			routes: {
+				'GET /management/v1/projects': { projects: [{ project: 'acme', warehouses: [] }] },
+			},
 		},
 	});
 	await page.goto('/catalog/tables?project=globex');

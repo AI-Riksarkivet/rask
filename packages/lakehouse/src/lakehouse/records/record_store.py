@@ -195,8 +195,8 @@ def read_listing(control_root: str, storage_options: StorageOptions, prefix: str
     """Every record under ``prefix`` (unordered), and every record there that cannot be read as one, logged
     ``<event>_unreadable`` or ``<event>_malformed``. An absent prefix reads as empty.
 
-    NON-RECURSIVE on purpose: registries park their own state under a child prefix (``_policies/state/``,
-    ``_warehouses/bucket-claims/``) and those are not records of this kind.
+    NON-RECURSIVE on purpose: a registry parks its own state under a child prefix (``_policies/state/``), and that is no
+    record of its kind.
 
     A record deleted since the listing named it is no record. A read the store did not answer raises: skipped as
     unreadable, it would read as a corrupt record, which no retry mends, and leave a tolerant caller deciding on a

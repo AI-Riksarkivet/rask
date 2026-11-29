@@ -4,15 +4,16 @@ A plugin rather than root-conftest code, so a test can run a pytest session of i
 (`pytester`) and observe what a failing and a passing test leave behind.
 """
 
-from collections.abc import Generator, Iterator
+from collections.abc import Awaitable, Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
-from anyio.from_thread import start_blocking_portal
+from anyio.from_thread import BlockingPortal, start_blocking_portal
+from pydantic import BaseModel, ConfigDict
 
 from catalog.core.config import DATABASE_APPLICATION_NAME as CATALOG_APPLICATION_NAME
 from lakehouse.database import Database, DatabaseSettings, open_database
@@ -132,16 +133,31 @@ def catalog_database(
     return postgres_database
 
 
+class OpenedPool(BaseModel):
+    """A pool on the event loop of a thread of its own, and that loop, which a coroutine that awaits the pool runs on."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    database: Database
+    loop: BlockingPortal
+
+    def run[R](self, call: Callable[..., Awaitable[R]], /, *args: Any, **kwargs: Any) -> R:  # noqa: ANN401 — the coroutine's own arguments
+        """``call(*args, database=<this pool>, **kwargs)`` on this pool's loop, as a service runs a coroutine that awaits
+        its pool on the loop the pool was opened on."""
+        return self.loop.call(partial(call, *args, database=self.database, **kwargs))
+
+
 @contextmanager
 def opened_pool(
     server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str, application_name: str
-) -> Generator[Database]:
+) -> Generator[OpenedPool]:
     """A pool of ONE connection acting as the base role ``role`` on ``database`` at ``server``, on ``credential`` rendered
     under ``credentials`` as the kubelet writes a mounted Secret, its connections reporting ``application_name``.
 
     The pool runs on an event loop of its own thread, as a service's runs on its process's loop, so code the test runs on
     another thread reads through it (`Database.read_blocking`) as a service's threads do: a maintenance pass, a door's
-    commit judging the contract it keeps.
+    commit judging the contract it keeps. A coroutine that awaits the pool, as a service's own loop runs one, is run on
+    that loop (``loop.call``).
     """
     database_credentials.render(credentials, credential)
     settings = DatabaseSettings.model_validate(
@@ -158,18 +174,18 @@ def opened_pool(
     with start_blocking_portal() as portal:
         pool = portal.call(partial(open_database, settings, application_name=application_name))
         try:
-            yield pool
+            yield OpenedPool(database=pool, loop=portal)
         finally:
             portal.call(pool.dispose)
 
 
 @pytest.fixture
-def maintenance_database(
+def opened_maintenance_pool(
     postgres: PostgresServer, postgres_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path_factory: pytest.TempPathFactory
-) -> Iterator[Database]:
+) -> Iterator[OpenedPool]:
     """This test's database as maintenance reaches it (`opened_pool`), on a credential the store's engine issued it. The
     catalog a test builds beside it (`catalog_database`) reaches the same database, so a policy set at the catalog's door
-    is the one this pool reads."""
+    is the one this pool reads. One of maintenance's coroutines runs on its loop, as the worker runs it: ``.run(...)``."""
     credential = issue_credential(ROLES.maintenance)
     with opened_pool(
         postgres,
@@ -178,8 +194,15 @@ def maintenance_database(
         credential,
         role=ROLES.maintenance,
         application_name=MAINTENANCE_APPLICATION_NAME,
-    ) as pool:
-        yield pool
+    ) as opened:
+        yield opened
+
+
+@pytest.fixture
+def maintenance_database(opened_maintenance_pool: OpenedPool) -> Database:
+    """Maintenance's pool on this test's database (`opened_maintenance_pool`), as a pass on a thread of its own reads
+    through it."""
+    return opened_maintenance_pool.database
 
 
 @pytest.fixture
@@ -195,8 +218,8 @@ def catalog_pool(
         catalog_credential,
         role=ROLES.catalog,
         application_name=CATALOG_APPLICATION_NAME,
-    ) as pool:
-        yield pool
+    ) as opened:
+        yield opened.database
 
 
 @pytest.fixture

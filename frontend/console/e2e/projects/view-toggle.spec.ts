@@ -41,7 +41,7 @@ test('the toggle switches views, sends nothing, and a reload paints the default'
 }) => {
 	await seed(page, {
 		'GET /management/v1/me': ME_WITH_PROJECTS,
-		'GET /management/v1/projects': ESTATE,
+		'GET /management/v1/projects': { projects: ESTATE },
 	});
 	const sent: string[] = [];
 	page.on('request', (req) => {

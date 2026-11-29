@@ -20,9 +20,10 @@ import pyarrow.fs as pafs
 from pydantic import BaseModel
 
 from catalog.core.config import CatalogStore, shared_lance_session
-from catalog.services import warehouses
+from lakehouse.database import Database
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.records import control_prefixes
+from lakehouse.records.warehouse_records import standing_warehouses
 from lakehouse.storage import stored_objects
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
@@ -42,13 +43,14 @@ class RootReclaim(BaseModel):
     versions_kept: int
 
 
-def roots(settings: CatalogStore) -> list[str]:
-    """Every root an index can be at, once each: the catalog's own, and every registered warehouse's.
+async def roots(database: Database, settings: CatalogStore) -> list[str]:
+    """Every root an index can be at, once each: the catalog's own, and every standing warehouse's.
 
     A deactivated warehouse's root is reclaimed too: its index is the catalog's bookkeeping, not the tenant's data, and
     the ids an offboarding drops are what the history would otherwise keep readable.
     """
-    records = warehouses.list_warehouses(settings.registry_root, settings.storage_options())
+    async with database.reading() as session:
+        records = await standing_warehouses(session)
     found = [settings.root, *(record.root_uri for record in records)]
     return list(dict.fromkeys(root.rstrip("/") for root in found))
 

@@ -39,7 +39,6 @@ from lakehouse.database import DatabaseSettings, open_database
 from lakehouse.governed import fga_ids, fga_reads
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
-from tests.database_credentials import IssuedCredential
 from tests.postgres_server import PostgresDatabase
 
 
@@ -344,19 +343,13 @@ async def _until_its_session_ends(database: PostgresDatabase) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_commit_whose_session_the_database_ended_while_it_idled_is_the_outage(
-    catalog_database: PostgresDatabase, catalog_credential: IssuedCredential
+async def test_a_session_the_database_ended_while_it_idled_in_its_transaction_is_the_outage(
+    catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The server ends a session idle in its transaction before the commit reaches it (FATAL 25P03), so nothing applied: the
-    # commit answers the outage a retry may heal, never an outcome it cannot tell. A second of idleness, far above the gap
-    # between the write's own statements, so the session ends between the block and its commit. The setting is the login
-    # role's, the credential the catalog connects with: a role's settings apply at login, not to the role it then acts as.
-    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
-        owner.execute(
-            sql.SQL("ALTER ROLE {} IN DATABASE {} SET idle_in_transaction_session_timeout = '1s'").format(
-                sql.Identifier(catalog_credential.username), sql.Identifier(catalog_database.name)
-            )
-        )
+    # The pool's own bound on a session idle in its transaction, at one second, far above the gap between the write's own
+    # statements: the server ends the session between the block and its commit (FATAL 25P03), so nothing applied, and the
+    # commit answers the outage a retry may heal, never an outcome it cannot tell.
+    monkeypatch.setenv("RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", "1")
     database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
     try:
         with pytest.raises(ServiceUnavailableError, match="did not answer"):

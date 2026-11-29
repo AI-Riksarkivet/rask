@@ -1,6 +1,6 @@
 """The policy that governs a table, read in one query of the catalog's database (ADR 0230): the table's own, else its
-nearest namespace's, else its project's where that policy names the table's bucket, else none, and maintenance's global
-defaults apply.
+nearest namespace's, else its project's where that policy names the table's bucket, the project being the one whose
+warehouse holds that bucket, else none, and maintenance's global defaults apply.
 
 Driven on the test's own database through maintenance's pool, acting as maintenance's base role, which may read the
 policies and change none.
@@ -29,23 +29,26 @@ _PROJECT_ELSEWHERE = {"kind": "project", "id": "acme", "buckets": ["acme-archive
 
 
 @pytest.mark.parametrize(
-    ("kept", "governs"),
+    ("kept", "held", "governs"),
     [
-        pytest.param([_OWN, _OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], 1, id="its-own-beats-every-other"),
-        pytest.param([_OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], 3, id="its-nearest-namespaces-beats-an-outer-one-and-its-projects"),
-        pytest.param([_PROJECT], 4, id="its-projects-where-it-names-the-bucket"),
-        pytest.param([_PROJECT_ELSEWHERE], None, id="none-where-its-projects-names-another-bucket"),
-        pytest.param([], None, id="none-where-none-is-kept"),
+        pytest.param([_OWN, _OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 1, id="its-own-beats-every-other"),
+        pytest.param([_OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 3, id="its-nearest-namespaces-beats-an-outer-one-and-its-projects"),
+        pytest.param([_PROJECT], True, 4, id="its-projects-where-it-names-the-bucket"),
+        pytest.param([_PROJECT_ELSEWHERE], True, None, id="none-where-its-projects-names-another-bucket"),
+        pytest.param([_PROJECT], False, None, id="none-where-no-warehouse-holds-its-bucket"),
+        pytest.param([], True, None, id="none-where-none-is-kept"),
     ],
 )
 def test_the_policy_that_governs_a_table_is_its_own_else_its_nearest_namespaces_else_its_projects(
-    postgres_database: PostgresDatabase, maintenance_database: Database, kept: list[dict[str, object]], governs: int | None
+    postgres_database: PostgresDatabase, maintenance_database: Database, kept: list[dict[str, object]], held: bool, governs: int | None
 ) -> None:
+    if held:
+        seeding.put_warehouse(postgres_database.url, {"id": "acme-wh", "bucket": _BUCKET, "project": "acme"})
     for policy in kept:
         seeding.put_policy(postgres_database.url, policy)
 
     governing = maintenance_database.read_blocking(
-        partial(governing_policy, table_uuid=_TABLE, namespace_uuids=[_OUTER, _INNER], bucket=_BUCKET, project="acme")
+        partial(governing_policy, table_uuid=_TABLE, namespace_uuids=[_OUTER, _INNER], location=f"s3://{_BUCKET}/{_TABLE}")
     )
 
     assert (governing.settings.retain_versions if governing is not None else None) == governs

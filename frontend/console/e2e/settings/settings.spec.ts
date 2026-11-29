@@ -32,7 +32,10 @@ test.beforeEach(async ({ context }, testInfo) => {
 test('an estate admin gets Settings in the sidebar, and the page carries the estate’s configuration', async ({
 	page,
 }) => {
-	await seed(page, { 'GET /management/v1/me': ME_ADMIN, 'GET /management/v1/projects': [] });
+	await seed(page, {
+		'GET /management/v1/me': ME_ADMIN,
+		'GET /management/v1/projects': { projects: [] },
+	});
 	const res = await page.goto('/settings');
 	expect(res?.status()).toBe(200);
 	await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();

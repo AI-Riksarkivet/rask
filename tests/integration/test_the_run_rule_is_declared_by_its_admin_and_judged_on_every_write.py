@@ -9,22 +9,20 @@ its name.
 
 import json
 import logging
-from pathlib import Path
 from typing import Final
 
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from catalog.api.dependencies import get_namespace
 from catalog.core.config import get_settings
-from catalog.services import object_uuids, table_claims, warehouses
+from catalog.services import object_uuids, table_claims
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.naming import UUID_PROPERTY
-from tests import seeding
-from tests.app_state import app_of
+from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import served_warehouses
 from tests.governed_catalog import ROWS, GovernedCatalog
 
 
@@ -36,21 +34,22 @@ LEDGER = f"{WAREHOUSE}$ledger"
 
 
 @pytest.fixture
-def grants(governed_catalog: GovernedCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GovernedCatalog:
-    """The catalog as deployed, drops kept a week, with warehouse ``WAREHOUSE`` of project ``PROJECT`` at its root, its own
-    row in that root's catalog and its project edge as the warehouse create door leaves them.
+def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> WarehouseRecord:
+    """Warehouse ``WAREHOUSE`` of project ``PROJECT`` on its bucket, as its create door provisions one, drops under it
+    kept a week."""
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
+    get_settings.cache_clear()
+    return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
+
+
+@pytest.fixture
+def grants(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
+    """The catalog as deployed, with ``warehouse`` and its project edge as the warehouse create door leaves them.
 
     alice administers the project; bob may only create namespaces in its warehouse.
     """
-    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
-    get_settings.cache_clear()
-    root, catalog = str(tmp_path), governed_catalog
-    seeding.put_warehouse(
-        root,
-        get_settings().storage_options(),
-        {"id": WAREHOUSE, "bucket": WAREHOUSE, "root_uri": root, "project": PROJECT, "status": "active", "created_at": "t"},
-    )
-    warehouses.ensure_catalog_row(app_of(catalog.client).dependency_overrides[get_namespace](), WAREHOUSE)
+    del warehouse
+    catalog = governed_catalog
     catalog.store.write(
         (f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"),
         (catalog.person("alice"), "admin", f"project:{PROJECT}"),
@@ -59,10 +58,10 @@ def grants(governed_catalog: GovernedCatalog, tmp_path: Path, monkeypatch: pytes
     return catalog
 
 
-def _object(client: TestClient, kind: str, name: str) -> str:
+def _object(warehouse: WarehouseRecord, kind: str, name: str) -> str:
     """The FGA object the catalog governs the table or namespace ``name`` as: ``<kind>:<uuid>`` (ADR 0173 §8), read where
     the catalog keeps it, since a grant is written before the caller may describe it."""
-    ns = app_of(client).dependency_overrides[get_namespace]()
+    ns = served_warehouses.catalog_of(get_settings(), warehouse)
     segments = name.split("$")
     if kind == "namespace":
         return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, segments))
@@ -96,7 +95,7 @@ def _refused(resp: httpx2.Response, code: int) -> None:
     assert resp.json()["code"] == code, resp.json()
 
 
-def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: GovernedCatalog) -> None:
+def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: GovernedCatalog, warehouse: WarehouseRecord) -> None:
     """On a create in the warehouse, a nested create and an Overwrite: bob is refused PermissionDenied (15), alice lands it."""
     client = grants.client
     grants.act_as("bob")
@@ -106,7 +105,7 @@ def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: Governed
 
     grants.act_as("alice")
     assert _top_level(client, LEDGER, RULE) == 200
-    ledger = _object(client, "namespace", LEDGER)
+    ledger = _object(warehouse, "namespace", LEDGER)
     assert _rule(client, LEDGER) == "true"
 
     grants.act_as("bob")
@@ -189,14 +188,14 @@ def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: G
     ]
 
 
-def test_a_recoverable_drop_and_its_undrop_keep_the_run_rule_and_the_uuid(grants: GovernedCatalog) -> None:
+def test_a_recoverable_drop_and_its_undrop_keep_the_run_rule_and_the_uuid(grants: GovernedCatalog, warehouse: WarehouseRecord) -> None:
     """An owner who may drop and undrop is not an admin, so the round trip must bring the rule back with the namespace,
     and the namespace comes back as itself, under the uuid it was created with ([[LH-519]])."""
     client = grants.client
     grants.act_as("alice")
     assert _top_level(client, LEDGER, RULE) == 200
     grants.act_as("bob")
-    ledger = _object(client, "namespace", LEDGER)
+    ledger = _object(warehouse, "namespace", LEDGER)
     grants.store.write((grants.person("bob"), "owner", ledger))
     minted = _properties(client, LEDGER)[UUID_PROPERTY]
 

@@ -104,6 +104,10 @@ class DatabaseSettings(BaseSettings):
     database_acquire_timeout_seconds: float = Field(default=5, gt=0, alias="RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS")
     #: A connection older than this is replaced at its next checkout, inside the credential's life.
     database_recycle_seconds: int = Field(default=900, gt=0, alias="RASK_DATABASE_RECYCLE_SECONDS")
+    #: How long the server lets a session sit idle inside a transaction before it ends the session and the locks it holds:
+    #: a bound on a process that stopped driving its transaction, far above any wait a transaction makes on purpose between
+    #: two of its statements (a grant or a revoke in OpenFGA).
+    database_idle_in_transaction_timeout_seconds: int = Field(default=300, gt=0, alias="RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
     database_connect_timeout_seconds: int = Field(default=5, gt=0, alias="RASK_DATABASE_CONNECT_TIMEOUT_SECONDS")
 
 
@@ -414,7 +418,9 @@ async def _connect(settings: DatabaseSettings, credential: _Credential, *, appli
         connect_timeout=settings.database_connect_timeout_seconds,
         application_name=application_name,
         # A time the database stamps is read back in UTC, as every time the catalog answers is.
-        options=f"-c TimeZone=UTC -c role={settings.database_role}",
+        options=(
+            f"-c TimeZone=UTC -c role={settings.database_role} -c idle_in_transaction_session_timeout={settings.database_idle_in_transaction_timeout_seconds}s"
+        ),
     )
 
 

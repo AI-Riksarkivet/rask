@@ -37,10 +37,21 @@ const seedLabelled = async (
 	objects: { id: string; labels: Record<string, string | null> }[],
 ): Promise<void> => {
 	await seed(page, {
-		'GET /management/v1/projects': [{ project: 'acme', warehouses: [{ id: 'acme' }] }],
-		'GET /management/v1/warehouses': [
-			{ id: 'acme', project: 'acme', bucket: 'acme', root_uri: 's3://acme', status: 'active' },
-		],
+		'GET /management/v1/projects': {
+			projects: [{ project: 'acme', warehouses: [{ id: 'acme' }] }],
+		},
+		'GET /management/v1/warehouses': {
+			warehouses: [
+				{
+					id: 'acme',
+					project: 'acme',
+					bucket: 'acme',
+					root_uri: 's3://acme',
+					status: 'active',
+					created_at: '2026-07-01T00:00:00Z',
+				},
+			],
+		},
 	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {

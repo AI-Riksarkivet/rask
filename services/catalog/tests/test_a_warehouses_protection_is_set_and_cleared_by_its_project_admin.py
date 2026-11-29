@@ -10,14 +10,9 @@ Against the catalog as deployed with warehouses on, a loopback Dex signing calle
 store of the test's own ([[LH-235]]).
 """
 
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-
-from catalog.core.config import get_settings
-from catalog.services import warehouses
-from lakehouse.records.warehouse_records import WarehouseRecord
 
 
 PROJECT, WAREHOUSE = "acme", "wh-acme"
@@ -30,22 +25,13 @@ NOT_FOUND = (404, "application/problem+json", 4)
 @pytest.fixture
 def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Any:
     """acme, made through its door by alice, who owns the estate as the catalog's declaration grants it, and acme's
-    warehouse, written where its door keeps it (the door provisions a bucket and probes the store), with dave a second
+    warehouse, provisioned as its create door provisions one, with dave a second
     admin of acme, bob the warehouse's owner and carol a member of acme."""
     catalog = request.getfixturevalue("governed_catalog")
     catalog.store.write((catalog.person(ADMIN), "admin", "estate:rask"))
     made = catalog.client.post("/management/v1/projects", json={"id": PROJECT}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text
-    settings = get_settings()
-    record = {
-        "id": WAREHOUSE,
-        "bucket": WAREHOUSE,
-        "root_uri": settings.root,
-        "project": PROJECT,
-        "status": "active",
-        "created_at": datetime.now(UTC).isoformat(),
-    }
-    warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(record))
+    catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
     catalog.store.write(
         (f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"),
         (catalog.person(CO_ADMIN), "admin", f"project:{PROJECT}"),

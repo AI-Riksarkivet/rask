@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records import base_registry, maintenance_policies, trash
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
@@ -172,7 +173,9 @@ def test_a_dropped_table_answers_its_reads_after_its_undrop(estate: _Estate, mad
 
 
 @pytest.mark.parametrize("name", _NAMES)
-def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_location(estate: _Estate, catalog_database: PostgresDatabase, name: str) -> None:
+def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_location(
+    estate: _Estate, catalog_database: PostgresDatabase, maintenance_database: Database, name: str
+) -> None:
     table = f"lance_catalog$db${name}"
     held = estate.dropped_with_a_branch(table, name)
     dropped = estate.recorded(table)
@@ -212,7 +215,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     )
 
     with catalog_doors(estate.client):
-        out = asyncio.run(purge_expired_trash(settings, report=report, control_root=estate.root, data_roots={estate.root}))
+        out = asyncio.run(purge_expired_trash(settings, database=maintenance_database, report=report, control_root=estate.root, data_roots={estate.root}))
 
     assert out.refused == [], out.refused
     assert [(purged.id, purged.bytes_deleted, purged.files_deleted) for purged in out.purged] == [(table, sum(held.values()), len(held))]

@@ -31,7 +31,6 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     InvalidInputError,
     LanceNamespace,
-    NamespaceAlreadyExistsError,
     TableNotFoundError,
 )
 
@@ -283,31 +282,18 @@ async def set_project_policy(
     way too: a warehouse deactivated AFTER this set stays on the stored record — the policy keeps
     governing that bucket's datasets until the policy is re-set (or deleted); a deactivation does not
     rewrite existing policy records. A project with no active warehouse is refused — a policy that
-    could never match anything should fail loudly at set time, not lie dormant.
-
-    Defense in depth (audit 2026-07-23): a resolved bucket that ANOTHER project's warehouse also claims
-    is refused with 409 — even if a rival claim somehow got past ``create_warehouse``'s guards, it must
-    not become a policy governing (and destroying version history in) the other tenant's data."""
+    could never match anything should fail loudly at set time, not lie dormant. A bucket backs one warehouse, by the
+    registry's own constraint (ADR 0230 §1), so no bucket resolved here is another tenant's."""
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    so = context.settings.storage_options()
-    # Read whole ([[LH-572]]): a record that cannot be read is a bucket of this project the policy would leave on the
-    # defaults, or another project's claim on one it would govern.
-    registered = await run_in_threadpool(warehouses.every_warehouse, context.settings.registry_root, so)
-    buckets = sorted({r.bucket for r in registered if r.project == project and not r.is_deactivated})
+    async with database.reading() as session:
+        held = (await warehouses.warehouses_of(session, [project])).get(project, [])
+    buckets = sorted({r.bucket for r in held if not r.is_deactivated})
     if not buckets:
         raise InvalidInputError(
             f"project {project!r} has no active warehouse — provision one first "
             "(a project policy scopes to the project's warehouse buckets, resolved at set time)"
         )
-    for bucket in buckets:
-        rivals = warehouses.projects_claiming_bucket(registered, bucket) - {project}
-        if rivals:
-            raise NamespaceAlreadyExistsError(
-                f"bucket {bucket!r} is also claimed by another project's warehouse — the registry is "
-                "contested; refusing to set a policy over another tenant's data (fix the warehouse "
-                "records first)"
-            )
     record = await _set(
         database,
         "project",
@@ -334,7 +320,9 @@ async def describe_project_policy(*, id: str, context: AuthzContextDep, database
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
     # Read after the gate, so a caller who may not administer the project is refused alike whether it exists or not.
-    if await run_in_threadpool(project_registry.get_project, context.settings.registry_root, context.settings.storage_options(), project) is None:
+    async with database.reading() as session:
+        registered = await project_registry.get_project(session, project)
+    if registered is None:
         raise TableNotFoundError(f"project not found: {project}")
     return await _describe(database, kind="project", key=project, canonical=project, uuid=None)
 
@@ -392,15 +380,11 @@ async def list_project_policies(*, id: str, context: AuthzContextDep, database: 
     READS coverage, and a deactivated warehouse's data — plus any policy still governing it — remains the
     tenant's. Narrowing here would hide exactly the retention record an operator is looking for while
     offboarding.
-
-    Tolerant like every other listing: an unreadable warehouse record is skipped with a warning by the registry
-    primitives themselves.
     """
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    so = context.settings.storage_options()
-    registered = await run_in_threadpool(warehouses.list_warehouses, context.settings.registry_root, so)
-    mine = [r for r in registered if r.project == project]
+    async with database.reading() as session:
+        mine = (await warehouses.warehouses_of(session, [project])).get(project, [])
     buckets = sorted({r.bucket for r in mine})
     warehouse_ids = sorted({r.id for r in mine})
     async with database.reading() as session:

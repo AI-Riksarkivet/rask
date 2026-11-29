@@ -221,13 +221,29 @@ test("the tables panel's project filter narrows the panel and keeps the reader o
 }) => {
 	// The filter offers the projects the catalog lists for the caller.
 	await page.route('**/api/catalog/management/v1/projects', (route) =>
-		json(route, [{ project: 'acme' }, { project: 'globex' }]),
+		json(route, { projects: [{ project: 'acme' }, { project: 'globex' }] }),
 	);
 	await page.route('**/api/catalog/management/v1/warehouses', (route) =>
-		json(route, [
-			{ id: 'acme-wh', project: 'acme', bucket: 'a', root_uri: 's3://a', status: 'active' },
-			{ id: 'globex-wh', project: 'globex', bucket: 'g', root_uri: 's3://g', status: 'active' },
-		]),
+		json(route, {
+			warehouses: [
+				{
+					id: 'acme-wh',
+					project: 'acme',
+					bucket: 'a',
+					root_uri: 's3://a',
+					status: 'active',
+					created_at: '2026-07-01T00:00:00Z',
+				},
+				{
+					id: 'globex-wh',
+					project: 'globex',
+					bucket: 'g',
+					root_uri: 's3://g',
+					status: 'active',
+					created_at: '2026-07-01T00:00:00Z',
+				},
+			],
+		}),
 	);
 	await answerReads(page);
 	// Each table's project is its warehouse's, the first segment of its id.

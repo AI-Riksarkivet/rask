@@ -22,10 +22,10 @@ import pyarrow as pa
 import pytest
 from lance_namespace import RegisterTableRequest, connect
 
-from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.audit import AUDIT_LOGGER
 from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 _ROWS = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
@@ -98,13 +98,16 @@ def test_a_grantee_of_one_namespace_does_not_see_its_sibling(estate: Any) -> Non
         pytest.param("erin", [], id="a-caller-holding-nothing-sees-no-warehouse"),
     ],
 )
-def test_the_root_lists_exactly_the_warehouses_its_caller_may_see(estate: Any, caller: str, shown: list[str]) -> None:  # noqa: ANN401
+def test_the_root_lists_exactly_the_warehouses_its_caller_may_see(
+    estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+    caller: str,
+    shown: list[str],
+) -> None:
     """The root's children are the warehouses ([[LH-593]]): the estate's own, and each registered one, here ``acme-wh``
     and ``beta-wh``, of which dave reads the first."""
-    settings = get_settings()
     for warehouse in ("acme-wh", "beta-wh"):
-        record = {"id": warehouse, "bucket": warehouse, "project": "acme", "root_uri": f"{settings.root}/{warehouse}"}
-        seeding.put_warehouse(settings.registry_root, settings.storage_options(), record)
+        seeding.put_warehouse(catalog_database.url, {"id": warehouse, "project": "acme"})
     estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
 
     listed = _ok(estate, "/v1/namespace/$/list", caller=caller)

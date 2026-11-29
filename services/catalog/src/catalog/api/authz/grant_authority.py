@@ -4,7 +4,6 @@ import logging
 from functools import lru_cache
 
 from fastapi import Request
-from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
 
@@ -14,8 +13,6 @@ from catalog.api.authz.objects import rung_on
 from catalog.api.authz.request_reads import json_body_or_400
 from catalog.api.authz.rungs import TENANT_HELD
 from catalog.api.dependencies import Resolver
-from catalog.core.config import CatalogStore
-from catalog.services import warehouses
 from lakehouse.governed import fga_ids, fga_model, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 
@@ -232,7 +229,7 @@ async def refuse_self_elevation(client: OpenFgaClient, *, user: str, grantee: ob
     raise PermissionDeniedError(f"a grant may not raise your own access: you do not hold {relation} on {obj}")
 
 
-async def refuse_a_cross_tenant_role_grant(client: OpenFgaClient, grantee: str, *, fga_type: str, segments: list[str], settings: CatalogStore) -> None:
+async def refuse_a_cross_tenant_role_grant(client: OpenFgaClient, grantee: str, *, fga_type: str, segments: list[str], resolver: Resolver) -> None:
     """Refuse granting a role from one tenant a rung on another tenant's object: a namespace's, a table's or a view's
     tenant is the project of the warehouse its name begins with ([[LH-593]]), a warehouse's is named by its own record
     ([[LH-555]]), a project's is its own id, and a role's the project its own edge names ([[LH-557]]).
@@ -266,17 +263,8 @@ async def refuse_a_cross_tenant_role_grant(client: OpenFgaClient, grantee: str, 
     }
     if not owned_by:
         return
-    target = await run_in_threadpool(_tenant_of, settings, fga_type, segments[0])
+    target = segments[0] if fga_type == "project" else await resolver.project_of(segments[0])
     if target in owned_by:
         return
     held_by = f"project {target!r}" if target is not None else "no project"
     raise InvalidInputError(f"{grantee!r} belongs to project {min(owned_by)!r} and cannot be granted on {segments[0]!r}, which belongs to {held_by}")
-
-
-def _tenant_of(settings: CatalogStore, fga_type: str, first_segment: str) -> str | None:
-    """The project an object of ``fga_type`` belongs to, from its id's ``first_segment``: a project's own id, else the
-    project of the warehouse it names, which is a warehouse's own id and the first segment of every name in one
-    ([[LH-593]]). ``None`` when the registry names none."""
-    if fga_type == "project":
-        return first_segment
-    return warehouses.project_of(settings.registry_root, settings.storage_options(), first_segment)

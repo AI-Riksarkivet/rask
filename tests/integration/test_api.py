@@ -839,18 +839,17 @@ def _project_policy_settings(tmp_path: object):
     return catalog_settings(impl="dir", root="s3://lance-catalog", control_root=f"file://{tmp_path}")
 
 
-def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object) -> None:
+def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
     # CONTRACT (#84): set resolves the project's ACTIVE warehouse buckets from the registry at set time
     # and persists them on the record; describe returns it; delete is idempotent, then describe answers that none is set.
     from catalog.api.dependencies import request_settings
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_project(s.registry_root, so, {"id": "acme", "created_at": "t", "created_by": "seed"})
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-b", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-c", "bucket": "other-wh", "project": "other", "status": "active"})
+    seeding.put_project(catalog_database.url, {"id": "acme", "created_by": "seed"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-b", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-c", "bucket": "other-wh", "project": "other", "status": "active"})
 
     set_resp = client.post("/management/v1/project/acme/policy/set", json={"retention_days": 90})
     assert set_resp.status_code == 200, set_resp.text
@@ -888,44 +887,6 @@ def test_project_policy_set_refused_without_an_active_warehouse(client: TestClie
     assert "no active warehouse" in resp.json()["error"]
 
 
-def test_project_policy_set_refused_on_a_cross_claimed_bucket(client: TestClient, tmp_path: object) -> None:
-    # Mallory layer 2 (audit 2026-07-23, defense in depth): even if a rival bucket claim got PAST the
-    # create_warehouse guards (records written straight into the registry here), a policy set that would
-    # resolve a bucket another project's warehouse also claims must be refused — never a retention policy
-    # over the other tenant's data.
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "shared-bkt", "project": "acme", "status": "active"})
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-evil", "bucket": "shared-bkt", "project": "evil", "status": "active"})
-    resp = client.post("/management/v1/project/evil/policy/set", json={"retention_days": 1, "retain_versions": 1})
-    assert resp.status_code == 409, resp.text
-
-
-def test_project_policy_set_is_refused_while_a_registry_record_cannot_be_read(client: TestClient, tmp_path: object) -> None:
-    # A warehouse record that cannot be read may be one of the project's own, whose bucket the policy would leave on the
-    # defaults, or another project's claim on a bucket it would govern ([[LH-572]]): the set refuses and writes nothing.
-    from pathlib import Path
-
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
-    seeding.put_warehouse(
-        s.registry_root,
-        s.storage_options(),
-        {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"},
-    )
-    (Path(str(tmp_path)) / "_warehouses" / "zzz-corrupt.json").write_text("{truncated")
-
-    resp = client.post("/management/v1/project/acme/policy/set", json={"retention_days": 90})
-
-    assert (resp.status_code, resp.headers["content-type"], resp.json().get("code")) == (500, "application/problem+json", 18), resp.text
-    assert client.post("/management/v1/project/acme/policy/describe").status_code == 404
-
-
 def test_project_policy_rejects_a_malformed_project_id(client: TestClient, tmp_path: object) -> None:
     from catalog.api.dependencies import request_settings
 
@@ -961,9 +922,8 @@ def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestCl
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-z", "bucket": "other-wh", "project": "other", "status": "active"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-z", "bucket": "other-wh", "project": "other", "status": "active"})
     renamed, location = str(uuid4()), f"s3://acme-wh/{uuid4()}"
     # The rename handed the table's claim, and the uuid it records, to the table's new name.
     location_claims.take(table_claims.claim_store(s), location, "wh-a$db$u", segments=["wh-a", "db", "u"], is_gone=lambda _claim: False, uuid=renamed)
@@ -982,8 +942,7 @@ def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client:
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     # What set_namespace_policy writes: keyed by the namespace's uuid, with the name it had kept under `id`.
     seeding.put_policy(catalog_database.url, {"kind": "namespace", "id": "wh-a$served", "uuid": str(uuid4()), "retention_days": 30})
 
@@ -1003,8 +962,7 @@ def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: 
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-old", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-old", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
     table_uuid, location = str(uuid4()), f"s3://acme-old/{uuid4()}"
     location_claims.take(
         table_claims.claim_store(s), location, "wh-old$arch$t", segments=["wh-old", "arch", "t"], is_gone=lambda _claim: False, uuid=table_uuid
@@ -1024,8 +982,7 @@ def test_project_policies_list_returns_only_its_own_project_record(client: TestC
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
-    so = s.storage_options()
-    seeding.put_warehouse(s.registry_root, so, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
+    seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": "acme", "buckets": ["acme-wh"], "retention_days": 90})
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": "other", "buckets": ["acme-wh"], "retention_days": 1})
 

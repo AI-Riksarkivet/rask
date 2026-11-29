@@ -15,6 +15,7 @@ it. The session is exchanged at moto's STS through `lakehouse.storage.store_sess
   of the replica's life ([[LH-494]]).
 """
 
+import asyncio
 import json
 import uuid
 from collections.abc import Iterator
@@ -29,6 +30,7 @@ from moto.server import ThreadedMotoServer
 from moto.sts.models import sts_backends
 from pydantic import BaseModel, SecretStr
 from tests.moto_iam import iam_enforced
+from tests.postgres_fixtures import OpenedPool
 
 from lakehouse.process.supervision import Supervisor
 from lakehouse.records import location_claims
@@ -39,7 +41,7 @@ from lakehouse.storage.store_session import SessionCache, start_store_session
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
-from maintenance.services.reconcile import reconcile
+from maintenance.services.reconcile import Reconciled, reconcile
 from maintenance.services.store_events import StoreEvents
 
 
@@ -129,13 +131,17 @@ class _FollowUps:
 
 
 @pytest.mark.asyncio
-async def test_the_drift_report_lists_the_stores_buckets_under_the_services_session(store: Store, tmp_path: Path) -> None:
+async def test_the_drift_report_lists_the_stores_buckets_under_the_services_session(store: Store, tmp_path: Path, opened_maintenance_pool: OpenedPool) -> None:
     settings = _settings(store, tmp_path)
     async with Supervisor() as loops:
         session = await start_store_session(settings.web_identity, session_name="maintenance", duration_seconds=settings.s3_session_seconds, loops=loops)
         assert session is not None, "a service projecting a token holds a session"
         try:
-            report = (await reconcile(settings, control_root=f"s3://{store.swept}", namespace_root=f"s3://{store.swept}")).report
+            # On the loop maintenance's pool runs on, from a thread of its own, so this loop goes on serving the session.
+            def reconciled() -> Reconciled:
+                return opened_maintenance_pool.run(reconcile, settings, control_root=f"s3://{store.swept}", namespace_root=f"s3://{store.swept}")
+
+            report = (await asyncio.to_thread(reconciled)).report
         finally:
             await session.stop()
 

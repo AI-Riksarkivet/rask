@@ -20,7 +20,7 @@ row (ADR 0173 §8, ADR 0230).
 
 import uuid
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -38,7 +38,7 @@ from pydantic import SecretStr
 from lakehouse.database import Database
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import control_prefixes, location_claims, maintenance_policies
+from lakehouse.records import location_claims, maintenance_policies
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
@@ -388,15 +388,7 @@ def _taken_away(database: PostgresDatabase) -> Generator[None]:
             owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(database.name)))
 
 
-@pytest.mark.parametrize(
-    ("fault", "refused_by", "next_pass"),
-    [
-        pytest.param("unreadable-claim", "policy_unreadable", _RECHECK_DEFAULT, id="a-claim-it-cannot-read-parks-the-table"),
-        pytest.param("claim-unanswered", None, None, id="a-claim-the-store-does-not-answer-is-retried"),
-        pytest.param("database-away", None, None, id="a-policy-the-database-does-not-answer-is-retried"),
-    ],
-)
-def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noqa: PLR0913 — the parametrized cases and the stores they read
+def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noqa: PLR0913 — the stores it reads
     *,
     bucket: str,
     moto_url: str,
@@ -405,43 +397,24 @@ def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noq
     monkeypatch: pytest.MonkeyPatch,
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
-    fault: str,
-    refused_by: str | None,
-    next_pass: timedelta | None,
 ) -> None:
     """What governs the table may be a legal hold, so a pass that cannot read it never plans on the defaults in its place,
-    whatever the policy of its namespace allows. The claim on the table's bucket names the project whose policy may govern
-    it: a claim that is there and cannot be read as one parks the table, counted as parked so `MaintenanceTableParked`
-    pages, and waits for the recheck, since no read changes it until someone writes it again. A read the store or the
-    database does not answer decides nothing and is retried."""
+    whatever the policy of its namespace allows. A read the database does not answer decides nothing: the table is not
+    parked, and its pass is retried."""
     namespace_uuid = str(uuid.uuid4())
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, namespace_uuid=namespace_uuid)
     seeding.put_policy(postgres_database.url, {"kind": "namespace", "id": f"{WAREHOUSE}$db", "uuid": namespace_uuid, "retain_versions": 1})
-    claim = f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json"
-    if fault == "unreadable-claim":
-        s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-        s3.put_object(Bucket=bucket, Key=claim, Body=b'{"project": ')
     parked: list[dict[str, Any] | None] = []
     monkeypatch.setattr(metrics._tables_parked, "add", lambda _amount, attributes=None, **_: parked.append(attributes))
     now = datetime.now(UTC)
 
-    with (
-        counted(moto_url) as proxy,
-        maintain_tier_door(lambda _table: task.location),
-        _taken_away(postgres_database) if fault == "database-away" else nullcontext(),
-    ):
+    with counted(moto_url) as proxy, maintain_tier_door(lambda _table: task.location), _taken_away(postgres_database):
         monkeypatch.setenv("MAINTENANCE_S3_ENDPOINT", proxy.url)
-        with proxy.answering_unavailable(lambda request: fault == "claim-unanswered" and request.path == f"/{bucket}/{claim}"):
-            outcome = run_table_pass(task, settings(), database=maintenance_database, now=now)
+        outcome = run_table_pass(task, settings(), database=maintenance_database, now=now)
 
     kept = len(lance.dataset(task.location, storage_options=store.in_clear()).versions())
     retried = now + timedelta(seconds=settings().retry_seconds)
-    assert (kept, [result.refused_by for result in outcome.results], outcome.next_due) == (
-        THRESHOLD + 1,
-        [refused_by] if refused_by else [],
-        now + next_pass if next_pass is not None else retried,
-    )
-    assert parked == ([{"lance.maintenance.refused_by": refused_by}] if refused_by else [])
+    assert (kept, [result.refused_by for result in outcome.results], outcome.next_due, parked) == (THRESHOLD + 1, [], retried, [])
 
 
 def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at_all(
@@ -477,18 +450,16 @@ def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at
 def test_a_projects_hold_governs_its_buckets_table_that_has_no_policy_of_its_own(
     *,
     bucket: str,
-    moto_url: str,
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
 ) -> None:
-    """The bucket's owner is read off the claim the catalog keeps on the control root, and the project's policy off the
+    """The bucket's owner is the project whose warehouse holds the bucket, read with the project's policy in one query of the
     catalog's database: a project's hold governs a table of its bucket that has no policy of its own."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=None)
+    seeding.put_warehouse(postgres_database.url, {"id": "acme-wh", "bucket": bucket, "project": "acme"})
     seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [bucket], "cleanup_enabled": False})
-    s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-    s3.put_object(Bucket=bucket, Key=f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json", Body=b'{"project": "acme"}')
     held = location_claims.holder(location_claims.ClaimStore(control_root=f"s3://{bucket}", storage_options=store), task.location)
     assert held is not None
 

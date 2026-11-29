@@ -7,9 +7,8 @@ report its purge is gated on, and a missing client degrading rather than failing
 task is one subject on the work queue, which the queue's own lane proves on a real broker.
 """
 
-import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -20,7 +19,9 @@ import httpx
 import pytest
 import respx
 from pydantic import SecretStr
+from tests.postgres_fixtures import OpenedPool
 
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter
 from lakehouse.records import location_claims, trash
 from lakehouse.storage.options import StorageOptions
@@ -60,6 +61,7 @@ class _Reconciler:
         settings: MaintenanceSettings,
         grants: GrantCensusReader | None = None,
         *,
+        database: Database,
         control_root: str | None = None,
         namespace_root: str | None = None,
         platform_buckets: Iterable[str] | None = None,
@@ -87,6 +89,7 @@ class _Purger:
         self,
         settings: MaintenanceSettings,
         *,
+        database: Database,
         report: ReconcileReport,
         control: ControlEmitter | None = None,
         control_root: str | None = None,
@@ -96,12 +99,14 @@ class _Purger:
         return TrashPurgeReport()
 
 
-async def _the_hourly_audit(settings: MaintenanceSettings) -> dict[str, Any]:
-    return await audit.run_audit(settings, queue=None)
+def _the_hourly_audit(settings: MaintenanceSettings, maintenance: OpenedPool) -> dict[str, Any]:
+    """One hourly audit on the loop maintenance's pool runs on, as the worker runs the audit's task."""
+    return maintenance.run(audit.run_audit, settings, queue=None)
 
 
-async def _the_daily_scan(settings: MaintenanceSettings) -> dict[str, Any]:
-    return await audit.run_scan(settings, control=NoopControlEmitter())
+def _the_daily_scan(settings: MaintenanceSettings, maintenance: OpenedPool) -> dict[str, Any]:
+    """One daily scan on the loop maintenance's pool runs on, as the worker runs the scan's task."""
+    return maintenance.run(audit.run_scan, settings, control=NoopControlEmitter())
 
 
 # --------------------------------------------------------------------------- #
@@ -109,7 +114,7 @@ async def _the_daily_scan(settings: MaintenanceSettings) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_audit_hands_the_reconciler_the_catalogs_grant_census(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_audit_hands_the_reconciler_the_catalogs_grant_census(opened_maintenance_pool: OpenedPool, monkeypatch: pytest.MonkeyPatch) -> None:
     """The wiring itself: the audit reads OpenFGA through the catalog's grant census, maintenance holding no OpenFGA
     credential ([[XC-084]]). Asserted because the failure mode is silent — an audit that quietly passes no census
     produces a report that is entirely 'unavailable' and still completes. The bucket-listing client is NOT handed
@@ -119,7 +124,7 @@ def test_the_audit_hands_the_reconciler_the_catalogs_grant_census(monkeypatch: p
     reconciler.stand_in(monkeypatch)
     settings = _settings()
 
-    out = asyncio.run(_the_daily_scan(settings))
+    out = _the_daily_scan(settings, opened_maintenance_pool)
 
     # The purge's key rides on every scan's payload; with the purge off it says it did not run.
     assert (out["total"], out["trash_purge"]["enabled"], out["trash_purge"]["ran"]) == (0, False, False)
@@ -133,7 +138,10 @@ def test_the_audit_hands_the_reconciler_the_catalogs_grant_census(monkeypatch: p
     [pytest.param(_the_hourly_audit, False, id="the-hourly-audit"), pytest.param(_the_daily_scan, True, id="the-daily-scan")],
 )
 def test_only_the_daily_scan_walks_storage_and_purges(
-    monkeypatch: pytest.MonkeyPatch, run: Callable[[MaintenanceSettings], Coroutine[Any, Any, dict[str, Any]]], scans_and_purges: bool
+    opened_maintenance_pool: OpenedPool,
+    monkeypatch: pytest.MonkeyPatch,
+    run: Callable[[MaintenanceSettings, OpenedPool], dict[str, Any]],
+    scans_and_purges: bool,
 ) -> None:
     """The walk lists every bucket's directories, so it runs daily (owner, 2026-11-09), and the purge with it: its gate
     takes only a report whose own run walked storage. The hourly audit asks the reconciler for no walk and runs no
@@ -142,7 +150,7 @@ def test_only_the_daily_scan_walks_storage_and_purges(
     reconciler.stand_in(monkeypatch)
     monkeypatch.setattr(audit, "purge_expired_trash", purger)
 
-    out = asyncio.run(run(_settings()))
+    out = run(_settings(), opened_maintenance_pool)
 
     assert ([call["walk"] for call in reconciler.calls], len(purger.reports), "trash_purge" in out) == (
         [scans_and_purges],
@@ -151,7 +159,7 @@ def test_only_the_daily_scan_walks_storage_and_purges(
     )
 
 
-def test_the_purge_consumes_the_report_its_own_audit_produced(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_purge_consumes_the_report_its_own_audit_produced(opened_maintenance_pool: OpenedPool, monkeypatch: pytest.MonkeyPatch) -> None:
     """The gate is "the drift report ran clean", so the object it reads must be the one just produced.
 
     A purge fed a stored or previous report certifies a state that no longer exists — the estate could
@@ -162,7 +170,7 @@ def test_the_purge_consumes_the_report_its_own_audit_produced(monkeypatch: pytes
     reconciler.stand_in(monkeypatch)
     monkeypatch.setattr(audit, "purge_expired_trash", purger)
 
-    out = asyncio.run(_the_daily_scan(_settings()))
+    out = _the_daily_scan(_settings(), opened_maintenance_pool)
 
     assert purger.reports[-1] is reconciler.reports[-1], "the purge read a report this scan did not produce"
     # The purge key rides on the scan's payload; its CONTENT is `test_trash_purge.py`'s subject, so this asserts only
@@ -170,7 +178,9 @@ def test_the_purge_consumes_the_report_its_own_audit_produced(monkeypatch: pytes
     assert out["trash_purge"]["ran"] is False
 
 
-def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(
+    opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A clone's tag a door could not release is released by the catalog, asked by the audit for each ending the catalog
     lists (ADR 0198 §1): maintenance's store policy writes no source's tags. A refusal is reported by the ending's id and
     never stops the audit. The same audit asks the catalog to send what a failed door filed to announce (ADR 0205), once
@@ -190,7 +200,7 @@ def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(tmp_p
         announced = doors.post("/management/v1/announcement-intents/finish").mock(
             return_value=httpx.Response(200, json={"finished": 2, "sent": 3, "unlanded": 1, "young": 0, "left": 0})
         )
-        out = asyncio.run(_the_hourly_audit(settings))
+        out = _the_hourly_audit(settings, opened_maintenance_pool)
 
     assert (done.call_count, young.call_count, announced.call_count) == (1, 1, 1)
     assert (out["clone_endings"]["finished"], list(out["clone_endings"]["refused"])) == ([finished], [refused])
@@ -224,7 +234,9 @@ class _HoldingQueue:
         return True
 
 
-def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
+    opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The backstop for every lost announcement: a table whose claim no schedule or task holds gets a pass, a trash record
     none holds gets its task, namespaces' included, and a trashed table gets no pass, since its trash task decides. A
     table holding no orphan check gets one, held within a day at the floor's interval, and a trashed table none. A record
@@ -261,7 +273,7 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(tmp_path: 
     )
     before = datetime.now(UTC)
 
-    out = asyncio.run(audit.run_audit(settings, queue=cast(TaskQueue, queue)))
+    out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))
 
     lost_uuid, lost_at = tables["lost"]
     queued_uuid, queued_at = tables["queued"]
@@ -286,14 +298,16 @@ def _three_tables_no_task_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     return _settings(orphan_check_enabled=False).model_copy(update={"control_root": str(tmp_path)})
 
 
-def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(
+    opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """No answer says nothing of the stream, and a failed audit is delivered again and run whole, its reconcile and its
     repairs included. So the audit says what it left unqueued and ends: the next hour's finds it holding nothing still."""
     settings = _three_tables_no_task_holds(tmp_path, monkeypatch)
     queue = _HoldingQueue({}, takes=1)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.audit"):
-        out = asyncio.run(audit.run_audit(settings, queue=cast(TaskQueue, queue)))
+        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))
 
     assert (out["unscheduled"], len(queue.queued)) == ({"tables": 1, "trash": 0, "checks": 0}, 1)
     assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("maintenance_unscheduled")] == [
@@ -302,11 +316,11 @@ def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(tmp_path: P
     ]
 
 
-def test_an_audit_the_bus_refuses_fails_so_its_page_fires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_audit_the_bus_refuses_fails_so_its_page_fires(opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A refusal is the bus answering, and it answers the same next hour: the audit not completing is what pages for a
     backstop that queues nothing."""
     settings = _three_tables_no_task_holds(tmp_path, monkeypatch)
     queue = _HoldingQueue({}, takes=1, then=QueueUnavailableError)
 
     with pytest.raises(QueueUnavailableError):
-        asyncio.run(audit.run_audit(settings, queue=cast(TaskQueue, queue)))
+        opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))

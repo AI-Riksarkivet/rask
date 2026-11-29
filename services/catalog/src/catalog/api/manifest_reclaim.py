@@ -19,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from opentelemetry import metrics
 from pydantic import BaseModel, Field
 
+from catalog.api.dependencies import get_database
 from catalog.api.ticks import Tick
 from catalog.services import manifest_reclaim
 from catalog.services.manifest_reclaim import RootReclaim
@@ -55,7 +56,7 @@ async def tick(ctx: Tick) -> ManifestReclaimTick:
     settings = ctx.settings
     older_than = timedelta(seconds=settings.manifest_retain_seconds)
     done_this_tick = ManifestReclaimTick()
-    for root in await run_in_threadpool(manifest_reclaim.roots, settings):
+    for root in await manifest_reclaim.roots(await get_database(ctx.request), settings):
         # One root at a time, so a fault on one leaves every other root to this tick and the next.
         try:
             done = await run_in_threadpool(partial(manifest_reclaim.reclaim, root, settings.storage_options(), older_than=older_than))

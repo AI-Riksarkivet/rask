@@ -26,6 +26,7 @@ import pytest
 
 from catalog.core.config import get_settings as catalog_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from lakehouse.database import Database
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
@@ -252,7 +253,9 @@ class _RecordingQueue:
         return True
 
 
-def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_record_alone(estate: _Estate, moto_url: str) -> None:
+def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_record_alone(
+    estate: _Estate, moto_url: str, maintenance_database: Database
+) -> None:
     """The task the commit lane queues for a drop names its uuid alone. Before the deadline it holds itself until the
     record's release, carrying the record's location for the undrop check its later run makes; past the release it asks
     the catalog to release this record and no other ([[XC-084]]).
@@ -268,7 +271,7 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     task = Task(kind="trash", uuid=dropped)
     queue = _RecordingQueue()
 
-    asyncio.run(run_trash_task(task, settings=maintenance_settings(), queue=cast(TaskQueue, queue)))
+    asyncio.run(run_trash_task(task, settings=maintenance_settings(), queue=cast(TaskQueue, queue), database=maintenance_database))
 
     filed = estate.record(dropped)
     assert filed is not None and queue.held == [(task.model_copy(update={"location": location}), filed.release_at)], queue.held
@@ -277,7 +280,11 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
 
     table_bucket = location.removeprefix("s3://").split("/", 1)[0]
     with counted(moto_url) as store, catalog_doors(estate.catalog):
-        asyncio.run(run_trash_task(task, settings=maintenance_settings().model_copy(update={"s3_endpoint": store.url}), queue=cast(TaskQueue, queue)))
+        asyncio.run(
+            run_trash_task(
+                task, settings=maintenance_settings().model_copy(update={"s3_endpoint": store.url}), queue=cast(TaskQueue, queue), database=maintenance_database
+            )
+        )
         asked = store.taken()
 
     listed = {(request.path.strip("/").split("/", 1)[0], request.query["prefix"][0].split("/", 1)[0]) for request in asked if "list-type" in request.query}
@@ -288,7 +295,7 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     assert (len(queue.held), queue.queued) == (1, []), "a released record held or queued anything more"
 
 
-def test_a_trash_task_whose_record_cannot_be_read_is_tried_again_and_passes_no_table(estate: _Estate) -> None:
+def test_a_trash_task_whose_record_cannot_be_read_is_tried_again_and_passes_no_table(estate: _Estate, maintenance_database: Database) -> None:
     """A record filed for the task's uuid that is no trash record is not a record an undrop cleared: the task raises to be
     tried again, and queues no pass of a table it would otherwise take for restored."""
     raw = estate.warehouse(f"wh-{uuid.uuid4().hex[:6]}", "raw")
@@ -301,6 +308,8 @@ def test_a_trash_task_whose_record_cannot_be_read_is_tried_again_and_passes_no_t
     queue = _RecordingQueue()
 
     with pytest.raises(TrashUnreadableError, match="cannot be read"):
-        asyncio.run(run_trash_task(Task(kind="trash", uuid=dropped), settings=maintenance_settings(), queue=cast(TaskQueue, queue)))
+        asyncio.run(
+            run_trash_task(Task(kind="trash", uuid=dropped), settings=maintenance_settings(), queue=cast(TaskQueue, queue), database=maintenance_database)
+        )
 
     assert (queue.held, queue.queued) == ([], [])

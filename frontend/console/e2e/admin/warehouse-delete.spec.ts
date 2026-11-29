@@ -86,7 +86,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	token = `${TOKEN.admin}:${testInfo.testId}:${testInfo.retry}`;
 	await signIn(context, { token });
 	await mockMe(page);
-	await seed(page, { 'GET /management/v1/warehouses': [WAREHOUSE] });
+	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] } });
 });
 
 /** Open the row's delete dialog. */
@@ -312,7 +312,7 @@ test('a confirmed delete re-reads the registry: the row is gone without a reload
 	// From here the registry answers WITHOUT the warehouse. Nothing navigates, nothing reloads and the
 	// control cursor never moves in this test — so the single-flight refresh inside `deleteWarehouse` is
 	// the ONLY thing that can make the page stop showing a warehouse that no longer exists.
-	await seed(page, { 'GET /management/v1/warehouses': [] });
+	await seed(page, { 'GET /management/v1/warehouses': { warehouses: [] } });
 
 	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
 	await expect(page.getByText('Deleted warehouse acme-wh:')).toBeVisible();
@@ -355,10 +355,9 @@ test('a refusal that lands after its opening closed reaches no later opening', a
 	// namespaces it names belong to that opening, and consent to cascade on the second warehouse can only be
 	// given after the second warehouse's own refusal.
 	await seed(page, {
-		'GET /management/v1/warehouses': [
-			WAREHOUSE,
-			{ ...WAREHOUSE, id: 'beta-wh', bucket: 'beta-bucket' },
-		],
+		'GET /management/v1/warehouses': {
+			warehouses: [WAREHOUSE, { ...WAREHOUSE, id: 'beta-wh', bucket: 'beta-bucket' }],
+		},
 		'DELETE /management/v1/warehouses/beta-wh': {
 			id: 'beta-wh',
 			bucket: 'beta-bucket',
@@ -407,7 +406,7 @@ test('a warehouse git declares says so, and offers no lifecycle control its door
 	// and the estate's own warehouse, which the root listing names and the registry does not, is listed
 	// with no control at all.
 	await seed(page, {
-		'GET /management/v1/warehouses': [{ ...WAREHOUSE, managed_by: 'git' }],
+		'GET /management/v1/warehouses': { warehouses: [{ ...WAREHOUSE, managed_by: 'git' }] },
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
 	});
 	await page.goto('/catalog/warehouses');

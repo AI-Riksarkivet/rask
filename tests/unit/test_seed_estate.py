@@ -13,7 +13,7 @@ convergence rule and the refusal handling are all assertable offline.
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Final
@@ -84,6 +84,14 @@ _TABLES: Final = frozendict({"acme$raw": [], "acme$cleaned": ["features", "undec
 _ROLES: Final = frozendict({"acme": ["admins", "stewards"], "research": ["admins"], "beta": ["admins"]})
 
 
+def _projects_page(projects: Sequence[Mapping[str, object]], token: str | None, *, size: int = 2) -> dict[str, object]:
+    """The page of ``projects`` the project listing answers after the opaque ``token``, ``size`` at a time, as the door
+    pages: a seed that read only the first page would find the projects after it absent."""
+    start = int(token) if token else 0
+    following = start + size
+    return {"projects": list(projects[start:following]), "page_token": str(following) if following < len(projects) else None}
+
+
 def _uuid(kind: str, name: str) -> str:
     """The uuid the fake catalog minted for the ``kind`` named ``name``, which its describe answers as ``rask.uuid``."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{kind}:{name}"))
@@ -112,7 +120,7 @@ def _fake_catalog(recorded: list[httpx.Request], refuse: Refusal | None = None) 
             status, body = canned
             return httpx.Response(status, json=body)
         if request.method == "GET" and request.url.path == "/management/v1/projects":
-            return httpx.Response(200, json=_REGISTRY)
+            return httpx.Response(200, json=_projects_page(_REGISTRY, request.url.params.get("page_token")))
         if request.method == "POST" and (described := _describe(request.url.path)) is not None:
             return httpx.Response(200, json={"properties": {UUID_PROPERTY: _uuid(*described)}})
         if request.method == "GET" and request.url.path.startswith("/management/v1/projects/") and request.url.path.endswith("/roles"):
@@ -310,7 +318,7 @@ def test_an_estate_the_registry_does_not_hold_is_not_reported_as_seeded(capsys: 
     # hypothetical — it is the exact state the live estate was found in, and a seed whose summary just
     # renders the listing prints an empty estate under the words "every object above exists in the catalog".
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
-        return (200, []) if request.method == "GET" and request.url.path == "/management/v1/projects" else None
+        return (200, _projects_page([], None)) if request.method == "GET" and request.url.path == "/management/v1/projects" else None
 
     recorded: list[httpx.Request] = []
     assert _run(seed_estate, recorded, refuse) == 1
@@ -323,7 +331,7 @@ def test_a_warehouse_the_project_does_not_hold_is_not_reported_as_seeded(capsys:
     thin = [dict(record, warehouses=[]) if record["project"] == "acme" else record for record in _REGISTRY]
 
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
-        return (200, thin) if request.method == "GET" and request.url.path == "/management/v1/projects" else None
+        return (200, _projects_page(thin, None, size=len(thin))) if request.method == "GET" and request.url.path == "/management/v1/projects" else None
 
     recorded: list[httpx.Request] = []
     assert _run(seed_estate, recorded, refuse) == 1

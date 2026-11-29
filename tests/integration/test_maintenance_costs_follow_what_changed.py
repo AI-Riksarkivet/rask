@@ -45,6 +45,7 @@ from maintenance.services.audit import run_audit
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
 from maintenance.services.table_pass import TableTask, run_table_pass
+from tests.app_state import app_of
 from tests.governed_catalog import ROWS
 from tests.integration.catalog_and_maintenance import TwoServices, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
@@ -153,7 +154,8 @@ class _Estate:
         portal = self.both.maintenance.portal
         assert portal is not None, "the maintenance client was never entered"
         with catalog_doors(self.both.catalog):
-            out: dict[str, Any] = portal.call(lambda: run_audit(maintenance_settings(), queue=cast(TaskQueue, queue)))
+            database = app_of(self.both.maintenance).state.database
+            out: dict[str, Any] = portal.call(lambda: run_audit(maintenance_settings(), queue=cast(TaskQueue, queue), database=database))
         assert (out["unscheduled"], queue.queued) == ({"tables": 1, "trash": 0, "checks": 1}, [Task(kind="table", uuid=lost.uuid, location=lost.location)])
         return self.store.taken()
 

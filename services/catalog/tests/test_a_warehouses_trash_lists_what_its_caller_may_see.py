@@ -10,20 +10,16 @@ Against the catalog as deployed, a loopback Dex signing callers in and a real Op
 store of the test's own ([[LH-235]]).
 """
 
-from datetime import UTC, datetime
 from typing import Any
 
-import lance_namespace
 import pyarrow as pa
 import pytest
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import get_settings
-from catalog.services import warehouses
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import trash
-from lakehouse.records.warehouse_records import WarehouseRecord
 
 
 PROJECT, HERE, ELSEWHERE = "acme", "wh-here", "wh-elsewhere"
@@ -46,7 +42,7 @@ def _table(catalog: Any, name: str) -> str:  # noqa: ANN401 — the conftest's G
 
 @pytest.fixture
 def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> tuple[Any, dict[str, str]]:
-    """acme's two warehouses on one root, each written where its door keeps it (the door provisions a bucket), alice its admin.
+    """acme's two warehouses, each on its bucket as its create door provisions one, alice its admin.
 
     In ``wh-here``: ``sales``, from which ``sales$mine`` and ``sales$shared`` (bob reads it) were dropped, and ``gone``, a
     namespace dropped with its table ``gone$t``. In ``wh-elsewhere``: ``far``, from which ``far$t`` was dropped. Answers the
@@ -56,18 +52,8 @@ def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> t
     catalog = request.getfixturevalue("governed_catalog")
     catalog.store.write((catalog.person(ADMIN), "admin", "estate:rask"))
     _ok(catalog, "POST", "/management/v1/projects", json={"id": PROJECT})
-    settings = get_settings()
     for warehouse in (HERE, ELSEWHERE):
-        record = {
-            "id": warehouse,
-            "bucket": warehouse,
-            "root_uri": settings.root,
-            "project": PROJECT,
-            "status": "active",
-            "created_at": datetime.now(UTC).isoformat(),
-        }
-        warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(record))
-        warehouses.ensure_catalog_row(lance_namespace.connect("dir", {"root": settings.root}), warehouse)
+        catalog.serve_warehouse({"id": warehouse, "project": PROJECT})
         catalog.store.write((f"project:{PROJECT}", "project", f"warehouse:{warehouse}"))
     for name in (f"{HERE}$sales", f"{HERE}$gone", f"{ELSEWHERE}$far"):
         _ok(catalog, "POST", f"/v1/namespace/{name}/create", json={})

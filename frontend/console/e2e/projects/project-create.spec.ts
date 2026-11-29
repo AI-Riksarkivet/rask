@@ -14,7 +14,14 @@ import { postsTo, seed as seedFor } from '../mock-client';
  *  `status` key would be read AS that form, and `"active"` would become the HTTP status. */
 const created = (id: string, project: string, bucket: string) => ({
 	status: 200,
-	body: { id, project, bucket, root_uri: `s3://${bucket}`, status: 'active' },
+	body: {
+		id,
+		project,
+		bucket,
+		root_uri: `s3://${bucket}`,
+		status: 'active',
+		created_at: '2026-07-01T00:00:00Z',
+	},
 });
 
 let token: string;
@@ -38,7 +45,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	// gallery re-seeds the list its post-create re-read lands on.
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN,
-		'GET /management/v1/projects': [],
+		'GET /management/v1/projects': { projects: [] },
 		// The project registry is the FIRST rung the dialog climbs (ca0c059): a warehouse create no
 		// longer mints its parent, so every one of these flows now POSTs the project before the
 		// warehouse. Seeded here rather than per-test — it is a precondition of the flow, not a
@@ -70,13 +77,15 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	// The estate AFTER the creates — the create makes the project visible on the next estate list,
 	// which is what the dialog's `oncreated` `refreshAll` re-reads.
 	await seed(page, {
-		'GET /management/v1/projects': [
-			{
-				project: 'acme',
-				warehouses: [{ id: 'acme-wh', bucket: 'acme-wh', status: 'active' }],
-				admins: [],
-			},
-		],
+		'GET /management/v1/projects': {
+			projects: [
+				{
+					project: 'acme',
+					warehouses: [{ id: 'acme-wh', bucket: 'acme-wh', status: 'active' }],
+					admins: [],
+				},
+			],
+		},
 	});
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	// The success toast FIRST, unlike the lakehouse original — it is the only EPHEMERAL assertion here

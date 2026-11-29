@@ -145,7 +145,7 @@
                             "type": "string"
                         },
                         "enabled": {
-                            "description": "Schedule a CronJob that backs up the control root (project, warehouse and bucket-claim registries). Off by default.",
+                            "description": "Schedule a CronJob that backs up the control root (the governance records still on the object store). Off by default.",
                             "type": "boolean"
                         },
                         "keep": {
@@ -1300,6 +1300,10 @@
                             "properties": {
                                 "acquireTimeoutSeconds": {
                                     "description": "Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable.",
+                                    "type": "integer"
+                                },
+                                "idleInTransactionTimeoutSeconds": {
+                                    "description": "Seconds the database lets a session of the catalog's or maintenance's pool sit idle inside a transaction before it ends the session and its locks: a bound on a process that stopped driving its transaction, far above any wait a transaction makes between two statements (a grant or a revoke in OpenFGA).",
                                     "type": "integer"
                                 },
                                 "maintenanceSize": {

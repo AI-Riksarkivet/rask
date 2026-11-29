@@ -72,6 +72,7 @@ from catalog.api.pagination import ListLimit
 from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core import json_arrow, native, provenance_guard, table_objects
+from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
 from catalog.core.formats import refuse_properties_kept_nowhere, reject_unsupported_properties
 from catalog.core.identifiers import MAX_NAMESPACE_DEPTH, UUID_PROPERTY, parse_identifier, reconcile_body_id, rename_destination
@@ -100,6 +101,7 @@ from catalog.services import object_endings, protections, table_bases, table_cla
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction
 from lakehouse.events.lineage_events import DatasetUuids
@@ -153,7 +155,7 @@ def _collect_tables(ns: LanceNamespace, warehouse_id: str) -> list[str]:
     return found
 
 
-async def _tables_of_every_warehouse(request: Request, settings: Settings) -> list[str]:
+async def _tables_of_every_warehouse(request: Request, settings: Settings, *, database: Database) -> list[str]:
     """Every table of every warehouse the catalog serves, fully qualified (`acme$bronze$pages`), unordered.
 
     ONE WALK PER WAREHOUSE, each through that warehouse's own directory catalog ([[LH-593]]): a collection route has no
@@ -165,9 +167,8 @@ async def _tables_of_every_warehouse(request: Request, settings: Settings) -> li
     Raises:
         ServiceUnavailableError: A warehouse's walk failed; the failure is logged with the exception.
     """
-    warehouse_ids = await run_in_threadpool(
-        partial(warehouses.served_ids, settings.registry_root, settings.storage_options(), estate=settings.estate_warehouse)
-    )
+    async with database.reading() as session:
+        warehouse_ids = await warehouses.served_ids(session, estate=settings.estate_warehouse)
 
     async def _tables_in(warehouse_id: str) -> list[str]:
         return await run_in_threadpool(_collect_tables, await namespace_for_warehouse(request, settings, warehouse_id), warehouse_id)
@@ -188,6 +189,7 @@ async def list_all_tables(
     *,
     request: Request,
     context: AuthzContextDep,
+    database: DatabaseDep,
     so: StorageOptionsDep,
     resolver: ResolverDep,
     limit: ListLimit,
@@ -205,7 +207,7 @@ async def list_all_tables(
     admin frequency.
     """
     response = ListTablesResponse(tables=[])
-    candidates = [(name, parse_identifier(name)) for name in sorted(await _tables_of_every_warehouse(request, context.settings))]
+    candidates = [(name, parse_identifier(name)) for name in sorted(await _tables_of_every_warehouse(request, context.settings, database=database))]
     if not include_declared:
         candidates = await listings.holding_a_version(resolver, so, candidates)
     response.tables, response.page_token = await visible_pages.authorized_page(
@@ -214,7 +216,7 @@ async def list_all_tables(
     return response
 
 
-def _vendable_bases(location: str, settings: Settings, so: StorageOptions) -> VendableBases | None:
+def _vendable_bases(location: str, settings: Settings, so: StorageOptions, *, judge: BaseJudge) -> VendableBases | None:
     """The bases a credential for the table at ``location`` grants, or ``None`` where only the catalog may read it.
 
     ``None`` is the management vend door's ``server_mediated``, off the same read ([[LH-057]]):
@@ -227,7 +229,7 @@ def _vendable_bases(location: str, settings: Settings, so: StorageOptions) -> Ve
         InvalidTableStateError: A base the catalog did not sanction, refused rather than read through ([[LH-279]]).
     """
     facts = dataset_facts(location, so)
-    bases = require_vendable_bases(location, facts, declared_base_judge(settings))
+    bases = require_vendable_bases(location, facts, judge)
     if facts.classified or unsanctioned_bases(location, bases.bases, settings.multibase_data_base_list):
         return None
     return bases
@@ -259,6 +261,7 @@ async def _vend_on_spec_door(
     resolver: Resolver,
     so: StorageOptions,
     vendor: CredentialVendor,
+    judge: BaseJudge,
     asked: bool,
 ) -> dict[str, str] | None:
     """Vend the highest tier FGA grants the caller on ``segments`` (ADR 0156 C3), and record the issuance (#41).
@@ -284,7 +287,7 @@ async def _vend_on_spec_door(
         LanceNamespaceError: The caller asked and the vend was refused or failed (409, 401, 503).
     """
     try:
-        bases = await run_in_threadpool(_vendable_bases, location, context.settings, so)
+        bases = await run_in_threadpool(_vendable_bases, location, context.settings, so, judge=judge)
         if bases is None or isinstance(vendor, ModeBVendor):
             return None
         tier = await write_doors.spec_vend_tier(context, resolver=resolver, ns=ns, segments=segments, table_uuid=table_uuid, door=door)
@@ -327,6 +330,7 @@ async def declare_table(
     uuids: ObjectUuidsDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     body: DeclareTableRequest | None = None,
 ) -> DeclareTableResponse:
     """Declare a new (empty) table at ``id``, at the namespace root under the uuid the catalog mints for it
@@ -406,6 +410,7 @@ async def declare_table(
             table_uuid=table_uuid,
             undo=_undo_declare,
             vendor=vendor,
+            judge=declared_base_judge(context.settings, database),
         )
         await filing.send(declared)
         await filing.send(declared_event)
@@ -451,6 +456,7 @@ async def _vended_declaration(
     context: AuthzContext,
     resolver: Resolver,
     vendor: CredentialVendor,
+    judge: BaseJudge,
 ) -> DeclareTableResponse:
     """The declaration of ``segments`` at ``location`` as its declarer is answered, owned by them since before it was
     recorded ([[LH-588]]), with the credential they write it with, ``undo`` taking the declaration and its grants back
@@ -471,6 +477,7 @@ async def _vended_declaration(
                 location=response.location,
                 so=so,
                 vendor=vendor,
+                judge=judge,
                 asked=req.vend_credentials is True,
             )
         except Exception:
@@ -674,6 +681,7 @@ async def describe_table(
             location=response.location,
             so=so,
             vendor=vendor,
+            judge=table.judge,
             asked=vend_credentials is True,
         )
     return response
@@ -861,7 +869,7 @@ async def drop_table(
     # because `restore_table` rewinds a LIVE table and a real drop leaves no version to rewind to.
     # `purge=true` is the explicit opt-out — a caller who means "destroy the bytes now" says so. The grace period is the
     # table's warehouse's delete profile, else the estate's (ADR 0146).
-    grace = 0.0 if purge else await trash_doors.drop_grace_days(context.settings, segments)
+    grace = 0.0 if purge else await trash_doors.drop_grace_days(database, context.settings, segments)
     trashed = grace > 0
     # What the drop announces is filed before anything changes, so a door failing after the drop still announces it
     # ([[LH-576]]). A recoverable drop mints its own id, files its trash record under it and stamps that record once its
@@ -1056,7 +1064,7 @@ async def register_table(
         # What a declared base may be admitted inside: the entries approved for this table's warehouse ([[LH-410]]).
         configured=context.settings.external_blob_bases_for(parse_identifier(id)[0]),
         data_allowlist=context.settings.multibase_data_base_list,
-        governed=governed_storage(context.settings),
+        governed=governed_storage(context.settings, database),
         holder=fga_ids.canonical_object_id(parse_identifier(id)),
     )
     body.location = table_bases.require_registrable_location(

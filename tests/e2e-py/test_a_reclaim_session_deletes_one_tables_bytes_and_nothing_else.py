@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
 from catalog.core.vending import ReclaimScope
+from lakehouse.database import Database
 from lakehouse.records import trash
 from lakehouse.records.record_store import put_record, record_key
 from lakehouse.storage.credential import S3KeyPair
@@ -171,7 +172,7 @@ def _clean_report() -> ReconcileReport:
     )
 
 
-def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(reclaim: _Reclaim) -> None:
+def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(reclaim: _Reclaim, maintenance_database: Database) -> None:
     vended = {"mode": "direct", "credentials": {"storage_options": _options(reclaim.store, *reclaim.issued).in_clear()}}
     parent = _options(reclaim.store, *reclaim.parent)
 
@@ -185,7 +186,13 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(recl
         door.post(f"{CATALOG}/management/v1/trash/table/{reclaim.uuid}/credentials").mock(return_value=httpx.Response(200, json=vended))
         door.delete(f"{CATALOG}/management/v1/trash/table/{reclaim.uuid}").mock(side_effect=_ended)
         out = asyncio.run(
-            purge_expired_trash(reclaim.settings(), report=_clean_report(), control_root=f"s3://{reclaim.control}", data_roots={f"s3://{reclaim.data}"})
+            purge_expired_trash(
+                reclaim.settings(),
+                database=maintenance_database,
+                report=_clean_report(),
+                control_root=f"s3://{reclaim.control}",
+                data_roots={f"s3://{reclaim.data}"},
+            )
         )
 
     assert (out.refused, [purged.id for purged in out.purged]) == ([], [reclaim.table]), out

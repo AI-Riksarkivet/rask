@@ -57,7 +57,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | autoscaling.scaleDownStabilizationSeconds | int | `300` | HPA scale-down stabilization window in seconds; stops a spiky service oscillating. |
 | autoscaling.targetCPUUtilizationPercentage | int | `70` | HPA target CPU as a percentage of the pod's CPU request (not its limit). |
 | backups.controlRoot.dest | string | `""` | S3 URI the control-root backup is copied to. Empty writes `_backups/control/` inside the control root itself, which does not survive losing the bucket. |
-| backups.controlRoot.enabled | bool | `false` | Schedule a CronJob that backs up the control root (project, warehouse and bucket-claim registries). Off by default. |
+| backups.controlRoot.enabled | bool | `false` | Schedule a CronJob that backs up the control root (the governance records still on the object store). Off by default. |
 | backups.controlRoot.keep | int | `14` | Number of newest control-root backups kept after each successful copy; 0 keeps every run. |
 | backups.controlRoot.schedule | string | `"0 1 * * *"` | Cron schedule of the control-root backup (default daily 01:00). |
 | backups.volumeSnapshot.enabled | bool | `false` | Schedule a CronJob that creates a CSI VolumeSnapshot of the lakehouse PVC; needs a CSI snapshotter and a VolumeSnapshotClass. Off by default. |
@@ -239,6 +239,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | postgres.catalog.database | string | `"catalog"` | Name of the catalog's own database, owned by the migrator role; its schema `rask` holds the catalog's records. |
 | postgres.catalog.issuer.secret | string | `"database-issuer"` | Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it. |
 | postgres.catalog.pool.acquireTimeoutSeconds | int | `5` | Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable. |
+| postgres.catalog.pool.idleInTransactionTimeoutSeconds | int | `300` | Seconds the database lets a session of the catalog's or maintenance's pool sit idle inside a transaction before it ends the session and its locks: a bound on a process that stopped driving its transaction, far above any wait a transaction makes between two statements (a grant or a revoke in OpenFGA). |
 | postgres.catalog.pool.maintenanceSize | int | `1` | Connections each maintenance worker replica holds open at most to the catalog's database: it runs one task at a time, and a task reads its table's policy in one transaction. |
 | postgres.catalog.pool.recycleSeconds | int | `900` | Seconds after which a pooled connection, the catalog's or maintenance's, is replaced at its next use, inside the life of the credential it opened with (`credentials`). |
 | postgres.catalog.pool.size | int | `4` | Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them. |

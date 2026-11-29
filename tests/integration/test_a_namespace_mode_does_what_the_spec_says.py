@@ -14,20 +14,14 @@ own: alice and bob may each create a namespace in the warehouse (``writer`` on i
 drop it, so the seed and revoke paths run as written and every refusal is the model's.
 """
 
-from datetime import UTC, datetime
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import DropNamespaceRequest, LanceNamespace
 
-from catalog.api.dependencies import get_namespace
 from catalog.core.config import get_settings
-from catalog.services import warehouses
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.warehouse_records import WarehouseRecord
-from tests import seeding
-from tests.app_state import app_of
+from tests import seeding, served_warehouses
 from tests.governed_catalog import GovernedCatalog
 from tests.postgres_server import PostgresDatabase
 
@@ -39,21 +33,15 @@ type Triple = tuple[str, str, str]
 
 
 @pytest.fixture
-def governed(governed_catalog: GovernedCatalog, tmp_path: Path) -> GovernedCatalog:
-    """The catalog as deployed, acting as alice, with warehouse ``WAREHOUSE`` rooted at the catalog's own root and its own
-    row there ([[LH-593]]): its record is written where the warehouse door writes it, which provisions a bucket a ``dir``
-    estate has none of. alice may create a namespace in it."""
-    settings = get_settings()
-    record = {
-        "id": WAREHOUSE,
-        "bucket": WAREHOUSE,
-        "root_uri": str(tmp_path),
-        "project": "acme",
-        "status": "active",
-        "created_at": datetime.now(UTC).isoformat(),
-    }
-    warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(record))
-    warehouses.ensure_catalog_row(_ns(governed_catalog.client), WAREHOUSE)
+def warehouse(governed_catalog: GovernedCatalog) -> WarehouseRecord:
+    """Warehouse ``WAREHOUSE`` of acme, on its bucket as its create door provisions one ([[LH-593]])."""
+    return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": "acme"})
+
+
+@pytest.fixture
+def governed(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
+    """The catalog as deployed, acting as alice, who may create a namespace in ``warehouse``."""
+    del warehouse
     governed_catalog.store.write((governed_catalog.person("alice"), "writer", WAREHOUSE_OBJECT))
     governed_catalog.act_as("alice")
     return governed_catalog
@@ -70,11 +58,12 @@ def _create_top_level(client: TestClient, name: str) -> None:
     assert resp.status_code == 200, resp.text
 
 
-def _ns(client: TestClient) -> LanceNamespace:
-    return app_of(client).dependency_overrides[get_namespace]()
+def _ns(warehouse: WarehouseRecord) -> LanceNamespace:
+    """The directory catalog ``warehouse`` is served from, as the catalog opens it."""
+    return served_warehouses.catalog_of(get_settings(), warehouse)
 
 
-def test_skip_over_a_half_dropped_namespace_is_refused_as_any_destructive_door_on_an_absent_name(governed: GovernedCatalog, tmp_path: Path) -> None:
+def test_skip_over_a_half_dropped_namespace_is_refused_as_any_destructive_door_on_an_absent_name(governed: GovernedCatalog, warehouse: WarehouseRecord) -> None:
     """A forced drop removed the namespace and died before its trailer; with FGA on, the Skip retry is refused.
 
     The namespace's grants are held by its uuid ([[LH-524]]), and once it is gone nothing maps its name to that uuid,
@@ -82,7 +71,7 @@ def test_skip_over_a_half_dropped_namespace_is_refused_as_any_destructive_door_o
     discloses no existence. What the dead namespace leaves is grants and records on a uuid no namespace will hold again.
     """
     _create_top_level(governed.client, "ghost")
-    _ns(governed.client).drop_namespace(DropNamespaceRequest(id=[WAREHOUSE, "ghost"]))
+    _ns(warehouse).drop_namespace(DropNamespaceRequest(id=[WAREHOUSE, "ghost"]))
 
     resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}$ghost/drop?force=true", json={"mode": "Skip"})
 

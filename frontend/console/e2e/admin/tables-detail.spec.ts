@@ -632,9 +632,18 @@ test('surfaces the Lance file format badge (#78)', async ({ page }) => {
  *  store, which answers them as the table's describe's `available`. */
 async function seedLabels(page: Page): Promise<void> {
 	await seed(page, {
-		'GET /management/v1/warehouses': [
-			{ id: 'db1', project: 'acme', bucket: 'db1', root_uri: 's3://db1', status: 'active' },
-		],
+		'GET /management/v1/warehouses': {
+			warehouses: [
+				{
+					id: 'db1',
+					project: 'acme',
+					bucket: 'db1',
+					root_uri: 's3://db1',
+					status: 'active',
+					created_at: '2026-07-01T00:00:00Z',
+				},
+			],
+		},
 	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {
@@ -694,7 +703,7 @@ test('an owner who is no member of the project is offered what its describe make
 			status: 404,
 			body: { detail: 'project not found: acme' },
 		},
-		'GET /management/v1/warehouses': [],
+		'GET /management/v1/warehouses': { warehouses: [] },
 	});
 	const definitionReads: string[] = [];
 	page.on('request', (req) => {
@@ -838,6 +847,8 @@ test('danger-zone drop confirms via the AlertDialog, closes it, and the registry
 			project: 'acme',
 			bucket: 'db1',
 			root_uri: 's3://db1',
+			status: 'active',
+			created_at: '2026-07-01T00:00:00Z',
 			delete_profile: { mode: 'soft', grace_days: 1 / 24 },
 		},
 	});

@@ -4,13 +4,12 @@ a real OpenFGA, on a store of the test's own, decides ([[LH-235]]).
 Nothing stands in for the governance plane: the lifespan builds the deployed verifier against the root conftest's
 ``dex_issuer`` and the deployed OpenFGA client against ``openfga_store``. A tuple a test relies on is written by the door
 that writes it in production, or seeded straight to the store where no door writes it (the estate's own declaration).
-With ``held_namespace``, the namespace dependency is the same `dir` backend the catalog opens, held by the test, so a
-test can wrap it to fail one backend call; without it the catalog opens each warehouse's catalog itself, as deployed.
-The catalog suite's and the integration suite's ``governed_catalog`` fixtures both build from here.
+The catalog opens each warehouse's catalog itself, as deployed: the estate's own at ``root``, and a tenant warehouse's at
+its bucket's root. The catalog suite's and the integration suite's ``governed_catalog`` fixtures both build from here.
 """
 
 import json
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,7 +19,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.storage.options import StorageOptions
+from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import served_warehouses
 
 
 if TYPE_CHECKING:
@@ -39,10 +39,24 @@ class GovernedCatalog:
     #: The estate's own warehouse, which every name served from the catalog's own root begins with ([[LH-593]]).
     ESTATE = "warehouse:lance_catalog"
 
-    def __init__(self, client: TestClient, store: Any, dex_issuer: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
+    def __init__(self, client: TestClient, store: Any, dex_issuer: Any, *, database_url: str | None = None) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
         self.client = client
         self.store = store
         self._dex = dex_issuer
+        self._database_url = database_url
+
+    def serve_warehouse(self, record: Mapping[str, Any]) -> WarehouseRecord:
+        """Provision ``record``'s warehouse as its create door does, on the catalog's store and database
+        (`tests.served_warehouses.serve_warehouse`); its tenancy edge and grants are the test's to write.
+
+        Raises:
+            RuntimeError: The catalog was built with no database to arrange a warehouse in.
+        """
+        from catalog.core.config import get_settings
+
+        if self._database_url is None:
+            raise RuntimeError("this catalog was built with no database to arrange a warehouse in")
+        return served_warehouses.serve_warehouse(self._database_url, get_settings(), record)
 
     def person(self, user_id: str) -> str:
         """The OpenFGA user the person ``user_id`` is, the one a tuple naming them carries."""
@@ -103,11 +117,12 @@ def governed_catalog_app(  # noqa: PLR0913 - the root conftest's fixtures and th
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    held_namespace: bool = False,
+    database_url: str | None = None,
     **env: str,
 ) -> Generator[GovernedCatalog]:
-    """The catalog on a real ``dir`` namespace at ``root``, signed-in callers only, each decision OpenFGA's on ``openfga_store``."""
-    from lance_namespace import connect
+    """The catalog on a real ``dir`` namespace at ``root``, signed-in callers only, each decision OpenFGA's on ``openfga_store``;
+    ``database_url`` is the superuser's on the catalog's database, which :meth:`GovernedCatalog.serve_warehouse` arranges
+    a warehouse in."""
 
     for key, value in {
         "LANCE_REST_IMPL": "dir",
@@ -127,19 +142,14 @@ def governed_catalog_app(  # noqa: PLR0913 - the root conftest's fixtures and th
         **env,
     }.items():
         monkeypatch.setenv(key, value)
-    from catalog.api.dependencies import get_namespace, get_storage_options
     from catalog.core.config import get_settings
 
     get_settings.cache_clear()
     from catalog.main import app
 
-    if held_namespace:
-        ns = connect("dir", {"root": str(root)})
-        app.dependency_overrides[get_namespace] = lambda: ns
-        app.dependency_overrides[get_storage_options] = lambda: StorageOptions()
     try:
         with TestClient(app) as client:
-            yield GovernedCatalog(client, openfga_store, dex_issuer)
+            yield GovernedCatalog(client, openfga_store, dex_issuer, database_url=database_url)
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()

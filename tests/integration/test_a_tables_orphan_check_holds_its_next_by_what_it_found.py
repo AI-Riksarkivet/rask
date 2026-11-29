@@ -25,20 +25,22 @@ from typing import Any, cast
 import boto3
 import httpx
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from lance_namespace import connect
 from lance_namespace_urllib3_client.models import CreateNamespaceRequest, DescribeTableRequest, RegisterTableRequest
+from psycopg import sql
 from pydantic import BaseModel, SecretStr
 
 from catalog.services.warehouses import ensure_catalog_row
-from lakehouse.database import Database
+from lakehouse.database import SCHEMA, Database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import control_prefixes, location_claims, record_store, trash
+from lakehouse.records import location_claims, record_store, trash
 from lakehouse.storage.credential import S3KeyPair, StoreCredentialUnavailableError
 from lakehouse.storage.errors import StorageError, store_call
 from lakehouse.storage.objectfs import lance_storage_options
@@ -56,7 +58,7 @@ from maintenance.services.tasks import run_task
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, maintain_tier_door
 from tests.integration.store_requests import StoreRequest, counted
-from tests.postgres_server import PostgresDatabase
+from tests.postgres_server import ROLES, PostgresDatabase
 
 
 TABLE = "lance_catalog$db$events"
@@ -340,7 +342,8 @@ def test_a_table_in_a_bucket_maintenance_does_not_govern_is_checked_at_the_ceili
     assert _next(_check(task, settings(), database=maintenance_database), task, started) == (24 * 30, 30 * DAY)
 
 
-def _its_manifests_unreadable(*, moto_url: str, bucket: str, store: StorageOptions) -> Task:
+def _its_manifests_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
+    del database_url
     task = _table(bucket=bucket, options=store)
     s3 = _s3(moto_url)
     for entry in s3.list_objects_v2(Bucket=bucket, Prefix=f"{LOCATION}/_versions/")["Contents"]:
@@ -348,12 +351,17 @@ def _its_manifests_unreadable(*, moto_url: str, bucket: str, store: StorageOptio
     return task
 
 
-def _its_warehouses_record_unreadable(*, moto_url: str, bucket: str, store: StorageOptions) -> Task:
-    _s3(moto_url).put_object(Bucket=bucket, Key="_warehouses/wh-garbled.json", Body=b"not a record")
-    return _table(bucket=bucket, options=store, warehouse="wh-garbled")
+def _its_warehouses_row_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
+    """A table in a warehouse whose row the catalog's database refuses maintenance, as an operator's revoked grant leaves it."""
+    del moto_url
+    seeding.put_warehouse(database_url, {"id": "wh-refused", "bucket": bucket, "project": "acme"})
+    with psycopg.connect(database_url, autocommit=True) as owner:
+        owner.execute(sql.SQL("REVOKE SELECT ON {} FROM {}").format(sql.Identifier(SCHEMA, "warehouses"), sql.Identifier(ROLES.maintenance)))
+    return _table(bucket=bucket, options=store, warehouse="wh-refused")
 
 
-def _its_claim_unreadable(*, moto_url: str, bucket: str, store: StorageOptions) -> Task:
+def _its_claim_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
+    del database_url
     task = _table(bucket=bucket, options=store)
     _s3(moto_url).put_object(Bucket=bucket, Key=location_claims.claim_key(task.location), Body=b"not a claim")
     return task
@@ -364,7 +372,7 @@ def _its_claim_unreadable(*, moto_url: str, bucket: str, store: StorageOptions) 
     [
         pytest.param(_its_claim_unreadable, r"^the claim or the trash could not be read", id="its-claim"),
         pytest.param(_its_manifests_unreadable, r"^ValueError: LanceError\(IO\): does not have sufficient data", id="its-manifests"),
-        pytest.param(_its_warehouses_record_unreadable, r"^the table's warehouse could not be read$", id="its-warehouses-record"),
+        pytest.param(_its_warehouses_row_unreadable, r"^the table's warehouse could not be read$", id="its-warehouses-row"),
     ],
 )
 def test_a_check_whose_table_cannot_be_read_is_tried_again(  # noqa: PLR0913 — one case's store and what the check must say
@@ -376,12 +384,13 @@ def test_a_check_whose_table_cannot_be_read_is_tried_again(  # noqa: PLR0913 —
     placed: Callable[..., Task],
     unread: str,
     caplog: pytest.LogCaptureFixture,
+    postgres_database: PostgresDatabase,
     maintenance_database: Database,
 ) -> None:
     """A read that fails decides nothing: the check raises, so the worker delivers it again, and holds nothing, and it
-    says so as an incomplete check, which is what its alert counts. A warehouse record that cannot be read is no answer
+    says so as an incomplete check, which is what its alert counts. A warehouse row that cannot be read is no answer
     about the warehouse's status either way."""
-    task = placed(moto_url=moto_url, bucket=bucket, store=store)
+    task = placed(moto_url=moto_url, bucket=bucket, store=store, database_url=postgres_database.url)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.orphan_check"), pytest.raises(OrphanCheckIncompleteError, match=unread):
         _check(task, settings(), database=maintenance_database)
@@ -439,30 +448,19 @@ def test_a_check_the_store_does_not_answer_is_an_incomplete_check(  # noqa: PLR0
 
 
 @pytest.mark.parametrize(
-    ("env", "denied", "policy", "claim", "answered", "raised", "outcome"),
+    ("env", "denied", "policy", "answered", "raised", "outcome"),
     [
-        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"}, False, None, None, 200, True, "raised", id="raised-at-the-catalogs-door"),
-        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "true"}, False, None, None, 200, False, "stranded", id="a-dry-run-is-answered-and-writes-nothing"),
-        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"}, True, None, None, 403, False, "stranded", id="a-catalog-denial-writes-nothing"),
+        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"}, False, None, 200, True, "raised", id="raised-at-the-catalogs-door"),
+        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "true"}, False, None, 200, False, "stranded", id="a-dry-run-is-answered-and-writes-nothing"),
+        pytest.param({"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"}, True, None, 403, False, "stranded", id="a-catalog-denial-writes-nothing"),
         pytest.param(
             {"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"},
             False,
             {"cleanup_enabled": False},
             None,
-            None,
             False,
             "stranded",
             id="a-table-kept-whole-asks-no-raise-and-is-written-nothing",
-        ),
-        pytest.param(
-            {"MAINTENANCE_FLOOR_RAISE_DRY_RUN": "false"},
-            False,
-            None,
-            b'{"project": ',
-            None,
-            False,
-            "policy_unreadable",
-            id="a-table-whose-buckets-claim-cannot-be-read-asks-no-raise-and-is-written-nothing",
         ),
     ],
 )
@@ -477,7 +475,6 @@ def test_a_stranded_table_has_its_floor_raised_and_its_pass_held(
     env: dict[str, str],
     denied: bool,
     policy: dict[str, object] | None,
-    claim: bytes | None,
     answered: int | None,
     raised: bool,
     outcome: str,
@@ -487,15 +484,11 @@ def test_a_stranded_table_has_its_floor_raised_and_its_pass_held(
     """The raise is ONE metadata-only commit, the catalog's at its floor door ([[LH-575]]), that moves the floor above the
     stranded file once a pass cleans beneath it: the check holds that pass, and its own next check past the retention
     the cleanup waits on. A dry run, answered at the same door, or a raise the catalog refuses, writes nothing and holds
-    the next check at the floor; the real catalog answers the door, so what maintenance sends is what it reads. A table whose policy keeps its whole history is never cleaned, so a raise would buy it only a
-    version: none is asked for. A claim on the table's bucket that cannot be read may hide its project's legal hold, so
-    the check, as the table's pass, takes it for no defaults: it scans nothing, asks no raise, and counts why
-    ([[LH-572]])."""
+    the next check at the floor; the real catalog answers the door, so what maintenance sends is what it reads. A table
+    whose policy keeps its whole history is never cleaned, so a raise would buy it only a version: none is asked for."""
     task = _table(bucket=bucket, options=store)
     if policy is not None:
         seeding.put_policy(postgres_database.url, {"kind": "table", "id": TABLE, "uuid": task.uuid, **policy})
-    if claim is not None:
-        _s3(moto_url).put_object(Bucket=bucket, Key=f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json", Body=claim)
     _a_second_after(_plant(moto_url, bucket, f"_transactions/9-{uuid.uuid4()}.txn"))
     counted_as: list[dict[str, Any] | None] = []
     monkeypatch.setattr(metrics._orphan_checks, "add", lambda _amount, attributes=None, **_: counted_as.append(attributes))

@@ -11,10 +11,9 @@ from opentelemetry import metrics
 from lakehouse.events.signing import RefusalReason
 
 
-#: What parks a TABLE ID, and the closed `lance.maintenance.refused_by` set of `maintenance.tables.parked`: the vend door's 403, its 404
-#: naming the table or namespace absent, and a policy record of the table's that cannot be read as one, which may be a
-#: legal hold and so is never read as the defaults.
-type CatalogRefusal = Literal["vend_denied", "table_not_governed", "policy_unreadable"]
+#: What parks a TABLE ID, and the closed `lance.maintenance.refused_by` set of `maintenance.tables.parked`: the vend door's 403, and its 404
+#: naming the table or namespace absent.
+type CatalogRefusal = Literal["vend_denied", "table_not_governed"]
 
 _meter = metrics.get_meter("lance.maintenance")
 
@@ -49,7 +48,7 @@ _refused = _meter.create_counter(
 _tables_parked = _meter.create_counter(
     "maintenance.tables.parked",
     unit="{dataset}",
-    description="Datasets left untouched for the tick because their table id is parked (the catalog refused it, or its policy cannot be read), by refused_by.",
+    description="Datasets left untouched for the tick because the catalog refused their table id, by refused_by.",
 )
 
 #: Datasets whose manifest carries reader flag 256 (mixed data file versions). Its own series because
@@ -532,7 +531,7 @@ def record_pass_overran(*, kind: str) -> None:
 
 
 def record_table_parked(*, refused_by: CatalogRefusal) -> None:
-    """Record that a table is parked this tick: the catalog refused its id at one door, or its policy cannot be read."""
+    """Record that a table is parked this tick: the catalog refused its id at one door."""
     _tables_parked.add(1, {"lance.maintenance.refused_by": refused_by})
 
 
@@ -607,7 +606,6 @@ type OrphanCheckOutcome = Literal[
     "raised",
     "excluded",
     "unnamed",
-    "policy_unreadable",
     "ungoverned",
     "trashed",
     "gone",

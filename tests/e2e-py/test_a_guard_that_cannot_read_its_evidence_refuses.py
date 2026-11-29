@@ -1,22 +1,16 @@
-"""A guard that cannot read its evidence refuses, never answers as if there were none ([[LH-572]], audit C1, C2).
+"""A guard that cannot read its evidence refuses, never answers as if there were none ([[LH-572]], audit C1).
 
-Each leg plants the unreadable evidence from inside the catalog pod, under the catalog's own store session, on an object
+The leg plants the unreadable evidence from inside the catalog pod, under the catalog's own store session, on an object
 of this module's own scratch tenant (`plant`), asks the door while it stands, and puts it back. A store that answers and
 holds evidence that cannot be read as itself is 500 code 18 (`lance_docs/ns_catalog/namespace/operations/errors.md`):
 only writing it again clears it. The refusal changes nothing it guards (`refusals.assert_refused`).
 
-- C1: a classified table whose latest manifest does not decode is vended to no one. The labels are read off the open,
-  so an open that fails says nothing about them.
-- C2: a project delete is refused while one warehouse record cannot be read. The project still holds its warehouse, so
-  a guard reading the list short would answer 409 and delete nothing: the leg never risks the tenant.
+C1: a classified table whose latest manifest does not decode is vended to no one. The labels are read off the open, so
+an open that fails says nothing about them.
 
-During C2's request, the junk record stands in the estate's registry, and any warehouse listing the estate makes in that
-window (another project's delete, a policy set) is refused the same way; the window is that one request.
-
-The pre-fix answers are read off the code at 31f9c383f^, since #793's read-back ran on the fixed image: the vend turned
-any `ValueError` or `OSError` from the open into empty facts (`vending.dataset_facts`, `except (ValueError, OSError):
-return VendFacts()`) and answered 200, and the project delete read the warehouse list with the unreadable record skipped
-and answered 409 naming the warehouse it still held. Both are the answers these legs give with no fault planted.
+The pre-fix answer is read off the code at 31f9c383f^, since #793's read-back ran on the fixed image: the vend turned any
+`ValueError` or `OSError` from the open into empty facts (`vending.dataset_facts`, `except (ValueError, OSError): return
+VendFacts()`) and answered 200, the answer this leg gives with no fault planted.
 """
 
 import time
@@ -94,21 +88,4 @@ def test_a_classified_table_whose_open_fails_is_vended_to_no_one(tenant: Tenant,
             code=ErrorCode.INTERNAL,
             unchanged=lambda: tuples_on(admin, f"table:{table_uuid}"),
             foreign=(),
-        )
-
-
-def test_a_project_delete_is_refused_while_a_warehouse_record_cannot_be_read(tenant: Tenant) -> None:
-    admin = tenant.admin
-    unreadable = f"{tenant.project}-unreadable"
-
-    with planted("control", f"_warehouses/{unreadable}.json", replacing=False):
-        assert_refused(
-            lambda: admin.http.delete(f"{CATALOG}/management/v1/projects/{tenant.project}", timeout=60),
-            status=500,
-            code=ErrorCode.INTERNAL,
-            unchanged=lambda: (
-                tuples_on(admin, f"project:{tenant.project}"),
-                ok(admin.http.get(f"{CATALOG}/v1/namespace/{tenant.namespace}/table/list", timeout=60)),
-            ),
-            foreign=(unreadable,),
         )

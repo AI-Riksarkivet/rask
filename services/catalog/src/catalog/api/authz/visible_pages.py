@@ -1,6 +1,7 @@
 """A listing's page filtered by what the caller may see, judged batch by batch on the objects its candidates name."""
 
 import asyncio
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Final, Literal
 
@@ -21,7 +22,9 @@ from lakehouse.records.location_claims import ClaimStore
 __all__ = [
     "LISTING_RELATION",
     "authorized_page",
+    "authorized_rows",
     "judged_page",
+    "judged_rows",
     "named_record_page",
 ]
 
@@ -72,6 +75,32 @@ async def authorized_page(
     return [name for name, _ in page], token
 
 
+async def authorized_rows(
+    authz: Authorization | None,
+    resolver: Resolver,
+    *,
+    kind: Literal["table", "namespace"],
+    fetch: Callable[[str | None, int], Awaitable[Sequence[tuple[str, Sequence[str]]]]],
+    page_token: str | None,
+    limit: int,
+) -> tuple[list[str], str | None]:
+    """:func:`authorized_page` over candidates read by key: ``fetch`` answers up to the number asked for after a name, in
+    order, each the name the listing answers and the segments of the object it names, so a page reads only what it
+    judges and little beyond."""
+
+    async def keyed(after: str | None, size: int) -> list[tuple[str, tuple[str, Sequence[str]]]]:
+        return [(name, (name, segments)) for name, segments in await fetch(after, size)]
+
+    async def resolved(batch: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
+        if authz is None:
+            # Every decision allows with FGA off, so no name is resolved to an object only to be allowed.
+            return [name for name, _ in batch]
+        return list(await asyncio.gather(*(listed_object(resolver, kind, name, segments=list(segments)) for name, segments in batch)))
+
+    page, token = await judged_rows(authz, relation=LISTING_RELATION, fetch=keyed, objects_of=resolved, after=page_token or None, limit=limit)
+    return [name for name, _ in page], token
+
+
 async def judged_page[T](
     authz: Authorization | None,
     *,
@@ -81,24 +110,44 @@ async def judged_page[T](
     page_token: str | None,
     limit: int | None,
 ) -> tuple[list[T], str | None]:
-    """The page of ``candidates`` the caller holds ``relation`` on, and the page token after it.
+    """The page of ``candidates`` the caller holds ``relation`` on, and the page token after it: :func:`judged_rows` over
+    candidates in hand, each its listing key (sorted, unique) and its item, the token the last key served."""
+    keys = [key for key, _ in candidates]
 
-    Each candidate is its listing key (sorted, unique) and its item; ``objects_of`` answers the FGA object each item of a
-    batch is judged on, ``None`` for one that holds no grant and is left out. The page fills batch by batch, the first
-    batch as large as the page still needs and each after it twice the one before, up to ``LISTING_BATCH`` ([[LH-562]]):
-    a page judges at most its own size beyond twice the candidates it serves or passes over, so a walk a page at a time
-    judges little past each page rather than the rest of a ``LISTING_BATCH`` again on every page. The token
-    is the last key served, a ``None`` token meaning every candidate was judged. ``authz`` is ``None`` only with FGA off
-    (:func:`authorization`), when every decision allows, so the listing still pages on one path. With FGA on each page
+    async def fetch(after: str | None, size: int) -> Sequence[tuple[str, T]]:
+        start = 0 if after is None else bisect_right(keys, after)
+        return candidates[start : start + size]
+
+    return await judged_rows(authz, relation=relation, fetch=fetch, objects_of=objects_of, after=page_token or None, limit=limit)
+
+
+async def judged_rows[K, T](
+    authz: Authorization | None,
+    *,
+    relation: str,
+    fetch: Callable[[K | None, int], Awaitable[Sequence[tuple[K, T]]]],
+    objects_of: Callable[[Sequence[T]], Awaitable[Sequence[str | None]]],
+    after: K | None,
+    limit: int | None,
+) -> tuple[list[T], K | None]:
+    """The page of candidates the caller holds ``relation`` on, after the key ``after``, and the key the next page resumes
+    after.
+
+    ``fetch`` answers up to the number of candidates asked for after a key, in the listing's order, each its key and its
+    item: a keyset read, so a page reads what it judges and little beyond. ``objects_of`` answers the FGA object each item
+    of a batch is judged on, ``None`` for one that holds no grant and is left out. The page fills batch by batch, the
+    first batch as large as the page still needs and each after it twice the one before, up to ``LISTING_BATCH``
+    ([[LH-562]]), each fetched one candidate past its end to tell whether any remain. The key answered is the last one
+    served while candidates remain after it, ``None`` once every candidate was judged. ``authz`` is ``None`` only with FGA
+    off (:func:`authorization`), when every decision allows, so the listing still pages on one path. With FGA on each page
     is audited once (``authz_listing``): the subject, the relation, the candidates judged and the items served.
     """
-    remaining = [(key, item) for key, item in candidates if not page_token or key > page_token]
     page: list[T] = []
-    token: str | None = None
-    start, size, full = 0, min(LISTING_BATCH, limit or LISTING_BATCH), False
-    while start < len(remaining) and not full:
-        batch = remaining[start : start + size]
-        objects = await objects_of([item for _, item in batch])
+    cursor, size, judged = after, min(LISTING_BATCH, limit or LISTING_BATCH), 0
+    while True:
+        fetched = await fetch(cursor, size + 1)
+        batch, more = fetched[:size], len(fetched) > size
+        objects = await objects_of([item for _, item in batch]) if batch else []
         present = sorted({obj for obj in objects if obj is not None})
         try:
             allowed = dict.fromkeys(present, True) if authz is None else await authz.batch_check(relation, present) if present else {}
@@ -111,15 +160,20 @@ async def judged_page[T](
                 continue
             page.append(item)
             if limit is not None and len(page) == limit:
-                token = key if start + offset + 1 < len(remaining) else None
-                full = True
-                break
-        start, size = start + len(batch), min(LISTING_BATCH, size * 2)
+                _audited(authz, relation=relation, judged=judged + len(batch), served=len(page))
+                return page, key if offset + 1 < len(batch) or more else None
+        judged += len(batch)
+        if not more:
+            _audited(authz, relation=relation, judged=judged, served=len(page))
+            return page, None
+        cursor, size = batch[-1][0], min(LISTING_BATCH, size * 2)
+
+
+def _audited(authz: Authorization | None, *, relation: str, judged: int, served: int) -> None:
+    """One record a page, never one a candidate: what a listing left out is on the trail by its count, and the trail names
+    none of it, as the answer names none ([[LH-585]])."""
     if authz is not None:
-        # One record a page, never one a candidate: what a listing left out is on the trail by its count, and the trail
-        # names none of it, as the answer names none ([[LH-585]]).
-        audit(AuditAction.AUTHZ_LISTING, AuditOutcome.SUCCESS, subject=authz.subject, relation=relation, judged=min(start, len(remaining)), served=len(page))
-    return page, token
+        audit(AuditAction.AUTHZ_LISTING, AuditOutcome.SUCCESS, subject=authz.subject, relation=relation, judged=judged, served=served)
 
 
 async def named_record_page[R](

@@ -39,7 +39,10 @@ from lakehouse.events.control_events import ControlUuids
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims, protection, trash
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
+from tests.postgres_server import PostgresDatabase
 
 
 class _Tracker:
@@ -139,9 +142,10 @@ def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, mo
 # ── the estate table listing's per-warehouse walks ──────────────────────────────────────────────
 
 
-def test_the_estate_listing_walks_every_warehouse_concurrently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_estate_listing_walks_every_warehouse_concurrently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     tracker = _Tracker()
-    monkeypatch.setattr(t_ep.warehouses, "served_ids", lambda *_a, **_kw: [f"wh{i}x" for i in range(8)])
+    for i in range(7):
+        seeding.put_warehouse(catalog_database.url, {"id": f"wh{i}x", "project": "acme"})
 
     async def _connection(*_a: Any, **_kw: Any) -> object:
         return object()
@@ -149,15 +153,18 @@ def test_the_estate_listing_walks_every_warehouse_concurrently(tmp_path: Path, m
     monkeypatch.setattr(t_ep, "namespace_for_warehouse", _connection)
     monkeypatch.setattr(t_ep, "_collect_tables", _slow(tracker, []))
 
-    asyncio.run(
-        t_ep.list_all_tables(
-            context=AuthzContext(client=None, settings=_settings(tmp_path), token=None),
-            request=Request({"type": "http", "headers": []}),
-            so=StorageOptions(),
-            resolver=cast("Any", None),
-            limit=MAX_LIST_LIMIT,
-        )
-    )
+    async def _listed() -> None:
+        async with opened_catalog_database() as database:
+            await t_ep.list_all_tables(
+                context=AuthzContext(client=None, settings=_settings(tmp_path), token=None),
+                request=Request({"type": "http", "headers": []}),
+                database=database,
+                so=StorageOptions(),
+                resolver=cast("Any", None),
+                limit=MAX_LIST_LIMIT,
+            )
+
+    asyncio.run(_listed())
 
     assert tracker.total == 8, f"only {tracker.total} walks for 8 warehouses"
     assert tracker.peak > 1, "the estate listing walks its warehouses one at a time"

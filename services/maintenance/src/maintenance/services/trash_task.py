@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.concurrency import run_in_threadpool
 
+from lakehouse.database import Database
 from lakehouse.records import location_claims, trash
 from maintenance.core.config import MaintenanceSettings, MaintenanceStore
 from maintenance.services.naming import claim_store
@@ -29,7 +30,7 @@ class TrashUnreadableError(RuntimeError):
     """The trash, or the registry its release reads, could not be read: the task is tried again."""
 
 
-async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, now: datetime | None = None) -> None:
+async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database, now: datetime | None = None) -> None:
     """Release ``task``'s record once its deadline has settled, holding the task until then.
 
     Raises:
@@ -54,7 +55,7 @@ async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: Ta
     if due > now:
         await queue.schedule_at(task, due)
         return
-    released = await release_record(record, settings, now=now)
+    released = await release_record(record, settings, database=database, now=now)
     if not released.ran:
         raise TrashUnreadableError(released.reason or "the trash could not be read")
     if released.kept:

@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import base_registry, data_directories, location_claims, trash
@@ -238,7 +239,9 @@ def _expired(estate: _Estate, table: str) -> None:
         pytest.param("released", id="its-claim-released-by-an-earlier-tick"),
     ],
 )
-def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(estate: _Estate, claim: str, caplog: pytest.LogCaptureFixture) -> None:
+def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
+    estate: _Estate, maintenance_database: Database, claim: str, caplog: pytest.LogCaptureFixture
+) -> None:
     table = f"lance_catalog$db$p{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
     estate.create(table, _ids(3, 6), mode="overwrite")
@@ -262,6 +265,7 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(estate:
         out = asyncio.run(
             purge_expired_trash(
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
+                database=maintenance_database,
                 report=_clean_report(),
                 control_root=estate.root,
                 data_roots={estate.root},
@@ -279,7 +283,7 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(estate:
     assert location_claims.holder(claims, directory) is None
 
 
-def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purges_the_table(estate: _Estate) -> None:
+def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purges_the_table(estate: _Estate, maintenance_database: Database) -> None:
     table = f"lance_catalog$db$q{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
     root_prefix = f"{location.removeprefix(f'{estate.root}/')}/"
@@ -297,6 +301,7 @@ def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purg
         out = asyncio.run(
             purge_expired_trash(
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
+                database=maintenance_database,
                 report=_clean_report(),
                 control_root=estate.root,
                 data_roots={estate.root},

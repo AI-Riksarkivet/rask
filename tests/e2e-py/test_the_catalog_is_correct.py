@@ -416,10 +416,16 @@ class Scene:
         return self.tenant.admin.http.get(f"{CATALOG}{path}", timeout=60)
 
     def warehouses_of(self, project: str) -> list[str]:
-        """The ids of ``project``'s warehouses, as the estate admin who made both tenants lists them."""
-        body = scenario.ok(self.as_admin("/management/v1/warehouses"))
-        records = body if isinstance(body, list) else body.get("warehouses") or body.get("items") or []
-        return sorted(str(record.get("id")) for record in records if record.get("project") == project)
+        """The ids of ``project``'s warehouses, as the estate admin who made both tenants lists them, every page read."""
+        ids: list[str] = []
+        token: str | None = None
+        while True:
+            params = {"page_token": token} if token else None
+            page = scenario.ok(self.tenant.admin.http.get(f"{CATALOG}/management/v1/warehouses", params=params, timeout=60))
+            ids.extend(str(record["id"]) for record in page["warehouses"] if record["project"] == project)
+            token = page.get("page_token")
+            if not token:
+                return sorted(ids)
 
     # Makes, as the owner.
 

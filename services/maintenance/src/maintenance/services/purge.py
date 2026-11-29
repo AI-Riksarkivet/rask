@@ -70,6 +70,7 @@ import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter, emit_control
 from lakehouse.events.control_events import ControlAction, ControlObjectType, ControlUuids
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_within, names_a_location, store_of
@@ -287,24 +288,21 @@ def report_is_clean(report: ReconcileReport) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-def maintained_roots(settings: MaintenanceStore, storage_options: StorageOptions) -> set[str]:
-    """Every root URI whose bytes this service is allowed to reclaim.
+def maintained_roots(settings: MaintenanceStore, database: Database) -> set[str]:
+    """Every root URI whose bytes this service is allowed to reclaim, read from the thread the purge runs on.
 
-    The configured sweep buckets UNION every bucket the warehouse registry names — the same runtime-read
+    The configured sweep buckets UNION the bucket of every warehouse that stands — the same runtime read
     maintenance does (#81), because a warehouse bucket is created by an API call and a config-time list is
     stale by construction. ``maintainable_buckets`` already drops DEACTIVATED warehouses, and that
     exclusion matters more here than it does for maintenance: deactivate is offboarding step one, and
     destroying a quarantined tenant's dropped tables is not a maintenance decision to make on their
     behalf.
 
-    Raises if the registry, or any one record in it, cannot be read (:func:`lakehouse.records.warehouse_records
-    .read_warehouse_records`). The caller turns that into a refusal to run — narrowing the estate silently would be
-    safe for the purge, but "we could not enumerate what we maintain" is exactly the moment a reclaimer should stop
-    rather than proceed on a partial map: a record left out may name the bucket a live table resolving into a trashed
-    location is under, which the liveness check would then never read.
+    Raises while the catalog's database does not answer. The caller turns that into a refusal to run — "we could not
+    enumerate what we maintain" is exactly the moment a reclaimer should stop rather than proceed on a partial map.
     """
     buckets = set(settings.sweep_buckets)
-    buckets |= set(warehouse_records.maintainable_buckets(warehouse_records.read_warehouse_records(settings.resolved_control_root, storage_options)))
+    buckets |= set(warehouse_records.maintainable_buckets(database.read_blocking(warehouse_records.standing_warehouses)))
     return {f"s3://{bucket}" for bucket in buckets if bucket}
 
 
@@ -906,6 +904,7 @@ async def purge_expired_trash(
     settings: MaintenanceSettings,
     *,
     report: ReconcileReport,
+    database: Database,
     control: ControlEmitter | None = None,
     control_root: str | None = None,
     data_roots: set[str] | None = None,
@@ -944,7 +943,7 @@ async def purge_expired_trash(
         # The run's own session is read here, once: a credential outage stops the run before any record is touched,
         # with its reason, as an unreadable registry does, rather than between two records.
         storage_options = settings.storage_options()
-        roots = data_roots if data_roots is not None else await run_in_threadpool(maintained_roots, settings, storage_options)
+        roots = data_roots if data_roots is not None else await run_in_threadpool(maintained_roots, settings, database)
         due = await run_in_threadpool(due_records, resolved_control_root, storage_options)
         # One manifest read per root per tick, shared by every record — and `None` (unreadable) refuses all
         # of them rather than letting a broken index read as "nothing is live".

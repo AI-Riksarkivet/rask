@@ -1,25 +1,20 @@
 """``/management/v1/projects`` — first-class tenants: an explicit registry record, created in ONE operation with its tuples.
 
 A *project* is the FGA model's tenant type (``lakehouse/governed/auth/model.fga``): warehouses hang off it
-via their ``project`` field, and every grant cascades down from it. A project EXISTS when its registry
-record does (``catalog/services/projects.py`` — ``_projects/<id>.json`` on the control root, no DB), and
-``POST /management/v1/projects`` writes that record AND the creator's ``admin`` tuple in one operation, so existence
-and permission cannot drift: a tenant seeded in authz alone is one the catalog has never heard of.
+through their row's ``project``, a foreign key, and every grant cascades down from it. A project EXISTS while its row of
+``rask.projects`` stands (``catalog.services.projects``), and ``POST /management/v1/projects`` writes that row AND the
+creator's ``admin`` tuple in one transaction, so existence and permission cannot drift: a tenant seeded in authz alone is
+one the catalog has never heard of.
 
 Creation used to be IMPLICIT via warehouse-create, with an estate-admin bootstrap exception for the first
 warehouse of a not-yet-existing project. That door is gone: the estate admin creates the PROJECT here,
 then that project's admins create warehouses (``require_project_exists`` refuses a warehouse for an
 unknown tenant with a 404 that names this route). One way to make a tenant.
 
-The LISTING is the union of the registry and the warehouse-derived view: registry records define the
-tenants (a fresh project legitimately has zero warehouses), while a warehouse claiming a project with no
-record still surfaces — that is pre-registry legacy the reconciler reports, and hiding it would make the
-drift invisible instead of fixable.
-
-**The list is the caller's projects.** The estate admin (``can_list_all_projects`` on the fixed root object,
-``settings.fga_root_object``) lists every tenant; anyone else lists the projects they are a ``member`` of
-(the model folds ``admin`` into ``member``), batch-checked over the tenant map
-above, so a membership FGA holds for a project no registry knows lists nothing. Authorization scope ==
+**The list is the caller's projects, a page at a time.** The estate admin (``can_list_all_projects`` on the fixed root
+object, ``settings.fga_root_object``) lists every tenant; anyone else lists the projects they are a ``member`` of (the
+model folds ``admin`` into ``member``), each page's candidates batch-checked, so a membership FGA holds for a project the
+registry does not know lists nothing. A page reads its candidates by key, from its token on, in their order of creation. Authorization scope ==
 data scope (the ``/management/v1/events`` #12 rationale): a member sees their own tenants' names,
 buckets and admins and no one else's. One tenant's detail is read by the callers the list shows it to, the
 estate admin or a member of that tenant, and anyone else is answered the missing tenant's 404
@@ -46,7 +41,7 @@ an authz-lookup outage must not 500 the tenant list — the gate above already f
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -60,29 +55,33 @@ from lance_namespace import (
 )
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api import announcing
 from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep
-from catalog.api.authz import decisions, door_gates, hierarchy, object_grants
-from catalog.api.authz.context import AuthzContextDep
+from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages
+from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.declared import Author, author_of, refuse_what_git_declares
-from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, SettingsDep
+from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
+from catalog.api.pagination import ListLimit, listing_token, read_listing_token
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
 from catalog.core.config import CatalogStore, Settings
 from catalog.schemas import (
     CreateProjectRequest,
     DeleteProjectResponse,
+    ProjectListing,
     ProjectResponse,
     ProjectWarehouse,
     ProtectionResponse,
     SetProtectionRequest,
 )
+from catalog.services import granted_creates, object_labels, role_grants, roles, warehouses
 from catalog.services import maintenance_policies as kept_policies
-from catalog.services import object_labels, role_grants, roles, warehouses
 from catalog.services import projects as project_registry
-from catalog.services.announcement_intents import Announcement, ControlMessage, RecordGone, RecordHeld
-from catalog.services.control_records import GIT, ProtectionChange
+from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
+from catalog.services.registries import GIT, ListingKey, ProtectionChange
+from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
@@ -90,10 +89,9 @@ from lakehouse.governed import fga_ids, fga_reads, fga_resilience, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.settings import FgaSettings
-from lakehouse.naming import CONTROL_ID_RE
+from lakehouse.naming import ANONYMOUS, CONTROL_ID_RE
 from lakehouse.records.project_records import ProjectRecord
-from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseStatus
-from lakehouse.storage.conditional_records import RecordExistsError, RecordMissingError
+from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage.options import StorageOptions
 
 
@@ -105,21 +103,6 @@ management_router = APIRouter(prefix="/management/v1/projects", tags=["projects"
 # registry filename, so a malformed one is rejected up front. SHARED (`catalog.core.identifiers`): this
 # `\Z` anchor was fixed here first and the two other copies kept the `$` that lets "acme\n" through.
 _ID_RE = CONTROL_ID_RE
-
-
-def _group_by_project(records: list[WarehouseRecord]) -> dict[str, list[ProjectWarehouse]]:
-    """Group warehouse records by their ``project``, sorted for a deterministic response.
-
-    A record that names no ``project`` or ``id`` is no warehouse record and never reaches here: the listing left it out
-    with a warning (``warehouses.list_warehouses``), so one tenant's registry corruption does not void the whole estate
-    listing. ``status`` is ``"active"`` for a record that carries none.
-    """
-    grouped: dict[str, list[ProjectWarehouse]] = {}
-    for record in records:
-        grouped.setdefault(record.project, []).append(ProjectWarehouse(id=record.id, bucket=record.bucket, status=record.status or WarehouseStatus.ACTIVE))
-    for entries in grouped.values():
-        entries.sort(key=lambda w: w.id)
-    return grouped
 
 
 # Per-project budget for the display-only admins lookup. A caller gives the whole request a few seconds; a slow (not
@@ -148,132 +131,90 @@ async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, proje
 
 
 class Tenant(BaseModel):
-    """A tenant as the registries know it: its registry record, if one names it, and the warehouses claiming it.
+    """A tenant as the registries know it: its row and the warehouses that stand in it.
 
     Attributes:
-        project: The tenant's id.
-        record: Its registry record; None for a tenant only a warehouse names (pre-registry legacy).
-        warehouses: The warehouses whose records claim it.
+        record: The tenant's row.
+        warehouses: The warehouses that stand in it, by id.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    project: str
-    record: ProjectRecord | None = None
+    record: ProjectRecord
     warehouses: list[ProjectWarehouse] = Field(default_factory=list)
 
     def response(self, admins: list[str]) -> ProjectResponse:
-        """The tenant as its read answers it, with ``admins`` as its effective admins.
-
-        Its deletion protection is its record's, so a tenant no record names is never protected.
-        """
+        """The tenant as its read answers it, with ``admins`` as its effective admins."""
         record = self.record
         return ProjectResponse(
-            project=self.project,
+            project=record.id,
             warehouses=self.warehouses,
             admins=admins,
-            protected=record is not None and record.is_protected,
-            protected_by=record.protected_by if record is not None else None,
-            managed_by=GIT if record is not None and record.managed_by == GIT else "self",
+            protected=record.protected,
+            protected_by=record.protected_by,
+            managed_by=GIT if record.managed_by == GIT else "self",
         )
 
 
-async def _load_tenants(settings: CatalogStore) -> dict[str, Tenant]:
-    """The tenant map: PROJECT REGISTRY ∪ warehouse-derived (blocking S3/FS IO → threadpool).
-
-    Registry records define the tenants — a fresh project has zero warehouses and must still list.
-    Warehouse-derived entries without a registry record are pre-registry legacy: kept visible (the
-    reconciler reports them as drift; a listing that hid them would make the drift undiagnosable), and never
-    protected, since protection lives on the record."""
-    so = settings.storage_options()
-    grouped = _group_by_project(await run_in_threadpool(warehouses.list_warehouses, settings.registry_root, so))
-    tenants = {project: Tenant(project=project, warehouses=held) for project, held in grouped.items()}
-    for record in await run_in_threadpool(project_registry.list_projects, settings.registry_root, so):
-        tenants[record.id] = Tenant(project=record.id, record=record, warehouses=grouped.get(record.id, []))
-    return tenants
+async def _tenants(database: Database, records: list[ProjectRecord]) -> list[Tenant]:
+    """Each of ``records`` with the warehouses that stand in it, read in one query."""
+    async with database.reading() as session:
+        held = await warehouses.warehouses_of(session, [record.id for record in records])
+    return [Tenant(record=record, warehouses=[_held(w) for w in held.get(record.id, [])]) for record in records]
 
 
-async def _converge_project(settings: CatalogStore, so: StorageOptions, record: ProjectRecord) -> ProjectRecord:
-    """The conditional re-POST write (diff2 F1 leg c) — shared by the sequential and lost-race paths.
-
-    Both used to end in an unconditional `put_project` of a record assembled from a read taken earlier
-    in the handler, so a `/protection` call landing in that window was silently reverted. The merge now
-    happens inside the write, against the record as it actually stands.
-    """
-    try:
-        return await run_in_threadpool(project_registry.upsert_project, settings.registry_root, so, record)
-    except RecordMissingError:
-        # Raced a concurrent tenant delete: retryable, never a blind re-create — code 14 -> 409, so
-        # the caller retries into a clean mint rather than resurrecting a project just deleted.
-        raise ConcurrentModificationError(f"project {record.id!r} write raced a concurrent delete; retry") from None
-    except project_registry.ProjectBeingDeletedError:
-        # Its id is free once the delete has revoked and ended what it held ([[LH-576]]): a tenant made over a delete
-        # still running would hold whatever that delete has yet to take away.
-        raise ConcurrentModificationError(f"project {record.id!r} is being deleted; create it once its delete has finished") from None
-
-
-async def _write_project_record(settings: CatalogStore, so: StorageOptions, record: ProjectRecord, *, existing: ProjectRecord | None) -> ProjectRecord:
-    """Mint ``record``, or converge the ``existing`` record that stands onto it; the record as written."""
-    if existing is not None:
-        return await _converge_project(settings, so, record)
-    # The tenant MINT is conditional (F1): two concurrent creates of one id both read "absent"; the store refuses the
-    # second, which then converges on the winner's identity fields exactly like the sequential idempotent re-POST.
-    try:
-        await run_in_threadpool(project_registry.create_project_record, settings.registry_root, so, record)
-    except RecordExistsError:
-        # Lost the mint race — converge on the WINNER, conditionally (diff2 F1 leg c). The merge
-        # happens inside the write, against the record as it actually stands, so a protection
-        # change landing in this window is preserved instead of clobbered.
-        return await _converge_project(settings, so, record)
-    return record
+def _held(record: WarehouseRecord) -> ProjectWarehouse:
+    return ProjectWarehouse(id=record.id, bucket=record.bucket, status=record.status)
 
 
 @management_router.post("", response_model_exclude_none=True)
 async def create_project(
     *,
     context: AuthzContextDep,
+    database: DatabaseDep,
     announcer: AnnouncerDep,
     body: CreateProjectRequest,
 ) -> ProjectResponse:
-    """Mint a tenant: registry record + the creator's ``admin`` tuple, in one operation. Estate-admin gated.
+    """Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
 
     The gate is ``can_create_project`` on the fixed root object: the estate admin, or a provisioning identity
-    holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id carries ``created_at``/``created_by`` and the deletion
-    protection forward and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a partial-failure retry
-    (record written, tuple write failed) converges instead of erroring. The grant is audited and published
-    like any other ACL change, only when it was actually written; what the create announces is filed before the record,
-    so a create that fails after it still announces it ([[LH-576]])."""
+    holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id keeps its ``created_at``/``created_by``
+    and its deletion protection and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a retry converges
+    instead of erroring. The grant is audited and published like any other ACL change, only when it was actually
+    written; what the create announces is filed before the row, so a create that fails after it still announces it
+    ([[LH-576]])."""
     project_id = body.id
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
     admin = object_grants.project_admin_for(context.token, body.admin)
     await door_gates.require_relation(context, relation="can_create_project", obj=context.settings.fga_root_object)
-    record = await establish_project(context.settings, context.client, announcer, project_id=project_id, admin=admin, author=author_of(context.token))
-    return Tenant(project=project_id, record=record).response(await _admins_for(context.client, context.settings, project_id))
+    record = await establish_project(
+        context.settings, context.client, announcer, database=database, project_id=project_id, admin=admin, author=author_of(context.token)
+    )
+    return Tenant(record=record).response(await _admins_for(context.client, context.settings, project_id))
 
 
 async def establish_project(
-    settings: Settings, client: OpenFgaClient | None, announcer: Announcer, *, project_id: str, admin: str | None, author: Author | None
+    settings: Settings, client: OpenFgaClient | None, announcer: Announcer, *, database: Database, project_id: str, admin: str | None, author: Author | None
 ) -> ProjectRecord:
     """Make project ``project_id``, or converge the one that stands; its record as written.
 
     What the create door does once its caller is authorized, and what the catalog does for a project git declares
-    ([[XC-213]]): the registry record and, where ``admin`` names one, that person's ``admin`` tuple, in one operation.
-    Idempotent: an existing id keeps ``created_at``/``created_by`` and its deletion protection and has the admin tuple
-    re-asserted. The grant is audited and published like any other ACL change, only when it was actually written; what
-    the create announces is filed before the record, so a create that fails after it still announces it ([[LH-576]]).
+    ([[XC-213]]): the project's row and, where ``admin`` names one, that person's ``admin`` tuple, written before the row
+    commits and taken back from a new project whose commit is refused (ADR 0230 §6). Idempotent: an existing id keeps
+    ``created_at``/``created_by`` and its deletion protection and has the admin tuple re-asserted. The grant is audited
+    and published like any other ACL change, only when it was actually written; what the create announces is filed
+    before the row, so a create that fails after it still announces it ([[LH-576]]).
 
     Raises:
         ConcurrentModificationError: The project is being deleted, or its write raced a delete.
     """
-    so = settings.storage_options()
-    existing = await run_in_threadpool(project_registry.get_project, settings.registry_root, so, project_id)
     # Two spellings of one author: the subject the audit trail and the tuples' writer name, and the actor its control
     # events name. A query of the trail by subject finds this create only under the first.
     writer, announced = (author.subject, author.actor) if author is not None else (None, None)
     obj = fga_ids.project_object(project_id)
     created = Announcement(
-        evidence=RecordHeld(key=project_registry.record_key(project_id)),
+        evidence=ProjectStands(project=project_id),
         message=ControlMessage(event=CatalogControlEvent(action="project_created", object_type="project", object_id=obj, actor=announced)),
     )
     # `seed_project_admin` writes the admin's grant exactly when authorization is on and an admin is named.
@@ -289,15 +230,9 @@ async def establish_project(
         else None
     )
     filed = announcer.announcing(door="create_project", target=obj, announcements=[created, *([admin_granted] if admin_granted is not None else [])])
-    wanted = ProjectRecord(
-        id=project_id,
-        created_at=(existing.created_at if existing else None) or datetime.now(UTC).isoformat(),
-        created_by=(existing.created_by if existing else None) or (writer or ""),
-    )
     async with filed as filing:
-        record = await _write_project_record(settings, so, wanted, existing=existing)
-        granted = await object_grants.seed_project_admin(client, settings, writer, project=project_id, admin=admin)
-        log.info("project_created", extra={"project": project_id, "existing": existing is not None})
+        record, new, granted = await _write_project(settings, client, database=database, project_id=project_id, admin=admin, writer=writer)
+        log.info("project_created", extra={"project": project_id, "existing": not new})
         await filing.send(created)
         if granted and admin is not None and admin_granted is not None:
             audit(
@@ -313,20 +248,46 @@ async def establish_project(
     return record
 
 
-async def _visible_projects(context: AuthzContextDep, *, candidates: list[str]) -> set[str] | None:
-    """Which of ``candidates`` (the registry's project ids) this caller may list, or ``None`` for every tenant.
+async def _write_project(
+    settings: Settings, client: OpenFgaClient | None, *, database: Database, project_id: str, admin: str | None, writer: str | None
+) -> tuple[ProjectRecord, bool, bool]:
+    """Write the project's row and its admin's grant in one transaction; the project, whether it is new, and whether the
+    grant was written. A new project's grant is taken back when its create fails, as
+    :func:`catalog.services.granted_creates.create_with_grants` orders it.
 
-    ``None`` for the estate admin, and with FGA off, as for every gate. Otherwise the candidates are batch-checked on
-    ``member`` ([[LH-223]]): the listing never asks OpenFGA which projects the caller reaches, an answer the server stops
-    counting at its ceiling. Fail-closed: no client, no caller (``decisions.authorization``) and an OpenFGA outage raise,
-    so a caller is never shown more, or less, than their memberships by accident.
+    Raises:
+        ConcurrentModificationError: The project is being deleted, or another write held its row past the wait.
+    """
+    obj = fga_ids.project_object(project_id)
+
+    async def write(session: AsyncSession) -> tuple[ProjectRecord, bool]:
+        return await project_registry.establish(session, project_id, created_by=writer)
+
+    async def grant(_record: ProjectRecord) -> bool:
+        return await object_grants.seed_project_admin(client, settings, writer, project=project_id, admin=admin)
+
+    async def stands(session: AsyncSession) -> bool:
+        return await project_registry.get_project_record(session, project_id) is not None
+
+    async def take_back() -> None:
+        await object_grants.take_back_created(settings, client, obj=obj, actor=writer or ANONYMOUS)
+
+    return await granted_creates.create_with_grants(database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back)
+
+
+async def _sees_every_project(context: AuthzContext) -> bool:
+    """Whether this caller lists every tenant: the estate admin, and every caller with FGA off, as for every gate.
+
+    Anyone else lists the projects they are a ``member`` of, each page's candidates batch-checked ([[LH-223]]): the
+    listing never asks OpenFGA which projects the caller reaches, an answer the server stops counting at its ceiling.
+    Fail-closed: no client, no caller (``decisions.authorization``) and an OpenFGA outage raise, so a caller is never shown
+    more, or less, than their memberships by accident.
     """
     if (authz := decisions.authorization(context)) is None:
-        return None
+        return True
     root = context.settings.fga_root_object
     try:
         observer = await fga_reads.check(authz.client, user=authz.subject, relation="can_list_all_projects", obj=root)
-        allowed = None if observer else await authz.batch_check("member", [fga_ids.project_object(p) for p in candidates])
     except ServiceUnavailableError:
         audit(AuditAction.LIST_PROJECTS, AuditOutcome.FAILURE, subject=authz.subject, resource=root, reason="authz_unavailable")
         raise
@@ -340,28 +301,44 @@ async def _visible_projects(context: AuthzContextDep, *, candidates: list[str]) 
         resource=root,
         reason="list_projects",
     )
-    return None if allowed is None else {p for p in candidates if allowed.get(fga_ids.project_object(p))}
+    return observer
 
 
 @management_router.get("")
-async def list_projects(context: AuthzContextDep) -> list[ProjectResponse]:
-    """The caller's tenants: every tenant for the estate admin, else the ones the caller is a member of.
+async def list_projects(*, context: AuthzContextDep, database: DatabaseDep, limit: ListLimit, page_token: str | None = None) -> ProjectListing:
+    """A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the
+    caller is a member of; and the token that resumes after it.
 
     ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable — the registry
-    facts still serve; the visibility decision itself fails closed (``_visible_projects``)."""
-    tenants = await _load_tenants(context.settings)
-    visible = await _visible_projects(context, candidates=sorted(tenants))
+    facts still serve; the visibility decision itself fails closed (``_sees_every_project``)."""
+    every = await _sees_every_project(context)
+
+    async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, ProjectRecord]]:
+        async with database.reading() as session:
+            return [(project_registry.listing_key(record), record) for record in await project_registry.project_page(session, after=after, limit=size)]
+
+    async def judged_on(records: Sequence[ProjectRecord]) -> list[str | None]:
+        return [fga_ids.project_object(record.id) for record in records]
+
+    page, last = await visible_pages.judged_rows(
+        None if every else decisions.authorization(context),
+        relation="member",
+        fetch=fetch,
+        objects_of=judged_on,
+        after=read_listing_token(page_token),
+        limit=limit,
+    )
+    tenants = await _tenants(database, page)
     # The per-project admins lookups run CONCURRENTLY: sequential awaits would stack N × the per-call
     # budget on a slow OpenFGA (a brownout, not an outage) and blow past the caller's request deadline;
     # gathered, the worst case is ONE _ADMINS_TIMEOUT_SECONDS regardless of tenant count (each call
     # still degrades to [] on its own expiry — see _admins_for).
-    projects = sorted(p for p in tenants if visible is None or p in visible)
-    admins = await asyncio.gather(*(_admins_for(context.client, context.settings, project) for project in projects))
-    return [tenants[project].response(project_admins) for project, project_admins in zip(projects, admins, strict=True)]
+    admins = await asyncio.gather(*(_admins_for(context.client, context.settings, tenant.record.id) for tenant in tenants))
+    return ProjectListing(projects=[tenant.response(held) for tenant, held in zip(tenants, admins, strict=True)], page_token=listing_token(last))
 
 
 @management_router.get("/{project_id}")
-async def get_project(*, project_id: str, context: AuthzContextDep) -> ProjectResponse:
+async def get_project(*, project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
     """One tenant, in the list's shape, for the callers the list shows it to: the estate admin, or a member of it.
 
     Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
@@ -374,13 +351,15 @@ async def get_project(*, project_id: str, context: AuthzContextDep) -> ProjectRe
         await door_gates.require_any_relation(context, doors=doors)
     except PermissionDeniedError as exc:
         raise TableNotFoundError(f"project not found: {project_id}") from exc
-    tenant = (await _load_tenants(context.settings)).get(project_id)
-    if tenant is None:
+    async with database.reading() as session:
+        record = await project_registry.get_project(session, project_id)
+    if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
+    (tenant,) = await _tenants(database, [record])
     return tenant.response(await _admins_for(context.client, context.settings, project_id))
 
 
-async def administered_project(project_id: str, context: AuthzContextDep) -> ProjectRecord:
+async def administered_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
     """The record of ``project_id``, for a caller who administers it (``project:<id>#can_administer``).
 
     The record is read first, since the gate is on the tenant it names. NO EXISTENCE ORACLE (audit #4, the rule the
@@ -394,9 +373,10 @@ async def administered_project(project_id: str, context: AuthzContextDep) -> Pro
     Args:
         project_id: The project the route's path names.
         context: The request's authorization context: the OpenFGA client, the settings and the caller.
+        database: The catalog's database.
 
     Returns:
-        The project's registry record.
+        The project.
 
     Raises:
         InvalidInputError: The id is not a project id.
@@ -404,7 +384,8 @@ async def administered_project(project_id: str, context: AuthzContextDep) -> Pro
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    record = await run_in_threadpool(project_registry.get_project, context.settings.registry_root, context.settings.storage_options(), project_id)
+    async with database.reading() as session:
+        record = await project_registry.get_project(session, project_id)
     if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     try:
@@ -414,21 +395,22 @@ async def administered_project(project_id: str, context: AuthzContextDep) -> Pro
     return record
 
 
-async def project_to_delete(project_id: str, context: AuthzContextDep) -> ProjectRecord:
+async def project_to_delete(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
     """The record of ``project_id``, for its delete: a caller who administers it starts one, and once one has started,
     the caller who started it, an admin it has not reached, or the estate's owner finishes it ([[LH-576]]).
 
-    A delete writes who started it on the project's record before its first destructive step, and its revoke then takes
-    that caller's own admin grant with the rest, so a retry after a later step failed is authorized by the record. The
+    A delete writes who started it on the project's row before its first destructive step, and its revoke then takes
+    that caller's own admin grant with the rest, so a retry after a later step failed is authorized by the row. The
     estate's owner, who may watch every tenant, may finish what an admin decided, so no unfinished delete outlives its
     starter. Anyone else is answered the missing project's 404, as :func:`administered_project` answers them.
 
     Args:
         project_id: The project the route's path names.
         context: The request's authorization context: the OpenFGA client, the settings and the caller.
+        database: The catalog's database.
 
     Returns:
-        The project's record, the delete it names included.
+        The project, the delete it names included.
 
     Raises:
         InvalidInputError: The id is not a project id.
@@ -436,7 +418,8 @@ async def project_to_delete(project_id: str, context: AuthzContextDep) -> Projec
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    record = await run_in_threadpool(project_registry.get_project_record, context.settings.registry_root, context.settings.storage_options(), project_id)
+    async with database.reading() as session:
+        record = await project_registry.get_project_record(session, project_id)
     if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     starter = record.deleting_by
@@ -477,7 +460,7 @@ async def set_project_protection(
     *,
     project_id: str,
     body: SetProtectionRequest,
-    settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ProtectionResponse:
@@ -485,15 +468,15 @@ async def set_project_protection(
 
     Gated on the project's ``can_administer``: arming or clearing the lock on a tenant's destruction is the authority
     that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-    the delete answers one, so the door tells nobody which tenants exist. The write is conditional on the record as it
-    stands. Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+    the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+    Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
     ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
     \f
 
     Args:
         project_id: The project to protect or clear, its caller authorized on it (:func:`administered_project`).
         body: The protection to set.
-        settings: The catalog's settings.
+        database: The catalog's database.
         token: The verified caller.
         control: Where control events go.
 
@@ -505,20 +488,22 @@ async def set_project_protection(
     """
     actor = actor_of(token)
     change = ProtectionChange(protected=body.protected, by=record_actor_of(token))
-    await protect_project(settings, control, project_id, change=change, actor=actor)
+    await protect_project(database, control, project_id, change=change, actor=actor)
     return ProtectionResponse(id=project_id, protected=body.protected)
 
 
-async def protect_project(settings: CatalogStore, control: ControlEmitter, project_id: str, *, change: ProtectionChange, actor: str | None) -> None:
+async def protect_project(database: Database, control: ControlEmitter, project_id: str, *, change: ProtectionChange, actor: str | None) -> None:
     """Arm or clear project ``project_id``'s deletion protection and announce it.
 
     What the protection door does once its caller is authorized, and what the catalog does for a project whose
     protection drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: The project's record is gone.
+        TableNotFoundError: The project's row is gone.
     """
-    if await run_in_threadpool(project_registry.set_project_protection, settings.registry_root, settings.storage_options(), project_id, change=change) is None:
+    async with database.writing() as session:
+        written = await project_registry.set_protection(session, project_id, change=change)
+    if written is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     log.info("project_protection_set", extra={"project": project_id, "protected": change.protected})
     await emit_control(
@@ -530,34 +515,55 @@ async def protect_project(settings: CatalogStore, control: ControlEmitter, proje
     )
 
 
-async def _start_delete(project_id: str, record: ProjectRecord, settings: CatalogStore, *, token: CurrentToken, force: bool) -> None:
-    """Judge a delete's start, its protection and the project's emptiness, and record it on the project's record.
+async def _start_delete(project_id: str, record: ProjectRecord, database: Database, *, token: CurrentToken, force: bool) -> None:
+    """Judge a delete's start, its protection and the project's emptiness, and record it on the project's row.
+
+    The row is written before the warehouses are read, in one transaction: the write waits for every warehouse create
+    holding the project (``project_registry.hold_project``), so a warehouse such a create commits is found here, and once
+    the delete is recorded no create holds the project again. A refusal leaves the row as it was.
 
     Raises:
         ProtectedContainerError: It is protected and ``force`` is false.
-        ContainerHoldsError: It still holds warehouses, which the problem's ``holds`` names.
-        TableNotFoundError: Its record went meanwhile.
+        ContainerHoldsError: Warehouses name it, a warehouse deleted with its bucket's bytes kept included, which the
+            problem's ``holds`` names.
+        TableNotFoundError: Its row went meanwhile.
+        ConcurrentModificationError: Its row changed since the delete read it, made again, protected or declared in git;
+            retry.
     """
-    so = settings.storage_options()
     # Protection state and the warehouse listing below are both tenant DISCLOSURE, so they run only after
     # `project_to_delete` has proven the caller administers this tenant.
-    hierarchy.require_not_protected(record.is_protected, kind="project", obj_id=project_id, force=force)
+    hierarchy.require_not_protected(record.protected, kind="project", obj_id=project_id, force=force)
+    async with database.writing() as session, waiting_at_most(session, what=f"project {project_id!r}"):
+        # Recorded before the first destructive step, so whichever step fails, the retry finds the delete and who started it.
+        if await project_registry.mark_deleting(session, record, by=caller_subject(token)) is None:
+            if await project_registry.get_project_record(session, project_id) is None:
+                raise TableNotFoundError(f"project not found: {project_id}")
+            raise ConcurrentModificationError(f"project {project_id!r} changed while it was deleted; retry")
+        held = await warehouses.named_by(session, project_id)
+        if held:
+            raise _holds(project_id, held)
 
-    # A project's contents ARE its warehouse records — the same registry the listing derives tenants from,
-    # so what the 409 names is exactly what GET /management/v1/projects/{id} shows. Read whole: a record that cannot be
-    # read may be one of this project's own ([[LH-572]]).
-    held = sorted(r.id for r in await run_in_threadpool(warehouses.every_warehouse, settings.registry_root, so) if r.project == project_id)
-    if held:
-        raise hierarchy.ContainerHoldsError(
-            f"project '{project_id}' still holds {len(held)} warehouse(s): {', '.join(held)}. "
-            f"Delete each one first — DELETE /management/v1/warehouses/{{id}} (its own bucket purge is a separate "
-            f"opt-in) — then delete the project. There is deliberately no cascade here: retiring a tenant "
-            f"must never be able to destroy its buckets transitively in one request.",
-            holds=held,
+
+def _holds(project_id: str, held: list[WarehouseRecord]) -> hierarchy.ContainerHoldsError:
+    """The refusal of a delete of ``project_id`` while ``held`` name it: what each is, and the door that removes it."""
+    standing = [w.id for w in held if w.deleted_at is None]
+    kept = [w.id for w in held if w.deleted_at is not None]
+    parts = []
+    if standing:
+        parts.append(
+            f"still holds {len(standing)} warehouse(s): {', '.join(standing)}. Delete each one first — "
+            "DELETE /management/v1/warehouses/{id} (its own bucket purge is a separate opt-in)"
         )
-    # Recorded before the first destructive step, so whichever step fails, the retry finds the delete and who started it.
-    if await run_in_threadpool(project_registry.mark_deleting, settings.registry_root, so, project_id, by=caller_subject(token)) is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+    if kept:
+        parts.append(
+            f"still holds the bytes of {len(kept)} deleted warehouse(s) in their buckets: {', '.join(kept)}. Purge each — "
+            "DELETE /management/v1/warehouses/{id}?purge_bucket=true"
+        )
+    return hierarchy.ContainerHoldsError(
+        f"project '{project_id}' {'; and '.join(parts)} — then delete the project. There is deliberately no cascade here: "
+        "retiring a tenant must never be able to destroy its buckets transitively in one request.",
+        holds=[w.id for w in held],
+    )
 
 
 @management_router.delete("/{project_id}")
@@ -570,16 +576,16 @@ async def delete_project(
     announcer: AnnouncerDep,
     force: bool = False,
 ) -> DeleteProjectResponse:
-    """Retire a tenant: refuse while it still holds warehouses, else revoke its tuples, end its roles and its maintenance
-    policy, and drop its record.
+    """Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+    and drop its row.
 
     Gated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate
     observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
     id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-    emptiness (409) → the delete recorded on the project's record → revoke tuples → end its roles → end its maintenance
-    policy → delete record → audit + event.
+    emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+    policy → delete its row → audit + event.
 
-    **A delete that failed part-way is finished by asking again** ([[LH-576]]): the record names the caller who started
+    **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
     it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
     not reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness
     were judged when the delete was recorded: from then on the project is absent to every other door
@@ -589,9 +595,9 @@ async def delete_project(
     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
     role of a retired tenant keeps a grant.
 
-    **Emptiness is bottom-up**: a project holding warehouses
-    refuses 409 and NAMES them — a refusal that does not say what blocks it just moves the search to the
-    user. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
+    **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+    bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+    the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
     reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
     destroy a tenant's storage transitively. Emptying goes one rung at a time through
     ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
@@ -612,23 +618,21 @@ async def delete_project(
 
     Raises:
         ProtectedContainerError: It is protected and ``force`` is false.
-        ContainerHoldsError: It still holds warehouses, which the problem's ``holds`` names.
-        InternalError: A warehouse record is there and cannot be read as one, and nothing was deleted; or a role record,
-            and the delete stands recorded for a retry to finish once it is written again.
-        ServiceUnavailableError: The store did not answer a read, or OpenFGA could not revoke its tuples; a delete
-            recorded by then is finished by a retry.
+        ContainerHoldsError: Warehouses name it, which the problem's ``holds`` names.
+        ServiceUnavailableError: The catalog's database or the store did not answer, or OpenFGA could not revoke its
+            tuples; a delete recorded by then is finished by a retry.
     """
     # Asked before the record is read: a replay under the caller's key answers the first delete and reads nothing, so a
     # project registered under the id since is never the one a resent delete removes.
     converge = await keyed.begin(target=fga_ids.project_object(project_id), takeover="unknown")
     if converge.replay is not None:
         return DeleteProjectResponse.model_validate(converge.replay.body)
-    record = await project_its_doors_delete(project_id, await project_to_delete(project_id, context), context.token)
+    record = await project_its_doors_delete(project_id, await project_to_delete(project_id, context, database), context.token)
     so = context.settings.storage_options()
     # Asked before the delete is recorded, so a deployment whose client is not wired refuses with nothing started.
     authz = decisions.wired(context.settings, context.client)
     if not record.is_being_deleted:
-        await _start_delete(project_id, record, context.settings, token=context.token, force=force)
+        await _start_delete(project_id, record, database, token=context.token, force=force)
     # The caller who retired the tenant, in the two spellings `establish_project` names its author by: the subject the
     # audit trail and the revoked tuples' writer name, and the actor its control events name; on a stack that verifies no
     # caller, `anonymous` in both (`lakehouse.naming.ANONYMOUS`), never a service that did not act.
@@ -641,7 +645,7 @@ async def delete_project(
         await fga_reads.read_object_tuples(authz, obj) if authz is not None else [], action="grant_revoked", actor=announced, reason="project_deleted"
     )
     deleted_event = CatalogControlEvent(action="project_deleted", object_type="project", object_id=obj, actor=announced)
-    deleted = Announcement(evidence=RecordGone(key=project_registry.record_key(project_id)), message=ControlMessage(event=deleted_event))
+    deleted = Announcement(evidence=ProjectGone(project=project_id), message=ControlMessage(event=deleted_event))
     async with announcer.announcing(door="delete_project", target=obj, announcements=[deleted, *grants.values()]) as filing:
         removed: list[fga_writes.ClientTuple] = []
         # Tuples FIRST, record second. A revoke that fails (OpenFGA outage → 503) leaves the tenant fully
@@ -657,8 +661,7 @@ async def delete_project(
         # The revoke removes every tuple whose OBJECT is `project:<id>` (the admin/member grants), and each role's end every
         # tuple on and naming that role, its `project` edge among them. Tuples where the project is the USER are otherwise
         # `warehouse:X#project@project:<id>`: none can survive here, because the emptiness refusal above proves no warehouse
-        # record claims this project, and a warehouse's delete revokes its own tuples (that edge among them) before its
-        # record goes.
+        # names this project, and a warehouse's delete revokes its own tuples (that edge among them) before its row ends.
         await _end_its_records(retiring)
 
         log.info("project_deleted", extra={"project": project_id, "tuples_revoked": len(removed), "forced": force})
@@ -718,12 +721,13 @@ async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
 
 
 async def _end_its_records(retiring: _Retiring) -> None:
-    """End the retiring project's maintenance policy, label definitions and record, in that order."""
-    # Its maintenance policy goes before its record ([[LH-562]]): a project created again under the id is another tenant,
+    """End the retiring project's maintenance policy, label definitions and row, in that order."""
+    # Its maintenance policy goes before its row ([[LH-562]]): a project created again under the id is another tenant,
     # and a policy kept for the id would govern that tenant's buckets as soon as it named them.
     async with retiring.database.writing() as session:
         await kept_policies.forget_policy(session, "project", retiring.project_id)
     # Its label definitions too, for the same reason (ADR 0211). No object of it carries one by now: every object
     # lay in a warehouse of it, and each ended its labels as it went.
     await run_in_threadpool(object_labels.end_definitions, retiring.settings.registry_root, retiring.so, retiring.project_id)
-    await run_in_threadpool(project_registry.delete_project_record, retiring.settings.registry_root, retiring.so, retiring.project_id)
+    async with retiring.database.writing() as session:
+        await project_registry.delete_project(session, retiring.project_id)

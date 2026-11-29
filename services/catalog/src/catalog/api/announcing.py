@@ -26,7 +26,7 @@ from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, FgaClientDe
 from catalog.core.config import Settings
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event
 from catalog.schemas import AnnouncementIntentsFinishResponse, RoleRecord
-from catalog.services import announcement_intents, principals, roles, subject_tuples, table_claims
+from catalog.services import announcement_intents, principals, projects, roles, subject_tuples, table_claims
 from catalog.services.announcement_intents import (
     Announcement,
     ControlMessage,
@@ -36,14 +36,15 @@ from catalog.services.announcement_intents import (
     NameResolves,
     NamespaceResolves,
     PrincipalRecorded,
-    RecordGone,
-    RecordHeld,
+    ProjectGone,
+    ProjectStands,
     RoleEnded,
     Standing,
     TrashedUnder,
     TupleGone,
     TupleHeld,
     Unregistered,
+    WarehouseEnded,
 )
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
@@ -51,7 +52,7 @@ from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import location_claims, trash
+from lakehouse.records import location_claims, trash, warehouse_records
 from lakehouse.storage import conditional_records
 from lakehouse.storage.options import StorageOptions
 
@@ -357,10 +358,13 @@ class Announcer:
             case NamespaceResolves():
                 names_it = await self._resolver.namespace_uuid(evidence.segments) == evidence.uuid
                 return names_it if evidence.held else not names_it
-            case RecordGone(key=key):
-                return await self._absent(lambda root, so: conditional_records.read_json(root, so, key))
-            case RecordHeld(key=key):
-                return not await self._absent(lambda root, so: conditional_records.read_json(root, so, key))
+            case ProjectStands(project=project) | ProjectGone(project=project):
+                async with self._database.reading() as session:
+                    stands = await projects.get_project_record(session, project) is not None
+                return stands if isinstance(evidence, ProjectStands) else not stands
+            case WarehouseEnded(warehouse=warehouse):
+                async with self._database.reading() as session:
+                    return await warehouse_records.get_warehouse(session, warehouse) is None
             case PrincipalRecorded(principal=principal):
                 # Judged in a transaction of its own: no door calls this while its own is open.
                 async with self._database.reading() as session:
@@ -478,12 +482,6 @@ class Announcer:
     async def _read[T](self, read: Callable[[], T]) -> T:
         try:
             return await run_in_threadpool(read)
-        except OSError as exc:
-            raise store_refusal(exc, reading="whether a filed change landed", so="nothing was sent") from exc
-
-    async def _absent(self, read: Callable[[str, StorageOptions], object]) -> bool:
-        try:
-            return await run_in_threadpool(read, self._settings.registry_root, self._settings.storage_options()) is None
         except OSError as exc:
             raise store_refusal(exc, reading="whether a filed change landed", so="nothing was sent") from exc
 

@@ -20,12 +20,12 @@ from lance_namespace import PermissionDeniedError
 
 from catalog.api.authz import decisions, door_gates, object_grants
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import FgaClientDep, SettingsDep, namespace_for_table
+from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep, namespace_for_table
 from catalog.core.config import Settings
-from catalog.services import grant_reconcile, table_claims, warehouses
+from catalog.services import grant_reconcile, table_claims
 from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.maintenance_doors import GhostRevokeRequest, GhostRevokeResponse, GrantCensusResponse, TenancyRebuildRequest, TenancyRebuildResponse
-from lakehouse.records import location_claims
+from lakehouse.records import location_claims, warehouse_records
 
 
 async def require_can_reconcile_grants(context: AuthzContextDep) -> None:
@@ -50,7 +50,7 @@ async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCens
 
 
 @management_router.post("/ghosts/revoke")
-async def revoke_ghost_grants(*, body: GhostRevokeRequest, request: Request, context: AuthzContextDep) -> GhostRevokeResponse:
+async def revoke_ghost_grants(*, body: GhostRevokeRequest, request: Request, context: AuthzContextDep, database: DatabaseDep) -> GhostRevokeResponse:
     """Revoke every grant on each object no registry names, as a drift report found them.
 
     Each object is judged again on the catalog's own reads (a project or warehouse record, a held location claim, a trash
@@ -63,7 +63,7 @@ async def revoke_ghost_grants(*, body: GhostRevokeRequest, request: Request, con
         claim = held.get(obj)
         reason = await _claim_refusal(request, context.settings, claim) if claim is not None else None
         if reason is None:
-            reason = await run_in_threadpool(partial(grant_reconcile.ghost_refusal, context.settings, obj))
+            reason = await grant_reconcile.ghost_refusal(database, context.settings, obj)
         if reason is not None:
             answer.refused[obj] = reason
             continue
@@ -87,17 +87,19 @@ async def _claim_refusal(request: Request, settings: Settings, claim: location_c
 
 
 @management_router.post("/tenancy/rebuild")
-async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: AuthzContextDep) -> TenancyRebuildResponse:
-    """Write each warehouse's tenancy edge, ``project:<p> project warehouse:<id>``, as its registry record names it.
+async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: AuthzContextDep, database: DatabaseDep) -> TenancyRebuildResponse:
+    """Write each warehouse's tenancy edge, ``project:<p> project warehouse:<id>``, as its row names it.
 
-    A structural edge confers nothing on its own, so rebuilding it re-grants no one; a warehouse whose record names no
-    project, or no record at all, is answered unjustified.
+    A structural edge confers nothing on its own, so rebuilding it re-grants no one; a warehouse that does not stand is
+    answered unjustified.
     """
     answer = TenancyRebuildResponse()
     edges: list[fga_writes.ClientTuple] = []
-    for warehouse_id in dict.fromkeys(body.warehouses):
-        record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, context.settings.storage_options(), warehouse_id)
-        match grant_reconcile.tenancy_edge(record, warehouse_id):
+    asked = list(dict.fromkeys(body.warehouses))
+    async with database.reading() as session:
+        standing = {warehouse_id: await warehouse_records.get_warehouse(session, warehouse_id) for warehouse_id in asked}
+    for warehouse_id in asked:
+        match grant_reconcile.tenancy_edge(standing[warehouse_id], warehouse_id):
             case str() as reason:
                 answer.unjustified[warehouse_id] = reason
             case edge:

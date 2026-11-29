@@ -23,9 +23,8 @@ bucket `purge_bucket` and `force` are three SEPARATE opt-ins that never share a 
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing, suppress
-from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -42,6 +41,7 @@ from lance_namespace import (
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
@@ -53,11 +53,10 @@ from catalog.api.dependencies import (
     DatabaseDep,
     ObjectUuids,
     ObjectUuidsDep,
-    SettingsDep,
     VendorDep,
     namespace_for_root,
 )
-from catalog.api.pagination import ListLimit
+from catalog.api.pagination import ListLimit, listing_token, read_listing_token
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core import native
 from catalog.core.config import CatalogStorageSettings, CatalogStore, Settings
@@ -67,16 +66,18 @@ from catalog.core.store_endpoint import names_the_estate_store, require_estate_s
 from catalog.core.vending import CredentialVendor, role_session_name
 from catalog.schemas import (
     CreateWarehouseRequest,
-    DeleteProfile,
     DeleteWarehouseResponse,
     ProtectionResponse,
     SetProtectionRequest,
     TrashListing,
+    WarehouseListing,
     WarehouseResponse,
 )
-from catalog.services import namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
-from catalog.services.announcement_intents import Announcement, ControlMessage, RecordGone, Unregistered
-from catalog.services.control_records import ProtectionChange, with_protection
+from catalog.services import granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
+from catalog.services import projects as project_registry
+from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded
+from catalog.services.registries import ListingKey, ProtectionChange
+from catalog.services.row_locks import waiting_at_most
 from catalog.services.vend_probe import (
     CAS_CHECK,
     CAS_RESERVE,
@@ -87,6 +88,7 @@ from catalog.services.vend_probe import (
     ProbeReport,
     summarize_probe,
 )
+from catalog.services.warehouses import WantedWarehouse
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent
@@ -94,9 +96,9 @@ from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.naming import ANONYMOUS, CATALOG_DELIMITER, CONTROL_ID_RE
 from lakehouse.problems.ns_errors import PartiallyAppliedError, status_for
+from lakehouse.records import warehouse_records
 from lakehouse.records.trash import TrashRecord
-from lakehouse.records.warehouse_records import WarehouseRecord, record_key
-from lakehouse.storage.conditional_records import RecordExistsError, RecordMissingError
+from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseStatus
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.uri import split_s3_uri
 
@@ -118,8 +120,6 @@ management_router = APIRouter(prefix="/management/v1/warehouses", tags=["warehou
 # refused by one door and accepted by another).
 _ID_RE = CONTROL_ID_RE
 
-type WarehouseStatus = Literal["active", "deactivated"]
-
 
 def _validate_id(value: str, *, what: str) -> str:
     if not _ID_RE.match(value):
@@ -127,21 +127,12 @@ def _validate_id(value: str, *, what: str) -> str:
     return value
 
 
-def _delete_profile_fields(profile: DeleteProfile | None) -> dict[str, str]:
-    """The record fields a request's delete profile writes, none when it names none. The ``estate`` mode is written
-    as a mode the merge removes from an existing record and a drop reads as the estate's grace period."""
-    if profile is None:
-        return {}
-    if profile.grace_days is None:
-        return {warehouses.DELETE_MODE: profile.mode.value}
-    return {warehouses.DELETE_MODE: profile.mode.value, warehouses.TRASH_GRACE_DAYS: str(profile.grace_days)}
-
-
 @management_router.post("", response_model_exclude_none=True)
 async def create_warehouse(
     *,
     request: Request,
     context: AuthzContextDep,
+    database: DatabaseDep,
     control: ControlEmitterDep,
     vendor: VendorDep,
     body: CreateWarehouseRequest,
@@ -152,25 +143,24 @@ async def create_warehouse(
     ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
     it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
     makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is, and the catalog converges
-    it. A re-run with the same id is idempotent (bucket + record overwrite-safe).
+    it. A re-run with the same id is idempotent.
     """
-    ids = validated_ids(context.settings, body)
-    _warehouse_id, project, _bucket = ids
-    await hierarchy.require_project_exists(context.settings, project)
-    await door_gates.require_can_create_warehouse(context, project=project)
+    wanted = wanted_warehouse(context.settings, body)
+    await hierarchy.require_project_exists(database, wanted.project)
+    await door_gates.require_can_create_warehouse(context, project=wanted.project)
     # A declaration naming the warehouse's deletion protection asks what the protection door asks ([[LH-548]]).
     if body.protected is not None:
-        await _require_project_admin(context, project=project)
-    record = await establish_warehouse(request, context, body, ids=ids, control=control, vendor=vendor, author=author_of(context.token))
-    return WarehouseResponse.model_validate(record.stored())
+        await _require_project_admin(context, project=wanted.project)
+    record = await establish_warehouse(
+        request, context, body, wanted=wanted, database=database, control=control, vendor=vendor, author=author_of(context.token)
+    )
+    return WarehouseResponse.of(record)
 
 
-#: A create's warehouse id, project and bucket, each judged a control id (:func:`validated_ids`).
-type WarehouseIds = tuple[str, str, str]
-
-
-def validated_ids(settings: Settings, body: CreateWarehouseRequest) -> WarehouseIds:
-    """The warehouse id, project and bucket ``body`` names, each a control id.
+def wanted_warehouse(settings: Settings, body: CreateWarehouseRequest) -> WantedWarehouse:
+    """What ``body`` asks of the warehouse it names: its id, project and bucket, each a control id, and the fields a create
+    owns, each ``None`` where it names nothing; the protection it asks for is its caller's, set by
+    :func:`establish_warehouse`.
 
     Raises:
         InvalidInputError: An id is malformed, the id is the estate's own warehouse, or the endpoint is not the estate's object store ([[LH-205]]): another store needs a credential the catalog
@@ -188,7 +178,16 @@ def validated_ids(settings: Settings, body: CreateWarehouseRequest) -> Warehouse
             "reference the catalog consumes on every open, provision and vend, and none is consumed yet, so the catalog "
             "would sign with the estate's own key toward that host. Omit `endpoint` to use the estate's store."
         )
-    return warehouse_id, project, bucket
+    profile = body.delete_profile
+    return WantedWarehouse(
+        id=warehouse_id,
+        project=project,
+        bucket=bucket,
+        endpoint=body.endpoint,
+        delete_mode=profile.mode if profile is not None else None,
+        trash_grace_days=profile.grace_days if profile is not None else None,
+        primary=body.primary,
+    )
 
 
 async def establish_warehouse(
@@ -196,45 +195,40 @@ async def establish_warehouse(
     context: AuthzContext,
     body: CreateWarehouseRequest,
     *,
-    ids: WarehouseIds,
+    wanted: WantedWarehouse,
+    database: Database,
     control: ControlEmitter,
     vendor: CredentialVendor,
     author: Author | None,
 ) -> WarehouseRecord:
-    """Make the warehouse ``body`` names, or converge the one that stands onto it; the record as written.
+    """Make the warehouse ``body`` names, or converge the one that stands onto it; the warehouse as written.
 
     What the create door does once its caller is authorized, and what the catalog does for a warehouse git declares
-    ([[XC-213]]): claim and provision the bucket (idempotent), probe its store, write the registry record, give the
-    warehouse its row in its own catalog, seed its grants and announce it. The probe refuses a store that ignores
-    credential scope, a conditional put or the write tier's policy (400) and one it cannot reach (503), so no such
-    warehouse becomes routable ([[LH-481]], [[LH-511]]). ``ids`` are ``body``'s (:func:`validated_ids`), in a project its caller found in the registry.
+    ([[XC-213]]): refuse an id or a bucket another warehouse holds, provision the bucket (idempotent) and probe its store,
+    then write the warehouse's row, give it its row in its own catalog and seed its grants, in that one transaction
+    (:func:`_write`), and announce it. The probe refuses a store that ignores credential scope, a conditional put or the
+    write tier's policy (400) and one it cannot reach (503), so no such warehouse is ever written ([[LH-481]],
+    [[LH-511]]). ``wanted`` is ``body``'s (:func:`wanted_warehouse`), in a project its caller found in the registry.
     ``context.token`` is the caller granted ``owner`` on it, none for a declared warehouse, whose project's admins own it
     through the project.
 
     Raises:
-        NamespaceAlreadyExistsError: The id or the bucket belongs to another project.
+        NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, or the id is this one's on another
+            bucket.
+        TableNotFoundError: The project is gone, or its delete has started.
         PermissionDeniedError: Git declares the warehouse and ``author`` is not the declaration.
         InvalidInputError: The bucket is reserved, or its store failed the probe.
         ServiceUnavailableError: The store or its STS could not be probed.
+        ConcurrentModificationError: Another write of the warehouse held its row past the wait; retry.
     """
-    warehouse_id, project, bucket = ids
-    existing = await _claim_the_bucket(context.settings, body, ids, author=author, owner=context.token)
-    root_uri = f"s3://{bucket}"
+    warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
+    standing = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, author=author, owner=context.token)
     await run_in_threadpool(warehouses.provision_bucket, bucket, context.settings.storage_options())
-    await _require_a_conforming_store(context.settings, vendor, root_uri, warehouse_id=warehouse_id, author=author)
+    await _require_a_conforming_store(context.settings, vendor, f"s3://{bucket}", warehouse_id=warehouse_id, author=author)
     actor = author.actor if author is not None else None
-    protection = None if body.protected is None else ProtectionChange(protected=body.protected, by=actor or ANONYMOUS)
-    record = _record_for(body, existing, warehouse_id=warehouse_id, project=project, bucket=bucket, protection=protection)
-    replaced, record = await _write_record(context.settings, body, record, existing=existing, protection=protection)
-    # ITS OWN ROW IN ITS OWN CATALOG ([[LH-593]]): every name beneath a warehouse begins with its id, and the directory
-    # catalog refuses a namespace whose parent has no row (measured on pylance 13.0.0). After the record, which makes
-    # the root the warehouse's, and idempotent, so a re-POST converges a create that failed here.
-    ns_conn = await namespace_for_root(request, context.settings, root_uri, endpoint=record.endpoint or None)
-    await run_in_threadpool(warehouses.ensure_catalog_row, ns_conn, warehouse_id)
-    if context.token is not None:
-        await warehouse_grants.seed_warehouse(context, warehouse_id=warehouse_id, project=project)
-    elif author is not None:
-        await warehouse_grants.converge_warehouse_grants(context.client, context.settings, warehouse_id=warehouse_id, project=project, actor=author.subject)
+    if body.protected is not None:
+        wanted = wanted.model_copy(update={"protection": ProtectionChange(protected=body.protected, by=actor or ANONYMOUS)})
+    replaced, record = await _write(request, context, wanted, database=database, author=author, standing=standing)
     log.info("warehouse_created", extra={"warehouse": warehouse_id, "bucket": bucket, "project": project})
     await emit_control(
         control,
@@ -244,79 +238,88 @@ async def establish_warehouse(
         actor=actor,
         extra={"bucket": bucket, "project": project},
     )
-    if (replaced.is_protected if replaced is not None else False) != record.is_protected:
-        await _announce_protection(control, warehouse_id, actor, protected=record.is_protected)
+    if (replaced.protected if replaced is not None else False) != record.protected:
+        await _announce_protection(control, warehouse_id, actor, protected=record.protected)
     return record
 
 
-async def _claim_the_bucket(
-    settings: Settings, body: CreateWarehouseRequest, ids: WarehouseIds, *, author: Author | None, owner: Caller | None
+async def _refuse_a_taken_id_or_bucket(
+    database: Database, wanted: WantedWarehouse, *, settings: Settings, author: Author | None, owner: Caller | None
 ) -> WarehouseRecord | None:
-    """Refuse a create that would take another project's warehouse id or bucket, or that anyone but the declaration
-    makes over a warehouse git declares, then claim the bucket for the project.
+    """Refuse a create that would take another warehouse's id or bucket, move a warehouse to another bucket, or that
+    anyone but the declaration makes over a warehouse git declares.
+
+    Read once, before the bucket is provisioned or probed, so a refusal touches no store; a create racing this one past
+    these reads meets the table's constraints in :func:`_write`. A warehouse deleted with its bytes kept still holds its
+    id and its bucket for its project: a create of the same id, project and bucket brings it back, and any other create
+    naming either is refused, so no other project registers a bucket holding this project's data.
 
     Returns:
-        The warehouse's registry record as it stood before the claim, ``None`` for a new warehouse.
+        The warehouse as it stands, ``None`` for one new or deleted with its bytes kept.
 
     Raises:
-        NamespaceAlreadyExistsError: The id or the bucket belongs to another project.
+        NamespaceAlreadyExistsError: The id or the bucket belongs to another warehouse, or the id to this project's
+            warehouse on another bucket.
         PermissionDeniedError: Git declares the warehouse and ``author`` is not the declaration.
-        InvalidInputError: The bucket is reserved platform storage, or a re-POST naming no endpoint keeps a record that
+        InvalidInputError: The bucket is reserved platform storage, or a re-POST naming no endpoint keeps a row that
             names another store.
     """
-    warehouse_id, project, bucket = ids
-    so = settings.storage_options()
-    records = await run_in_threadpool(warehouses.list_warehouses, settings.registry_root, so)
-    # Cross-tenant takeover guard: `can_create_warehouse` gates on the caller-named `project`, so an admin of
-    # ANY project could otherwise re-POST an EXISTING warehouse id under their own project — the seed ADDS
-    # `warehouse:<id> project project:<theirs>` alongside the original owner's tuples, making their project's
-    # admins owners of the victim's warehouse + every table under it (routing still points at the same
-    # bucket → full cross-tenant disclosure). Reject a collision with a warehouse owned by another project.
-    # A same-project re-create stays idempotent (the partial-failure retry path relies on it).
-    existing = await run_in_threadpool(warehouses.get_warehouse, settings.registry_root, so, warehouse_id)
-    if existing is not None and existing.project != project:
-        raise NamespaceAlreadyExistsError(f"warehouse {warehouse_id!r} is already registered to another project")
-    # Only the declaration changes a warehouse git declares ([[XC-213]]): a door's create is refused whoever makes it,
-    # a stack that authenticates nobody included. Judged on the read the guard above made, so the create reads its
-    # record once.
-    if author is not DECLARATION:
-        refuse_what_git_declares(existing.managed_by if existing is not None else None, obj=fga_ids.warehouse_object(warehouse_id), token=owner)
-    # [[LH-205]] A re-POST that names no endpoint carries the live one forward, and `provision_bucket`
-    # always reaches the ESTATE's store. For a record naming another store that would create its
-    # bucket in the wrong store and keep the record pointing at the foreign one, so the re-POST is
-    # refused unless it re-points the warehouse itself (an explicit endpoint, judged by `validated_ids`).
-    if existing is not None and body.endpoint is None:
-        require_estate_store(existing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
-
-    # Reserved-bucket guard (audit 2026-07-23, the Mallory scenario's first door): the shared catalog
-    # root/registry bucket and the platform's own buckets are PLATFORM storage — a warehouse claiming one
-    # would make its project the bucket's "owner" (provision_bucket is idempotent on an existing bucket, so
-    # the claim silently succeeds) and a later project-policy set would govern every tenant's data in it.
+    warehouse_id, bucket = wanted.id, wanted.bucket
+    async with database.reading() as session:
+        held = await warehouses.warehouse_row(session, warehouse_id)
+        holder = await warehouses.bucket_holder(session, bucket)
+    # Reserved-bucket guard: the shared catalog root/registry bucket and the platform's own buckets are PLATFORM storage;
+    # a warehouse over one would make its project the bucket's "owner" and let a later project-policy set govern every
+    # tenant's data in it.
     if bucket in settings.reserved_bucket_set:
         raise InvalidInputError(
             f"bucket {bucket!r} is reserved platform storage (the catalog root or registry, or a platform bucket) and cannot back a warehouse"
         )
-    # Cross-project BUCKET-claim guard — the same takeover the warehouse-ID guard above closes, through the
-    # other key: `bucket` is caller-chosen and provisioning an EXISTING bucket is a silent no-op, so without
-    # this scan Mallory registers `wh-evil` over the victim's `acme-wh` bucket and her project policy (via
-    # set_project_policy's registry resolution) governs — and can destroy version history in — acme's data.
-    rival_claims = warehouses.projects_claiming_bucket(records, bucket) - {project}
-    if rival_claims:
-        raise NamespaceAlreadyExistsError(f"bucket {bucket!r} is already registered to another project's warehouse")
+    if (taken := _taken_by(held, holder, wanted)) is not None:
+        raise taken
+    standing = held if held is not None and held.deleted_at is None else None
+    # Only the declaration changes a warehouse git declares ([[XC-213]]): a door's create is refused whoever makes it,
+    # a stack that authenticates nobody included.
+    if author is not DECLARATION:
+        refuse_what_git_declares(standing.managed_by if standing is not None else None, obj=fga_ids.warehouse_object(warehouse_id), token=owner)
+    # [[LH-205]] A re-POST that names no endpoint carries the standing one forward, and `provision_bucket` always reaches
+    # the ESTATE's store, so a row naming another store is refused unless the re-POST re-points it.
+    if standing is not None and wanted.endpoint is None:
+        require_estate_store(standing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
+    return standing
 
-    # [[LH-053]] AND THE SCAN ABOVE IS NOT ENOUGH, which is why both are here rather than one replacing
-    # the other. `records` was listed before the claim, the provision is a network round trip, and
-    # the record write comes after it — so two concurrent creates naming one bucket under
-    # different projects each scan a listing taken before the other existed, both pass, and both write.
-    # The claim is WRITE-ONCE AT THE STORE (`If-None-Match: *`), so the loser is refused regardless of
-    # what its caller read. It is taken BEFORE `provision_bucket`: provisioning an existing bucket is a
-    # silent no-op, so a rival that provisioned first and lost the claim would otherwise have already
-    # touched the victim's storage.
-    #
-    # The scan stays because it answers a different question cheaply and with a listing already in hand;
-    # this arbitrates the one case it structurally cannot see.
-    await run_in_threadpool(partial(warehouses.claim_bucket, settings.registry_root, so, bucket=bucket, project=project, warehouse_id=warehouse_id))
-    return existing
+
+def _taken_by(
+    held: WarehouseRecord | None, holder: WarehouseRecord | None, wanted: WantedWarehouse
+) -> NamespaceAlreadyExistsError | ConcurrentModificationError | None:
+    """The refusal of a create of ``wanted`` while ``held`` holds its id and ``holder`` its bucket, each a deleted
+    warehouse's row included, or ``None`` while neither is another warehouse's nor being deleted: the one answer a create
+    is given whether it read the rows first or met them at its insert.
+    """
+    # A delete ending the warehouse holds it until it has: a create acting on it meanwhile would stand on bytes and grants
+    # the delete is removing.
+    if held is not None and held.is_being_deleted:
+        return ConcurrentModificationError(f"warehouse {wanted.id!r} is being deleted; create it once its delete has finished")
+    # Cross-tenant takeover guard: `can_create_warehouse` gates on the caller-named `project`, so an admin of ANY project
+    # could otherwise re-POST an EXISTING warehouse id under their own project, and the seed would make their project's
+    # admins owners of the victim's warehouse and every table under it.
+    if held is not None and held.project != wanted.project:
+        return NamespaceAlreadyExistsError(f"warehouse {wanted.id!r} is already registered to another project")
+    # A warehouse keeps its bucket: moving it would leave the bytes under the old one held by nothing.
+    if held is not None and held.bucket != wanted.bucket:
+        return NamespaceAlreadyExistsError(
+            f"warehouse {wanted.id!r} is the warehouse of bucket {held.bucket!r}, and a warehouse keeps its bucket: create it on "
+            f"{held.bucket!r}, or delete it with ?purge_bucket=true first"
+        )
+    # Cross-project BUCKET guard, through the other key: `bucket` is caller-chosen and provisioning an existing bucket is
+    # a silent no-op, so without it a project registers its warehouse over another's bucket and its policy governs that
+    # project's data. A bucket backs one warehouse (ADR 0230 §1), a deleted one whose bytes it keeps included.
+    if holder is not None and holder.id != wanted.id:
+        if holder.project != wanted.project:
+            return NamespaceAlreadyExistsError(f"bucket {wanted.bucket!r} is already registered to another project's warehouse")
+        kept = " and keeps its bytes since it was deleted; delete it with ?purge_bucket=true to free the bucket" if holder.deleted_at is not None else ""
+        return NamespaceAlreadyExistsError(f"bucket {wanted.bucket!r} backs warehouse {holder.id!r}{kept}: a bucket backs one warehouse")
+    return None
 
 
 async def _require_a_conforming_store(
@@ -358,123 +361,124 @@ async def _require_a_conforming_store(
         raise ServiceUnavailableError(f"warehouse {warehouse_id!r} was not registered: its object store could not be probed ({', '.join(failed)}); retry")
 
 
-def _record_for(
-    body: CreateWarehouseRequest,
-    existing: WarehouseRecord | None,
-    *,
-    warehouse_id: str,
-    project: str,
-    bucket: str,
-    protection: ProtectionChange | None,
-) -> WarehouseRecord:
-    """The registry record ``body`` asks for, carrying forward from ``existing`` what a re-create does not own."""
-    record = {
-        "id": warehouse_id,
-        "bucket": bucket,
-        "root_uri": f"s3://{bucket}",
-        "project": project,
-        # Idempotent re-create must NOT resurrect a DEACTIVATED warehouse nor reset created_at (audit #1): a
-        # GitOps reconcile / partial-failure retry re-POSTing an existing id would otherwise silently lift a
-        # quarantine with no /activate call and no audit signal. Carry the MUTABLE lifecycle fields forward
-        # from the existing record; reactivation goes ONLY through the explicit /activate endpoint.
-        "status": str(existing.status or "active") if existing is not None else "active",
-        "created_at": (existing.stored().get("created_at") if existing is not None else None) or datetime.now(UTC).isoformat(),
-        # [[LH-067]] Which object store this bucket is reached at, and only the estate's passes the
-        # judgement in `validated_ids` ([[LH-205]]). CALLER-OWNED, so unlike the arm-never-disarm fields a re-POST
-        # may correct it: a record naming another store is re-pointed at the estate with an explicit
-        # empty string, which `_read_warehouse_root` reads as None. Omitted from the request means
-        # "unchanged": the key is absent, so `_CALLER_OWNED`'s merge carries the live value forward.
-        **({"endpoint": body.endpoint} if body.endpoint is not None else {}),
-        # What a drop under this warehouse does (ADR 0146), CALLER-OWNED like the endpoint: named, it replaces the
-        # live profile; omitted, the merge carries the live one forward.
-        **_delete_profile_fields(body.delete_profile),
-    }
-    # Deletion protection (Decision 5) is what the request declares ([[LH-548]]): `true` arms it, `false` clears it, and
-    # a request naming neither leaves it as it stands. A new warehouse's record takes it here; a re-create's merge takes
-    # it inside the conditional write (`upsert_warehouse`), against the record as it stands, since a re-POST that lost
-    # the flag it never named would disarm the delete door's only safety catch with no error and no audit signal.
-    if protection is not None:
-        record = with_protection(record, protection)
-    # A new warehouse's record takes the primary marker the request names, as the string `"true"` a re-create's merge
-    # writes; a re-create takes it inside the merge (`upsert_warehouse`), where a request naming nothing carries the live
-    # marker forward.
-    if body.primary:
-        record["primary"] = "true"
-    return WarehouseRecord.model_validate(record)
-
-
-async def _write_record(
-    settings: CatalogStore, body: CreateWarehouseRequest, record: WarehouseRecord, *, existing: WarehouseRecord | None, protection: ProtectionChange | None
+async def _write(
+    request: Request, context: AuthzContext, wanted: WantedWarehouse, *, database: Database, author: Author | None, standing: WarehouseRecord | None
 ) -> tuple[WarehouseRecord | None, WarehouseRecord]:
-    """Mint ``record``, or merge it into the record that stands; the record the write replaced (``None`` for a mint) and
-    the record it wrote, so the protection this write changed is announced and no other.
+    """Write the warehouse ``wanted`` names, give it its row in its own catalog and seed its grants, in one transaction;
+    the warehouse the write replaced (``None`` for a new one) and the warehouse as written.
+
+    The row is written first, so the database decides a race before anything else is touched: of two creates naming one
+    bucket the second waits on the first's row and is refused, having written no catalog row and no tuple (ADR 0230 §1,
+    §6). The grants are written before the commit and taken back from a new warehouse whose create fails, as
+    :func:`catalog.services.granted_creates.create_with_grants` orders it. A converging create writes only what it names onto the warehouse ``standing`` was, against the row as it
+    stands, so a deactivation or an arming landing beside it is kept. Of two creates of one new warehouse at once the
+    second converges onto the first.
 
     Raises:
-        NamespaceAlreadyExistsError: The record moved to another project mid-request.
-        ConcurrentModificationError: The write raced a concurrent delete; retry.
+        NamespaceAlreadyExistsError: A warehouse made since the create's reads holds the id or the bucket.
+        TableNotFoundError: The project is gone, or its delete has started.
+        ConcurrentModificationError: Another write held the warehouse's row or bucket past the wait, or the warehouse
+            changed since the create's reads; retry.
     """
-    so = settings.storage_options()
-    warehouse_id = record.id
+    obj = fga_ids.warehouse_object(wanted.id)
 
-    # BOTH re-create paths go through the CONDITIONAL upsert (diff2 F4), never an unconditional put of a record
-    # assembled from a read taken before the guards and before `provision_bucket`, a network round trip: a deactivate
-    # landing anywhere in that window would be overwritten by the status this request carried forward, lifting a
-    # quarantine with no `/activate` and no audit signal. The merge happens inside the write, against the record as it
-    # actually stands, so a concurrent lifecycle change survives.
-    async def _converge() -> tuple[WarehouseRecord, WarehouseRecord]:
-        try:
-            return await run_in_threadpool(
-                partial(
-                    warehouses.upsert_warehouse,
-                    settings.registry_root,
-                    so,
-                    record,
-                    protection=protection,
-                    primary=bool(body.primary),
-                )
-            )
-        except warehouses.WarehouseProjectConflict:
-            # The pre-flight guard (`_claim_the_bucket`) already refuses this for the ordinary case; reaching it here
-            # means the record moved projects mid-request, and the answer is the same either way.
-            raise NamespaceAlreadyExistsError(f"warehouse {warehouse_id!r} is already registered to another project") from None
-        except RecordMissingError:
-            # Raced a concurrent delete: retryable, never a blind re-create — code 14 → 409 so the
-            # caller retries into a clean create, on the sequential path as on the lost mint race.
-            raise ConcurrentModificationError(f"warehouse {warehouse_id!r} write raced a concurrent delete; retry") from None
+    async def write(session: AsyncSession) -> tuple[tuple[WarehouseRecord | None, WarehouseRecord], bool]:
+        replaced, record, new = await _put_row(session, wanted, standing=standing)
+        ns_conn = await namespace_for_root(request, context.settings, record.root_uri, endpoint=record.endpoint)
+        await run_in_threadpool(warehouses.ensure_catalog_row, ns_conn, wanted.id)
+        return (replaced, record), new
 
-    if existing is not None:
-        return await _converge()
-    # The id-MINT is conditional (F1): the takeover guard read the registry BEFORE deciding, and a rival create landing
-    # between that read and this write must not win silently, so the store refuses the second create, whatever the
-    # guard saw.
-    try:
-        await run_in_threadpool(warehouses.create_warehouse_record, settings.registry_root, so, record)
-    except RecordExistsError:
-        return await _converge()  # lost the mint race — converge on the WINNER, conditionally
-    return None, record
+    async def grant(written: tuple[WarehouseRecord | None, WarehouseRecord]) -> None:
+        await _grant(context, written[1], author=author)
+
+    async def stands(session: AsyncSession) -> bool:
+        # A deleted warehouse's row, which a refused revive's rollback put back, holds no grant.
+        return await warehouse_records.get_warehouse(session, wanted.id) is not None
+
+    async def take_back() -> None:
+        actor = author.subject if author is not None else ANONYMOUS
+        await object_grants.take_back_created(context.settings, context.client, obj=obj, actor=actor)
+
+    (replaced, record), _new, _granted = await granted_creates.create_with_grants(
+        database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back
+    )
+    return replaced, record
+
+
+async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, standing: WarehouseRecord | None) -> tuple[WarehouseRecord | None, WarehouseRecord, bool]:
+    """A create's row: insert a new warehouse, bringing back one deleted with its bytes kept, or converge the one that
+    stands; the warehouse replaced, the warehouse written, and whether it is new. The project's row is held first, so a
+    delete of the project starting meanwhile waits for this transaction and then finds the warehouse.
+
+    Raises:
+        TableNotFoundError: The project is gone, or its delete has started.
+        NamespaceAlreadyExistsError: A warehouse made since the create's reads holds the id or the bucket.
+        ConcurrentModificationError: The warehouse changed since the create's reads; retry.
+    """
+    if await project_registry.hold_project(session, wanted.project) is None:
+        raise hierarchy.project_not_found(wanted.project)
+    if standing is None:
+        # A warehouse deleted with its bytes kept comes back under the same id, project and bucket.
+        await warehouses.remove_deleted(session, wanted)
+        if (record := await warehouses.add(session, wanted)) is not None:
+            return None, record, True
+    # It stood when the create read it, or a create racing this one has made it since: converge onto it.
+    if (converged := await warehouses.converge(session, wanted)) is None:
+        raise await _taken(session, wanted) if standing is None else ConcurrentModificationError(f"warehouse {wanted.id!r} changed while it was created; retry")
+    replaced, record = converged
+    return replaced, record, False
+
+
+async def _taken(session: AsyncSession, wanted: WantedWarehouse) -> NamespaceAlreadyExistsError | ConcurrentModificationError:
+    """The refusal of a create whose row the database refused: what holds its id or its bucket now, read once the row that
+    took it committed, as each statement of the create's transaction reads what has committed."""
+    taken = _taken_by(await warehouses.warehouse_row(session, wanted.id), await warehouses.bucket_holder(session, wanted.bucket), wanted)
+    return taken or ConcurrentModificationError(f"warehouse {wanted.id!r} changed while it was created; retry")
+
+
+async def _grant(context: AuthzContext, record: WarehouseRecord, *, author: Author | None) -> None:
+    """Seed the grants of the warehouse ``record``: its creator's, its project edge and its maintainers for a caller, or the
+    edge and the maintainers for the declaration, whose project's admins own it through the project."""
+    if context.token is not None:
+        await warehouse_grants.seed_warehouse(context, warehouse_id=record.id, project=record.project)
+    elif author is not None:
+        await warehouse_grants.converge_warehouse_grants(context.client, context.settings, warehouse_id=record.id, project=record.project, actor=author.subject)
 
 
 @management_router.get("", response_model_exclude_none=True)
-async def list_warehouses(context: AuthzContextDep) -> list[WarehouseResponse]:
-    """Every warehouse the caller can read. Governed like the metadata feeds: with FGA on, filtered to the
-    warehouses the caller has ``can_get_metadata`` on (never discloses another tenant's bucket names)."""
-    records = await run_in_threadpool(warehouses.list_warehouses, context.settings.registry_root, context.settings.storage_options())
-    if (authz := decisions.authorization(context)) is not None:
-        # The listing's own candidates, batch-checked ([[LH-223]]): never what the caller reaches across the estate,
-        # which OpenFGA stops counting at its ceiling.
-        allowed = await authz.batch_check("can_get_metadata", [fga_ids.warehouse_object(r.id) for r in records])
-        records = [r for r in records if allowed.get(fga_ids.warehouse_object(r.id))]
-    return [WarehouseResponse.model_validate(r.stored()) for r in records]
+async def list_warehouses(*, context: AuthzContextDep, database: DatabaseDep, limit: ListLimit, page_token: str | None = None) -> WarehouseListing:
+    """A page of the warehouses the caller can read, in their order of creation, and the token that resumes after it.
+    Governed like the metadata feeds: with FGA on, each warehouse a page considers is judged on ``can_get_metadata``
+    ([[LH-223]]), so the listing never discloses another tenant's bucket names. Each page reads its candidates by key,
+    from the token on, and no more of them than it judges."""
+
+    async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, WarehouseRecord]]:
+        async with database.reading() as session:
+            return [(warehouses.listing_key(record), record) for record in await warehouses.warehouse_page(session, after=after, limit=size)]
+
+    async def judged_on(records: Sequence[WarehouseRecord]) -> list[str | None]:
+        return [fga_ids.warehouse_object(record.id) for record in records]
+
+    page, last = await visible_pages.judged_rows(
+        decisions.authorization(context),
+        relation="can_get_metadata",
+        fetch=fetch,
+        objects_of=judged_on,
+        after=read_listing_token(page_token),
+        limit=limit,
+    )
+    return WarehouseListing(warehouses=[WarehouseResponse.of(record) for record in page], page_token=listing_token(last))
 
 
 @management_router.get("/{warehouse_id}", response_model_exclude_none=True)
-async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep) -> WarehouseResponse:
-    """One warehouse record — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage)."""
+async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database: DatabaseDep) -> WarehouseResponse:
+    """One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage)."""
     await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, context.settings.storage_options(), warehouse_id)
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
-    return WarehouseResponse.model_validate(record.stored())
+    return WarehouseResponse.of(record)
 
 
 @management_router.get("/{warehouse_id}/trash", response_model_exclude_none=True)
@@ -482,6 +486,7 @@ async def list_warehouse_trash(
     *,
     warehouse_id: str,
     context: AuthzContextDep,
+    database: DatabaseDep,
     limit: ListLimit,
     namespace: Annotated[str | None, Query(description="List only what was dropped beneath this namespace name.")] = None,
     page_token: str | None = None,
@@ -496,16 +501,16 @@ async def list_warehouse_trash(
     about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
     is listed to no one ([[LH-534]]).
 
-    The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), so a sibling
-    warehouse's drops on a shared bucket are never listed. They sort by name and then uuid, the key the opaque page token
-    resumes after (``trash_doors.listing_key``, `lance_docs/ns_catalog/spec.yaml` PageToken).
+    The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``). They sort by name
+    and then uuid, the key the opaque page token resumes after (``trash_doors.listing_key``,
+    `lance_docs/ns_catalog/spec.yaml` PageToken).
     """
     await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    so = context.settings.storage_options()
-    record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, so, warehouse_id)
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
-    owned = await run_in_threadpool(warehouses.trash_owned_by, context.settings.registry_root, so, warehouse_id)
+    owned = await run_in_threadpool(warehouses.trash_owned_by, context.settings.registry_root, context.settings.storage_options(), warehouse_id)
     beneath = f"{namespace}{CATALOG_DELIMITER}" if namespace else ""
     candidates = sorted(((trash_doors.listing_key(r), r) for r in owned if r.uuid and r.id.startswith(beneath)), key=lambda c: c[0])
 
@@ -528,18 +533,19 @@ async def _set_warehouse_status(
     status: WarehouseStatus,
     *,
     context: AuthzContext,
+    database: Database,
     control: ControlEmitter,
 ) -> WarehouseResponse:
     """Shared deactivate/activate: admin-gate on the warehouse's OWN project, flip ``status``, persist.
 
     Lifecycle is a platform-admin op (same rung as create): a project admin may quarantine or restore a
-    warehouse they own. Fail-closed: the record is read first (needed to gate on the REAL owning project, not
+    warehouse they own. Fail-closed: the row is read first (needed to gate on the REAL owning project, not
     a caller-supplied one). NO EXISTENCE ORACLE (audit #4): a caller who is not the warehouse's project admin
     gets the SAME 404 as a missing warehouse — the not-found and permission-denied outcomes are made
     indistinguishable so an unauthorized user cannot probe which warehouse ids exist. Status is read LIVE by
     the resolver, so no cache invalidation is needed — the very next routed request sees the new status."""
-    so = context.settings.storage_options()
-    record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, so, warehouse_id)
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     try:
@@ -549,28 +555,29 @@ async def _set_warehouse_status(
         # admin of the warehouse's own project still passes; anyone else sees exactly a missing-warehouse 404.
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}") from exc
     refuse_what_git_declares(record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), token=context.token)
-    updated = await change_warehouse_status(context.settings, control, warehouse_id, status=status, actor=actor_of(context.token))
-    return WarehouseResponse.model_validate(updated.stored())
+    updated = await change_warehouse_status(database, control, warehouse_id, status=status, actor=actor_of(context.token))
+    return WarehouseResponse.of(updated)
 
 
 async def change_warehouse_status(
-    settings: CatalogStore, control: ControlEmitter, warehouse_id: str, *, status: WarehouseStatus, actor: str | None
+    database: Database, control: ControlEmitter, warehouse_id: str, *, status: WarehouseStatus, actor: str | None
 ) -> WarehouseRecord:
-    """Deactivate or activate warehouse ``warehouse_id`` and announce it; the record as written.
+    """Deactivate or activate warehouse ``warehouse_id`` and announce it; the warehouse as written.
 
     What both status doors do once their caller is authorized, and what the catalog does for a warehouse whose status
     drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: The warehouse's record is gone.
+        TableNotFoundError: The warehouse does not stand.
     """
-    updated = await run_in_threadpool(warehouses.set_warehouse_status, settings.registry_root, settings.storage_options(), warehouse_id, status=status)
+    async with database.writing() as session:
+        updated = await warehouses.set_status(session, warehouse_id, status=status)
     if updated is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_status_changed", extra={"warehouse": warehouse_id, "status": status})
     await emit_control(
         control,
-        action="warehouse_deactivated" if status == "deactivated" else "warehouse_activated",
+        action="warehouse_deactivated" if status is WarehouseStatus.DEACTIVATED else "warehouse_activated",
         object_type="warehouse",
         object_id=fga_ids.warehouse_object(warehouse_id),
         actor=actor,
@@ -584,12 +591,13 @@ async def deactivate_warehouse(
     *,
     warehouse_id: str,
     context: AuthzContextDep,
+    database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> WarehouseResponse:
     """Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
     (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
     Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op)."""
-    return await _set_warehouse_status(warehouse_id, "deactivated", context=context, control=control)
+    return await _set_warehouse_status(warehouse_id, WarehouseStatus.DEACTIVATED, context=context, database=database, control=control)
 
 
 @management_router.post("/{warehouse_id}/activate", response_model_exclude_none=True)
@@ -597,11 +605,12 @@ async def activate_warehouse(
     *,
     warehouse_id: str,
     context: AuthzContextDep,
+    database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> WarehouseResponse:
     """Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
     Admin-gated on the warehouse's project. Idempotent."""
-    return await _set_warehouse_status(warehouse_id, "active", context=context, control=control)
+    return await _set_warehouse_status(warehouse_id, WarehouseStatus.ACTIVE, context=context, database=database, control=control)
 
 
 async def _require_project_admin(context: AuthzContext, *, project: str) -> None:
@@ -610,26 +619,33 @@ async def _require_project_admin(context: AuthzContext, *, project: str) -> None
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
 
 
-async def administered_warehouse(warehouse_id: str, context: AuthzContextDep) -> WarehouseRecord:
-    """The record of ``warehouse_id``, for a caller who administers its project (:func:`_require_project_admin`).
+async def administered_warehouse(warehouse_id: str, context: AuthzContextDep, database: DatabaseDep) -> WarehouseRecord:
+    """The standing warehouse ``warehouse_id``, for a caller who administers its project (:func:`_require_project_admin`).
 
-    The record is read first, since the gate is on the warehouse's own project and never on one the caller names. NO
+    The row is read first, since the gate is on the warehouse's own project and never on one the caller names. NO
     EXISTENCE ORACLE (audit #4): a caller who is not the project's admin is answered exactly the missing warehouse's 404,
     so nobody can probe which warehouse ids exist; an outage or a missing caller still answers 503 or 401.
 
     Args:
         warehouse_id: The warehouse the route's path names.
         context: The request's authorization context: the OpenFGA client, the settings and the caller.
+        database: The catalog's database.
 
     Returns:
-        The warehouse's registry record.
+        The warehouse.
 
     Raises:
         InvalidInputError: The id is not a warehouse id.
         TableNotFoundError: The warehouse is absent, or its caller does not administer its project.
     """
     _validate_id(warehouse_id, what="warehouse id")
-    record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, context.settings.storage_options(), warehouse_id)
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
+    return await _administered(record, warehouse_id, context)
+
+
+async def _administered(record: WarehouseRecord | None, warehouse_id: str, context: AuthzContext) -> WarehouseRecord:
+    """``record`` for a caller who administers its project, answered the missing warehouse's 404 otherwise."""
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     try:
@@ -664,7 +680,7 @@ async def set_warehouse_protection(
     warehouse_id: str,
     body: SetProtectionRequest,
     record: DoorManagedWarehouseDep,
-    settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ProtectionResponse:
@@ -673,16 +689,16 @@ async def set_warehouse_protection(
     Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
     lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
     without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-    nobody which ids exist. The write is conditional on the record as it stands and refuses a record that moved to
-    another project since the decision. Re-arming an armed warehouse keeps who armed it. Announced as
+    nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+    warehouse keeps who armed it. Announced as
     ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
     \f
 
     Args:
         warehouse_id: The warehouse to protect or clear.
         body: The protection to set.
-        record: The warehouse's record, its caller authorized on its project (:func:`administered_warehouse`).
-        settings: The catalog's settings.
+        record: The warehouse, its caller authorized on its project (:func:`administered_warehouse`).
+        database: The catalog's database.
         token: The verified caller.
         control: Where control events go.
 
@@ -695,12 +711,12 @@ async def set_warehouse_protection(
     """
     actor = actor_of(token)
     change = ProtectionChange(protected=body.protected, by=record_actor_of(token))
-    await protect_warehouse(settings, control, warehouse_id, project=record.project, change=change, actor=actor)
+    await protect_warehouse(database, control, warehouse_id, project=record.project, change=change, actor=actor)
     return ProtectionResponse(id=warehouse_id, protected=body.protected)
 
 
 async def protect_warehouse(
-    settings: CatalogStore, control: ControlEmitter, warehouse_id: str, *, project: str, change: ProtectionChange, actor: str | None
+    database: Database, control: ControlEmitter, warehouse_id: str, *, project: str, change: ProtectionChange, actor: str | None
 ) -> None:
     """Arm or clear ``project``'s warehouse ``warehouse_id``'s deletion protection and announce it.
 
@@ -708,10 +724,11 @@ async def protect_warehouse(
     protection drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: No such warehouse of ``project``.
+        TableNotFoundError: No such warehouse of ``project`` stands.
     """
-    protect = partial(warehouses.set_warehouse_protection, settings.registry_root, settings.storage_options(), warehouse_id, project=project, change=change)
-    if await run_in_threadpool(protect) is None:
+    async with database.writing() as session:
+        written = await warehouses.set_protection(session, warehouse_id, project=project, change=change)
+    if written is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_protection_set", extra={"warehouse": warehouse_id, "protected": change.protected})
     await _announce_protection(control, warehouse_id, actor, protected=change.protected)
@@ -783,8 +800,8 @@ async def delete_warehouse(
     purge_bucket: bool = False,
     force: bool = False,
 ) -> DeleteWarehouseResponse:
-    """Delete a warehouse: its namespaces (on ``?cascade=true``), its trash, its tuples and its registry record — and
-    its BUCKET only if asked.
+    """Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
+    goes only if asked, and its row with it.
 
     Gated on ``project#can_administer``, NOT on a relation of the
     warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
@@ -792,7 +809,8 @@ async def delete_warehouse(
 
     Order, and every step is load-bearing:
 
-    1. The record must exist (404), read by :func:`administered_warehouse`.
+    1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
+       earlier delete ended with its bytes kept, whose purge this delete is.
     2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
        caller never learns whether the warehouse is protected or what it holds — a 409 listing another
        tenant's namespace names is a disclosure a 403 must beat to.
@@ -815,28 +833,31 @@ async def delete_warehouse(
        refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
        yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
        so re-issuing the call finishes it.
-    6. Tuples on ``warehouse:<id>``, then the bucket's purge and claim (step 7), then the registry record last: the
-       record is what this door is addressed by, so a failure before it leaves the warehouse for the re-issue.
-    7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not,
-       so the two never share a default; a record-less bucket is reported by the reconciler, not lost. And a
-       purge that would take bytes this warehouse does not solely own — a bucket a same-project sibling
-       still claims, or reserved platform storage — refuses BEFORE the cascade
-       (:func:`warehouse_removal.require_bucket_purgeable`). A purge then releases the bucket's claim
-       (``warehouses.release_bucket_claim``), so another project may register the emptied bucket; a delete keeping
-       the bytes keeps the claim, so no other project adopts what the bucket still holds.
+    6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+       other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+       with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+       delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
+       one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+       the warehouse marked for the re-issue that finishes it.
+    7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
+       never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+       (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+       deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+       this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
 
-    Routing reads the warehouse's record on every request, so once the record is gone no name beneath the warehouse
-    reaches its bucket.
+    Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+    bucket.
     """
     # Asked before the record is read: a replay under the caller's key answers the first delete and reads nothing, so a
     # warehouse registered under the id since is never the one a resent delete removes.
     converge = await keyed.begin(target=fga_ids.warehouse_object(warehouse_id), takeover="unknown")
     if converge.replay is not None:
         return DeleteWarehouseResponse.model_validate(converge.replay.body)
-    record = warehouse_its_doors_manage(warehouse_id, await administered_warehouse(warehouse_id, context), context.token)
+    record = await _to_delete(warehouse_id, context, database, purge_bucket=purge_bucket)
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
     plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, so=so)
+    await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
     ns_conn = plan.ns_conn
     delete = _WarehouseDelete(
         warehouse_id=warehouse_id,
@@ -884,6 +905,34 @@ async def delete_warehouse(
     )
     await converge.remember(200, answer)
     return answer
+
+
+async def _start_delete(database: Database, record: WarehouseRecord, *, by: str, purging: bool) -> None:
+    """Mark the warehouse ``record`` as being deleted by ``by`` before the delete's first destructive step, so no create
+    acts on it until the delete has ended it ([[LH-617]]); a re-issue keeps the first starter.
+
+    Raises:
+        ConcurrentModificationError: The warehouse is no longer the one the delete read and judged (made again, ended by
+            another delete, protected, or declared in git since), or a create held its row past the wait; retry.
+    """
+    async with database.writing() as session, waiting_at_most(session, what=f"warehouse {record.id!r}"):
+        if await warehouses.mark_deleting(session, record, by=by, purging=purging) is None:
+            raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted; retry")
+
+
+async def _to_delete(warehouse_id: str, context: AuthzContext, database: Database, *, purge_bucket: bool) -> WarehouseRecord:
+    """The warehouse a delete removes, for a caller who administers its project and git does not declare it: the one that
+    stands, or, with ``purge_bucket``, also one an earlier delete ended with its bytes kept, whose purge ends its row.
+
+    Raises:
+        InvalidInputError: The id is not a warehouse id.
+        TableNotFoundError: No such warehouse, or its caller does not administer its project.
+        PermissionDeniedError: Git declares the warehouse.
+    """
+    _validate_id(warehouse_id, what="warehouse id")
+    async with database.reading() as session:
+        record = await (warehouses.warehouse_row if purge_bucket else warehouse_records.get_warehouse)(session, warehouse_id)
+    return warehouse_its_doors_manage(warehouse_id, await _administered(record, warehouse_id, context), context.token)
 
 
 async def _run_the_cascade(steps: AsyncGenerator[_Step], delete: _WarehouseDelete, *, announced: _DeleteAnnouncements, filing: Filing) -> _Landed:
@@ -1007,7 +1056,7 @@ async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, requ
     warehouse_id = asked.warehouse_id
     # Everything below discloses the warehouse's CONTENTS (the 409 names its namespaces) or its protection
     # state, so it runs only once the caller has read the record through `administered_warehouse`, which authorizes it.
-    hierarchy.require_not_protected(record.is_protected, kind="warehouse", obj_id=warehouse_id, force=asked.force)
+    hierarchy.require_not_protected(record.protected, kind="warehouse", obj_id=warehouse_id, force=asked.force)
 
     # A record naming another store cannot be opened ([[LH-205]]), so nothing is listed in it and only its record goes.
     in_estate_store = names_the_estate_store(record.endpoint, estate=settings.s3_endpoint)
@@ -1021,12 +1070,8 @@ async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, requ
         )
 
     if asked.purge_bucket:
-        # The registry-wide read happens ONLY on the destructive path: the guard needs every claim on this
-        # bucket, and a plain (recoverable) delete has no reason to pay for it. It runs here, before the
-        # cascade, so a refusal still costs nothing — the bottom-up rule applies to the bytes too. Read whole: a record
-        # that cannot be read may be a sibling's claim on this bucket ([[LH-572]]).
-        records = await run_in_threadpool(warehouses.every_warehouse, settings.registry_root, so)
-        warehouse_removal.require_bucket_purgeable(settings, records, record, warehouse_id=warehouse_id)
+        # Before the cascade, so a refusal still costs nothing: the bottom-up rule applies to the bytes too.
+        warehouse_removal.require_bucket_purgeable(settings, record)
 
     # [[LH-205]] The cascade opens the warehouse's store and the purge empties a bucket through the
     # ESTATE's client, so for a record naming another store the one would sign toward that host with the
@@ -1050,7 +1095,7 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
     """What a warehouse delete files before it changes anything, read while what it names still stands."""
     # A delete that fails part-way still announces what it did once the store shows it ([[LH-576]]): a marker is landed
     # once that table is registered under no name and kept by no trash record (`Unregistered`), and `warehouse_deleted`
-    # once the warehouse's record is gone. Its limit: the store cannot tell which actor retired a table, so another's
+    # once no warehouse of the id stands. Its limit: the store cannot tell which actor retired a table, so another's
     # deregister or destroying drop after this door died satisfies it too, and this door's event goes out as well, under
     # its own ids.
     detached: dict[tuple[str, ...], Announcement] = {}
@@ -1079,7 +1124,7 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
             "objects_purged": 0,
         },
     )
-    deleted = Announcement(evidence=RecordGone(key=record_key(delete.warehouse_id)), message=ControlMessage(event=planned))
+    deleted = Announcement(evidence=WarehouseEnded(warehouse=delete.warehouse_id), message=ControlMessage(event=planned))
     return _DeleteAnnouncements(detached=detached, planned=planned, deleted=deleted)
 
 
@@ -1103,16 +1148,26 @@ async def _cascade_the_delete(delete: _WarehouseDelete, ns_conn: LanceNamespace 
         async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=orphan, removed=[]):
             yield _Step(landed=_Landed(revoked=count))
 
-    yield _Step(landed=_Landed(revoked=await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))))
-    # The record goes LAST: it is what the door is addressed by, so while the purge or the claim's release can still
-    # fail, it keeps the warehouse for the re-issue that finishes them.
     if delete.purge_bucket:
         purged = await run_in_threadpool(warehouses.purge_bucket, delete.bucket, delete.so)
         yield _Step(landed=_Landed(purged=purged, bucket_purged=True))
-        await run_in_threadpool(
-            partial(warehouses.release_bucket_claim, context.settings.registry_root, delete.so, bucket=delete.bucket, warehouse_id=delete.warehouse_id)
-        )
-    await run_in_threadpool(warehouses.delete_warehouse_record, context.settings.registry_root, delete.so, delete.warehouse_id)
+    # The warehouse's grants and its row end LAST, in one transaction holding the row. The row is what the door is
+    # addressed by, so a failure before it keeps the warehouse for the re-issue that finishes it; and a create converging
+    # onto the warehouse meanwhile waits on the row and then finds none standing, so no grant it would seed outlives the
+    # delete (ADR 0230 §6). A purge removes the row with the bytes; a delete keeping them keeps it as the bucket's claim.
+    revoked = 0
+    try:
+        async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
+            # A row no delete marks is no longer this one's: another delete ended it, and a create may stand there since.
+            if await warehouses.hold_for_ending(session, delete.warehouse_id):
+                revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
+                await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id)
+    except Exception:
+        # A row whose ending failed after its grants went: the partial answer counts what the store lost.
+        if revoked:
+            yield _Step(landed=_Landed(revoked=revoked))
+        raise
+    yield _Step(landed=_Landed(revoked=revoked))
 
 
 async def _remove_every_subtree(delete: _WarehouseDelete, ns_conn: LanceNamespace, *, context: AuthzContext) -> AsyncGenerator[_Step]:
@@ -1213,6 +1268,7 @@ async def validate_warehouse_credentials(
     *,
     warehouse_id: str,
     context: AuthzContextDep,
+    database: DatabaseDep,
     vendor: VendorDep,
 ) -> ProbeReport:
     """Prove this warehouse's vended credentials are actually SCOPED, by using one.
@@ -1238,8 +1294,8 @@ async def validate_warehouse_credentials(
     Reports every check even after one fails (see :func:`summarize_probe`) — an over-permissive store
     and an unreachable one need different answers, and a first-failure exit cannot tell them apart.
     """
-    so = context.settings.storage_options()
-    record = await run_in_threadpool(warehouses.get_warehouse, context.settings.registry_root, so, warehouse_id)
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
     try:

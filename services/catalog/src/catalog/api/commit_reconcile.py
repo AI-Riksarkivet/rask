@@ -50,6 +50,7 @@ from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import LineageEmitter, emit_write_event, run_inputs
 from catalog.services import commit_reconcile, erasure_derived, table_claims
 from catalog.services.tables import versions
+from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
@@ -225,7 +226,7 @@ async def _announce(
         table.location,
         so,
         table.segments,
-        judge=declared_base_judge(settings),
+        judge=declared_base_judge(settings, app_wire(request, "database", Database)),
         pin_version=commit.version,
         branch=commit.branch,
     )

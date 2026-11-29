@@ -28,15 +28,9 @@ assignee, then describes it.
 A refused grant leaves dave refused; an admitted one lets him read.
 """
 
-from pathlib import Path
 from typing import Any, Final
 
-import lance_namespace
 import pytest
-
-from catalog.services import warehouses
-from lakehouse.storage.options import StorageOptions
-from tests import seeding
 
 
 #: Each target's grant door and the door dave reads it through: a namespace's describe, a warehouse's own self-view.
@@ -72,7 +66,6 @@ DOORS: Final = frozendict(
 )
 def test_a_role_is_granted_only_inside_its_own_tenant(
     governed_catalog: Any,  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    tmp_path: Path,
     target: str,
     role_project: str | None,
     tenant: str | None,
@@ -84,9 +77,7 @@ def test_a_role_is_granted_only_inside_its_own_tenant(
     catalog, alice = governed_catalog, governed_catalog.bearer("alice")
     name = "house$bronze" if tenant is not None else "lance_catalog$bronze"
     if tenant is not None:
-        root = tmp_path / "house"
-        seeding.put_warehouse(str(tmp_path), StorageOptions(), {"id": "house", "project": tenant, "bucket": tenant, "root_uri": str(root)})
-        warehouses.ensure_catalog_row(lance_namespace.connect("dir", {"root": str(root)}), "house")
+        catalog.serve_warehouse({"id": "house", "project": tenant})
         catalog.store.write((catalog.person("alice"), "admin", f"project:{tenant}"), (f"project:{tenant}", "project", "warehouse:house"))
     if target == "namespace":
         created = (

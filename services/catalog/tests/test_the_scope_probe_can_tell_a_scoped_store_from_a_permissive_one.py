@@ -27,10 +27,12 @@ from catalog.api.v1.endpoints import warehouses as endpoint
 from catalog.core.vending import ReclaimScope, TableRecords, VendedSession
 from catalog.services import storage_probe
 from catalog.services.vend_probe import CAS_CHECK, SCOPE_CHECK, STORE_ANSWERED, ProbeCheck
-from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage.credential import S3KeyPair
+from tests import seeding
 from tests.callers import person
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings, governed_settings
+from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
 
 
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 ROOT = "s3://tenant-bucket/acme/warehouse"
+#: The warehouse the door probes, and the bucket whose root its row serves it from.
+WAREHOUSE, WAREHOUSE_BUCKET = "acme-wh", "tenant-bucket"
 
 
 class _Vendor:
@@ -362,8 +366,9 @@ class TestTheDoorGatesBeforeItWrites:
             pytest.param("admin", True, id="the-projects-admin"),
         ],
     )
-    def test_a_denied_caller_gets_the_same_answer_as_a_missing_warehouse(
+    def test_a_denied_caller_gets_the_same_answer_as_a_missing_warehouse(  # noqa: PLR0913 — the fixtures and the case
         self,
+        catalog_database: PostgresDatabase,
         monkeypatch: pytest.MonkeyPatch,
         openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
         held: str | None,
@@ -381,14 +386,18 @@ class TestTheDoorGatesBeforeItWrites:
         probed: list[str] = []
         monkeypatch.setattr(storage_probe, "run_scope_probe", lambda *a, **k: probed.append("ran") or [])
 
-        def _validate(record: WarehouseRecord | None) -> str:
-            monkeypatch.setattr(endpoint.warehouses, "get_warehouse", lambda *a, **k: record)
-
+        def _validate() -> str:
             async def _asked() -> str:
-                async with fga_provision.make_client(openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None) as client:
+                async with (
+                    fga_provision.make_client(openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None) as client,
+                    opened_catalog_database() as database,
+                ):
                     try:
                         await endpoint.validate_warehouse_credentials(
-                            context=AuthzContext(client=client, settings=settings, token=person("user-1")), warehouse_id="wh", vendor=_Vendor(credentials=None)
+                            context=AuthzContext(client=client, settings=settings, token=person("user-1")),
+                            database=database,
+                            warehouse_id=WAREHOUSE,
+                            vendor=_Vendor(credentials=None),
                         )
                     except TableNotFoundError as refused:
                         return str(refused)
@@ -396,8 +405,9 @@ class TestTheDoorGatesBeforeItWrites:
 
             return asyncio.run(_asked())
 
-        missing = _validate(None)
-        answered = _validate(WarehouseRecord(id="wh", bucket="tenant", project="acme", root_uri=ROOT))
+        missing = _validate()
+        seeding.put_warehouse(catalog_database.url, {"id": WAREHOUSE, "bucket": WAREHOUSE_BUCKET, "project": "acme"})
+        answered = _validate()
 
         if admitted:
             assert (answered, probed) == ("probed", ["ran"])
@@ -406,11 +416,11 @@ class TestTheDoorGatesBeforeItWrites:
             assert not probed, "the probe wrote to a tenant bucket before the gate answered"
 
     @pytest.mark.anyio
-    async def test_a_permitted_caller_probes_the_warehouses_own_root(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_a_permitted_caller_probes_the_warehouses_own_root(self, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
         """The happy path, and the one assertion that matters in it: the root the probe writes under
-        comes off the REGISTRY RECORD, not off the request. A door that took a caller-supplied root
+        comes off the warehouse's ROW, its bucket's, not off the request. A door that took a caller-supplied root
         would write into any bucket the catalog can reach, under an admin gate for a different one."""
-        monkeypatch.setattr(endpoint.warehouses, "get_warehouse", lambda *a, **k: WarehouseRecord(id="wh", bucket="tenant", project="acme", root_uri=ROOT))
+        seeding.put_warehouse(catalog_database.url, {"id": WAREHOUSE, "bucket": WAREHOUSE_BUCKET, "project": "acme"})
 
         seen: list[str] = []
 
@@ -420,9 +430,13 @@ class TestTheDoorGatesBeforeItWrites:
 
         monkeypatch.setattr(storage_probe, "run_scope_probe", _probe)
 
-        report = await endpoint.validate_warehouse_credentials(
-            context=AuthzContext(client=None, settings=self._settings(), token=person("user-1")), warehouse_id="wh", vendor=_Vendor(credentials=None)
-        )
+        async with opened_catalog_database() as database:
+            report = await endpoint.validate_warehouse_credentials(
+                context=AuthzContext(client=None, settings=self._settings(), token=person("user-1")),
+                database=database,
+                warehouse_id=WAREHOUSE,
+                vendor=_Vendor(credentials=None),
+            )
 
-        assert seen == [ROOT]
+        assert seen == [f"s3://{WAREHOUSE_BUCKET}"]
         assert report.enforced is None, "a probe that ran no checks proved nothing, and must not read as healthy"

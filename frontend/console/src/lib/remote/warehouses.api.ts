@@ -49,18 +49,20 @@ export const fetchProject = query(v.string(), async (project): Promise<ApiResult
 	parsed(await catalogJSON(`/management/v1/projects/${enc(project)}`), ProjectSchema),
 );
 
-/** The projects the caller can see, `GET /management/v1/projects`: every project to an estate
- *  observer, and to anyone else the projects they are a member of, each with its warehouses. ONE
- *  read for every surface that asks (the project filter, the gallery's estate listing). */
-const VisibleProjectsSchema = v.array(
-	mirrors<Wire['ProjectResponse']>()(
-		v.object({ project: v.string(), warehouses: v.array(v.object({ id: v.string() })) }),
-	),
+/** The projects the caller can see, `GET /management/v1/projects` every page: every project to an
+ *  estate observer, and to anyone else the projects they are a member of, each with its warehouses.
+ *  ONE read for every surface that asks (the project filter, the gallery's estate listing). */
+const VisibleProjectSchema = mirrors<Wire['ProjectResponse']>()(
+	v.object({ project: v.string(), warehouses: v.array(v.object({ id: v.string() })) }),
 );
-export type VisibleProject = v.InferOutput<typeof VisibleProjectsSchema>[number];
-export const fetchVisibleProjects = query(async (): Promise<ApiResult<VisibleProject[]>> =>
-	parsed(await catalogJSON('/management/v1/projects'), VisibleProjectsSchema),
-);
+export type VisibleProject = v.InferOutput<typeof VisibleProjectSchema>;
+export const fetchVisibleProjects = query(async (): Promise<ApiResult<VisibleProject[]>> => {
+	const result = parsed(
+		await catalogListing('/management/v1/projects', 'projects'),
+		mirrors<Wire['ProjectListing']>()(v.object({ projects: v.array(VisibleProjectSchema) })),
+	);
+	return result.ok ? { ok: true, data: result.data.projects } : result;
+});
 
 /** `events` is the console's own: each event is `ControlEventSchema`, which mirrors its model itself. */
 const EventsPageSchema = mirrors<Wire['EventsResponse'], 'events'>()(

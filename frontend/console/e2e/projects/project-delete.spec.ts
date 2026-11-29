@@ -116,7 +116,7 @@ test('a successful delete toasts the response’s tuple count and lands back on 
 		'GET /management/v1/projects/acme': EMPTY_PROJECT,
 		'DELETE /management/v1/projects/acme': { project: 'acme', tuples_revoked: 4 },
 		// The estate AFTER the retirement — what the navigation's fresh load reads.
-		'GET /management/v1/projects': [{ project: 'beta', warehouses: [] }],
+		'GET /management/v1/projects': { projects: [{ project: 'beta', warehouses: [] }] },
 	});
 	const dialog = await openDeleteDialog(page, 'acme');
 	await dialog.getByRole('button', { name: 'Delete acme' }).click();

@@ -37,6 +37,7 @@ from catalog.schemas import (
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.governed import fga_model, fga_provision, fga_reads, fga_writes
 from tests.callers import person
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import governed_settings
 from tests.control_emitter_double import ControlEmitterDouble
 
@@ -53,7 +54,17 @@ _RESOLVER: Any = object()
 def unnamed(monkeypatch: pytest.MonkeyPatch) -> None:
     """No object holds a name: the names are read off the catalog's own index, pinned against a real catalog by
     ``services/catalog/tests/test_the_estate_admins_access_doors_take_an_object_by_name.py``."""
-    monkeypatch.setattr(ep.object_names, "current_names", lambda _settings, _objects: {})
+    monkeypatch.setattr(ep.object_names, "current_names", lambda _settings, _objects, **_roots: {})
+
+
+def _door[R](door: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
+    """``door`` as its route calls it: handed the catalog's database, opened on the loop the call runs on."""
+
+    async def called(**kwargs: Any) -> R:  # noqa: ANN401 — the door's own keywords
+        async with opened_catalog_database() as database:
+            return await door(database=database, **kwargs)
+
+    return called
 
 
 def _settings() -> Settings:
@@ -98,7 +109,7 @@ def _read(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> tuple[dict[str, Any
 
     monkeypatch.setattr(ep.fga_reads, "read_tuples", _fake_read_tuples)
     response = asyncio.run(
-        ep.read_access_tuples(
+        _door(ep.read_access_tuples)(
             resolver=_RESOLVER,
             settings=_settings(),
             client=_fga_client(),
@@ -261,7 +272,7 @@ def test_check_probes_any_defined_relation_with_qualified_subject(
     body = AccessCheckBody(user=subject, relation="writer", object=NAMESPACE)
 
     response = _on(
-        openfga_store, lambda client: ep.check_access(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=body)
+        openfga_store, lambda client: _door(ep.check_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=body)
     )
 
     assert response.allowed is allowed
@@ -274,7 +285,7 @@ def test_check_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
     # be a clean 400 here instead (the test_fga_model_contract posture).
     with pytest.raises(InvalidInputError, match="can_fly"):
         asyncio.run(
-            ep.check_access(
+            _door(ep.check_access)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -303,7 +314,7 @@ def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_ans
 
     monkeypatch.setattr(ep.fga_reads, "list_fga_user_objects", _fake)
     response = asyncio.run(
-        ep.list_access_objects(
+        _door(ep.list_access_objects)(
             settings=_settings(),
             client=_fga_client(),
             token=person("root_admin"),
@@ -325,20 +336,14 @@ def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_ans
 def test_list_objects_rejects_an_unknown_type_and_a_phantom_relation(rec: _AuditRecorder) -> None:
     with pytest.raises(InvalidInputError, match="dragon"):
         asyncio.run(
-            ep.list_access_objects(
-                settings=_settings(),
-                client=_fga_client(),
-                token=None,
-                body=AccessListObjectsRequest(user="dex~alice", relation="reader", type="dragon"),
+            _door(ep.list_access_objects)(
+                settings=_settings(), client=_fga_client(), token=None, body=AccessListObjectsRequest(user="dex~alice", relation="reader", type="dragon")
             )
         )
     with pytest.raises(InvalidInputError, match="can_fly"):
         asyncio.run(
-            ep.list_access_objects(
-                settings=_settings(),
-                client=_fga_client(),
-                token=None,
-                body=AccessListObjectsRequest(user="dex~alice", relation="can_fly", type="table"),
+            _door(ep.list_access_objects)(
+                settings=_settings(), client=_fga_client(), token=None, body=AccessListObjectsRequest(user="dex~alice", relation="can_fly", type="table")
             )
         )
 
@@ -350,7 +355,7 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
     monkeypatch.setattr(ep.fga_reads, "list_fga_user_objects", _down)
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(
-            ep.list_access_objects(
+            _door(ep.list_access_objects)(
                 settings=_settings(),
                 client=_fga_client(),
                 token=person("root_admin"),
@@ -369,7 +374,7 @@ def test_list_users_returns_qualified_subjects_and_flags_truncation(rec: _AuditR
 
     monkeypatch.setattr(ep.fga_reads, "list_fga_users", _fake)
     response = asyncio.run(
-        ep.list_access_users(
+        _door(ep.list_access_users)(
             resolver=_RESOLVER,
             settings=_settings(),
             client=_fga_client(),
@@ -393,7 +398,7 @@ def test_list_users_passes_a_userset_filter_through(rec: _AuditRecorder, monkeyp
 
     monkeypatch.setattr(ep.fga_reads, "list_fga_users", _fake)
     response = asyncio.run(
-        ep.list_access_users(
+        _door(ep.list_access_users)(
             resolver=_RESOLVER,
             settings=_settings(),
             client=_fga_client(),
@@ -409,7 +414,7 @@ def test_list_users_passes_a_userset_filter_through(rec: _AuditRecorder, monkeyp
 def test_list_users_rejects_a_phantom_subject_filter(rec: _AuditRecorder) -> None:
     with pytest.raises(InvalidInputError, match="dragon"):
         asyncio.run(
-            ep.list_access_users(
+            _door(ep.list_access_users)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -419,7 +424,7 @@ def test_list_users_rejects_a_phantom_subject_filter(rec: _AuditRecorder) -> Non
         )
     with pytest.raises(InvalidInputError, match="can_fly"):
         asyncio.run(
-            ep.list_access_users(
+            _door(ep.list_access_users)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -438,7 +443,7 @@ def test_expand_returns_the_tree_and_records_the_depth(rec: _AuditRecorder, monk
 
     monkeypatch.setattr(ep.fga_reads, "expand_tree", _fake)
     response = asyncio.run(
-        ep.expand_access(
+        _door(ep.expand_access)(
             resolver=_RESOLVER,
             settings=_settings(),
             client=_fga_client(),
@@ -464,7 +469,7 @@ def test_expand_clamps_depth_to_the_library_ceiling(rec: _AuditRecorder, monkeyp
     # The request model caps at 6 too, but the handler must not depend on that: a caller reaching the
     # function directly (or a later schema loosening) still cannot ask for an unbounded fan-out.
     response = asyncio.run(
-        ep.expand_access(
+        _door(ep.expand_access)(
             resolver=_RESOLVER,
             settings=_settings(),
             client=_fga_client(),
@@ -483,7 +488,7 @@ def test_expand_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatc
     monkeypatch.setattr(ep.fga_reads, "expand_tree", _down)
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(
-            ep.expand_access(
+            _door(ep.expand_access)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -497,7 +502,7 @@ def test_expand_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatc
 def test_expand_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
     with pytest.raises(InvalidInputError, match="can_fly"):
         asyncio.run(
-            ep.expand_access(
+            _door(ep.expand_access)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -530,7 +535,7 @@ def test_simulate_returns_the_delta_not_just_the_verdict(
     body = AccessSimulateRequest(user="dex~alice", relation="can_read_data", object=TABLE, hypothetical=[hypothetical])
 
     response = _on(
-        openfga_store, lambda client: ep.simulate_access(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=body)
+        openfga_store, lambda client: _door(ep.simulate_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=body)
     )
 
     assert (response.baseline, response.allowed) == verdicts
@@ -548,7 +553,7 @@ def test_simulate_rejects_a_hypothesis_it_would_refuse_to_write(rec: _AuditRecor
     """
     with pytest.raises(InvalidInputError, match="can_read_data"):
         asyncio.run(
-            ep.simulate_access(
+            _door(ep.simulate_access)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -570,7 +575,7 @@ def test_simulate_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypa
     monkeypatch.setattr(ep.fga_reads, "check_fga_user", _down)
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(
-            ep.simulate_access(
+            _door(ep.simulate_access)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
@@ -716,7 +721,7 @@ def test_a_simulated_hypothesis_cannot_carry_a_clock_either(rec: _AuditRecorder,
     monkeypatch.setattr(ep.fga_reads, "check_fga_user", _fake_check)
     body = AccessSimulateRequest(user="dex~alice", relation="writer", object=NAMESPACE, hypothetical=[_clock_pinned_grant()])
     with pytest.raises(InvalidInputError, match="cannot carry current_time on the tuple"):
-        asyncio.run(ep.simulate_access(resolver=_RESOLVER, settings=_settings(), client=_fga_client(), token=None, body=body))
+        asyncio.run(_door(ep.simulate_access)(resolver=_RESOLVER, settings=_settings(), client=_fga_client(), token=None, body=body))
     assert checks == []
 
 

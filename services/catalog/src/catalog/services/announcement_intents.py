@@ -128,18 +128,25 @@ class NamespaceResolves(_Evidence):
     held: bool
 
 
-class RecordGone(_Evidence):
-    """A control record is gone: a project's delete landed when its record is."""
+class ProjectStands(_Evidence):
+    """A project's create landed: the catalog's database holds the project's row."""
 
-    kind: Literal["record_gone"] = "record_gone"
-    key: str
+    kind: Literal["project_stands"] = "project_stands"
+    project: str
 
 
-class RecordHeld(_Evidence):
-    """A control record stands: a change that writes the record landed when it does."""
+class ProjectGone(_Evidence):
+    """A project's delete landed: the catalog's database holds no row of the project."""
 
-    kind: Literal["record_held"] = "record_held"
-    key: str
+    kind: Literal["project_gone"] = "project_gone"
+    project: str
+
+
+class WarehouseEnded(_Evidence):
+    """A warehouse's delete landed: no warehouse of the id stands, its row removed or kept as a deleted warehouse's."""
+
+    kind: Literal["warehouse_ended"] = "warehouse_ended"
+    warehouse: str
 
 
 class PrincipalRecorded(_Evidence):
@@ -170,7 +177,17 @@ class TrashedUnder(_Evidence):
 
 
 type Evidence = Annotated[
-    TupleGone | TupleHeld | NameResolves | Unregistered | NamespaceResolves | RecordGone | RecordHeld | PrincipalRecorded | RoleEnded | TrashedUnder,
+    TupleGone
+    | TupleHeld
+    | NameResolves
+    | Unregistered
+    | NamespaceResolves
+    | ProjectStands
+    | ProjectGone
+    | WarehouseEnded
+    | PrincipalRecorded
+    | RoleEnded
+    | TrashedUnder,
     Field(discriminator="kind"),
 ]
 

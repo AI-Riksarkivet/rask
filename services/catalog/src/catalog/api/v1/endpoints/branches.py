@@ -24,7 +24,7 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict
 
-from catalog.api.dependencies import ClockDep, ControlEmitterDep, DoorTableDep, SettingsDep, StorageOptionsDep
+from catalog.api.dependencies import ClockDep, ControlEmitterDep, DatabaseDep, DoorTableDep, SettingsDep, StorageOptionsDep
 from catalog.api.pagination import ListLimit
 from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
@@ -33,6 +33,7 @@ from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.services import erasure_obligations, erasure_release, warehouses
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import hidden_branches, refs, versions
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.governed import fga_ids
 from lakehouse.process.supervision import is_fault
@@ -143,6 +144,7 @@ async def delete_table_branch(
     so: StorageOptionsDep,
     control: ControlEmitterDep,
     settings: SettingsDep,
+    database: DatabaseDep,
     clock: ClockDep,
     token: CurrentToken = None,
     purge: RaskFlag = False,
@@ -168,7 +170,7 @@ async def delete_table_branch(
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
     # `purge=true` is the caller saying "gone now", as on a table's drop: nothing is kept ([[LH-604]]).
-    hiding = None if purge else await _hiding(settings, table, segments, by=record_actor_of(token), now=clock())
+    hiding = None if purge else await _hiding(settings, database, table=table, segments=segments, by=record_actor_of(token), now=clock())
     try:
         removed = await run_in_threadpool(partial(refs.delete_branch, table, so, body, hiding=hiding))
     except (refs.BranchDeleteStoppedError, refs.BranchHideStoppedError) as stopped:
@@ -185,7 +187,9 @@ def _erasure_in_flight(settings: Settings, table_uuid: str) -> bool:
     return bool(erasure_obligations.open_on(root, options, table_uuid)) or erasure_release.stands_on(root, options, table_uuid)
 
 
-async def _hiding(settings: Settings, table: DoorTable, segments: list[str], *, by: str, now: datetime) -> Callable[[], hidden_branches.Hiding | None] | None:
+async def _hiding(
+    settings: Settings, database: Database, *, table: DoorTable, segments: list[str], by: str, now: datetime
+) -> Callable[[], hidden_branches.Hiding | None] | None:
     """How a recoverable delete of the table's branches decides, or ``None`` where every delete destroys: the table's
     warehouse keeps nothing, hiding is switched off (``LANCE_BRANCH_TRASH_ENABLED``), or no uuid identifies the table.
     The decision is asked inside the delete's hold: a deadline to hide until, or ``None`` while an erasure of the table
@@ -193,9 +197,8 @@ async def _hiding(settings: Settings, table: DoorTable, segments: list[str], *, 
     table_uuid = table.resolved.uuid
     if table_uuid is None or not settings.branch_trash_enabled:
         return None
-    days = await run_in_threadpool(
-        partial(warehouses.grace_days_under, settings.registry_root, settings.storage_options(), segments, estate=settings.trash_grace_days)
-    )
+    async with database.reading() as session:
+        days = await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
     if days <= 0:
         return None
 

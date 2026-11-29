@@ -71,7 +71,7 @@ test('an EMPTY estate listing still shows the caller’s memberships — the liv
 	// that outcome — you are never shown FEWER projects than you belong to.
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN_WITH_MEMBERSHIPS,
-		'GET /management/v1/projects': [],
+		'GET /management/v1/projects': { projects: [] },
 	});
 	const res = await page.goto('/projects');
 	expect(res?.status()).toBe(200);
@@ -93,10 +93,12 @@ test('the estate listing ADDS to memberships rather than replacing them', async 
 	// list may swallow the other, and a project in both must appear ONCE, carrying its role.
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN_WITH_MEMBERSHIPS,
-		'GET /management/v1/projects': [
-			{ project: 'acme', warehouses: [{ id: 'acme-wh' }, { id: 'acme-gold' }] },
-			{ project: 'someone-elses', warehouses: [] },
-		],
+		'GET /management/v1/projects': {
+			projects: [
+				{ project: 'acme', warehouses: [{ id: 'acme-wh' }, { id: 'acme-gold' }] },
+				{ project: 'someone-elses', warehouses: [] },
+			],
+		},
 	});
 	await page.goto('/projects');
 	// From the listing, with its warehouse count, and still carrying HER role — not duplicated.
@@ -130,7 +132,9 @@ test('a non-estate-admin never reads the estate listing at all', async ({ page }
 	// it would leak straight onto his gallery, so its ABSENCE is the assertion.
 	await seed(page, {
 		'GET /management/v1/me': ME_MEMBER,
-		'GET /management/v1/projects': [{ project: 'tenant-b', warehouses: [{ id: 'tenant-b-wh' }] }],
+		'GET /management/v1/projects': {
+			projects: [{ project: 'tenant-b', warehouses: [{ id: 'tenant-b-wh' }] }],
+		},
 	});
 	await page.goto('/projects');
 	await expect(page.locator('a[href="/projects/acme"]')).toContainText('member');
@@ -142,10 +146,12 @@ test('/projects mounts the same gallery as / — one implementation, two surface
 }) => {
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN,
-		'GET /management/v1/projects': [
-			{ project: 'acme', warehouses: [{ id: 'acme-wh' }, { id: 'acme-gold' }] },
-			{ project: 'beta', warehouses: [{ id: 'beta-wh' }] },
-		],
+		'GET /management/v1/projects': {
+			projects: [
+				{ project: 'acme', warehouses: [{ id: 'acme-wh' }, { id: 'acme-gold' }] },
+				{ project: 'beta', warehouses: [{ id: 'beta-wh' }] },
+			],
+		},
 	});
 	await page.goto('/projects');
 	// Only the heading differs between the two mounts (`ProjectGallery`'s one prop).
@@ -163,7 +169,9 @@ test('a slow estate listing does not hold the navigation: the page shows, its ca
 }) => {
 	await seed(page, {
 		'GET /management/v1/me': ME_ADMIN,
-		'GET /management/v1/projects': [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+		'GET /management/v1/projects': {
+			projects: [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+		},
 	});
 	// The listing answers only when the spec lets it, a catalog as slow as the reader likes. Slow from
 	// the first page on: Home reads the same listing, and the gallery shares that read.

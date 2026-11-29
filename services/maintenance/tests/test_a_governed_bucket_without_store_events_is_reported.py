@@ -9,8 +9,6 @@ The reconciler is stubbed, as the audit's wiring test stubs it: this pins what t
 report. The same store on RustFS 1.0.3 answers as moto does (measured 2026-11-10, ADR 0198's amendment of that day).
 """
 
-import asyncio
-import json
 import logging
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -21,18 +19,23 @@ import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 from pydantic import SecretStr
+from tests.postgres_fixtures import OpenedPool
+from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
 
+from lakehouse.database import Database
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import audit, bucket_events
 from maintenance.services.reconcile import GrantCensusReader, Reconciled, ReconcileReport, Sources
+from tests import seeding
 
 
 async def _reconcile(
     settings: MaintenanceSettings,
     grants: GrantCensusReader | None = None,
     *,
+    database: Database,
     control_root: str | None = None,
     namespace_root: str | None = None,
     platform_buckets: Iterable[str] | None = None,
@@ -68,8 +71,15 @@ class _RefusingStore:
         pytest.param(True, True, id="every-read-refused"),
     ],
 )
-def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_events(
-    tmp_path: Path, moto_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, expected: bool, refused: bool
+def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_events(  # noqa: PLR0913 — the fixtures and the case
+    tmp_path: Path,
+    moto_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    catalog_database: PostgresDatabase,
+    opened_maintenance_pool: OpenedPool,
+    expected: bool,
+    refused: bool,
 ) -> None:
     """Each governed bucket is counted once per audit by outcome: configured, without a rule for every object write, or
     unknown when the store refuses or fails the read. A store refusing every read counts every bucket unknown, never
@@ -86,11 +96,8 @@ def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_eve
     store.put_bucket_notification_configuration(
         Bucket=deletes_only, NotificationConfiguration={"QueueConfigurations": [{"QueueArn": arn, "Events": ["s3:ObjectRemoved:*"]}]}
     )
-    registry = tmp_path / "_warehouses"
-    registry.mkdir()
-    (registry / "w1.json").write_text(json.dumps({"id": "w1", "bucket": f"{deletes_only}/data", "project": "acme", "root_uri": "s3://governed"}))
-    (registry / "w2.json").write_text(json.dumps({"id": "w2", "bucket": missing, "project": "acme", "root_uri": "s3://governed"}))
-    (registry / "w3.json").write_text(json.dumps({"id": "w3", "bucket": deletes_only, "project": "acme", "root_uri": "s3://governed"}))
+    for warehouse_id, bucket in (("w2", missing), ("w3", deletes_only)):
+        seeding.put_warehouse(catalog_database.url, {"id": warehouse_id, "bucket": bucket, "project": "acme"})
     settings = MaintenanceSettings.model_validate(
         {
             "MAINTENANCE_S3_BUCKET": configured,
@@ -112,7 +119,7 @@ def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_eve
     monkeypatch.setattr(metrics, "_store_event_buckets_checked", counter)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.bucket_events"):
-        out = asyncio.run(audit.run_audit(settings, queue=None))
+        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=None)
 
     warned = sorted((record.getMessage(), getattr(record, "bucket", "")) for record in caplog.records if record.name == "maintenance.services.bucket_events")
     data = reader.get_metrics_data()

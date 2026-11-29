@@ -22,7 +22,6 @@ through the namespace door and one table.
 import json
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,9 +34,10 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.decider import CatalogDecider, TableDecision
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import served_warehouses
 from tests.governed_catalog import ROWS
 from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 
 
 #: The two tenants, each mapped to its warehouse and the namespace in it; each namespace holds one table, `<ns>$t`.
@@ -93,14 +93,12 @@ class Refused(BaseModel):
 _FORBIDDEN, _MALFORMED = Refused(status=403, code=15), Refused(status=400, code=13)
 
 
-def _arrange(url: str, store: Any, dex_issuer: Any) -> dict[str, tuple[str, str]]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
-    """root, the estate admin as the catalog's declaration grants it, makes both tenants through the doors and grants bob reading
-    both tables and acme's membership; acme's admin grants acme's service the asking on acme, and the estate admin grants
-    a notifier the expansion of members at the tuple door."""
-    from lance_namespace import connect
-
+def _arrange(url: str, store: Any, dex_issuer: Any, database_url: str) -> dict[str, tuple[str, str]]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
+    """root, the estate admin as the catalog's declaration grants it, makes both tenants through the doors (each warehouse as
+    its create door provisions one, in the catalog's database at ``database_url``) and grants bob reading both tables and
+    acme's membership; acme's admin grants acme's service the asking on acme, and the estate admin grants a notifier the
+    expansion of members at the tuple door."""
     from catalog.core.config import get_settings
-    from catalog.services import warehouses
 
     store.write(
         (user_object("dex~root"), "admin", "estate:rask"),
@@ -112,17 +110,8 @@ def _arrange(url: str, store: Any, dex_issuer: Any) -> dict[str, tuple[str, str]
     with httpx.Client(base_url=url, headers=root, timeout=30) as client:
         for project, (warehouse, namespace) in _TENANTS.items():
             _ok(client.post("/management/v1/projects", json={"id": project}))
-            made = {
-                "id": warehouse,
-                "bucket": warehouse,
-                "root_uri": settings.root,
-                "project": project,
-                "status": "active",
-                "created_at": datetime.now(UTC).isoformat(),
-            }
-            warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(made))
+            served_warehouses.serve_warehouse(database_url, settings, {"id": warehouse, "project": project})
             store.write((f"project:{project}", "project", f"warehouse:{warehouse}"))
-            warehouses.ensure_catalog_row(connect("dir", {"root": settings.root}), warehouse)
             _ok(client.post(f"/v1/namespace/{namespace}/create", json={}))
             table = f"{namespace}$t"
             _ok(client.post(f"/v1/table/{table}/create", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}))
@@ -137,11 +126,21 @@ def _arrange(url: str, store: Any, dex_issuer: Any) -> dict[str, tuple[str, str]
 
 
 @pytest.fixture
-def estate(sa_issuer: Any, dex_issuer: Any, openfga_store: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Estate]:  # noqa: ANN401 — the root conftest's fixtures
-    """The catalog on a live socket, verifying people's and service accounts' tokens, deciding on the test's OpenFGA store."""
+def estate(  # noqa: PLR0913 — the root conftest's fixtures
+    sa_issuer: Any,  # noqa: ANN401 — the root conftest's ServiceAccountIssuer
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+) -> Iterator[Estate]:
+    """The catalog on a live socket, verifying people's and service accounts' tokens, deciding on the test's OpenFGA store,
+    its tenants' warehouses on buckets of a moto server."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
+        "LANCE_S3_ENDPOINT": moto_url,
         "LANCE_S3_ACCESS_KEY_ID": "test",
         "LANCE_S3_SECRET_ACCESS_KEY": "test",
         "LANCE_CONTROL_EMIT_ENABLED": "false",
@@ -167,7 +166,7 @@ def estate(sa_issuer: Any, dex_issuer: Any, openfga_store: Any, tmp_path: Path, 
 
     try:
         with serve(app) as url:
-            yield Estate(url=url, uuids=_arrange(url, openfga_store, dex_issuer))
+            yield Estate(url=url, uuids=_arrange(url, openfga_store, dex_issuer, catalog_database.url))
     finally:
         get_settings.cache_clear()
 

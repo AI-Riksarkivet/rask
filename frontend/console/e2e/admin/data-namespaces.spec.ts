@@ -46,16 +46,21 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		'GET /v1/namespace/acme-wh/list': LISTED,
 		'POST /v1/namespace/acme-wh%24bronze/drop': {},
 		'POST /v1/namespace/acme-wh%24gold/drop': {},
-		'GET /management/v1/projects': [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
-		'GET /management/v1/warehouses': [
-			{
-				id: 'acme-wh',
-				project: 'acme',
-				bucket: 'acme-wh-bucket',
-				root_uri: 's3://acme-wh-bucket',
-				status: 'active',
-			},
-		],
+		'GET /management/v1/projects': {
+			projects: [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+		},
+		'GET /management/v1/warehouses': {
+			warehouses: [
+				{
+					id: 'acme-wh',
+					project: 'acme',
+					bucket: 'acme-wh-bucket',
+					root_uri: 's3://acme-wh-bucket',
+					created_at: '2026-07-01T00:00:00Z',
+					status: 'active',
+				},
+			],
+		},
 	});
 	// The labels the namespaces carry (ADR 0211), in the mock's label store.
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {

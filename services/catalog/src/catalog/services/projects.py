@@ -1,234 +1,169 @@
-"""Project registry — a tenant EXISTS when a record says so, not when a warehouse implies it.
+"""The project registry's writes, and the reads the catalog's doors make: one row of ``rask.projects`` a tenant
+(ADR 0230, ``lakehouse.records.project_records``).
 
-The estate used to keep no project records at all: a project "existed" exactly when a warehouse
-record claimed it, and the FGA store carried tenant tuples independently. The two drifted the first
-time anything wrote one without the other — the live estate held three projects in authz that the
-catalog had never heard of, and the projects surface read empty while `/management/v1/me` listed memberships.
-
-This registry is the fix: existence lives HERE, one JSON
-record per tenant, and `POST /management/v1/projects` writes this record and the FGA tuples in one operation so
-the two cannot disagree again. Same stateless-over-object-store shape as the warehouse registry —
-`_projects/<id>.json` on the control root, no DB — and the same per-record corruption tolerance:
-one unreadable record is skipped with a warning, never allowed to void the tenant listing.
-
-All IO here is blocking; callers threadpool it.
+A tenant exists while its row stands, so existence is no warehouse's inference and no OpenFGA tuple's:
+``POST /management/v1/projects`` inserts the row and grants its admin in one operation. A warehouse names its project by
+a foreign key, so the database refuses a project's delete while any warehouse names it, one deleted with its bytes kept
+included. A project whose delete has started names who started it (``deleting_by``) and is absent to every door but that
+delete ([[LH-576]]); a warehouse's create holds the project's row while it inserts, so a delete starting meanwhile waits
+for it and then finds the warehouse.
 """
 
-import logging
+from collections.abc import Collection, Mapping
+from typing import Any, Final
 
-from lance_namespace import InternalError
+from lance_namespace import ConcurrentModificationError
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, func, select, tuple_, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.services.control_records import ProtectionChange, read_json, with_manager, with_protection
-from lakehouse.problems.outage import store_refusal
-from lakehouse.records import control_prefixes
-from lakehouse.records.project_records import ProjectRecord, UnreadableProjectRecordError
-from lakehouse.records.project_records import read as read_project_record
-from lakehouse.records.record_store import delete_record, read_listing
-from lakehouse.storage.conditional_records import RecordMissingError, create_json, mutate_json
-from lakehouse.storage.options import StorageOptions
+from catalog.services.registries import ListingKey, ProtectionChange, protection_values
+from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 
 
-log = logging.getLogger(__name__)
+#: The relation a delete's starter is named by on the trail, as the column that keeps them.
+DELETING_BY: Final = "deleting_by"
 
-_PROJECTS_PREFIX = control_prefixes.PROJECTS
-
-#: The field a project's delete writes on its record before its first destructive step: the principal key of the caller
-#: who started it. From then on the project is absent to every door but its delete, which that caller can finish though
-#: the delete's revoke took their own admin grant ([[LH-576]]).
-DELETING_BY = "deleting_by"
-
-
-class ProjectBeingDeletedError(Exception):
-    """The project's record names a delete that has not finished, so its id is not yet free for another tenant."""
-
-
-#: The fields an idempotent re-POST OWNS. Everything else belongs to the record's own lifecycle and
-#: is carried forward from the record AS IT STANDS AT WRITE TIME — the whole of diff2 F1(c)/F4.
-_CALLER_OWNED = frozenset({"id"})
+_COLUMNS: Final = (
+    col(ProjectRow.id),
+    col(ProjectRow.created_at),
+    col(ProjectRow.created_by),
+    col(ProjectRow.protected),
+    col(ProjectRow.protected_by),
+    col(ProjectRow.managed_by),
+    col(ProjectRow.deleting_by),
+)
 
 
-def _record(raw: object, *, path: str) -> ProjectRecord:
-    """``raw`` as a project record, for a reader whose only other answer is "absent".
-
-    A record nobody can parse refuses rather than reading as a missing tenant: `require_project_exists` gates warehouse
-    creation on the answer and the project's delete acts on it, so "does not exist" is a verdict.
-    `InternalError` (code 18), as every record that is there and cannot be read answers
-    (`lakehouse.problems.outage.store_refusal`): only a write to the record clears it, so the caller is not told to try again.
-
-    Raises:
-        InternalError: The record cannot be read as a project's.
-    """
-    try:
-        return read_project_record(raw, at=path)
-    except UnreadableProjectRecordError as exc:
-        log.warning("project_record_malformed", extra={"path": path, "error": str(exc)})
-        raise InternalError(f"control record {path!r} could not be read as a project's — refusing rather than treating it as absent") from exc
-
-
-def upsert_project(control_root: str, storage_options: StorageOptions, wanted: ProjectRecord) -> ProjectRecord:
-    """Idempotent re-create of an EXISTING project, CONDITIONAL on the record's ETag (diff2 F1 leg c).
-
-    The same defect F4 closed on the warehouse rung, one rung up. The re-POST built a whole record
-    from a read taken earlier in the handler and then `put_project`'d it unconditionally, so anything
-    landing in between was silently discarded:
-
-        t0  a GitOps re-POST of project `acme` reads the record       protected=false
-        t1  an admin POSTs /management/v1/projects/acme/protection               protected=true
-        t2  the re-POST's put lands                                   protected=false
-
-    Deletion protection is disarmed with no `/protection` call and no audit signal — and `protected`
-    is the flag the delete door's `force` rule turns on, so losing it silently is the one whose
-    consequence is irreversible. Nothing in that sequence is a wrong decision by either writer; the
-    re-POST is stale in a field it only carried forward, which is exactly why a guard on the DECISION
-    cannot catch it and a guard on the WRITE can.
-
-    `mutate_json` re-reads and re-applies on a lost race, so a concurrent protection change survives.
-    Raises ``RecordMissingError`` if the record vanished (a concurrent delete — retryable, never a
-    blind re-create), and :class:`ProjectBeingDeletedError` while a delete of the project stands unfinished.
-    """
-
-    record = wanted.stored()
-
-    def merge(live: dict[str, str]) -> dict[str, str]:
-        if live.get(DELETING_BY):
-            raise ProjectBeingDeletedError(f"project {record['id']!r} is being deleted")
-        merged = {**live, **{k: v for k, v in record.items() if k in _CALLER_OWNED}}
-        # Identity fields belong to the ORIGINAL create; a re-POST never resets a tenant's age or author.
-        merged["created_at"] = live.get("created_at") or record.get("created_at", "")
-        merged["created_by"] = live.get("created_by") or record.get("created_by", "")
-        return merged
-
-    key = record_key(wanted.id)
-    return _record(mutate_json(control_root, storage_options, key, mutate=merge), path=key)
-
-
-def set_project_protection(control_root: str, storage_options: StorageOptions, project_id: str, *, change: ProtectionChange) -> ProjectRecord | None:
-    """Apply ``change`` to project ``project_id``'s record, conditional on its ETag ([[LH-549]]).
-
-    Every other field is the record's as it stands at the write (``mutate_json``).
-
-    Args:
-        control_root: The registry's root.
-        storage_options: How to reach it.
-        project_id: The project to change.
-        change: What to apply.
-
-    Returns:
-        The updated record, or ``None`` when the project's record is gone: a project deleted between the caller's
-        authorization and this write.
-    """
-    key = record_key(project_id)
-    try:
-        return _record(mutate_json(control_root, storage_options, key, mutate=lambda record: with_protection(record, change)), path=key)
-    except RecordMissingError:
-        return None
-
-
-def set_project_manager(control_root: str, storage_options: StorageOptions, project_id: str, *, manager: str | None) -> ProjectRecord | None:
-    """Record who owns project ``project_id``'s declaration ([[XC-213]]): ``git``, or its own doors for ``None``.
-
-    Conditional on the record's ETag, every other field as it stands at the write. ``None`` is answered when the
-    record is gone.
-    """
-    key = record_key(project_id)
-    try:
-        return _record(mutate_json(control_root, storage_options, key, mutate=lambda record: with_manager(record, manager)), path=key)
-    except RecordMissingError:
-        return None
-
-
-def create_project_record(control_root: str, storage_options: StorageOptions, record: ProjectRecord) -> None:
-    """Mint ``_projects/<id>.json`` iff absent — the STORE arbitrates (F1).
-
-    Raises :class:`lakehouse.storage.conditional_records.RecordExistsError` on a lost race; the caller
-    re-reads and converges on the winner's identity fields (``created_at``/``created_by``), exactly
-    like the sequential idempotent re-POST path.
-    """
-    create_json(control_root, storage_options, record_key(record.id), record=record.stored())
-
-
-def record_key(project_id: str) -> str:
-    """Where project ``project_id``'s record lives on the control root."""
-    return f"{_PROJECTS_PREFIX}/{project_id}.json"
-
-
-def get_project(control_root: str, storage_options: StorageOptions, project_id: str) -> ProjectRecord | None:
-    """The project record, or ``None`` if the tenant does not exist or is being deleted ([[LH-576]]).
-
-    A malformed record REFUSES rather than reading as a missing tenant: `require_project_exists` gates
-    warehouse creation on this answer, and project delete acts on it, so "does not exist" is a verdict
-    rather than an absence of information. A project whose delete has started is no tenant for any door
-    but that delete's (:func:`get_project_record`), so no warehouse, role, grant or policy is made for it
-    while its delete revokes and ends what it held."""
-    record = get_project_record(control_root, storage_options, project_id)
+async def get_project(session: AsyncSession, project_id: str) -> ProjectRecord | None:
+    """The project ``project_id``, or ``None`` when it does not exist or its delete has started ([[LH-576]]): no warehouse,
+    role, grant or policy is made for a project whose delete is ending what it held."""
+    record = await get_project_record(session, project_id)
     return None if record is None or record.is_being_deleted else record
 
 
-def get_project_record(control_root: str, storage_options: StorageOptions, project_id: str) -> ProjectRecord | None:
-    """The project's record as it stands, a delete it names included, or ``None`` when there is none: what the delete door
-    reads to start or finish a delete. A malformed record refuses, as :func:`get_project` refuses it."""
-    key = f"{_PROJECTS_PREFIX}/{project_id}.json"
-    record = read_json(control_root, storage_options, key)
-    return _record(record, path=key) if record is not None else None
+async def get_project_record(session: AsyncSession, project_id: str) -> ProjectRecord | None:
+    """The project's row as it stands, a delete it names included, or ``None``: what the delete door reads to start or
+    finish a delete."""
+    row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id))).first()
+    return None if row is None else project_record(row)
 
 
-def mark_deleting(control_root: str, storage_options: StorageOptions, project_id: str, *, by: str) -> ProjectRecord | None:
-    """Record on the project's record that ``by`` started its delete, conditional on the record's ETag ([[LH-576]]).
+async def hold_project(session: AsyncSession, project_id: str) -> ProjectRecord | None:
+    """The project ``project_id`` while it stands and no delete of it has started, its row held until the transaction
+    ends, or ``None``.
 
-    A delete another caller started first keeps its starter, so the record names one delete whoever asks again.
-
-    Returns:
-        The record as written, or ``None`` when it is gone: a delete finished meanwhile.
+    Held ``FOR SHARE``, which a delete's start (an update of the row) waits for: a warehouse created under the hold is
+    committed before the delete reads which warehouses the project holds.
     """
-    key = record_key(project_id)
-    try:
-        return _record(
-            mutate_json(control_root, storage_options, key, mutate=lambda record: record if record.get(DELETING_BY) else {**record, DELETING_BY: by}), path=key
-        )
-    except RecordMissingError:
-        return None
+    statement = select(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_by).is_(None)).with_for_update(read=True)
+    row = (await session.exec(statement)).first()
+    return None if row is None else project_record(row)
 
 
-def delete_project_record(control_root: str, storage_options: StorageOptions, project_id: str) -> None:
-    """Remove the registry record. Idempotent — deleting an absent record is a no-op, so the
-    partial-failure retry path (record removed, tuple revoke failed, caller retries) cannot fail on
-    its second pass."""
-    delete_record(control_root, storage_options, f"{_PROJECTS_PREFIX}/{project_id}.json")
+async def _held(session: AsyncSession, project_id: str) -> ProjectRecord | None:
+    """The project's row, a delete it names included, held ``FOR SHARE`` until the transaction ends, or ``None``."""
+    row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id).with_for_update(read=True))).first()
+    return None if row is None else project_record(row)
 
 
-def read_projects(control_root: str, storage_options: StorageOptions) -> tuple[list[ProjectRecord], list[str]]:
-    """``(readable project records, paths that are there and could NOT be read as one)``, unordered, a project being
-    deleted among the records. An absent prefix yields ``([], [])``.
+async def establish(session: AsyncSession, project_id: str, *, created_by: str | None) -> tuple[ProjectRecord, bool]:
+    """Insert the project ``project_id``, made by ``created_by`` at the database's time, or answer the one that stands;
+    the project, and whether this call inserted it.
 
-    The skipped paths are returned because the callers need opposite things from one tolerance, as a warehouse's do
-    (:func:`catalog.services.warehouses.read_warehouses`): a listing survives one bad object, while a decision that no
-    record names a project is a guess while one cannot be read. A record deleted since the listing named it is no
-    record. A read the store did not answer raises, tolerant caller or strict.
+    A project made again keeps the time and author of its first create, so a create retried after its grant failed
+    converges. Of two creates at once the database inserts one and the other answers its row. Either way the row is held
+    until the transaction ends, so a delete of the project starting meanwhile waits for the grant the create writes, and
+    then takes it with the rest.
 
     Raises:
-        ServiceUnavailableError: The store did not answer a record's read.
+        ConcurrentModificationError: The project's delete has started; its id is free once that delete has ended
+            what it held.
     """
-    try:
-        listing = read_listing(control_root, storage_options, _PROJECTS_PREFIX, event="project_record")
-    except OSError as exc:
-        raise store_refusal(exc, reading=f"reading {_PROJECTS_PREFIX}", so="the project registry cannot be read") from exc
-    out: list[ProjectRecord] = []
-    skipped = list(listing.unreadable)
-    for path, raw in listing.records:
-        try:
-            out.append(read_project_record(raw, at=path))
-        except UnreadableProjectRecordError as exc:
-            log.warning("project_record_malformed", extra={"path": path, "error": str(exc)})
-            skipped.append(path)
-    return out, skipped
+    inserted = await session.exec(
+        insert(ProjectRow).values(id=project_id, created_by=created_by).on_conflict_do_nothing(index_elements=["id"]).returning(*_COLUMNS)
+    )
+    row = inserted.mappings().first()
+    # An inserted row is this transaction's own; one that stood is held as a warehouse create holds it.
+    record = _written(row) if row is not None else await _held(session, project_id)
+    if record is None:
+        raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was created; retry")
+    if record.is_being_deleted:
+        raise ConcurrentModificationError(f"project {project_id!r} is being deleted; create it once its delete has finished")
+    return record, row is not None
 
 
-def list_projects(control_root: str, storage_options: StorageOptions) -> list[ProjectRecord]:
-    """Every readable project record (unordered) but those being deleted, which are no tenant (:func:`get_project`): the
-    tolerant half of :func:`read_projects`, for a caller that only enumerates. An absent registry prefix yields ``[]``.
+async def set_protection(session: AsyncSession, project_id: str, *, change: ProtectionChange) -> ProjectRecord | None:
+    """Apply ``change`` to the project's deletion protection; the project as written, or ``None`` when it does not stand."""
+    values = protection_values(change, protected=col(ProjectRow.protected), protected_by=col(ProjectRow.protected_by))
+    return await _updated(session, project_id, values)
 
-    One corrupt record is SKIPPED with a warning: the listing feeds the tenant gallery, and a single bad object voiding
-    it would turn one tenant's registry corruption into an every-tenant outage. A read the store did not answer raises.
-    A caller deciding from the registry that no record names a project reads :func:`read_projects` and its skipped paths.
+
+async def set_manager(session: AsyncSession, project_id: str, *, manager: str | None) -> ProjectRecord | None:
+    """Record who owns the project's declaration ([[XC-213]]): ``git``, or its own doors for ``None``; the project as written,
+    or ``None`` when it does not stand."""
+    return await _updated(session, project_id, {"managed_by": manager})
+
+
+async def _updated(session: AsyncSession, project_id: str, values: dict[str, object]) -> ProjectRecord | None:
+    """Write ``values`` on the project ``project_id``; the project as written, or ``None`` when it does not stand.
+
+    Raises:
+        ConcurrentModificationError: The project's delete has started; no change but its delete's lands until it has ended.
     """
-    return [record for record in read_projects(control_root, storage_options)[0] if not record.is_being_deleted]
+    statement = update(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_by).is_(None))
+    written = await session.exec(statement.values(**values).returning(*_COLUMNS))
+    if (row := written.mappings().first()) is not None:
+        return _written(row)
+    if await get_project_record(session, project_id) is not None:
+        raise ConcurrentModificationError(f"project {project_id!r} is being deleted; nothing changes it until its delete has ended it")
+    return None
+
+
+def _written(row: Mapping[str, Any]) -> ProjectRecord:
+    """The project a write's RETURNING read back, as every reader reads it."""
+    return project_record(ProjectRow.model_validate(dict(row)))
+
+
+async def mark_deleting(session: AsyncSession, read: ProjectRecord, *, by: str) -> ProjectRecord | None:
+    """Record that ``by`` started the delete of the project ``read`` names ([[LH-576]]), keeping the starter of a delete
+    already started; the project as written, or ``None`` when its row is no longer the one the delete read and judged
+    (gone, made again since, protected, or declared in git since). The update waits for every warehouse create holding the
+    project (:func:`hold_project`)."""
+    statement = update(ProjectRow).where(
+        col(ProjectRow.id) == read.id,
+        col(ProjectRow.created_at) == read.created_at,
+        col(ProjectRow.protected) == read.protected,
+        col(ProjectRow.managed_by).is_not_distinct_from(read.managed_by),
+    )
+    written = await session.exec(statement.values(deleting_by=func.coalesce(col(ProjectRow.deleting_by), by)).returning(*_COLUMNS))
+    row = written.mappings().first()
+    return None if row is None else _written(row)
+
+
+async def delete_project(session: AsyncSession, project_id: str) -> bool:
+    """Delete the project's row; whether one stood. The database refuses it while a warehouse names the project."""
+    deleted = await session.exec(delete(ProjectRow).where(col(ProjectRow.id) == project_id).returning(col(ProjectRow.id)))
+    return deleted.first() is not None
+
+
+def listing_key(record: ProjectRecord) -> ListingKey:
+    """Where ``record`` sorts in the project listing."""
+    return ListingKey(created_at=record.created_at, id=record.id)
+
+
+async def project_page(session: AsyncSession, *, after: ListingKey | None, limit: int) -> list[ProjectRecord]:
+    """Up to ``limit`` projects that stand and are not being deleted, after ``after`` in their listing's order (creation
+    time, then id)."""
+    statement = select(ProjectRow).where(col(ProjectRow.deleting_by).is_(None))
+    if after is not None:
+        statement = statement.where(tuple_(col(ProjectRow.created_at), col(ProjectRow.id)) > tuple_(after.created_at, after.id))
+    rows = await session.exec(statement.order_by(col(ProjectRow.created_at), col(ProjectRow.id)).limit(limit))
+    return [project_record(row) for row in rows]
+
+
+async def release_undeclared(session: AsyncSession, declared: Collection[str]) -> list[str]:
+    """Hand back to their own doors the projects git marked and no longer declares; their ids, sorted."""
+    statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None), col(ProjectRow.id).not_in(list(declared))).values(managed_by=None)
+    released = await session.exec(statement.returning(col(ProjectRow.id)))
+    return sorted(released.scalars())

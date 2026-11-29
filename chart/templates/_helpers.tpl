@@ -794,7 +794,7 @@ buckets as the estate's reads already are. */ -}}
 {{- $control := .Values.objectStore.bucket -}}
 {{- $own := list (printf "arn:aws:s3:::%s/_maintenance_due/*" $control) (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) (printf "arn:aws:s3:::%s/_policies/state/*" $control) (printf "arn:aws:s3:::%s/_lineage_outbox/*" $control) -}}
 {{- $judged := list -}}
-{{- range (list "_locations" "_trash" "_policies" "_warehouses" "_projects" "_bases" "_file_identities" "_maintenance_due" "_maintenance_files" "_lineage_outbox") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
+{{- range (list "_locations" "_trash" "_policies" "_bases" "_file_identities" "_maintenance_due" "_maintenance_files" "_lineage_outbox") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
 {{- toJson (list
   (dict "Sid" "ListAccountForReconcileDriftReport" "Effect" "Allow" "Action" (list "s3:ListAllMyBuckets") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ListEveryBucketItSweeps" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation") "Resource" (list "arn:aws:s3:::*"))
@@ -806,7 +806,7 @@ buckets as the estate's reads already are. */ -}}
 
 {{- define "lance.objectStorePolicy.backup-control-root" -}}
 {{- $control := .Values.objectStore.bucket -}}
-{{- $records := list "_projects" "_warehouses" "_trash" "_branch_trash" "_protection" "_policies" "_contracts" "_bases" "_locations" "_maintenance_due" "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" "_clone_endings" "_erasure_obligations" "_erasure_releases" "_table_inputs" "_roles" "_declared_grants" "_label_definitions" "_labels" -}}
+{{- $records := list "_trash" "_branch_trash" "_protection" "_policies" "_bases" "_locations" "_maintenance_due" "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" "_clone_endings" "_erasure_obligations" "_erasure_releases" "_table_inputs" "_label_definitions" "_labels" -}}
 {{- $dest := splitList "/" (trimSuffix "/" (trimPrefix "s3://" (.Values.backups.controlRoot.dest | default (printf "s3://%s/_backups/control" $control)))) | compact -}}
 {{- $destBucket := first $dest -}}{{- $destPrefix := join "/" (rest $dest) -}}
 {{- $listed := list -}}{{- $read := list -}}

@@ -80,7 +80,6 @@ def test_a_vend_refusal_is_counted_as_a_parked_table_under_its_door(
     assert parked_added == [
         (0, {"lance.maintenance.refused_by": "vend_denied"}),
         (0, {"lance.maintenance.refused_by": "table_not_governed"}),
-        (0, {"lance.maintenance.refused_by": "policy_unreadable"}),
         (1, {"lance.maintenance.refused_by": "vend_denied"}),
     ], parked_added
     assert refused_added == [(1, {"lance.maintenance.refused_by": "vend_denied"})], (

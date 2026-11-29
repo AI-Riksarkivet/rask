@@ -41,15 +41,17 @@ from typing import TYPE_CHECKING, Any, Final
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from lakehouse.database import Database
 from lakehouse.governed import fga_reads
 from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import control_prefixes, location_claims, project_records, record_store, trash, warehouse_records
-from lakehouse.records.project_records import ProjectRecord, UnreadableProjectRecordError
+from lakehouse.records import control_prefixes, location_claims, record_store, trash
+from lakehouse.records.project_records import ProjectRecord, standing_projects
 from lakehouse.records.trash import TrashKind, TrashRecord, UnreadableTrashRecordError
-from lakehouse.records.warehouse_records import UnreadableWarehouseRecordError, WarehouseRecord
+from lakehouse.records.warehouse_records import WarehouseRecord, standing_warehouses
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import split_s3_uri
@@ -65,11 +67,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: The registry prefixes, byte-identical to what the catalog writes them at. The bucket claims live UNDER the
-#: warehouse prefix, so every warehouse listing here is non-recursive (a recursive one would read the
-#: claims as malformed warehouse records).
-_PROJECTS_PREFIX = control_prefixes.PROJECTS
-_WAREHOUSES_PREFIX = control_prefixes.WAREHOUSES
 #: Trash records are keyed `<kind>/<id>` UNDER this prefix, so the listing is recursive by nature.
 _TRASH_PREFIX = control_prefixes.TRASH
 
@@ -172,8 +169,8 @@ class UnreachableNamespace(BaseModel):
     """A top-level namespace row on a root whose warehouse it does not name, so no name reaches it ([[LH-593]]).
 
     A name's first segment is its warehouse, and a warehouse's names are served from its own root, so the only top-level
-    rows a root's ``__manifest`` may hold are the ids of the warehouses served from it (the estate's own on the estate's
-    root). Any other row, and everything recorded beneath it, is on disk under a name the catalog routes to another root.
+    row a root's ``__manifest`` may hold is the id of the warehouse served from it (the estate's own on the estate's root).
+    Any other row, and everything recorded beneath it, is on disk under a name the catalog routes to another root.
     """
 
     namespace: str
@@ -390,8 +387,8 @@ def _top_level_namespaces(root: str, storage_options: StorageOptions) -> list[st
     (a child is recorded as ``parent<delimiter>child``). A root with no manifest yet is a fresh estate,
     not an error: it yields ``[]``.
 
-    Each warehouse's names are recorded in its own root's manifest under its id ([[LH-593]]), so a root's top-level
-    rows are the warehouses served from it, and any other is a row no name reaches.
+    Each warehouse's names are recorded in its own root's manifest under its id ([[LH-593]]), so a root's top-level row
+    is the warehouse served from it, and any other is a row no name reaches.
     """
     fs, base = fs_and_base(root, storage_options)
     # Probe first so the fresh-estate case never rides an exception: an absent dataset raises, and a
@@ -615,20 +612,15 @@ def _ungoverned_tables(tables: Iterable[tuple[str, str]], uuids: Mapping[str, st
     )
 
 
-def _unreachable_namespaces(namespaces: Iterable[tuple[str, str]], served: Mapping[str, set[str]]) -> list[UnreachableNamespace]:
+def _unreachable_namespaces(namespaces: Iterable[tuple[str, str]], served: Mapping[str, str]) -> list[UnreachableNamespace]:
     """Top-level namespace rows naming no warehouse their root serves, each carrying the root it was found on."""
-    return [UnreachableNamespace(namespace=name, root=root) for name, root in sorted(namespaces) if name not in served.get(root, set())]
+    return [UnreachableNamespace(namespace=name, root=root) for name, root in sorted(namespaces) if name != served.get(root)]
 
 
-def served_by_root(warehouse_records: Iterable[WarehouseRecord], *, namespace_root: str, estate_warehouse: str) -> dict[str, set[str]]:
-    """The warehouses each root serves: the estate's own on the estate's root, and each registered one on its ``root_uri``.
-
-    Several warehouses may share a root, so each root maps to a set.
-    """
-    served: dict[str, set[str]] = {namespace_root: {estate_warehouse}}
-    for record in warehouse_records:
-        served.setdefault(record.root_uri, set()).add(record.id)
-    return served
+def served_by_root(warehouse_records: Iterable[WarehouseRecord], *, namespace_root: str, estate_warehouse: str) -> dict[str, str]:
+    """The warehouse each root serves: the estate's own on the estate's root, and each registered one on its bucket's root,
+    which backs that warehouse alone (ADR 0230 §1)."""
+    return {namespace_root: estate_warehouse, **{record.root_uri: record.id for record in warehouse_records}}
 
 
 def _orphaned_trash(records: list[TrashRecord], *, claimed: set[str]) -> list[OrphanedTrash]:
@@ -777,43 +769,15 @@ async def _registry_source(
     return records, None
 
 
-async def _project_source(sources: Sources, *, control_root: str, storage_options: StorageOptions) -> tuple[list[ProjectRecord] | None, str | None]:
-    """The project registry as records, one that is no project record folded into ``sources.incomplete`` beside the
-    skips the listing itself reports."""
-    listed, error = await _registry_source(
-        sources, source_name="registry:projects", control_root=control_root, storage_options=storage_options, prefix=_PROJECTS_PREFIX, required=("id",)
-    )
-    if listed is None:
-        return None, error
-    records: list[ProjectRecord] = []
-    for raw in listed:
-        try:
-            records.append(project_records.read(raw, at=f"{_PROJECTS_PREFIX} ({raw.get('id')})"))
-        except UnreadableProjectRecordError as exc:
-            sources.incomplete.append(IncompleteScan(source="registry:projects", reason=str(exc)))
-    return records, None
+async def _registry_rows[T](source: str, database: Database, read: Callable[[AsyncSession], Awaitable[T]]) -> tuple[T | None, str | None]:
+    """The rows ``read`` answers from the catalog's database, or why not: a registry the database did not answer
+    degrades the categories that read it and no others."""
 
+    async def rows() -> T:
+        async with database.reading() as session:
+            return await read(session)
 
-async def _warehouse_source(sources: Sources, *, control_root: str, storage_options: StorageOptions) -> tuple[list[WarehouseRecord] | None, str | None]:
-    """The warehouse registry as records, one that is no warehouse record folded into ``sources.incomplete`` beside the
-    skips the listing itself reports."""
-    listed, error = await _registry_source(
-        sources,
-        source_name="registry:warehouses",
-        control_root=control_root,
-        storage_options=storage_options,
-        prefix=_WAREHOUSES_PREFIX,
-        required=("id", "bucket", "project"),
-    )
-    if listed is None:
-        return None, error
-    records: list[WarehouseRecord] = []
-    for raw in listed:
-        try:
-            records.append(warehouse_records.read(raw, at=f"{_WAREHOUSES_PREFIX} ({raw.get('id')})"))
-        except UnreadableWarehouseRecordError as exc:
-            sources.incomplete.append(IncompleteScan(source="registry:warehouses", reason=str(exc)))
-    return records, None
+    return await _read_async(source, rows())
 
 
 async def _trash_source(sources: Sources, *, control_root: str, storage_options: StorageOptions) -> tuple[list[TrashRecord] | None, str | None]:
@@ -858,6 +822,7 @@ async def _bucket_source(sources: Sources, bucket_client: Any) -> tuple[list[str
 async def load_sources(
     *,
     grants: GrantCensusReader | None,
+    database: Database,
     control_root: str,
     namespace_root: str,
     storage_options: StorageOptions,
@@ -879,8 +844,8 @@ async def load_sources(
         (sources.trash, sources.trash_error),
     ) = await asyncio.gather(
         _fga_source(sources, grants),
-        _project_source(sources, control_root=control_root, storage_options=storage_options),
-        _warehouse_source(sources, control_root=control_root, storage_options=storage_options),
+        _registry_rows("registry:projects", database, standing_projects),
+        _registry_rows("registry:warehouses", database, standing_warehouses),
         _bucket_source(sources, bucket_client),
         _trash_source(sources, control_root=control_root, storage_options=storage_options),
     )
@@ -975,12 +940,12 @@ def _run_category[Finding](
 def build_report(
     sources: Sources,
     *,
-    served: Mapping[str, set[str]],
+    served: Mapping[str, str],
     platform_buckets: set[str],
 ) -> ReconcileReport:
     """Run every detector whose inputs are present; record the rest as unavailable or skipped.
 
-    ``served`` is the warehouses each scanned root serves (:func:`served_by_root`), read off the same registry snapshot.
+    ``served`` is the warehouse each scanned root serves (:func:`served_by_root`), read off the same registry snapshot.
     """
     report = ReconcileReport(checked_at=datetime.now(UTC).isoformat(), incomplete=list(sources.incomplete))
     project_ids = {record.id for record in sources.project_records or []}
@@ -1220,6 +1185,7 @@ async def reconcile(
     settings: MaintenanceSettings,
     grants: GrantCensusReader | None = None,
     *,
+    database: Database,
     control_root: str | None = None,
     namespace_root: str | None = None,
     platform_buckets: Iterable[str] | None = None,
@@ -1237,7 +1203,13 @@ async def reconcile(
     The walk's two categories are skipped, not zero (:func:`_skip_walk`), so the purge's gate refuses this report.
     """
     found = await _compare_stores(
-        settings, grants, control_root=control_root, namespace_root=namespace_root, platform_buckets=platform_buckets, bucket_client=bucket_client
+        settings,
+        grants,
+        database=database,
+        control_root=control_root,
+        namespace_root=namespace_root,
+        platform_buckets=platform_buckets,
+        bucket_client=bucket_client,
     )
     _skip_walk(found.report)
     _publish(found.report)
@@ -1248,6 +1220,7 @@ async def reconcile_walking(
     settings: MaintenanceSettings,
     grants: GrantCensusReader | None = None,
     *,
+    database: Database,
     control_root: str | None = None,
     namespace_root: str | None = None,
     platform_buckets: Iterable[str] | None = None,
@@ -1256,7 +1229,13 @@ async def reconcile_walking(
     """The daily scan's drift report: the three stores compared, then every bucket listed for its datasets
     (:func:`_walk_storage`). Deletes nothing; mutates nothing."""
     found = await _compare_stores(
-        settings, grants, control_root=control_root, namespace_root=namespace_root, platform_buckets=platform_buckets, bucket_client=bucket_client
+        settings,
+        grants,
+        database=database,
+        control_root=control_root,
+        namespace_root=namespace_root,
+        platform_buckets=platform_buckets,
+        bucket_client=bucket_client,
     )
     # Blocking S3 IO, so it goes to the threadpool like every other read here.
     await run_in_threadpool(_walk_storage, found.report, settings, found.sources)
@@ -1268,6 +1247,7 @@ async def _compare_stores(
     settings: MaintenanceSettings,
     grants: GrantCensusReader | None,
     *,
+    database: Database,
     control_root: str | None,
     namespace_root: str | None,
     platform_buckets: Iterable[str] | None,
@@ -1299,6 +1279,7 @@ async def _compare_stores(
     try:
         sources = await load_sources(
             grants=grants,
+            database=database,
             control_root=resolved_control_root,
             namespace_root=resolved_namespace_root,
             storage_options=storage_options,

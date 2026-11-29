@@ -15,6 +15,7 @@ from lance_namespace import (
 )
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import run_context
 from catalog.core.base_judge import BaseJudge, GovernedStorage
@@ -34,10 +35,9 @@ from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.naming import CONTROL_ID_RE, uuid_of
-from lakehouse.problems.outage import store_refusal
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import trash
+from lakehouse.records import trash, warehouse_records
 from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.storage.options import StorageOptions
 
@@ -114,7 +114,7 @@ def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T], *, none_is_o
 
 
 class ServedWarehouse(BaseModel):
-    """Where a warehouse's names are served from, and whether every operation beneath it is suspended."""
+    """Where a warehouse's names are served from, whether every operation beneath it is suspended, and its tenant."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -122,6 +122,8 @@ class ServedWarehouse(BaseModel):
     #: The object store the root is reached at; ``None`` is the estate's ([[LH-067]]).
     endpoint: str | None = None
     deactivated: bool = False
+    #: The project that owns the warehouse; ``None`` for the estate's own, which no project owns.
+    project: str | None = None
 
 
 async def _resolve_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
@@ -137,7 +139,7 @@ async def _resolve_warehouse_root(request: Request, settings: Settings, warehous
         setattr(request.state, _REQUEST_ROOTS, roots)
     if (resolved := roots.get(warehouse_id)) is not None:
         return resolved
-    resolved = await _read_warehouse_root(settings, warehouse_id)
+    resolved = await _read_warehouse_root(request, settings, warehouse_id)
     if resolved is not None:
         roots[warehouse_id] = resolved
     return resolved
@@ -147,34 +149,30 @@ async def _resolve_warehouse_root(request: Request, settings: Settings, warehous
 _REQUEST_ROOTS = "warehouse_roots"
 
 
-async def _read_warehouse_root(settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
+async def _read_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
     """Where the warehouse a name's first segment names is served from ([[LH-593]], ADR 0206), or ``None``.
 
-    The estate's own warehouse is served from ``settings.root`` and has no record. ``None`` is a first segment that
-    names no warehouse: its names are served from no catalog (:data:`catalog.core.namespace.NO_WAREHOUSE`), so a caller
+    The estate's own warehouse is served from ``settings.root`` and has no row. ``None`` is a first segment that names no
+    warehouse that stands: its names are served from no catalog (:data:`catalog.core.namespace.NO_WAREHOUSE`), so a caller
     is answered for one exactly as for any absent name and learns nothing about which warehouses exist.
 
-    The endpoint rides along because the same record read answers it ([[LH-067]]), and the connection builder judges
-    it ([[LH-205]]). A deactivated warehouse is answered as one: who is told so is the reader's to decide
+    The endpoint rides along because the same row answers it ([[LH-067]]), and the connection builder judges it
+    ([[LH-205]]). A deactivated warehouse is answered as one: who is told so is the reader's to decide
     (:func:`require_active_warehouse`), since the status is itself something a caller holding nothing must not learn.
 
     Raises:
-        ServiceUnavailableError: The registry did not answer, or the record is not a warehouse's. Reading either as
-            "no such warehouse" would answer a tenant's name as absent on a store blip.
-        InternalError: The record is there and is not JSON, which no retry mends.
+        ServiceUnavailableError: The catalog's database did not answer. Reading that as "no such warehouse" would answer a
+            tenant's name as absent on an outage.
     """
     if warehouse_id == settings.estate_warehouse:
         return ServedWarehouse(root_uri=settings.root)
     if not names_a_registered_warehouse(warehouse_id):
         return None
-    try:
-        record = await run_in_threadpool(warehouses.get_warehouse, settings.registry_root, settings.storage_options(), warehouse_id)
-    except (OSError, ValueError) as exc:
-        log.warning("warehouse_lookup_failed", extra={"warehouse_id": warehouse_id, "error": str(exc)})
-        raise store_refusal(exc, reading=f"reading warehouse {warehouse_id!r}", so="its names cannot be routed") from exc
+    async with app_wire(request, "database", Database).reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
         return None
-    return ServedWarehouse(root_uri=record.root_uri, endpoint=record.endpoint or None, deactivated=record.is_deactivated)
+    return ServedWarehouse(root_uri=record.root_uri, endpoint=record.endpoint, deactivated=record.is_deactivated, project=record.project)
 
 
 def names_a_registered_warehouse(warehouse_id: str) -> bool:
@@ -312,15 +310,25 @@ async def get_provenance_namespace(request: Request, settings: SettingsDep) -> L
 ProvenanceNamespaceDep = Annotated[LanceNamespace | None, Depends(get_provenance_namespace)]
 
 
-def declared_base_judge(settings: Settings) -> BaseJudge:
+def declared_base_judge(settings: Settings, database: Database) -> BaseJudge:
     """The judge every door and the lifespan judge a declared base with: governed storage is the catalog's roots and the
-    buckets the warehouse registry claims."""
-    return BaseJudge.from_settings(settings, bucket_claim=warehouses.bucket_claim)
+    buckets the warehouse registry holds."""
+    return BaseJudge.from_settings(settings, held=partial(_bucket_held, database))
 
 
-def governed_storage(settings: Settings) -> GovernedStorage:
+def governed_storage(settings: Settings, database: Database) -> GovernedStorage:
     """The storage the catalog governs, as :func:`declared_base_judge` reads it: its roots and the registry's buckets."""
-    return GovernedStorage.from_settings(settings, bucket_claim=warehouses.bucket_claim)
+    return GovernedStorage.from_settings(settings, held=partial(_bucket_held, database))
+
+
+def _bucket_held(database: Database, bucket: str) -> bool:
+    """Whether a warehouse holds ``bucket``, a deleted one whose bucket keeps its bytes included, asked from the thread a
+    judge runs on."""
+    return database.read_blocking(partial(_holds, bucket=bucket))
+
+
+async def _holds(session: AsyncSession, *, bucket: str) -> bool:
+    return await warehouses.bucket_holder(session, bucket) is not None
 
 
 def warehouse_object(settings: FgaSettings, warehouse_id: str) -> str | None:
@@ -362,6 +370,12 @@ class Resolver:
         # resolves to before anyone is told the warehouse is suspended (`route_guard.authorize`), so a caller holding
         # nothing on it is answered as for any other name.
         return await _catalog_at(self._request, self._settings, await _resolve_warehouse_root(self._request, self._settings, segments[0]))
+
+    async def project_of(self, warehouse_id: str) -> str | None:
+        """The tenant owning warehouse ``warehouse_id``, or ``None`` for the estate's own warehouse or an id no warehouse
+        holds: a name's project is its first segment's warehouse's ([[LH-593]]), read as the request routes it."""
+        served = await _resolve_warehouse_root(self._request, self._settings, warehouse_id)
+        return served.project if served is not None else None
 
     async def require_active_warehouse(self, warehouse_id: str) -> None:
         """Refuse a name in a deactivated warehouse, asked once the caller is known to be admitted at the door.
@@ -518,7 +532,7 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
         ns,
         table_claims.claim_store(settings),
         resolved,
-        judge=declared_base_judge(settings),
+        judge=declared_base_judge(settings, database),
         announces=provenance_namespace.announcer(resolved.segments, settings),
         file_commit=door_commit_filer(settings),
         database=database,

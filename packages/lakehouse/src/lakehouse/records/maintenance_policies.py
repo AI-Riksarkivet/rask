@@ -31,15 +31,16 @@ from datetime import datetime
 from typing import Any, Final, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Column, DateTime, Text, and_, func, or_
+from sqlalchemy import Column, DateTime, Text, and_, any_, func, literal, or_
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Field as RowField
 from sqlmodel import SQLModel, col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import SCHEMA
-from lakehouse.records import control_prefixes, warehouse_records
-from lakehouse.records.record_store import UnreadableRecordError, put_record, read_record, record_key
+from lakehouse.records import control_prefixes
+from lakehouse.records.record_store import put_record, read_record, record_key
+from lakehouse.records.warehouse_records import WarehouseRow
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
 from lakehouse.storage.uri import split_s3_uri
@@ -53,11 +54,9 @@ __all__ = [
     "PolicyRecord",
     "PolicyRow",
     "PolicySettings",
-    "UnreadableBucketClaimError",
     "cadence_key",
     "end_table_state",
     "governing_policy",
-    "policy_project",
     "policy_record",
     "read_state",
     "resolve_policy",
@@ -76,12 +75,6 @@ type PolicyKind = Literal["table", "namespace", "project"]
 
 #: The kinds whose rows are keyed by the object's uuid; a project's is keyed by its id.
 _UUID_KEYED_KINDS: Final = frozenset({"table", "namespace"})
-
-
-class UnreadableBucketClaimError(UnreadableRecordError):
-    """Raised when the claim on a table's bucket, which names the project whose policy may govern the table, is there and
-    cannot be read as one: the project's policy may be a legal hold, so nothing that would reclaim the table's history
-    may be decided, and no later read changes it until the claim is written again."""
 
 
 class PolicyRow(SQLModel, table=True):
@@ -187,51 +180,33 @@ def policy_record(row: PolicyRow) -> PolicyRecord:
     return PolicyRecord.model_validate({**row.settings, "kind": row.kind, "id": row.name, "uuid": uuid, "buckets": row.buckets, "location": row.location})
 
 
-def policy_project(claims_root: str, storage_options: StorageOptions, location: str) -> tuple[str, str | None]:
-    """The bucket the table at ``location`` is in, and the project the claim on that bucket names: the one whose policy may
-    govern the table; ``None`` where no warehouse took the bucket or the location is on no bucket. The claim is the one the
-    catalog wrote, under ``claims_root``, when a warehouse first took the bucket.
-
-    Raises:
-        UnreadableBucketClaimError: The claim is there and cannot be read as one, so which project's policy governs is unknown.
-        OSError: The store failed the read.
-    """
-    bucket = split_s3_uri(location)[0] if on_s3(location) else ""
-    if not bucket:
-        return bucket, None
-    try:
-        return bucket, warehouse_records.bucket_project(claims_root, storage_options, bucket)
-    except ValueError as exc:
-        raise UnreadableBucketClaimError(
-            f"the claim on bucket {bucket!r}, which names the project whose policy may govern its tables, cannot be read: {exc}"
-        ) from exc
-
-
-async def governing_policy(session: AsyncSession, *, table_uuid: str, namespace_uuids: Sequence[str], bucket: str, project: str | None) -> PolicyRecord | None:
-    """The policy governing the table ``table_uuid`` names, in one query: the table's own row, else the nearest namespace's
-    in ``namespace_uuids`` (outermost first), else the row of ``project``, the project the claim on the table's ``bucket``
-    names (:func:`policy_project`), where that row names the bucket; ``None`` for the global defaults. The precedence is
-    :func:`resolve_policy`'s; the project level differs only where several project rows name one bucket, which
-    :func:`resolve_policy` refuses to choose between and the claim, written once by the warehouse that took the bucket,
-    settles.
+async def governing_policy(session: AsyncSession, *, table_uuid: str, namespace_uuids: Sequence[str], location: str) -> PolicyRecord | None:
+    """The policy governing the table ``table_uuid`` names, whose dataset is at ``location``, in one query: the table's
+    own row, else the nearest namespace's in ``namespace_uuids`` (outermost first), else the row of the project whose
+    warehouse holds the table's bucket, where that row names the bucket; ``None`` for the global defaults. The precedence
+    is :func:`resolve_policy`'s; the project level differs only where several project rows name one bucket, which
+    :func:`resolve_policy` refuses to choose between and the bucket's warehouse settles, since a bucket is one warehouse's
+    (ADR 0230 §1).
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
         InternalError: The database refused the read.
     """
+    bucket = split_s3_uri(location)[0] if on_s3(location) else ""
     wanted = [and_(col(PolicyRow.kind) == "table", col(PolicyRow.key) == table_uuid)]
     if namespace_uuids:
         wanted.append(and_(col(PolicyRow.kind) == "namespace", col(PolicyRow.key).in_(list(namespace_uuids))))
-    if project is not None:
-        wanted.append(and_(col(PolicyRow.kind) == "project", col(PolicyRow.key) == project))
+    if bucket:
+        holder = select(WarehouseRow.project).where(col(WarehouseRow.bucket) == bucket).scalar_subquery()
+        wanted.append(and_(col(PolicyRow.kind) == "project", col(PolicyRow.key) == holder, literal(bucket) == any_(col(PolicyRow.buckets))))
     rows = {(row.kind, row.key): row for row in await session.exec(select(PolicyRow).where(or_(*wanted)))}
     if (own := rows.get(("table", table_uuid))) is not None:
         return policy_record(own)
     for namespace_uuid in reversed(namespace_uuids):
         if (nearest := rows.get(("namespace", namespace_uuid))) is not None:
             return policy_record(nearest)
-    tenant = rows.get(("project", project)) if project is not None else None
-    return policy_record(tenant) if tenant is not None and bucket in tenant.buckets else None
+    tenant = next((row for (kind, _), row in rows.items() if kind == "project"), None)
+    return policy_record(tenant) if tenant is not None else None
 
 
 def resolve_policy(policies: list[PolicyRecord], uri: str, *, table_uuid: str, namespace_uuids: Sequence[str]) -> PolicyRecord | None:

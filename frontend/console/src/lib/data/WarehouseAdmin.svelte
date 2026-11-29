@@ -39,9 +39,11 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
-	/** A registered warehouse, or the estate's own (`estate`): one the root listing answers and the
-	 *  registry does not, which holds the lakehouse's own namespaces and belongs to no project. */
-	type Row = Warehouse & { estate?: boolean };
+	/** The estate's own warehouse, which the root listing answers and the registry does not: it holds
+	 *  the lakehouse's own namespaces, belongs to no project and has no row, so it carries its id alone. */
+	type EstateRow = { id: string; estate: true };
+	/** A registered warehouse, or the estate's own. */
+	type Row = (Warehouse & { estate?: false }) | EstateRow;
 
 	let warehouses = $state<Warehouse[] | null>(null);
 	let estateIds = $state<string[]>([]);
@@ -52,12 +54,6 @@
 
 	const unauthorized = $derived(warehouses === null && lastStatus === 401);
 	const offline = $derived(warehouses === null && settled && lastStatus !== 401);
-
-	// A pre-lifecycle warehouse (provisioned before the activate/deactivate feature) has no `status`
-	// field — treat that as active, so it renders active with the correct toggle direction.
-	function statusOf(w: Warehouse): string {
-		return w.status ?? 'active';
-	}
 
 	async function load(): Promise<void> {
 		const [res, served] = await Promise.all([
@@ -113,7 +109,7 @@
 		busy = true;
 		banner = null;
 		try {
-			const res = await setWarehouseActive({ id: w.id, active: statusOf(w) !== 'active' });
+			const res = await setWarehouseActive({ id: w.id, active: w.status !== 'active' });
 			if (res.ok) await load();
 			else fail(res.status, res.detail);
 		} finally {
@@ -161,21 +157,21 @@
 		},
 		{
 			id: 'project',
-			accessorKey: 'project',
+			accessorFn: (w) => (w.estate ? '' : w.project),
 			header: sortableHeader('project'),
 			cell: ({ row }) => renderSnippet(projectCell, row.original),
 			meta: { cellClass: 'font-mono' },
 		},
 		{
 			id: 'bucket',
-			accessorKey: 'bucket',
+			accessorFn: (w) => (w.estate ? '' : w.bucket),
 			header: sortableHeader('bucket'),
 			cell: ({ row }) => renderSnippet(bucketCell, row.original),
 			meta: { cellClass: 'font-mono' },
 		},
 		{
 			id: 'status',
-			accessorFn: (w) => (w.estate ? '' : statusOf(w)),
+			accessorFn: (w) => (w.estate ? '' : w.status),
 			header: sortableHeader('status'),
 			cell: ({ row }) => renderSnippet(statusCell, row.original),
 			meta: { headerClass: 'w-28' },
@@ -205,15 +201,9 @@
 	// The estate's own warehouse is listed with every project and under none, so a project filter
 	// leaves it out.
 	const shown = $derived.by((): Row[] => {
-		const estate: Row[] = estateIds.map((id) => ({
-			id,
-			project: '',
-			bucket: '',
-			root_uri: '',
-			estate: true,
-		}));
+		const estate: Row[] = estateIds.map((id) => ({ id, estate: true }));
 		const all: Row[] = [...(warehouses ?? []), ...estate];
-		return projectFilter ? all.filter((w) => w.project === projectFilter) : all;
+		return projectFilter ? all.filter((w) => !w.estate && w.project === projectFilter) : all;
 	});
 
 	const whTable = createSvelteTable({
@@ -265,7 +255,7 @@
 	{#if w.estate}
 		<span class="mut">—</span>
 	{:else}
-		<span class={['chip mono', { off: statusOf(w) !== 'active' }]}>{statusOf(w)}</span>
+		<span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span>
 	{/if}
 {/snippet}
 {#snippet actionsCell(w: Row)}
@@ -282,7 +272,7 @@
 			aria-describedby={git ? `git-${w.id}` : undefined}
 			onclick={() => toggleActive(w)}
 		>
-			{statusOf(w) === 'active' ? 'deactivate' : 'activate'}
+			{w.status === 'active' ? 'deactivate' : 'activate'}
 		</Button>
 		<Button
 			variant="ghost"
@@ -410,12 +400,11 @@
 			<dd class="mono">{drawerRow.root_uri}</dd>
 			<dt>status</dt>
 			<dd>
-				<span class={['chip mono', { off: statusOf(drawerRow) !== 'active' }]}
-					>{statusOf(drawerRow)}</span
+				<span class={['chip mono', { off: drawerRow.status !== 'active' }]}>{drawerRow.status}</span
 				>
 			</dd>
 			<dt>created</dt>
-			<dd class="mono">{drawerRow.created_at ?? '—'}</dd>
+			<dd class="mono">{drawerRow.created_at}</dd>
 			{#if declaredInGit(drawerRow)}
 				<dt>managed by</dt>
 				<dd><DeclaredInGit /></dd>

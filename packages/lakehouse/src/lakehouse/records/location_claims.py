@@ -10,10 +10,9 @@ on one dataset a destructive drop of either deletes the bytes the other still re
 THE STORE PICKS ONE HOLDER INSTEAD. A claim is one JSON record per location, keyed by the sha256 of the
 path the location decodes to (:func:`lakehouse.lancekit.base_refs.decoded_path`, so the catalog's
 percent-encoded spelling and the decoded directory are one key), created put-if-not-exists and handed
-over under its ETag (:mod:`lakehouse.storage.conditional_records`) — the ``claim_bucket`` precedent applied to a
-table location. A catalog with a relational store answers the same question inside its create transaction (a
-location overlapping another table's is refused); this estate has none, so the object store's conditional write is
-the transaction.
+over under its ETag (:mod:`lakehouse.storage.conditional_records`): the object store's conditional write is the
+transaction that picks the holder, as a relational store's would inside a create (a location overlapping another
+table's is refused). The claim lives beside the bytes it arbitrates, so the store that keeps a table keeps its claim.
 
 A RELEASE IS A REPLACE UNDER THE ETAG IT READ, NEVER A DELETE ([[LH-458]]). Once a location's record exists,
 every write to it is conditional on the record its writer judged: a release replaces its table's claim with

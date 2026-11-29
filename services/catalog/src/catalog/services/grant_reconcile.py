@@ -14,11 +14,14 @@ Every function is BLOCKING IO; callers threadpool it.
 from collections.abc import Callable
 from datetime import datetime
 
+from fastapi.concurrency import run_in_threadpool
+
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import projects, table_claims, warehouses
+from catalog.services import projects, table_claims
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.settings import FgaSettings
-from lakehouse.records import location_claims, trash
+from lakehouse.records import location_claims, trash, warehouse_records
 from lakehouse.records.warehouse_records import WarehouseRecord
 
 
@@ -58,23 +61,29 @@ def claim_refusal(claim: location_claims.LocationClaim, *, now: datetime, stands
     return None
 
 
-def ghost_refusal(settings: Settings, obj: str) -> str | None:
+async def ghost_refusal(database: Database, settings: Settings, obj: str) -> str | None:
     """Why ``obj``'s grants are not a ghost's, or ``None`` when no registry names the object; a table a held location
     claim records is judged by :func:`claim_refusal` first.
 
     Raises:
-        ValueError: A registry record cannot be read, which may be the object's.
+        ValueError: A trash record cannot be read, which may be the object's.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     kind, _, key = obj.partition(":")
     if obj in platform_objects(settings):
         return "the deployment keeps the object for itself"
     match kind:
         case "project":
-            return f"the project record {key!r} names it" if projects.get_project(settings.registry_root, settings.storage_options(), key) else None
+            async with database.reading() as session:
+                stands = await projects.get_project(session, key) is not None
+            return f"the project {key!r} stands" if stands else None
         case "warehouse":
-            return f"the warehouse record {key!r} names it" if warehouses.get_warehouse(settings.registry_root, settings.storage_options(), key) else None
+            async with database.reading() as session:
+                stands = await warehouse_records.get_warehouse(session, key) is not None
+            return f"the warehouse {key!r} stands" if stands else None
         case "table":
-            return "a trash record keeps the table for its undrop" if trash.keeps(settings.registry_root, settings.storage_options(), key) else None
+            kept = await run_in_threadpool(trash.keeps, settings.registry_root, settings.storage_options(), key)
+            return "a trash record keeps the table for its undrop" if kept else None
         case _:
             return f"no drift report finds a ghost {kind!r}, so none is judged here"
 
@@ -86,5 +95,5 @@ def tenancy_edge(record: WarehouseRecord | None, warehouse_id: str) -> fga_write
     ``project: [project]`` and no ``parent``, so the structural edge a warehouse holds is this one.
     """
     if record is None:
-        return f"no warehouse record names {warehouse_id!r}"
+        return f"no warehouse {warehouse_id!r} stands"
     return fga_writes.ClientTuple(user=fga_ids.project_object(record.project), relation="project", object=fga_ids.warehouse_object(warehouse_id))

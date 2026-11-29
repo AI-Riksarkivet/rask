@@ -14,18 +14,21 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import ServiceUnavailableError
+from psycopg import sql
 
 from catalog.api import declaration_converge
 from catalog.api.ticks import Tick
 from catalog.services import warehouses
+from lakehouse.database import SCHEMA
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
-from lakehouse.records import control_prefixes
 from tests import seeding
 from tests.app_state import app_of
+from tests.postgres_server import PostgresDatabase
 
 
 ESTATE_BUCKET = "estate"
@@ -42,11 +45,12 @@ PROBLEM = "application/problem+json"
 class Estate:
     """The catalog as deployed with a declaration mounted, and what a test reads it back through."""
 
-    def __init__(self, client: TestClient, store: Any, dex: Any, declaration: Path) -> None:  # noqa: ANN401 — root conftest's OpenFgaStore and DexIssuer
+    def __init__(self, client: TestClient, store: Any, dex: Any, declaration: Path, database_url: str) -> None:  # noqa: ANN401 — root conftest's OpenFgaStore and DexIssuer
         self.client = client
         self.store = store
         self._dex = dex
         self._declaration = declaration
+        self.database_url = database_url
 
     def declare(self, **declared: Any) -> None:
         """Replace the declaration, as a reconcile of the chart's ConfigMap does."""
@@ -61,11 +65,10 @@ class Estate:
     def bearer(self, user_id: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._dex.mint(user_id, connector=CONNECTOR, audience='lance-catalog')}"}
 
-    def record(self, warehouse_id: str) -> dict[str, str] | None:
-        """The warehouse's record as the registry stores it."""
-        settings = app_of(self.client).state.settings
-        held = warehouses.get_warehouse(settings.registry_root, settings.storage_options(), warehouse_id)
-        return held.stored() if held is not None else None
+    def record(self, warehouse_id: str) -> dict[str, Any] | None:
+        """The warehouse's row as the catalog's database holds it."""
+        held = seeding.read_warehouse(self.database_url, warehouse_id)
+        return held.model_dump(mode="json") if held is not None else None
 
 
 @contextmanager
@@ -99,7 +102,14 @@ def _catalog(moto_url: str, declaration: Path, monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.fixture
-def estate(moto_url: str, openfga_store: Any, dex_issuer: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Estate]:  # noqa: ANN401 — root conftest's fixtures
+def estate(  # noqa: PLR0913 — the root conftest's fixtures
+    moto_url: str,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    catalog_database: PostgresDatabase,
+) -> Iterator[Estate]:
     """The catalog as deployed: every caller authenticated, authorization on a real OpenFGA store of the test's own."""
     governed = {
         "RASK_OIDC_ENABLED": "true",
@@ -115,15 +125,15 @@ def estate(moto_url: str, openfga_store: Any, dex_issuer: Any, tmp_path: Path, m
     }
     declaration = tmp_path / "declaration.json"
     with _catalog(moto_url, declaration, monkeypatch, governed) as client:
-        yield Estate(client, openfga_store, dex_issuer, declaration)
+        yield Estate(client, openfga_store, dex_issuer, declaration, catalog_database.url)
 
 
 @pytest.fixture
-def open_estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Estate]:
+def open_estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[Estate]:
     """The catalog on a stack that authenticates nobody: no caller, no authorization store."""
     declaration = tmp_path / "declaration.json"
     with _catalog(moto_url, declaration, monkeypatch, {"RASK_OIDC_ENABLED": "false", "RASK_FGA_ENABLED": "false"}) as client:
-        yield Estate(client, None, None, declaration)
+        yield Estate(client, None, None, declaration, catalog_database.url)
 
 
 def _project(project_id: str, *, admin: str = "alice") -> dict[str, Any]:
@@ -382,10 +392,10 @@ def test_a_declaration_granting_what_it_may_not_converges_nothing(estate: Estate
 
 
 def test_a_tick_corrects_a_declared_warehouse_that_drifted(estate: Estate) -> None:
-    """The drift is planted on the record itself, as nothing but a write past the doors can make it."""
+    """The drift is planted on the row itself, as nothing but a write past the doors can make it."""
     _declared_acme(estate)
-    settings = app_of(estate.client).state.settings
-    warehouses.set_warehouse_status(settings.registry_root, settings.storage_options(), "acme", status="deactivated")
+    with psycopg.connect(estate.database_url, autocommit=True) as owner:
+        owner.execute(sql.SQL("UPDATE {} SET status = 'deactivated' WHERE id = 'acme'").format(sql.Identifier(SCHEMA, "warehouses")))
 
     answer = estate.tick()
 
@@ -432,20 +442,6 @@ def test_a_project_removed_from_git_is_released_and_keeps_its_data(estate: Estat
     assert (fga_ids.user_object(f"{IDP}~alice"), "admin", "project:acme") in estate.store.tuples()
     assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("self", None)
     assert estate.client.get("/v1/namespace/acme$sales/table/list", headers=alice).json()["tables"] == ["t"]
-
-
-def test_a_project_whose_record_cannot_be_read_keeps_the_admins_git_recorded_for_it(estate: Estate) -> None:
-    """Git stopped declaring the project and its record no longer reads as one. Whether it is a released project (whose
-    admins are handed over) or one that is gone (whose admins are revoked) is unknown, so the tick revokes nothing and
-    says the grants could not be converged."""
-    _released_acme(estate)
-    settings = app_of(estate.client).state.settings
-    seeding.put_record(settings.registry_root, settings.storage_options(), f"{control_prefixes.PROJECTS}/acme.json", record={"id": ["not", "text"]})
-
-    answer = estate.tick()
-
-    assert (answer.grants_revoked, answer.failed) == (0, ["unreadable:project:acme"]), "the tick tried a revoke it could not judge"
-    assert (fga_ids.user_object(f"{IDP}~alice"), "admin", "project:acme") in estate.store.tuples()
 
 
 def test_a_released_warehouse_is_changed_at_its_doors_again(estate: Estate) -> None:

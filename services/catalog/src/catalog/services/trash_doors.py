@@ -7,14 +7,12 @@ dropped, so several trashed objects may have held one, each its own uuid with it
 restores exactly the one its caller names, and asks which when the name leads to several.
 """
 
-from functools import partial
-
-from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidTableStateError
 
 from catalog.core.config import Settings
 from catalog.schemas import TrashEntry
 from catalog.services import warehouses
+from lakehouse.database import Database
 from lakehouse.records.trash import TrashRecord
 
 
@@ -45,21 +43,14 @@ def listing_key(record: TrashRecord) -> str:
     return f"{record.id or ''} {record.uuid or ''}"
 
 
-async def drop_grace_days(settings: Settings, segments: list[str]) -> float:
+async def drop_grace_days(database: Database, settings: Settings, segments: list[str]) -> float:
     """The days a recoverable drop of the object ``segments`` names stays recoverable, 0 for a destroying drop.
 
     Its warehouse's delete profile, else the estate's grace period (ADR 0146), read at the drop: the trash record stamps
     the deadline, so a profile changed later shortens no window already open.
     """
-    return await run_in_threadpool(
-        partial(
-            warehouses.grace_days_under,
-            settings.registry_root,
-            settings.storage_options(),
-            segments,
-            estate=settings.trash_grace_days,
-        )
-    )
+    async with database.reading() as session:
+        return await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
 
 
 def the_one_to_restore(records: list[TrashRecord], *, kind: str, name: str) -> TrashRecord:

@@ -27,6 +27,7 @@ from lakehouse.process.supervision import Supervisor
 from lakehouse.storage.client import S3Client
 from maintenance.core.config import get_settings as maintenance_settings
 from maintenance.runtime import standing
+from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.catalog_settings import governed_settings
 from tests.governed_catalog import GovernedCatalog, StoreTuples
@@ -37,8 +38,9 @@ from tests.integration.openfga_grants import TupleStore, act_as
 async def _standing(app: FastAPI) -> AsyncGenerator[None]:
     """What maintenance's worker stands on, started as its start starts it (`maintenance.worker`): the secret store's
     login, the object store's session and the pool on the catalog's database under its settings, their loops supervised,
-    stopped on the way out."""
-    async with Supervisor() as loops, standing(app, maintenance_settings(), loops):
+    stopped on the way out. The pool is kept on ``app.state.database`` for the passes the worker would hand it."""
+    async with Supervisor() as loops, standing(app, maintenance_settings(), loops) as stood:
+        app.state.database = stood.database
         yield
         await loops.stop()
 
@@ -144,7 +146,7 @@ def audited(maintenance: TestClient) -> dict[str, Any]:
 
     portal = maintenance.portal
     assert portal is not None, "the client was never entered, so what the worker stands on was never started"
-    return portal.call(partial(run_audit, maintenance_settings(), queue=None))
+    return portal.call(partial(run_audit, maintenance_settings(), queue=None, database=app_of(maintenance).state.database))
 
 
 def scanned(maintenance: TestClient) -> dict[str, Any]:
@@ -155,4 +157,4 @@ def scanned(maintenance: TestClient) -> dict[str, Any]:
 
     portal = maintenance.portal
     assert portal is not None, "the client was never entered, so what the worker stands on was never started"
-    return portal.call(partial(run_scan, maintenance_settings(), control=NoopControlEmitter()))
+    return portal.call(partial(run_scan, maintenance_settings(), control=NoopControlEmitter(), database=app_of(maintenance).state.database))

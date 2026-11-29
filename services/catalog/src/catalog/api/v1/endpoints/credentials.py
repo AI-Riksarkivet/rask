@@ -20,9 +20,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import InvalidTableStateError, ServiceUnavailableError, TableBranchNotFoundError
+from lance_namespace import InvalidTableStateError, TableBranchNotFoundError
 
-from catalog.api.dependencies import DatabaseDep, DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep, declared_base_judge
+from catalog.api.dependencies import DatabaseDep, DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import CurrentSubject, CurrentToken
 from catalog.core.vending import (
     TableRecords,
@@ -70,30 +70,18 @@ async def require_reclaimable_history(request: Request, table: DoorTableDep, res
     nothing on a held table, and the commit-path cleanup a held table may be armed with fires only inside a commit, which
     every catalog door disarms before it makes (``lakehouse.lancekit.auto_cleanup``). The policy is resolved as maintenance
     resolves it (``maintenance_policies.governing_policy``): the table's own row, else its nearest namespace's, else the
-    row of the project the claim on the table's bucket names. A claim that cannot be read may hide the hold, so it refuses
-    with the hold's own code, since no retry reads it otherwise until someone writes it again; a store or a database that
-    did not answer is the outage it is.
+    row of the project whose warehouse holds the table's bucket. A database that did not answer is the outage it is.
 
     Raises:
-        InvalidTableStateError: The table's policy keeps its whole history, or the claim on its bucket is there and cannot
-            be read as one (code 19).
+        InvalidTableStateError: The table's policy keeps its whole history (code 19).
         ServiceUnavailableError: The store or the catalog's database did not answer, so whether the table is held is unknown.
     """
     if requested_tier(request.query_params) != "maintain":
         return
     namespace_uuids = await _ancestor_uuids(resolver, table.resolved.segments)
-    try:
-        bucket, project = await run_in_threadpool(maintenance_policies.policy_project, settings.registry_root, settings.storage_options(), table.location)
-    except maintenance_policies.UnreadableBucketClaimError as exc:
-        raise InvalidTableStateError(
-            "the claim naming the project whose maintenance policy may govern the table cannot be read, and that policy may keep its whole history, "
-            "so no credential that could delete or rewrite it is vended"
-        ) from exc
-    except OSError as exc:
-        raise ServiceUnavailableError("the claim on the table's bucket could not be read, so no maintain-tier credential was vended") from exc
     async with database.reading() as session:
         policy = await maintenance_policies.governing_policy(
-            session, table_uuid=table.resolved.require_uuid(), namespace_uuids=namespace_uuids, bucket=bucket, project=project
+            session, table_uuid=table.resolved.require_uuid(), namespace_uuids=namespace_uuids, location=table.location
         )
     if policy is not None and policy.keeps_whole_history:
         raise InvalidTableStateError("the table's maintenance policy keeps its whole history, so no credential that could delete or rewrite it is vended")
@@ -154,7 +142,7 @@ async def vend_credentials(
         # [[LH-279]] A BASE NOTHING SANCTIONED REFUSES THE VEND, before the classification answer below can
         # route it anywhere: a writer can plant any root in its manifest, and a credential granting READ on
         # it — or a server-mediated read through it — hands over another table's bytes. 409, not a fallback.
-        bases = await run_in_threadpool(require_vendable_bases, location, facts, declared_base_judge(settings))
+        bases = await run_in_threadpool(require_vendable_bases, location, facts, table.judge)
     except Exception:
         await run_in_threadpool(table.require_held)
         raise

@@ -76,7 +76,7 @@ def test_a_project_is_read_by_a_caller_its_list_shows_it_to(
     read = estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(caller))
 
     assert read.status_code == 200, read.text
-    assert read.json() == next(listing for listing in listed.json() if listing["project"] == PROJECT)
+    assert read.json() == next(listing for listing in listed.json()["projects"] if listing["project"] == PROJECT)
     assert _recorded(caplog) == [(AuditAction.AUTHZ, AuditOutcome.ALLOW, *opened_by)]
 
 
@@ -115,4 +115,4 @@ def test_the_list_is_the_callers_projects(estate: Any, caller: str, listed: list
     answered = estate.client.get("/management/v1/projects", headers=estate.bearer(caller))
 
     assert answered.status_code == 200, answered.text
-    assert [project["project"] for project in answered.json()] == listed
+    assert (answered.json()["page_token"], [project["project"] for project in answered.json()["projects"]]) == (None, listed)

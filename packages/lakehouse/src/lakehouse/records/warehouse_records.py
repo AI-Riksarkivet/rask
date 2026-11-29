@@ -1,68 +1,58 @@
-"""READ-ONLY access to the warehouse registry, for services that are not the catalog.
+"""The warehouse registry: one row of ``rask.warehouses`` a warehouse, in the catalog's database (ADR 0230), and the
+reads every service makes of it.
 
-The catalog owns the registry and its writes (`catalog/services/warehouses.py` — provisioning,
-CAS, delete). Nothing else may import that: services share only cross-cutting libraries,
-never each other. But maintenance genuinely needs to know WHICH buckets exist, and the
-answer changes at runtime — a warehouse is provisioned by an API call, not by a config edit.
+A warehouse is one bucket owned by one project, and its id is the first segment of every name beneath it ([[LH-593]]).
+The catalog owns the writes (``catalog.services.warehouses``); the row and these reads live here because maintenance
+reads the warehouses too, as a role that may read them and change none: which buckets a pass maintains, whose project's
+policy may govern a table, which roots the purge and the trash release read.
 
-So the reader lives here, in the shared lakehouse library, deliberately narrow: it reads records and
-nothing else. It cannot write or delete, which keeps the catalog the only writer while giving
-maintenance a truthful answer. Same store shape as its siblings (one JSON per record under a prefix),
-and that primitive now exists: :mod:`lakehouse.records.record_store`.
+A bucket is one warehouse's by the table's unique constraint (:data:`WAREHOUSE_BUCKET`), and a warehouse names its
+project by a foreign key (:data:`WAREHOUSE_PROJECT`). A warehouse deleted with its bytes kept keeps its row, marked
+``deleted_at``, as the claim that keeps its bucket its project's until a delete with purge removes the bytes and the row.
+Every read here answers only the warehouses that stand.
 """
 
-import logging
+from datetime import datetime
 from enum import StrEnum
-from typing import Any, Self
+from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import Boolean, Column, DateTime, Double, Text, false, func
+from sqlmodel import Field as RowField
+from sqlmodel import SQLModel, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from lakehouse.database import SCHEMA
 from lakehouse.naming import CONTROL_ID_RE
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import UnreadableRecordError, list_every_record, parse_record, read_record
-from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
-    "REGISTRY_PREFIX",
+    "WAREHOUSE_BUCKET",
+    "WAREHOUSE_PROJECT",
     "DeleteMode",
-    "UnreadableWarehouseRecordError",
     "WarehouseRecord",
+    "WarehouseRow",
     "WarehouseStatus",
-    "bucket_project",
+    "get_warehouse",
     "maintainable_buckets",
-    "read",
-    "read_warehouse_records",
-    "record_key",
+    "standing_warehouses",
     "warehouse_record",
 ]
 
-
-log = logging.getLogger(__name__)
-
-#: Where the catalog writes warehouse records.
-REGISTRY_PREFIX = control_prefixes.WAREHOUSES
-
-
-def record_key(warehouse_id: str) -> str:
-    """The key of warehouse ``warehouse_id``'s record under the control root: one spelling for every read and write,
-    since a conditional write aimed at another key than the read's would silently do nothing."""
-    return f"{REGISTRY_PREFIX}/{warehouse_id}.json"
-
-
-#: The event stem for this registry's store warnings (`<stem>_malformed`, `<stem>_unreadable`).
-_EVENT = "warehouse_record"
+#: The constraint holding a bucket to one warehouse.
+WAREHOUSE_BUCKET: Final = "warehouses_bucket"
+#: The foreign key naming a warehouse's project.
+WAREHOUSE_PROJECT: Final = "warehouses_project_fkey"
 
 
 class DeleteMode(StrEnum):
-    """What a drop under a warehouse does (ADR 0146), as its record's ``delete_mode`` keeps it."""
+    """What a drop under a warehouse does (ADR 0146), as its row's ``delete_mode`` keeps it."""
 
     #: The table and its data are deleted at once.
     HARD = "hard"
-    #: The table is deregistered and kept recoverable for the record's ``trash_grace_days``.
+    #: The table is deregistered and kept recoverable for the row's ``trash_grace_days``.
     SOFT = "soft"
-    #: The warehouse names no profile of its own and takes the estate's grace period; a request naming it clears one,
-    #: so a declaration dropping its profile converges back to the estate's.
+    #: A request's word for "the estate's grace period": it clears the warehouse's own profile, and no row keeps it.
     ESTATE = "estate"
 
 
@@ -74,99 +64,100 @@ class WarehouseStatus(StrEnum):
     DEACTIVATED = "deactivated"
 
 
-class UnreadableWarehouseRecordError(UnreadableRecordError):
-    """Raised when a warehouse record is stored and cannot be read as one, so what it routes, quarantines or keeps is
-    unknown. Names where the record sits."""
+class WarehouseRow(SQLModel, table=True):
+    """A warehouse as the catalog's database keeps it, shaped as revision 0005 creates it."""
+
+    __tablename__ = "warehouses"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    id: str = RowField(sa_column=Column(Text, primary_key=True))
+    project: str = RowField(sa_column=Column(Text, nullable=False))
+    bucket: str = RowField(sa_column=Column(Text, nullable=False))
+    #: The object store the bucket is in, where a request named it; ``None`` is the estate's.
+    endpoint: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: The warehouse's own delete profile; ``None`` takes the estate's grace period. Held to ``hard`` and ``soft`` by the
+    #: table's CHECK, and to a grace period exactly while soft.
+    delete_mode: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    trash_grace_days: float | None = RowField(default=None, sa_column=Column(Double, nullable=True))
+    status: str = RowField(default=WarehouseStatus.ACTIVE.value, sa_column=Column(Text, nullable=False, server_default="active"))
+    protected: bool = RowField(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    protected_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: Who owns the warehouse's declaration (``git``); ``None``, its own doors do.
+    managed_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    is_primary: bool = RowField(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    created_at: datetime = RowField(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+    #: When a delete that kept the bucket's bytes ended the warehouse; ``None`` while it stands.
+    deleted_at: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    #: Who started the warehouse's delete, while it runs; ``None`` when none is running.
+    deleting_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
 
 
 class WarehouseRecord(BaseModel):
-    """A warehouse: one physical S3 bucket owned by one project, as the registry keeps it.
+    """A warehouse as its row holds it."""
 
-    The fields a reader keys on are declared, so a record whose ``bucket`` is a list is no record rather than one that
-    matches no claim. Every other field its writer stored rides along (``extra="allow"``), and :meth:`stored` writes
-    back exactly the fields the record was read with.
-    """
+    model_config = ConfigDict(frozen=True)
 
-    model_config = ConfigDict(extra="allow", frozen=True)
-
-    id: str = Field(min_length=1)
-    bucket: str = Field(min_length=1)
-    project: str = Field(min_length=1)
-    #: The root every table of the warehouse lives under.
-    root_uri: str = Field(min_length=1)
-    #: The store the bucket is in, where it is not the estate's own.
+    id: str
+    project: str
+    bucket: str
     endpoint: str | None = None
-    #: The warehouse's delete profile (ADR 0146); absent where it takes the estate's grace period. Declared because a
-    #: drop under the warehouse acts on it, so a record whose profile cannot be read is refused at the read rather than
-    #: read as some other profile.
     delete_mode: DeleteMode | None = None
-    trash_grace_days: str | None = None
-    #: Whether it serves; a record that names no status is active. Any other word is no status a door wrote, and the
-    #: record is unreadable, so no reader guesses whether a tenant is quarantined.
-    status: WarehouseStatus | None = None
-    #: The deletion-protection flag (``true`` when armed) and who armed it.
-    protected: str | None = None
+    trash_grace_days: float | None = None
+    status: WarehouseStatus = WarehouseStatus.ACTIVE
+    protected: bool = False
     protected_by: str | None = None
-    #: Who owns the warehouse's declaration (``git``); absent, its own doors do.
     managed_by: str | None = None
+    primary: bool = False
+    created_at: datetime
+    deleted_at: datetime | None = None
+    deleting_by: str | None = None
 
-    @model_validator(mode="after")
-    def _profile_is_whole(self) -> Self:
-        if (self.delete_mode is DeleteMode.SOFT) != (self.trash_grace_days is not None):
-            raise ValueError("a soft delete profile keeps its trash_grace_days, and no other profile keeps any")
-        if self.trash_grace_days is not None and not 0 < float(self.trash_grace_days) <= 365:
-            raise ValueError(f"trash_grace_days {self.trash_grace_days!r} is not between 0 and 365 days")
-        return self
+    @property
+    def root_uri(self) -> str:
+        """The root every table of the warehouse lives under: its bucket's."""
+        return f"s3://{self.bucket}"
+
+    @property
+    def is_being_deleted(self) -> bool:
+        """Whether a delete has started ending the warehouse, which no create acts on until it has ended."""
+        return self.deleting_by is not None
 
     @property
     def is_deactivated(self) -> bool:
         """Whether the warehouse is quarantined: offboarding's first step, after which nothing rewrites its data."""
         return self.status is WarehouseStatus.DEACTIVATED
 
-    @property
-    def is_protected(self) -> bool:
-        """Whether deletion protection is armed: the flag reads ``true`` in any case."""
-        return (self.protected or "").lower() == "true"
-
     def grace_days(self, *, estate: float) -> float:
-        """The days a drop under the warehouse stays recoverable, 0 for a destroying drop; ``estate`` where the record
-        names no profile of its own."""
+        """The days a drop under the warehouse stays recoverable, 0 for a destroying drop; ``estate`` where the row names
+        no profile of its own."""
         if self.delete_mode is None or self.delete_mode is DeleteMode.ESTATE:
             return estate
         return 0.0 if self.delete_mode is DeleteMode.HARD else float(self.trash_grace_days or 0)
 
-    def stored(self) -> dict[str, Any]:
-        """The record as it is written: the fields it was built or read with, and no other."""
-        return self.model_dump(mode="json", exclude_unset=True)
+
+def warehouse_record(row: WarehouseRow) -> WarehouseRecord:
+    """The warehouse ``row`` keeps, as every reader reads it."""
+    return WarehouseRecord.model_validate({**row.model_dump(exclude={"is_primary"}), "primary": row.is_primary})
 
 
-def read(raw: object, *, at: str) -> WarehouseRecord:
-    """``raw`` as a warehouse record; ``at`` names where it sits, for the refusal.
+async def get_warehouse(session: AsyncSession, warehouse_id: str) -> WarehouseRecord | None:
+    """The warehouse ``warehouse_id`` while it stands, or ``None``: no row holds the id, the row is a deleted warehouse's,
+    or the id is no control id, which no row can hold.
 
-    Raises:
-        UnreadableWarehouseRecordError: It is no warehouse record.
+    A warehouse is the first segment of every name beneath it ([[LH-593]]), so a table's warehouse is read by the table's
+    own first segment, one read whatever the registry holds. The estate's own warehouse has no row, so the caller tells
+    it apart before asking.
     """
-    return parse_record(WarehouseRecord, raw, at=at, error=UnreadableWarehouseRecordError)
+    if not CONTROL_ID_RE.fullmatch(warehouse_id):
+        return None
+    row = (await session.exec(select(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None)))).first()
+    return None if row is None else warehouse_record(row)
 
 
-def _listed_at(raw: object) -> str:
-    """Where a listed record sits, as far as the record itself says: the registry, and the id it names."""
-    named = raw.get("id") if isinstance(raw, dict) else None
-    return f"{REGISTRY_PREFIX}/ (a record naming {named!r})"
-
-
-def read_warehouse_records(control_root: str, storage_options: StorageOptions) -> list[WarehouseRecord]:
-    """Every warehouse record (unordered), read whole, for a caller making a DESTRUCTIVE decision from the listing.
-
-    A record left out may be the one naming the bucket a live table's location is under, so one that cannot be read, or
-    is no warehouse record, raises rather than being skipped. An absent prefix yields ``[]``.
-
-    Raises:
-        OSError: The store failed a read.
-        ValueError: A record is not JSON, not a JSON object, or not a warehouse record
-            (:class:`UnreadableWarehouseRecordError`).
-    """
-    return [read(raw, at=_listed_at(raw)) for raw in list_every_record(control_root, storage_options, REGISTRY_PREFIX, event=_EVENT)]
+async def standing_warehouses(session: AsyncSession) -> list[WarehouseRecord]:
+    """Every warehouse that stands, by id."""
+    rows = await session.exec(select(WarehouseRow).where(col(WarehouseRow.deleted_at).is_(None)).order_by(col(WarehouseRow.id)))
+    return [warehouse_record(row) for row in rows]
 
 
 def maintainable_buckets(records: list[WarehouseRecord]) -> list[str]:
@@ -179,38 +170,3 @@ def maintainable_buckets(records: list[WarehouseRecord]) -> list[str]:
     the next tick, having lost nothing but a cycle of maintenance.
     """
     return sorted({record.bucket for record in records if not record.is_deactivated})
-
-
-def warehouse_record(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> WarehouseRecord | None:
-    """The record of warehouse ``warehouse_id``, read by its key, or ``None`` when no record holds that id.
-
-    A warehouse is the first segment of every name beneath it ([[LH-593]]), so a table's warehouse is read here by the
-    table's own first segment, one read whatever the registry holds. The estate's own warehouse has no record, so the
-    caller tells it apart before asking. An id that is not a control id is no record's (it would name another key).
-
-    Raises:
-        ValueError: The record cannot be read as one (:class:`UnreadableWarehouseRecordError` where it is JSON).
-        OSError: The store failed the read.
-    """
-    if not CONTROL_ID_RE.fullmatch(warehouse_id):
-        return None
-    key = record_key(warehouse_id)
-    raw = read_record(control_root, storage_options, key)
-    return read(raw, at=key) if raw is not None else None
-
-
-def bucket_project(control_root: str, storage_options: StorageOptions, bucket: str) -> str | None:
-    """The project that owns ``bucket``, as the claim the catalog wrote when a warehouse first took the bucket records it;
-    ``None`` when no warehouse took it. A bucket is one project's, which the store arbitrates.
-
-    Raises:
-        ValueError: The claim cannot be read as one.
-        OSError: The store failed the read.
-    """
-    claim = read_record(control_root, storage_options, f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json")
-    if claim is None:
-        return None
-    project = claim.get("project")
-    if not isinstance(project, str) or not project:
-        raise ValueError(f"the claim on bucket {bucket!r} names no project")
-    return project

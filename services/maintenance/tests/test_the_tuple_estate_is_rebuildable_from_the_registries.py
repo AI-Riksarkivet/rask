@@ -74,7 +74,7 @@ def test_a_stranded_project_is_reported_not_re_granted() -> None:
 def test_a_record_with_no_creator_says_so_rather_than_going_quiet() -> None:
     """Worse than a stranded tenant: one with no recorded creator at all, so not even a candidate exists.
     Reported rather than skipped, because a silent skip makes an unrecoverable tenant look recovered."""
-    planned, unjustified = plan_rebuild(_report("orphaned"), _sources(projects=[{"id": "orphaned", "created_at": "x"}]))
+    planned, unjustified = plan_rebuild(_report("orphaned"), _sources(projects=[{"id": "orphaned", "created_at": "2026-08-07T06:48:27Z"}]))
 
     assert planned == []
     assert [(one.kind, one.id, "no `created_by`" in one.reason) for one in unjustified] == [("project", "orphaned", True)]

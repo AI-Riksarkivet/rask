@@ -1,13 +1,19 @@
-"""A spec listing's page size, read off its query, and the keyset pagination of a table's versions.
+"""A spec listing's page size, read off its query, the keyset pagination of a table's versions, and the opaque token a
+registry's listing resumes from.
 
 The page size is a door's concern (FastAPI's `Query` and `Depends`), so it stays with the doors. The name keyset every
 listing pages by, the doors' and the services' alike, is `catalog.core.pagination`.
 """
 
+import base64
+import binascii
 from typing import Annotated, Final
 
 from fastapi import Depends, Query
 from lance_namespace import InvalidInputError
+from pydantic import ValidationError
+
+from catalog.services.registries import ListingKey
 
 
 #: The most rows one page of a spec listing answers, and the page a listing answers a caller who names no `limit`. The
@@ -78,3 +84,26 @@ def paginate_versions(versions: list[int], page_token: str | None, limit: int | 
         return ordered, None
     page = ordered[:limit]
     return page, (str(page[-1]) if page else None)
+
+
+def listing_token(key: ListingKey | None) -> str | None:
+    """The opaque page token a registry's listing resumes after ``key`` from, ``None`` once the listing is done.
+
+    A client hands the token back as it was given and never reads it (`lance_docs/ns_catalog/spec.yaml` PageToken), so the
+    key it carries may change without a client changing.
+    """
+    return None if key is None else base64.urlsafe_b64encode(key.model_dump_json().encode()).decode()
+
+
+def read_listing_token(token: str | None) -> ListingKey | None:
+    """The key the page token ``token`` resumes after, ``None`` for the first page.
+
+    Raises:
+        InvalidInputError: ``token`` is no token a registry's listing gave.
+    """
+    if not token:
+        return None
+    try:
+        return ListingKey.model_validate_json(base64.urlsafe_b64decode(token.encode()))
+    except (binascii.Error, ValueError, ValidationError) as exc:
+        raise InvalidInputError(f"page_token {token!r} is no token this listing gave") from exc

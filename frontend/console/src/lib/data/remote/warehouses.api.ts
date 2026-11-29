@@ -27,8 +27,8 @@ const WarehouseSchema = mirrors<Wire['WarehouseResponse']>()(
 		project: v.string(),
 		bucket: v.string(),
 		root_uri: v.string(),
-		created_at: v.optional(v.nullable(v.string())),
-		status: v.optional(v.nullable(v.picklist(['active', 'deactivated']))),
+		created_at: v.string(),
+		status: v.picklist(['active', 'deactivated']),
 		/** `"git"` for a warehouse git declares, whose lifecycle its doors refuse (XC-213); absent otherwise. */
 		managed_by: v.optional(v.picklist(['git', 'self'])),
 		delete_profile: v.optional(
@@ -61,10 +61,14 @@ const DeleteWarehouseSchema = mirrors<Wire['DeleteWarehouseResponse']>()(
 	}),
 );
 
-/** Warehouse admin reads: whatever the catalog shows this caller (any signed-in user). */
-export const fetchWarehouses = query(async (): Promise<ApiResult<Warehouse[]>> =>
-	parsed(await catalogJSON('/management/v1/warehouses'), v.array(WarehouseSchema)),
-);
+/** Every warehouse the catalog shows this caller (any signed-in user), every page of `WarehouseListing`. */
+export const fetchWarehouses = query(async (): Promise<ApiResult<Warehouse[]>> => {
+	const result = parsed(
+		await catalogListing('/management/v1/warehouses', 'warehouses'),
+		mirrors<Wire['WarehouseListing']>()(v.object({ warehouses: v.array(WarehouseSchema) })),
+	);
+	return result.ok ? { ok: true, data: result.data.warehouses } : result;
+});
 
 /** One warehouse record — the hierarchy drill-down's warehouse page (can_get_metadata gated). */
 export const fetchWarehouse = query(v.string(), async (id): Promise<ApiResult<Warehouse>> =>

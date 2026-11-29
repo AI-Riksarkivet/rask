@@ -11,36 +11,32 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
 
 import boto3
 import lance_namespace
 import pytest
 from fastapi import Request
-from lance_namespace import InternalError, InvalidInputError, LanceNamespace, PermissionDeniedError, ServiceUnavailableError, TableNotFoundError
+from lance_namespace import InvalidInputError, LanceNamespace, PermissionDeniedError, ServiceUnavailableError, TableNotFoundError
 from moto import mock_aws
 from openfga_sdk.client import OpenFgaClient
-from pydantic import SecretStr
 from unfiled_announcer import unfiled
 
-from catalog.api import dependencies
 from catalog.api.authz import door_gates, hierarchy, object_grants, warehouse_grants
 from catalog.api.authz.context import AuthzContext
 from catalog.api.security import Caller
 from catalog.core.config import Settings
 from catalog.core.vending import ModeBVendor
-from catalog.services import projects as proj_svc
 from catalog.services import warehouses
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_provision, fga_reads, fga_writes
-from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.errors import StoreRefusedError
-from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import request_on
 from tests.callers import person
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings, governed_settings
-from tests.integration.store_requests import counted
+from tests.postgres_server import PostgresDatabase
 
 
 def _root(tmp_path: Any) -> str:
@@ -199,12 +195,13 @@ def _request(settings: Settings) -> Request:
 _ROOT_OBJECT = str(Settings.model_fields["fga_root_object"].default)
 
 
-def _on(store: Any, call: Callable[[OpenFgaClient], Awaitable[Any]]) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
-    """Run ``call`` with an OpenFGA client on ``store``, the test's own store on the pinned server, as the catalog holds one."""
+def _on(store: Any, call: Callable[[OpenFgaClient, Database], Awaitable[Any]]) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
+    """Run ``call`` with an OpenFGA client on ``store``, the test's own store on the pinned server, and the catalog's
+    database, as the catalog holds them."""
 
     async def _run() -> Any:  # noqa: ANN401 — the door's answer
-        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
-            return await call(client)
+        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client, opened_catalog_database() as database:
+            return await call(client, database)
 
     return asyncio.run(_run())
 
@@ -215,8 +212,9 @@ def _create_as(settings: Settings, name: str, body: Any, store: Any) -> Any:  # 
 
     return _on(
         store,
-        lambda client: wh_ep.create_warehouse(
+        lambda client, database: wh_ep.create_warehouse(
             context=AuthzContext(client=client, settings=settings, token=person(name)),
+            database=database,
             request=_request(settings),
             control=NoopControlEmitter(),
             vendor=ModeBVendor(),  # the default `get_vendor` falls back to: no direct credentials, so the probe skips
@@ -231,26 +229,32 @@ def _create_project_as(settings: Settings, token: Caller, body: Any, store: Any)
 
     return _on(
         store,
-        lambda client: proj_ep.create_project(
-            context=AuthzContext(client=client, settings=settings, token=token), announcer=unfiled(NoopControlEmitter()), body=body
+        lambda client, database: proj_ep.create_project(
+            context=AuthzContext(client=client, settings=settings, token=token), database=database, announcer=unfiled(NoopControlEmitter()), body=body
         ),
     )
 
 
-def test_require_project_exists_refuses_an_unknown_tenant(tmp_path: Path) -> None:
+def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: PostgresDatabase) -> None:
     """The guard that REPLACED the bootstrap exception: an unknown project is a 404 (spec code 4,
-    problem body) whose detail names the fix — POST /management/v1/projects. Existence comes from the registry,
+    problem body) whose detail names the fix — POST /management/v1/projects. Existence comes from the project's row,
     identically for every caller, which is why it runs before authz."""
-    settings = governed_settings(control_root=f"file://{tmp_path}")
+
+    async def required(project: str) -> None:
+        async with opened_catalog_database() as database:
+            await hierarchy.require_project_exists(database, project)
+
     with pytest.raises(TableNotFoundError) as exc:
-        asyncio.run(hierarchy.require_project_exists(settings, "ghost"))
+        asyncio.run(required("ghost"))
     assert "POST /management/v1/projects" in str(exc.value)
-    # …and an existing record passes untouched.
-    seeding.put_project(f"file://{tmp_path}", StorageOptions(), {"id": "acme", "created_at": "t", "created_by": "x"})
-    asyncio.run(hierarchy.require_project_exists(settings, "acme"))
+    # …and an existing project passes untouched.
+    seeding.put_project(catalog_database.url, {"id": "acme", "created_by": "x"})
+    asyncio.run(required("acme"))
 
 
-def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, catalog_database: PostgresDatabase
+) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     """Decision 1 end to end, on the real model: the estate admin mints the TENANT at POST /management/v1/projects (the
     estate door, ``can_create_project`` on the root), its record and her ``project#admin`` tuple in one operation, and every
     warehouse after that passes on the project's OWN rung: with her estate standing withdrawn she still creates them, and a
@@ -276,10 +280,10 @@ def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(tmp_
         assert ("user:dex~alice", "owner", f"warehouse:{warehouse_id}") in openfga_store.tuples()
     with pytest.raises(PermissionDeniedError):
         _create_as(settings, "carol", CreateWarehouseRequest(id="acme-carol", project="acme"), openfga_store)
-    assert warehouses.get_warehouse(settings.registry_root, StorageOptions(), "acme-carol") is None
+    assert seeding.read_warehouse(catalog_database.url, "acme-carol") is None
 
 
-def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing(tmp_path: Any, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing(tmp_path: Any, openfga_store: Any, catalog_database: PostgresDatabase) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     """LH-433: a machine never becomes a tenant's admin. A provisioning identity (ADR 0143's operator) that
     creates a project must name the person who administers it; it is refused 400 before anything is written
     when it names nobody or a service account's subject, and when it names a person only that person is seeded."""
@@ -295,7 +299,7 @@ def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing
     for unnamed in (None, "kubernetes~system:serviceaccount:rask:rask-sa-web", "kubernetes~system:serviceaccount:ops:provisioner"):
         with pytest.raises(InvalidInputError):
             _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin=unnamed), openfga_store)
-        assert proj_svc.list_projects(settings.registry_root, StorageOptions()) == [], f"a refused create ({unnamed!r}) wrote the tenant anyway"
+        assert seeding.read_project(catalog_database.url, "acme") is None, f"a refused create ({unnamed!r}) wrote the tenant anyway"
 
     minted = _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin="dex~alice"), openfga_store)
 
@@ -305,7 +309,9 @@ def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing
     )
 
 
-def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, catalog_database: PostgresDatabase
+) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     # Fail-closed at BOTH doors, before ANY side effect: the project door 403s a non-estate-admin, and
     # the warehouse door 404s the unknown tenant (there is no side door left that would mint it). No
     # bucket, no registry record, no tuple either way.
@@ -322,48 +328,8 @@ def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(tmp_path: Any, m
     with pytest.raises(TableNotFoundError):
         _create_as(settings, "mallory", CreateWarehouseRequest(id="evil-wh", project="evil"), openfga_store)
     assert provisioned == []
-    assert proj_svc.list_projects(settings.registry_root, StorageOptions()) == []
-    assert warehouses.list_warehouses(settings.registry_root, StorageOptions()) == []
+    assert (seeding.read_project(catalog_database.url, "evil"), seeding.read_warehouse(catalog_database.url, "evil-wh")) == (None, None)
     assert openfga_store.tuples() == {("user:dex~alice", "admin", _ROOT_OBJECT)}
-
-
-# --------------------------------------------------------------------------- #
-# routing isolation guards (audit F3/F4)
-# --------------------------------------------------------------------------- #
-
-
-def _bare_request() -> Request:
-    return request_on()
-
-
-def test_a_first_segment_no_record_names_is_served_from_the_estate_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A name under no warehouse is read in the estate's own catalog, where it is absent: the caller is answered as for
-    # any absent name, and learns nothing about which warehouses exist.
-    monkeypatch.setattr(warehouses, "get_warehouse", lambda *_a, **_k: None)
-    assert asyncio.run(dependencies._resolve_warehouse_root(_bare_request(), governed_settings(), "wh-a")) is None
-
-
-@pytest.mark.parametrize(
-    ("failure", "refusal"),
-    [
-        pytest.param(
-            OSError("AWS Error NETWORK_CONNECTION during GetObject operation: curlCode: 28, Timeout was reached"), ServiceUnavailableError, id="outage"
-        ),
-        pytest.param(ValueError("Expecting value: line 1 column 1 (char 0)"), InternalError, id="unreadable-record"),
-    ],
-)
-def test_a_warehouse_record_that_cannot_be_read_is_never_read_as_no_warehouse(
-    monkeypatch: pytest.MonkeyPatch, failure: Exception, refusal: type[Exception]
-) -> None:
-    """Read as "no such warehouse", either failure would serve a tenant's name from the estate's root. A store that did
-    not answer is the retryable 503; a record that is there and cannot be read is a 500, which no retry mends."""
-
-    def boom(*_a: object, **_k: object) -> dict[str, str] | None:
-        raise failure
-
-    monkeypatch.setattr(warehouses, "get_warehouse", boom)
-    with pytest.raises(refusal):
-        asyncio.run(dependencies._resolve_warehouse_root(_bare_request(), governed_settings(), "wh-a"))
 
 
 # --------------------------------------------------------------------------- #
@@ -391,19 +357,3 @@ def test_reserved_bucket_set_defaults_collapse_to_the_root_bucket() -> None:
     assert s.reserved_bucket_set == frozenset({"lance-catalog"})
     local = catalog_settings(root="file:///tmp/cat")
     assert local.reserved_bucket_set == frozenset()
-
-
-def test_a_warehouse_record_the_store_does_not_serve_is_an_outage_never_a_record_to_skip(moto_url: str) -> None:
-    """A record the store did not answer says nothing about the record, so the reader raises the outage (503, code 17),
-    tolerant listing or strict, where it skips one that is there and cannot be read as one ([[LH-572]]): skipped, it
-    would read as a corrupt record no retry mends. Over a real S3 server, whose GET of the record answers 503."""
-    bucket = f"reg-{uuid4().hex[:8]}"
-    boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
-    with counted(moto_url) as store:
-        so = lance_storage_options(store.url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
-        seeding.put_warehouse(f"s3://{bucket}", so, {"id": "wh-a", "bucket": "bkt-a", "root_uri": "s3://bkt-a", "project": "acme", "created_at": "t"})
-        with (
-            store.answering_unavailable(lambda request: request.method == "GET" and request.path.endswith("/_warehouses/wh-a.json")),
-            pytest.raises(ServiceUnavailableError, match="did not answer"),
-        ):
-            warehouses.list_warehouses(f"s3://{bucket}", so)

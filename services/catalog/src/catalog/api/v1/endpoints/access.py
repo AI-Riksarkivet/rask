@@ -535,7 +535,7 @@ async def _change_access(
         admitted = ", ".join(sorted(fga_model.type_restrictions(fga_type, body.relation)))
         raise InvalidInputError(f"{body.relation!r} on {fga_type} cannot name {grantee}: the model lets it name {admitted}")
     if change.granted:
-        await grant_authority.refuse_a_cross_tenant_role_grant(client, grantee, fga_type=fga_type, segments=segments, settings=context.settings)
+        await grant_authority.refuse_a_cross_tenant_role_grant(client, grantee, fga_type=fga_type, segments=segments, resolver=resolver)
     tup = fga_writes.ClientTuple(user=grantee, relation=body.relation, object=obj)
     event = change.event
     told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)

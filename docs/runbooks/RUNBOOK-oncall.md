@@ -309,6 +309,10 @@ object to the same tick, so the alert names exactly what the estate does not hol
 - `warehouse:<id>`: its project is not declared and has no record (404), its bucket is reserved or claimed by another
   project (400, 409), its store failed the probe (400) or could not be probed (503), or its id is registered to another
   project (409).
+- `project:<id>` or `warehouse:<id>` with `is being deleted` (409): a delete of it began at its door before git
+  declared it, and has not ended (`deleting_by` on its row names who began it). Every tick fails it until that delete
+  ends; a delete that died is finished by sending it again, as its starter sent it, and the next tick makes the object
+  as git declares it.
 - `grant:…`: the object it names has no registry record, or OpenFGA did not answer.
 - `revoke:project:<id>#admin`: without the admin git stopped declaring, the project's `admin` would reach no person (the
   admin tuples left are roles nobody is in), so it is never revoked (409). Declare another admin first.
@@ -693,11 +697,8 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   `maintenance_unrecorded_base`, `trash_purge_refused` and `maintenance_orphan_check` logs.
 - `MaintenanceTableParked` (warning): maintenance of a table has been parked in the last day, so its
   versions are not reclaimed. First check: `lance_maintenance_refused_by` — `vend_denied` (403: no `can_maintain` on the id, or a stale
-  `lineage.dataset_id` stamp), `table_not_governed` (404), or `policy_unreadable` (the claim on the table's bucket,
-  which names the project whose policy may govern the table, cannot be read as one, so that policy may be a legal hold:
-  the claim under `_warehouses/bucket-claims/` is the catalog's, written when a warehouse first took the bucket); the
-  `maintenance_vend_denied` and `maintenance_table_not_governed` WARNING lines name the dataset, and the
-  `maintenance_bucket_claim_unreadable` ERROR line names the table and the claim's fault.
+  `lineage.dataset_id` stamp) or `table_not_governed` (404); the `maintenance_vend_denied` and
+  `maintenance_table_not_governed` WARNING lines name the dataset.
 - `MaintenanceDriftRising` (warning): a drift category of the hourly audit's report grew in two hours, so something is
   producing it now; a gating category also blocks the trash purge. First check: the `reconcile_drift` log line for the
   category, which names the objects.

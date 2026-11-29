@@ -12,7 +12,7 @@ from lance_namespace import PermissionDeniedError
 from pydantic import BaseModel, ConfigDict
 
 from catalog.api.security import Caller, actor_of
-from catalog.services.control_records import GIT
+from catalog.services.registries import GIT
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 

@@ -215,21 +215,28 @@ export LANCE_REST_E2E_URL="http://$CATALOG"
 # namespaces as `<LANCE_E2E_WAREHOUSE>$<namespace>` through the spec's own door: the project's oldest active warehouse,
 # so a suite's grants are the project's, or else the estate's own warehouse, the first segment of the release's
 # provenance namespace, which belongs to no project.
-# `GET /management/v1/warehouses` answers a BARE LIST (92 records on this estate), not an envelope — measured
-# 2026-09-06. Handle the envelope shapes too rather than pinning the bare one: this is discovery, and
-# a runner that dies on a response shape is the failure it exists to prevent.
-WAREHOUSE="$(authorized "$ALICE" -s -m 15 "http://$CATALOG/management/v1/warehouses" | uv run python -c "
-import json, os, sys
-try:
-    body = json.load(sys.stdin)
-except Exception:
-    sys.exit()
-if isinstance(body, list):
-    records = body
-elif isinstance(body, dict):
-    records = body.get('warehouses') or body.get('items') or []
-else:
-    records = []
+# `GET /management/v1/warehouses` answers a page, `{"warehouses": [...], "page_token": ...}`, and every page is read by
+# following its token, the bearer handed over on stdin as `authorized` hands it to curl. A page that cannot be read ends
+# the discovery with what was read, never the run: this is discovery, and a runner that dies on a response shape is the
+# failure it exists to prevent.
+WAREHOUSE="$(printf '%s\n' "$ALICE" | E2E_CATALOG_URL="http://$CATALOG" uv run python -c "
+import json, os, sys, urllib.parse, urllib.request
+token = sys.stdin.readline().strip()
+records, following = [], None
+while True:
+    query = '?' + urllib.parse.urlencode({'page_token': following}) if following else ''
+    request = urllib.request.Request(os.environ['E2E_CATALOG_URL'] + '/management/v1/warehouses' + query, headers={'authorization': 'Bearer ' + token})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            page = json.load(answer)
+    except Exception:
+        break
+    if not isinstance(page, dict) or not isinstance(page.get('warehouses'), list):
+        break
+    records.extend(page['warehouses'])
+    following = page.get('page_token')
+    if not isinstance(following, str) or not following:
+        break
 project = os.environ.get('LANCE_E2E_PROJECT', 'acme')
 # ACTIVE only, and the oldest first: a suite wants the estate's settled warehouse, not one a previous e2e run minted
 # and may yet remove.

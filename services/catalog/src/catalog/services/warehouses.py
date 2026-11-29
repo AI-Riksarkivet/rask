@@ -1,20 +1,26 @@
-"""The warehouse registry and its bucket provisioning: the admin control plane.
+"""The warehouse registry's writes and the reads the catalog's doors make, and the warehouse's bucket: one row of
+``rask.warehouses`` a warehouse (ADR 0230, ``lakehouse.records.warehouse_records``).
 
-A warehouse is one S3 bucket owned by one project (``lakehouse/governed/auth/model.fga``), holding its own directory
-catalog, and its id is the first segment of every name beneath it ([[LH-593]], ADR 0206): a table created as
-``acme$bronze$t`` lands in warehouse ``acme``'s bucket and is absent from every other.
+A warehouse is one bucket owned by one project, and its id is the first segment of every name beneath it ([[LH-593]],
+ADR 0206): a table created as ``acme$bronze$t`` lands in warehouse ``acme``'s bucket and is absent from every other.
+A bucket is one warehouse's by the table's unique constraint, so of two creates naming one bucket the database admits
+one. A delete that keeps the bucket's bytes keeps the warehouse's row, marked ``deleted_at``: the row is the claim that
+keeps the bucket its project's, so no other project registers a bucket still holding this project's data, until a delete
+with purge removes the bytes and then the row. A row marked deleted is no warehouse to any door but the two that may act
+on it: a create of the same id, project and bucket, which brings it back, and a delete with purge.
 
-The registry is a set of JSON objects under ``<control_root>/_warehouses/``, one ``<id>.json`` per warehouse; there is
-no database. Bucket creation uses boto3 ``create_bucket``, idempotent: an existing bucket the catalog owns is a no-op.
-All IO here is blocking; callers threadpool it.
+Bucket creation uses boto3 ``create_bucket``, idempotent: an existing bucket the catalog owns is a no-op. The bucket's
+IO here is blocking, and its callers threadpool it; the registry's reads and writes take the request's session.
 """
 
 import logging
+from collections.abc import Mapping
 from contextlib import suppress
 from itertools import batched
-from typing import Any
+from typing import Any, Final
 
 from lance_namespace import (
+    ConcurrentModificationError,
     CreateNamespaceRequest,
     DescribeNamespaceRequest,
     InternalError,
@@ -22,77 +28,320 @@ from lance_namespace import (
     NamespaceAlreadyExistsError,
     NamespaceNotFoundError,
 )
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, func, select, tuple_, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.identifiers import warehouse_of, with_minted_uuid
-from catalog.services.control_records import (
-    BucketClaimRecord,
-    ProtectionChange,
-    read_json,
-    validated_or_refuse,
-    with_manager,
-    with_protection,
-)
-from lakehouse.naming import CATALOG_DELIMITER, CONTROL_ID_RE
+from catalog.services.registries import ListingKey, ProtectionChange, protection_values
+from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import control_prefixes, trash
-from lakehouse.records.record_store import delete_record, read_listing
+from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
-from lakehouse.records.warehouse_records import DeleteMode, UnreadableWarehouseRecordError, WarehouseRecord, record_key
-from lakehouse.records.warehouse_records import read as read_warehouse_record
+from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseRow, WarehouseStatus, get_warehouse, warehouse_record
 from lakehouse.storage import stored_objects
-from lakehouse.storage.conditional_records import RecordExistsError, RecordMissingError, create_json, exchange_json, mutate_json
 from lakehouse.storage.errors import BucketExistsError, BucketNotFoundError, store_call
 from lakehouse.storage.options import DEFAULT_REGION, StorageOptions, object_client
 
 
 log = logging.getLogger(__name__)
 
-_REGISTRY_PREFIX = control_prefixes.WAREHOUSES
+#: Every column of a warehouse's row, as a write's RETURNING reads it back.
+_COLUMNS: Final = (
+    col(WarehouseRow.id),
+    col(WarehouseRow.project),
+    col(WarehouseRow.bucket),
+    col(WarehouseRow.endpoint),
+    col(WarehouseRow.delete_mode),
+    col(WarehouseRow.trash_grace_days),
+    col(WarehouseRow.status),
+    col(WarehouseRow.protected),
+    col(WarehouseRow.protected_by),
+    col(WarehouseRow.managed_by),
+    col(WarehouseRow.is_primary),
+    col(WarehouseRow.created_at),
+    col(WarehouseRow.deleted_at),
+    col(WarehouseRow.deleting_by),
+)
 
 
-#: The record fields holding a warehouse's delete profile, as strings like every record field.
-DELETE_MODE = "delete_mode"
-TRASH_GRACE_DAYS = "trash_grace_days"
+def _written(row: Mapping[str, Any] | None) -> WarehouseRecord | None:
+    return None if row is None else warehouse_record(WarehouseRow.model_validate(dict(row)))
+
+
+class WantedWarehouse(BaseModel):
+    """What a create asks of a warehouse: the fields a create owns, each ``None`` where it names nothing.
+
+    ``endpoint`` names the store the bucket is in ([[LH-067]]), the empty string re-pointing a warehouse at the estate's;
+    ``delete_mode`` is its delete profile (ADR 0146), :attr:`DeleteMode.ESTATE` clearing it back to the estate's grace
+    period, with ``trash_grace_days`` beside a soft one; ``protection`` arms or clears its deletion protection
+    ([[LH-548]]); ``primary`` arms the project's primary mark, which a create naming nothing carries forward.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    project: str
+    bucket: str
+    endpoint: str | None = None
+    delete_mode: DeleteMode | None = None
+    trash_grace_days: float | None = None
+    protection: ProtectionChange | None = None
+    primary: bool = False
 
 
 def grace_days(record: WarehouseRecord | None, *, estate: float) -> float:
     """The days a drop under the warehouse ``record`` stays recoverable, 0 for a destroying drop.
 
-    A warehouse that names no profile, and the estate's own warehouse, which has no record, take the estate's grace period.
+    A warehouse that names no profile, and the estate's own warehouse, which has no row, take the estate's grace period.
     """
     return estate if record is None else record.grace_days(estate=estate)
 
 
-def _record(raw: object, *, path: str) -> WarehouseRecord:
-    """``raw`` as a warehouse record, for a reader whose only other answer is "absent".
-
-    A singular read has no skip list to hand back, so a record nobody can parse refuses rather than reading as
-    unregistered: for a warehouse's own doors an absent record is a 404, and for the router it is "no such warehouse"
-    ([[LH-593]]), which would answer every one of a tenant's names as not there. `InternalError` (code 18), as every
-    record that is there and cannot be read answers (`lakehouse.problems.outage.store_refusal`): only a write to the record
-    clears it, so the caller is not told to try again.
-
-    Raises:
-        InternalError: The record cannot be read as a warehouse's.
-    """
-    try:
-        return read_warehouse_record(raw, at=path)
-    except UnreadableWarehouseRecordError as exc:
-        log.warning("warehouse_record_malformed", extra={"path": path, "error": str(exc)})
-        raise InternalError(f"control record {path!r} could not be read as a warehouse's — refusing rather than treating it as absent") from exc
-
-
-def grace_days_under(control_root: str, storage_options: StorageOptions, segments: list[str], *, estate: float) -> float:
+async def grace_days_under(session: AsyncSession, segments: list[str], *, estate: float) -> float:
     """The days a drop of the object ``segments`` names stays recoverable: its warehouse's profile, read now.
 
-    The warehouse is the name's first segment ([[LH-593]]); the estate's own warehouse, which has no record, takes
-    ``estate``. Read at the drop and stamped on the trash record, so a profile changed later shortens no window
-    already open.
+    The warehouse is the name's first segment ([[LH-593]]); the estate's own warehouse, which has no row, takes ``estate``.
+    Read at the drop and stamped on the trash record, so a profile changed later shortens no window already open.
     """
-    if not segments or not CONTROL_ID_RE.fullmatch(segments[0]):
+    if not segments:
         return estate
-    return grace_days(get_warehouse(control_root, storage_options, segments[0]), estate=estate)
+    return grace_days(await get_warehouse(session, segments[0]), estate=estate)
+
+
+async def warehouse_row(session: AsyncSession, warehouse_id: str) -> WarehouseRecord | None:
+    """The row holding the id ``warehouse_id``, a deleted warehouse's included, or ``None``."""
+    row = (await session.exec(select(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id))).first()
+    return None if row is None else warehouse_record(row)
+
+
+async def bucket_holder(session: AsyncSession, bucket: str) -> WarehouseRecord | None:
+    """The warehouse holding ``bucket``, a deleted one whose bucket keeps its bytes included, or ``None`` while no row
+    holds it."""
+    row = (await session.exec(select(WarehouseRow).where(col(WarehouseRow.bucket) == bucket))).first()
+    return None if row is None else warehouse_record(row)
+
+
+async def project_of(session: AsyncSession, warehouse_id: str) -> str | None:
+    """The tenant owning warehouse ``warehouse_id``, or ``None`` for the estate's own warehouse or an id no warehouse holds.
+
+    A name's project is its first segment's warehouse's ([[LH-593]]). Its consumers are the run rule's admin, a label's
+    project, a role grant's tenant, and lineage's ``rask_lance.project`` facet, where ``None`` costs an event its watchers
+    and never its author.
+    """
+    record = await get_warehouse(session, warehouse_id)
+    return record.project if record is not None else None
+
+
+async def served_ids(session: AsyncSession, *, estate: str) -> list[str]:
+    """Every warehouse a name may begin with, the estate's own among those that stand, sorted."""
+    ids = await session.exec(select(WarehouseRow.id).where(col(WarehouseRow.deleted_at).is_(None)))
+    return sorted({estate, *ids})
+
+
+async def served_ids_after(session: AsyncSession, *, estate: str, after: str | None, limit: int) -> list[str]:
+    """Up to ``limit`` of :func:`served_ids` after the id ``after``, in order: the keyset a root listing pages by."""
+    statement = select(WarehouseRow.id).where(col(WarehouseRow.deleted_at).is_(None))
+    if after is not None:
+        statement = statement.where(col(WarehouseRow.id) > after)
+    ids = list(await session.exec(statement.order_by(col(WarehouseRow.id)).limit(limit)))
+    return sorted({*ids, *([estate] if after is None or estate > after else [])})[:limit]
+
+
+async def warehouse_page(session: AsyncSession, *, after: ListingKey | None, limit: int) -> list[WarehouseRecord]:
+    """Up to ``limit`` warehouses that stand, after ``after`` in their listing's order (creation time, then id)."""
+    statement = select(WarehouseRow).where(col(WarehouseRow.deleted_at).is_(None))
+    if after is not None:
+        statement = statement.where(tuple_(col(WarehouseRow.created_at), col(WarehouseRow.id)) > tuple_(after.created_at, after.id))
+    rows = await session.exec(statement.order_by(col(WarehouseRow.created_at), col(WarehouseRow.id)).limit(limit))
+    return [warehouse_record(row) for row in rows]
+
+
+async def warehouses_of(session: AsyncSession, projects: list[str]) -> dict[str, list[WarehouseRecord]]:
+    """The warehouses that stand in each of ``projects``, by id; a project holding none is absent."""
+    rows = await session.exec(
+        select(WarehouseRow).where(col(WarehouseRow.project).in_(projects), col(WarehouseRow.deleted_at).is_(None)).order_by(col(WarehouseRow.id))
+    )
+    held: dict[str, list[WarehouseRecord]] = {}
+    for row in rows:
+        held.setdefault(row.project, []).append(warehouse_record(row))
+    return held
+
+
+async def named_by(session: AsyncSession, project: str) -> list[WarehouseRecord]:
+    """Every row naming ``project``, by id: the warehouses that stand and those deleted with their bytes kept."""
+    rows = await session.exec(select(WarehouseRow).where(col(WarehouseRow.project) == project).order_by(col(WarehouseRow.id)))
+    return [warehouse_record(row) for row in rows]
+
+
+def _profile_values(wanted: WantedWarehouse) -> dict[str, Any]:
+    """The delete-profile columns ``wanted`` writes, none where it names no profile."""
+    if wanted.delete_mode is None:
+        return {}
+    if wanted.delete_mode is DeleteMode.ESTATE:
+        return {"delete_mode": None, "trash_grace_days": None}
+    return {"delete_mode": wanted.delete_mode.value, "trash_grace_days": wanted.trash_grace_days if wanted.delete_mode is DeleteMode.SOFT else None}
+
+
+async def add(session: AsyncSession, wanted: WantedWarehouse) -> WarehouseRecord | None:
+    """Insert the warehouse ``wanted`` names, active, at the database's time; ``None`` when a row holds its id or its bucket,
+    as a create racing this one may have just made it. Its project's row must stand: the caller holds it
+    (``catalog.services.projects.hold_project``)."""
+    values: dict[str, Any] = {
+        "id": wanted.id,
+        "project": wanted.project,
+        "bucket": wanted.bucket,
+        "endpoint": wanted.endpoint or None,
+        "is_primary": wanted.primary,
+        **_profile_values(wanted),
+    }
+    if wanted.protection is not None and wanted.protection.protected:
+        values |= {"protected": True, "protected_by": wanted.protection.by}
+    inserted = await session.exec(insert(WarehouseRow).values(**values).on_conflict_do_nothing().returning(*_COLUMNS))
+    return _written(inserted.mappings().first())
+
+
+async def converge(session: AsyncSession, wanted: WantedWarehouse) -> tuple[WarehouseRecord, WarehouseRecord] | None:
+    """Write what ``wanted`` names onto the standing warehouse of its id, project and bucket; the row as it stood and as
+    written, or ``None`` when no such warehouse stands.
+
+    Only the fields the create names are written, each against the row as it stands under its lock, so a deactivation,
+    an arming or a mark landing beside the create is kept: ``endpoint``, the delete profile and protection where named,
+    and the primary mark where armed.
+    """
+    statement = select(WarehouseRow).where(
+        col(WarehouseRow.id) == wanted.id,
+        col(WarehouseRow.project) == wanted.project,
+        col(WarehouseRow.bucket) == wanted.bucket,
+        col(WarehouseRow.deleted_at).is_(None),
+        col(WarehouseRow.deleting_by).is_(None),
+    )
+    standing = (await session.exec(statement.with_for_update())).first()
+    if standing is None:
+        return None
+    replaced = warehouse_record(standing)
+    values: dict[str, Any] = _profile_values(wanted)
+    if wanted.endpoint is not None:
+        values["endpoint"] = wanted.endpoint or None
+    if wanted.protection is not None:
+        values |= protection_values(wanted.protection, protected=col(WarehouseRow.protected), protected_by=col(WarehouseRow.protected_by))
+    if wanted.primary:
+        values["is_primary"] = True
+    if not values:
+        return replaced, replaced
+    written = await _updated(session, wanted.id, values)
+    if written is None:
+        raise InternalError(f"warehouse {wanted.id!r} was locked for its write and then not found")
+    return replaced, written
+
+
+async def _updated(session: AsyncSession, warehouse_id: str, values: dict[str, Any], *, project: str | None = None) -> WarehouseRecord | None:
+    """Write ``values`` on the standing warehouse ``warehouse_id`` (of ``project``, where named); the row as written, or
+    ``None`` when no such warehouse stands.
+
+    Raises:
+        ConcurrentModificationError: The warehouse's delete has started; no change but its delete's lands until it has ended.
+    """
+    standing = [col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None)]
+    if project is not None:
+        standing.append(col(WarehouseRow.project) == project)
+    written = await session.exec(update(WarehouseRow).where(*standing, col(WarehouseRow.deleting_by).is_(None)).values(**values).returning(*_COLUMNS))
+    if (row := written.mappings().first()) is not None:
+        return _written(row)
+    if (await session.exec(select(WarehouseRow.id).where(*standing))).first() is not None:
+        raise ConcurrentModificationError(f"warehouse {warehouse_id!r} is being deleted; nothing changes it until its delete has ended it")
+    return None
+
+
+async def set_status(session: AsyncSession, warehouse_id: str, *, status: WarehouseStatus) -> WarehouseRecord | None:
+    """Deactivate or activate the warehouse; the row as written, or ``None`` when it does not stand. Only the status is
+    written, so a create converging beside it keeps it and it keeps the create's fields."""
+    return await _updated(session, warehouse_id, {"status": status.value})
+
+
+async def set_protection(session: AsyncSession, warehouse_id: str, *, project: str, change: ProtectionChange) -> WarehouseRecord | None:
+    """Apply ``change`` to ``project``'s warehouse ``warehouse_id``; the row as written, or ``None`` when no such warehouse
+    of ``project`` stands."""
+    values = protection_values(change, protected=col(WarehouseRow.protected), protected_by=col(WarehouseRow.protected_by))
+    return await _updated(session, warehouse_id, values, project=project)
+
+
+async def set_manager(session: AsyncSession, warehouse_id: str, *, manager: str | None) -> WarehouseRecord | None:
+    """Record who owns the warehouse's declaration ([[XC-213]]): ``git``, or its own doors for ``None``; the row as written,
+    or ``None`` when it does not stand."""
+    return await _updated(session, warehouse_id, {"managed_by": manager})
+
+
+async def mark_deleting(session: AsyncSession, read: WarehouseRecord, *, by: str, purging: bool) -> WarehouseRecord | None:
+    """Record that ``by`` started deleting the warehouse ``read`` names, keeping the starter of a delete already started;
+    the row as written, or ``None`` when the row is no longer the one the delete read and judged (made again since,
+    ended, protected, or declared in git since), or, unless ``purging``, no longer stands. The update waits for a create
+    holding the row."""
+    statement = update(WarehouseRow).where(
+        col(WarehouseRow.id) == read.id,
+        col(WarehouseRow.created_at) == read.created_at,
+        col(WarehouseRow.protected) == read.protected,
+        col(WarehouseRow.managed_by).is_not_distinct_from(read.managed_by),
+    )
+    if not purging:
+        statement = statement.where(col(WarehouseRow.deleted_at).is_(None))
+    written = await session.exec(statement.values(deleting_by=func.coalesce(col(WarehouseRow.deleting_by), by)).returning(*_COLUMNS))
+    return _written(written.mappings().first())
+
+
+async def hold_for_ending(session: AsyncSession, warehouse_id: str) -> bool:
+    """Hold the row of ``warehouse_id`` its delete marked until the transaction ends; whether one stands marked. A row
+    no delete marks is no longer the delete's: another ended it, and a create may have made the warehouse again since."""
+    held = await session.exec(select(WarehouseRow.id).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_by).is_not(None)).with_for_update())
+    return held.first() is not None
+
+
+async def mark_deleted(session: AsyncSession, warehouse_id: str) -> bool:
+    """End the standing warehouse ``warehouse_id`` its delete marked and keep its row as its bucket's claim, the bytes being
+    kept, clearing the mark; whether it stood marked."""
+    ended = await session.exec(
+        update(WarehouseRow)
+        .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None), col(WarehouseRow.deleting_by).is_not(None))
+        .values(deleted_at=func.now(), deleting_by=None)
+        .returning(col(WarehouseRow.id))
+    )
+    return ended.first() is not None
+
+
+async def remove(session: AsyncSession, warehouse_id: str) -> bool:
+    """Delete the warehouse's row its delete marked, standing or deleted, once its bucket's bytes are gone; whether one
+    stood marked."""
+    removed = await session.exec(
+        delete(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_by).is_not(None)).returning(col(WarehouseRow.id))
+    )
+    return removed.first() is not None
+
+
+async def remove_deleted(session: AsyncSession, wanted: WantedWarehouse) -> bool:
+    """Delete the row of the warehouse ``wanted`` names while it is deleted with its bytes kept on the same project and
+    bucket, the one create that brings it back; whether it was. A deleted row of the id under another project or
+    bucket stays, holding its bucket, and the create meets it."""
+    removed = await session.exec(
+        delete(WarehouseRow)
+        .where(
+            col(WarehouseRow.id) == wanted.id,
+            col(WarehouseRow.project) == wanted.project,
+            col(WarehouseRow.bucket) == wanted.bucket,
+            col(WarehouseRow.deleted_at).is_not(None),
+            col(WarehouseRow.deleting_by).is_(None),
+        )
+        .returning(col(WarehouseRow.id))
+    )
+    return removed.first() is not None
+
+
+async def release_undeclared(session: AsyncSession, declared: list[str]) -> list[str]:
+    """Hand back to their own doors the warehouses git marked and no longer declares; their ids, sorted."""
+    statement = update(WarehouseRow).where(col(WarehouseRow.managed_by).is_not(None), col(WarehouseRow.id).not_in(declared)).values(managed_by=None)
+    released = await session.exec(statement.returning(col(WarehouseRow.id)))
+    return sorted(released.scalars())
 
 
 def provision_bucket(bucket: str, storage_options: StorageOptions) -> None:
@@ -119,362 +368,6 @@ def provision_bucket(bucket: str, storage_options: StorageOptions) -> None:
         log.info("warehouse_bucket_exists", extra={"bucket": bucket})
 
 
-#: The fields an idempotent re-create OWNS. Everything else on the live record belongs to the
-#: record's own lifecycle and is carried forward from the record AS IT STANDS AT WRITE TIME — not as
-#: the caller read it, which is the whole of diff2 F4.
-#:
-#: ``endpoint`` is OPTIONAL and non-secret ([[LH-067]]): the object-store address this warehouse's
-#: bucket lives at. Absent means the estate default, and the create door admits no other store
-#: ([[LH-205]], ``catalog.core.store_endpoint``). **No credential field belongs beside it** — material never travels in a record;
-#: the estate signs with its ServiceAccount token and holds no S3 key (ADR 0170), and a second store's key belongs
-#: in the secret store with the record naming a reference.
-#:
-#: ``delete_mode`` and ``trash_grace_days`` are the warehouse's delete profile (ADR 0146), which its
-#: project's admin declares; a request naming one replaces both, so a hard profile keeps no grace.
-_CALLER_OWNED = frozenset({"id", "bucket", "root_uri", "project", "endpoint", "credential_ref", DELETE_MODE, TRASH_GRACE_DAYS})
-
-
-class WarehouseProjectConflict(Exception):
-    """The live record belongs to a different project than the caller named.
-
-    Its own type because it is raised from INSIDE the conditional write, where the check and the
-    write can no longer be separated by an interleaving. The endpoint's pre-flight guard still runs
-    (it produces the better error, earlier, for the ordinary case); this is the one that cannot be
-    raced.
-    """
-
-
-def set_warehouse_protection(
-    control_root: str, storage_options: StorageOptions, warehouse_id: str, *, project: str, change: ProtectionChange
-) -> WarehouseRecord | None:
-    """Apply ``change`` to ``project``'s warehouse ``warehouse_id``, conditional on the record's ETag.
-
-    Every other field is the record's as it stands at the write (``mutate_json``).
-
-    Args:
-        control_root: The registry's root.
-        storage_options: How to reach it.
-        warehouse_id: The warehouse to change.
-        project: The project the caller was authorized on.
-        change: What to apply.
-
-    Returns:
-        The updated record, or ``None`` when no such warehouse of ``project`` exists: a record that went to another
-        project between the caller's authorization and this write is not the warehouse the caller may protect.
-    """
-
-    def protect(record: dict[str, str]) -> dict[str, str]:
-        if record.get("project") != project:
-            raise WarehouseProjectConflict(f"warehouse {warehouse_id!r} is registered to another project")
-        return with_protection(record, change)
-
-    key = record_key(warehouse_id)
-    try:
-        return _record(mutate_json(control_root, storage_options, key, mutate=protect), path=key)
-    except RecordMissingError, WarehouseProjectConflict:
-        return None
-
-
-def set_warehouse_manager(control_root: str, storage_options: StorageOptions, warehouse_id: str, *, manager: str | None) -> WarehouseRecord | None:
-    """Record who owns warehouse ``warehouse_id``'s declaration ([[XC-213]]): ``git``, or its own doors for ``None``.
-
-    Conditional on the record's ETag, every other field as it stands at the write. ``None`` is answered when the
-    record is gone.
-    """
-    key = record_key(warehouse_id)
-    try:
-        return _record(mutate_json(control_root, storage_options, key, mutate=lambda record: with_manager(record, manager)), path=key)
-    except RecordMissingError:
-        return None
-
-
-def upsert_warehouse(
-    control_root: str,
-    storage_options: StorageOptions,
-    wanted: WarehouseRecord,
-    *,
-    protection: ProtectionChange | None = None,
-    primary: bool = False,
-) -> tuple[WarehouseRecord, WarehouseRecord]:
-    """Idempotent re-create of an EXISTING warehouse, CONDITIONAL on the record's ETag (diff2 F4).
-
-    THE BUG THIS CLOSES. The re-create used to build a whole record from a read taken at the top of
-    the handler, then `put_warehouse` it unconditionally. Between those two points sit the project
-    guard, the reserved-bucket guard, the bucket-claim scan AND `provision_bucket` — a network round
-    trip. Anything landing in that window was overwritten by a record that carried the pre-window
-    values forward:
-
-        t0  GitOps re-POST of `acme-wh` reads the record        status=active
-        t1  operator POSTs /management/v1/warehouses/acme-wh/deactivate    status=deactivated
-        t2  the re-POST's put lands                             status=active
-
-    The quarantine is lifted with no `/activate` call and no audit signal. Note that `set_warehouse_status`
-    being conditional does NOT help: the stale writer is the re-POST, and it is writing a field it
-    never meant to change. A guard on the DECISION cannot catch that; only a guard on the WRITE can.
-
-    So the merge happens INSIDE the conditional write, against the record as it actually is:
-    `_CALLER_OWNED` fields come from the caller, every other field is carried from live, and
-    `primary` is honoured as a REQUEST (it may arm, never disarm). `protection` is what the
-    request names ([[LH-548]]), armed or cleared, and `None`, a request naming nothing, carries the live
-    value forward. `exchange_json` re-reads and re-applies on a lost race, so a
-    concurrent deactivate is preserved instead of clobbered.
-
-    Args:
-        control_root: The registry's root.
-        storage_options: How to reach it.
-        wanted: The record the request builds; only its `_CALLER_OWNED` fields are taken.
-        protection: Deletion protection to apply, or None to carry the live one.
-        primary: Mark the warehouse its project's primary; false carries the live marker.
-
-    Returns:
-        The record the landed write replaced and the record it wrote, so a caller announces what the write changed
-        rather than what it read earlier.
-
-    Raises:
-        WarehouseProjectConflict: The live record moved to another project.
-        RecordMissingError: The record vanished (a concurrent delete, retryable, never a blind create).
-    """
-    record, project = wanted.stored(), wanted.project
-
-    def merge(live: dict[str, str]) -> dict[str, str]:
-        if live.get("project") != project:
-            raise WarehouseProjectConflict(f"warehouse {record['id']!r} is registered to another project")
-        if DELETE_MODE in record:
-            live = {k: v for k, v in live.items() if k != TRASH_GRACE_DAYS}
-        merged = {**live, **{k: v for k, v in record.items() if k in _CALLER_OWNED}}
-        if merged.get(DELETE_MODE) == DeleteMode.ESTATE:
-            del merged[DELETE_MODE]
-        # A record written before the lifecycle feature has no status, and absent means live.
-        merged.setdefault("status", "active")
-        # The first write's instant; a record that names none keeps no `created_at`, which no instant could be read from.
-        if created_at := live.get("created_at") or record.get("created_at"):
-            merged["created_at"] = created_at
-        if protection is not None:
-            merged = with_protection(merged, protection)
-        # THE THIRD REQUEST FIELD, and it must be one: `merged` takes only `_CALLER_OWNED` keys from
-        # the caller's record, so a field that is neither caller-owned nor an explicit request is
-        # silently dropped. Setting `record["primary"]` at the endpoint returned 200 and wrote nothing
-        # (measured against the deployed catalog 2026-09-06). Arm-never-disarm: a re-POST naming
-        # nothing carries the live value forward.
-        if primary:
-            merged["primary"] = "true"
-        return merged
-
-    key = record_key(wanted.id)
-    replaced, written = exchange_json(control_root, storage_options, key, mutate=merge)
-    return _record(replaced, path=key), _record(written, path=key)
-
-
-def create_warehouse_record(control_root: str, storage_options: StorageOptions, record: WarehouseRecord) -> None:
-    """Mint ``_warehouses/<id>.json`` iff absent — the STORE arbitrates (F1).
-
-    Raises :class:`lakehouse.storage.conditional_records.RecordExistsError` on a lost race. The caller
-    re-reads and re-applies its guards against the WINNER's record (the cross-project takeover
-    guard's read may predate the rival's write; this refusal is what closes that window).
-    """
-    create_json(control_root, storage_options, record_key(record.id), record=record.stored())
-
-
-def get_warehouse(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> WarehouseRecord | None:
-    """The warehouse record, or ``None`` if unregistered.
-
-    A malformed record REFUSES rather than reading as unregistered: every destructive door starts here,
-    and "not found" is an answer they act on."""
-    key = record_key(warehouse_id)
-    record = read_json(control_root, storage_options, key)
-    return _record(record, path=key) if record is not None else None
-
-
-def read_warehouses(control_root: str, storage_options: StorageOptions) -> tuple[list[WarehouseRecord], list[str]]:
-    """``(readable warehouse records, paths that are there and could NOT be read as one)``, unordered. An absent prefix
-    yields ``([], [])``.
-
-    The skipped paths are returned because the callers need opposite things from one tolerance: a listing survives one
-    bad object, while a decision that no record names something (the last warehouse of a project, another claim on a
-    bucket) is a guess while one cannot be read ([[LH-572]]).
-
-    Validated against the DECLARED shape, not eyeballed with ``.get()`` truthiness: a record whose ``bucket`` is a list is
-    present, non-empty and structurally useless, so it is skipped and named rather than read as live, logged under
-    ``warehouse_record_unreadable`` or ``warehouse_record_malformed``. A record deleted since the listing named it is no
-    record. A read the store did not answer raises, tolerant caller or strict: one skipped as unreadable would read as a
-    corrupt record, which no retry mends ([[LH-572]]).
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a record's read.
-    """
-    try:
-        listing = read_listing(control_root, storage_options, _REGISTRY_PREFIX, event="warehouse_record")
-    except OSError as exc:
-        raise store_refusal(exc, reading=f"reading {_REGISTRY_PREFIX}", so="the registry cannot be read") from exc
-    out: list[WarehouseRecord] = []
-    skipped = list(listing.unreadable)
-    for path, raw in listing.records:
-        try:
-            out.append(read_warehouse_record(raw, at=path))
-        except UnreadableWarehouseRecordError as exc:
-            log.warning("warehouse_record_malformed", extra={"path": path, "error": str(exc)})
-            skipped.append(path)
-    return out, skipped
-
-
-def list_warehouses(control_root: str, storage_options: StorageOptions) -> list[WarehouseRecord]:
-    """Every readable warehouse record (unordered), the tolerant half of :func:`read_warehouses`, for a caller that only
-    enumerates. An absent registry prefix yields ``[]``.
-
-    One corrupt record is SKIPPED with a warning, never allowed to 500 the whole listing: a single bad object voiding it
-    would turn one tenant's registry corruption into an every-tenant control-plane outage. A read the store did not
-    answer raises, as a failed listing does. A caller deciding something destructive or protective asks
-    :func:`every_warehouse`.
-    """
-    return read_warehouses(control_root, storage_options)[0]
-
-
-def every_warehouse(control_root: str, storage_options: StorageOptions) -> list[WarehouseRecord]:
-    """Every warehouse record, read whole, for a caller deciding from the registry that no record names something.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a read of the registry.
-        InternalError: A record is there and cannot be read as one, so it may be the one the decision is about.
-    """
-    records, skipped = read_warehouses(control_root, storage_options)
-    if skipped:
-        raise InternalError(
-            f"{len(skipped)} warehouse record(s) cannot be read as one ({', '.join(sorted(skipped))}), so what the registry "
-            "holds cannot be determined. Refusing rather than deciding on a possibly-short list."
-        )
-    return records
-
-
-def projects_claiming_bucket(records: list[WarehouseRecord], bucket: str) -> set[str]:
-    """Every project with a warehouse record claiming ``bucket`` (any lifecycle status — a deactivated
-    warehouse still owns its bucket's data, so its claim still blocks a rival registration)."""
-    return {record.project for record in records if record.bucket == bucket}
-
-
-def bucket_claim(control_root: str, storage_options: StorageOptions, *, bucket: str) -> dict[str, str] | None:
-    """Who owns ``bucket``, or ``None`` when nobody has claimed it.
-
-    ``None`` rather than an exception so a caller can distinguish "unclaimed" from "claimed by someone"
-    without control flow, the same shape :func:`get_warehouse` answers with.
-    """
-    key = f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json"
-    record = read_json(control_root, storage_options, key)
-    if record is None:
-        return None
-    return {str(k): str(v) for k, v in validated_or_refuse(record, BucketClaimRecord, event="bucket_claim_malformed", path=key).items()}
-
-
-def claim_bucket(control_root: str, storage_options: StorageOptions, *, bucket: str, project: str, warehouse_id: str) -> None:
-    """Record that ``project`` owns ``bucket``, or refuse because another project already does.
-
-    [[LH-053]] THE LISTING SCAN CANNOT CLOSE THIS AND A BETTER SCAN WOULD NOT EITHER. `create_warehouse`
-    reads the warehouse listing, checks it for a rival claim, provisions a bucket over the network and
-    only then writes its record — so two concurrent creates naming one bucket under different projects
-    each scan a listing taken before the other existed, both pass, and both write. The result is the
-    cross-tenant takeover the scan was added to prevent: a project policy set through the second
-    warehouse governs, and can destroy version history in, the first project's data.
-
-    So the STORE picks the winner, exactly as :func:`create_warehouse_record` does for a warehouse id: a
-    conditional create (`If-None-Match: *` on S3, `O_CREAT|O_EXCL` locally) whose loser surfaces as
-    `RecordExistsError` instead of last-writer-wins.
-
-    KEYED BY BUCKET, CARRYING THE PROJECT. One project legitimately backs several warehouses with one
-    bucket, which is why a claim already held by the caller's own project is a
-    pass rather than a collision, and why keying this by warehouse id would refuse the second half of a
-    legitimate pair. It is also what keeps `create_warehouse`'s partial-failure retry idempotent.
-    """
-    key = f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json"
-    payload = {"bucket": bucket, "project": project, "warehouse_id": warehouse_id}
-    try:
-        create_json(control_root, storage_options, key, record=payload)
-    except RecordExistsError:
-        # VALIDATED rather than compared raw, the rule every singular read of this registry follows: on
-        # a record nobody can parse the comparison merely fails, which would refuse the create (right)
-        # while naming a competing project that may not exist (wrong), and send an operator looking for
-        # a tenant that is not there.
-        existing = read_json(control_root, storage_options, key)
-        parsed = validated_or_refuse(existing, BucketClaimRecord, event="bucket_claim_malformed", path=key) if existing is not None else None
-        if parsed is not None and parsed.get("project") == project:
-            return  # this project already owns the bucket — a second warehouse, or a retry
-        raise NamespaceAlreadyExistsError(f"bucket {bucket!r} is already registered to another project's warehouse") from None
-
-
-def release_bucket_claim(control_root: str, storage_options: StorageOptions, *, bucket: str, warehouse_id: str) -> bool:
-    """Delete the claim on ``bucket`` once no warehouse record but ``warehouse_id``'s names it; whether a claim was deleted.
-
-    Asked by a warehouse delete that PURGED the bucket, after the purge and before the warehouse's own record goes: the
-    bytes the claim kept from another project are gone, and the record still standing keeps a re-issue of the delete
-    reaching this step. Idempotent: an absent claim is no claim to release. A delete that keeps the bytes keeps the
-    claim, so no other project registers a bucket that still holds this project's data.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a read of the registry.
-        InternalError: A warehouse record cannot be read, so whether another warehouse still names the bucket is unknown.
-        OSError: The store refused the claim's delete.
-    """
-    if any(r.bucket == bucket and r.id != warehouse_id for r in every_warehouse(control_root, storage_options)):
-        return False
-    return delete_record(control_root, storage_options, f"{control_prefixes.BUCKET_CLAIMS}/{bucket}.json")
-
-
-def project_of(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> str | None:
-    """The tenant owning warehouse ``warehouse_id``, or ``None`` for the estate's own warehouse or an id no record holds.
-
-    A name's project is its first segment's warehouse's ([[LH-593]]): one registry read. Its consumers are the run
-    rule's admin, a label's project, a role grant's tenant, and lineage's ``rask_lance.project`` facet, where
-    ``None`` costs an event its watchers and never its author.
-
-    Raises:
-        InternalError: The record is there and is not a warehouse's.
-        ValueError: The record is there and is not JSON.
-        OSError: The store failed the read.
-    """
-    if not CONTROL_ID_RE.fullmatch(warehouse_id):
-        return None
-    record = get_warehouse(control_root, storage_options, warehouse_id)
-    return record.project if record is not None else None
-
-
-def set_warehouse_status(control_root: str, storage_options: StorageOptions, warehouse_id: str, *, status: str) -> WarehouseRecord | None:
-    """Flip a warehouse's ``status`` (deactivate/activate) and persist it. Returns the updated record, or
-    ``None`` if the warehouse does not exist.
-
-    CONDITIONAL on the record's ETag (diff2 F4), not the plain ``get → mutate → put`` this was. That
-    shape let a QUARANTINE BE SILENTLY LIFTED by interleaving rather than by anyone asking: a GitOps
-    re-POST reads the record (status=active), an operator deactivates, and the re-POST's put lands
-    afterwards carrying the status it read before. Nothing in that sequence is a wrong decision by
-    either writer — the re-POST is stale in a field it only carried forward — which is exactly why a
-    guard on the DECISION cannot catch it and a guard on the WRITE can.
-
-    ``mutate_json`` re-reads and re-applies on a lost race, so a concurrent write to any OTHER field
-    is preserved rather than clobbered, and this flip still wins. That is the right convergence for a
-    field-level toggle: last writer wins on the field they actually touched, nobody wins on a field
-    they merely read.
-    """
-    key = record_key(warehouse_id)
-    try:
-        return _record(mutate_json(control_root, storage_options, key, mutate=lambda record: {**record, "status": status}), path=key)
-    except RecordMissingError:
-        return None
-
-
-# --------------------------------------------------------------------------- #
-# Deletion primitives. Deletes are bottom-up:
-# a container refuses while full, so these only ever run on an emptied object.
-# --------------------------------------------------------------------------- #
-
-
-def delete_warehouse_record(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> None:
-    """Remove the registry record. Idempotent: an absent record is a no-op, so a retried delete converges.
-
-    Deleting the RECORD is not deleting the BUCKET: the bytes survive unless the caller explicitly
-    asked to purge them (Decision 3 — a catalog entry is recoverable, a customer's bucket is not, and
-    the two never share a default). A record-less bucket is reported by the reconciler, not silently
-    forgotten. The warehouse's trash is ended by the delete door before this runs (:func:`trash_owned_by`).
-    """
-    delete_record(control_root, storage_options, record_key(warehouse_id))
-
-
 def trash_owned_by(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> list[TrashRecord]:
     """The trash records a delete of ``warehouse_id`` ends, each child's before its parent's.
 
@@ -484,8 +377,7 @@ def trash_owned_by(control_root: str, storage_options: StorageOptions, warehouse
     `outside the maintained estate`, across 45 warehouses deleted with their trash left behind, and on 2026-10-15 the
     grants such records kept were the reconciler's 17 `ghost_tables`.
 
-    A record is this warehouse's when the name it was dropped under begins with the warehouse's id ([[LH-593]]): a
-    sibling warehouse on the same bucket holds its own names, so its records are never among them.
+    A record is this warehouse's when the name it was dropped under begins with the warehouse's id ([[LH-593]]).
 
     Raises:
         ServiceUnavailableError: The store did not answer a read of the trash.
@@ -527,15 +419,6 @@ def purge_bucket(bucket: str, storage_options: StorageOptions) -> int:
     return removed
 
 
-def served_ids(control_root: str, storage_options: StorageOptions, *, estate: str) -> list[str]:
-    """Every warehouse a name may begin with, the estate's own among the registered ones, sorted: the order a
-    paged listing's cursor walks.
-
-    Tolerant, for a listing: a record that cannot be read as one is left out (:func:`list_warehouses`).
-    """
-    return sorted({estate, *(record.id for record in list_warehouses(control_root, storage_options))})
-
-
 def ensure_catalog_row(ns: LanceNamespace, warehouse_id: str) -> None:
     """Give warehouse ``warehouse_id`` its own row in its directory catalog ``ns``, keeping one that is there.
 
@@ -549,3 +432,8 @@ def ensure_catalog_row(ns: LanceNamespace, warehouse_id: str) -> None:
         # Lost to another replica making the same row, it is there all the same.
         with suppress(NamespaceAlreadyExistsError):
             native.call(ns, "create_namespace", CreateNamespaceRequest(id=[warehouse_id], properties=with_minted_uuid(None)))
+
+
+def listing_key(record: WarehouseRecord) -> ListingKey:
+    """Where ``record`` sorts in the warehouse listing."""
+    return ListingKey(created_at=record.created_at, id=record.id)

@@ -119,10 +119,6 @@ class PassReadings(BaseModel):
     #: uuids name: a second read that succeeded where the first failed would name the table with no policy read for it.
     table: str | None = None
     owners: PolicyOwners | None = None
-    #: Why the claim on the table's bucket, which names the project whose policy may govern the table, cannot be read as
-    #: one, which parks each of its datasets (gate ``policy_unreadable``); ``None`` when it was read or no warehouse took
-    #: the bucket.
-    policy_unreadable: str | None = None
     #: The maintain-tier vends this pass was answered, one serving the table and every branch ([[LH-576]]).
     vends: credentials.PassVends = Field(default_factory=credentials.PassVends)
 
@@ -415,8 +411,6 @@ def name_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceCatal
         return _unnamed(uri, settings=settings)
     if table != readings.table:
         return _unidentified(uri, table, settings=settings)
-    if readings.policy_unreadable is not None:
-        return _policy_unreadable(uri, table, reason=readings.policy_unreadable, settings=settings)
     if readings.owners is None:
         return _unidentified(uri, table, settings=settings)
     return NamedDataset(table=table, owners=readings.owners)
@@ -570,21 +564,6 @@ def _unidentified(uri: str, table: str, *, settings: MaintenanceCatalogDoor) -> 
     return refused
 
 
-def _policy_unreadable(uri: str, table: str, *, reason: str, settings: MaintenanceCatalogDoor) -> DatasetResult:
-    """A table the claim on whose bucket, which names the project whose policy may govern it, is there and cannot be read
-    as one: PARKED, never maintained under the defaults, since that policy may be a legal hold. Counted under the table's
-    id, which ``MaintenanceTableParked`` pages on: no later pass changes the answer until someone writes the claim again."""
-    parked = DatasetResult(uri=uri, due="failed")
-    parked.park(
-        f"the maintenance policy that may govern table {table} cannot be found, since the claim on its bucket cannot be read, so it is not maintained: {reason}",
-        gate="policy_unreadable",
-        table_id=table,
-    )
-    _record_dataset_metrics(parked)
-    _record_dataset_outcome(parked, subject=settings.catalog_service_identity)
-    return parked
-
-
 def _skipped(uri: str, plan: DatasetPlan, named: NamedDataset, *, readings: PassReadings, settings: MaintenanceSettings) -> DatasetResult:
     """A pass the policy cadence skips: no expiry, but the table's recorded files are read all the same, since a store
     event holds this pass for them and the read costs one listing."""
@@ -633,12 +612,12 @@ def _record_dataset_metrics(result: DatasetResult) -> None:
 
 
 def _record_parked(result: DatasetResult) -> None:
-    """Count a parked table, which `MaintenanceTableParked` pages on: the catalog's refusals of its id, and a policy
-    record of it the pass cannot read. Only those: a layout refusal can land on a location that names no table."""
+    """Count a parked table, which `MaintenanceTableParked` pages on: the catalog's refusals of its id. Only those: a
+    layout refusal can land on a location that names no table."""
     if result.refused_table_id is None:
         return
     match result.refused_by:
-        case "vend_denied" | "table_not_governed" | "policy_unreadable" as gate:
+        case "vend_denied" | "table_not_governed" as gate:
             record_table_parked(refused_by=gate)
         case _:
             return
@@ -736,26 +715,25 @@ async def emit_pass_lineage(emitter: MaintenanceEmitter, results: list[DatasetRe
             log.warning(f"maintenance_{lane}_emit_error", extra={"table": result.table_id, "error": str(exc)})
 
 
-def governs(location: str, *, warehouse: str, settings: MaintenanceStore, options: StorageOptions) -> bool | None:
+def governs(location: str, *, warehouse: str, settings: MaintenanceStore, database: Database) -> bool | None:
     """Whether the table at ``location``, in warehouse ``warehouse`` (its name's first segment), is one maintenance
-    governs: in a registered warehouse while that warehouse is active, or, in the estate's own warehouse, in a configured
-    bucket (#81); ``None`` when the warehouse's record cannot be read, which decides nothing and the pass retries.
+    governs: in a warehouse that stands while it is active, or, in the estate's own warehouse, in a configured bucket
+    (#81); ``None`` when the catalog's database does not answer, which decides nothing and the pass retries.
 
     A deactivated warehouse's tables are not governed: deactivate is offboarding step one, and maintenance must not be the
-    one process still rewriting a quarantined tenant's data. So a registered warehouse is judged by its status, its
-    bucket configured or not: a configured bucket answers only for the estate's own warehouse, which has no record. A
-    first segment naming neither the estate's warehouse nor a record is no warehouse the catalog serves, so its table is
-    left alone and rechecked. The record is read by the warehouse's id, so what the pass costs is the table's, never the
-    registry's; and two warehouses one project backs with one bucket (one project's several warehouses on one bucket) are each judged by their
-    own status. A location outside S3 is the control root's own.
+    one process still rewriting a quarantined tenant's data. So a warehouse that stands is judged by its status, its
+    bucket configured or not: a configured bucket answers only for the estate's own warehouse, which has no row. A first
+    segment naming neither the estate's warehouse nor one that stands is no warehouse the catalog serves, so its table is
+    left alone and rechecked. The warehouse is read by its id, from the thread the pass runs on, so what the pass costs is
+    the table's, never the registry's. A location outside S3 is the control root's own.
     """
     if not on_s3(location):
         return True
     if warehouse == settings.estate_warehouse:
         return split_s3_uri(location)[0] in settings.sweep_buckets
     try:
-        record = warehouse_records.warehouse_record(settings.resolved_control_root, options, warehouse)
-    except (OSError, ValueError) as exc:
+        record = database.read_blocking(partial(warehouse_records.get_warehouse, warehouse_id=warehouse))
+    except LanceNamespaceError as exc:
         log.warning("maintenance_warehouse_unreadable", extra={"location": location, "warehouse": warehouse, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return None
     return record is not None and not record.is_deactivated
@@ -768,13 +746,10 @@ def read_for(location: str, held: location_claims.LocationClaim, settings: Maint
     What it costs in requests is the table's, never the estate's: the rows of the table and of each namespace above it
     in the ``__manifest`` of the bucket ``location`` is in, one filtered read of an index Lance keeps unindexed, so its
     bytes grow with the bucket's rows while its requests do not (:func:`maintenance.services.purge.manifest_rows_named`);
-    the claim on the table's bucket, which names the project whose policy may govern it; and one query of ``database`` for
-    the policy that governs the table (:func:`lakehouse.records.maintenance_policies.governing_policy`). A manifest or a
-    claim the store did not answer, and a policy the database did not answer, decide nothing (``None``): the policies are
-    the protective surface, and expiring without them would reclaim history an owner kept. A claim that is there and
-    cannot be read as one (:class:`lakehouse.records.maintenance_policies.UnreadableBucketClaimError`) leaves the readings without
-    owners and names why, so each of the table's datasets is parked (:func:`name_dataset`), and the orphan check counts the
-    table ``policy_unreadable`` and raises no floor on it. A table whose policy owners cannot be read
+    and one query of ``database`` for the policy that governs the table, its bucket's project read in the same query
+    (:func:`lakehouse.records.maintenance_policies.governing_policy`). A manifest the store did not answer, and a policy the
+    database did not answer, decide nothing (``None``): the policies are the protective surface, and expiring without
+    them would reclaim history an owner kept. A table whose policy owners cannot be read
     (:func:`maintenance.services.naming.policy_owners`) leaves the policy unread and the readings without owners, so each
     of its datasets is refused (:func:`name_dataset`).
     """
@@ -787,16 +762,9 @@ def read_for(location: str, held: location_claims.LocationClaim, settings: Maint
     owners = policy_owners(ids, held.table, claims=claim_store(settings))
     if owners is not None:
         try:
-            bucket, project = maintenance_policies.policy_project(settings.resolved_control_root, options, location)
             policy = database.read_blocking(
-                partial(
-                    maintenance_policies.governing_policy, table_uuid=owners.table_uuid, namespace_uuids=owners.namespace_uuids, bucket=bucket, project=project
-                )
+                partial(maintenance_policies.governing_policy, table_uuid=owners.table_uuid, namespace_uuids=owners.namespace_uuids, location=location)
             )
-        except maintenance_policies.UnreadableBucketClaimError as exc:
-            log.error("maintenance_bucket_claim_unreadable", extra={"uuid": held.uuid, "table": held.table, "error": str(exc)[:300]})
-            context = PlanContext(policies=[], now=now, older_than=timedelta(days=settings.older_than_days))
-            return PassReadings(table_ids=ids, context=context, table=held.table, policy_unreadable=str(exc)[:300])
         except (OSError, LanceNamespaceError) as exc:
             log.error("maintenance_policy_unreadable", extra={"uuid": held.uuid, "table": held.table, "error": str(exc)[:300]})
             return None
@@ -858,7 +826,7 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
         log.info("maintenance_task_table_trashed", extra={"uuid": task.uuid, "table": held.table})
         delete_due(settings.resolved_control_root, options, task.uuid)
         return PassOutcome(ended="trashed")
-    if (governed := governs(task.location, warehouse=held.segments[0], settings=settings, options=options)) is not True:
+    if (governed := governs(task.location, warehouse=held.segments[0], settings=settings, database=database)) is not True:
         if governed is None:
             return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
         log.warning("maintenance_task_outside_the_estate", extra={"uuid": task.uuid, "location": task.location})

@@ -63,11 +63,11 @@ async def run_task(
         case "orphans":
             await _check_orphans(task, settings=settings, queue=queue, database=database)
         case "trash":
-            await run_trash_task(task, settings=settings, queue=queue)
+            await run_trash_task(task, settings=settings, queue=queue, database=database)
         case "audit":
-            await run_audit(settings, queue=queue)
+            await run_audit(settings, queue=queue, database=database)
         case "scan":
-            await run_scan(settings, control=control)
+            await run_scan(settings, control=control, database=database)
 
 
 async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database) -> None:

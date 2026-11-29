@@ -14,18 +14,14 @@ were. bob owns every object, as the doors that made them seed him.
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any, Final
 
-import lance_namespace
 import pytest
 from pydantic import BaseModel, ConfigDict
 
 from catalog.api.v1.endpoints.access import _can_relations as _model_can_relations
 from catalog.core.config import get_settings
-from catalog.services import warehouses
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
-from lakehouse.records.warehouse_records import WarehouseRecord
 from tests.governed_catalog import ROWS, GovernedCatalog
 
 
@@ -92,23 +88,12 @@ def _tag(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _project(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """bob, the estate's admin as its declaration grants him, makes the project ``acme`` through its door, holding the
-    warehouse ``wh-acme``: its record, its row in its root's catalog and its project edge are written where the
-    warehouse door writes them, since that door provisions a bucket a ``dir`` estate has none of."""
+    warehouse ``wh-acme`` as its create door provisions one, and its project edge."""
     del monkeypatch
     estate.catalog.store.write((estate.catalog.person("bob"), "admin", "estate:rask"))
     made = estate.catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=estate.catalog.bearer("bob"))
     assert made.status_code in (200, 201), made.text
-    settings = get_settings()
-    record = {
-        "id": "wh-acme",
-        "bucket": "wh-acme",
-        "root_uri": settings.root,
-        "project": "acme",
-        "status": "active",
-        "created_at": datetime.now(UTC).isoformat(),
-    }
-    warehouses.create_warehouse_record(settings.registry_root, settings.storage_options(), WarehouseRecord.model_validate(record))
-    warehouses.ensure_catalog_row(lance_namespace.connect("dir", {"root": settings.root}), "wh-acme")
+    estate.catalog.serve_warehouse({"id": "wh-acme", "project": "acme"})
     estate.catalog.store.write((PROJECT, "project", "warehouse:wh-acme"))
 
 

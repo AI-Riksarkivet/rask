@@ -13,12 +13,13 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from catalog.api.dependencies import get_control_emitter, get_namespace
+from catalog.api.dependencies import get_control_emitter
 from catalog.core.config import get_settings
-from catalog.services import object_uuids, table_claims, warehouses
+from catalog.services import object_uuids, table_claims
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
-from tests import seeding
+from lakehouse.records.warehouse_records import WarehouseRecord
+from tests import served_warehouses
 from tests.app_state import app_of
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog
@@ -33,24 +34,23 @@ REFUNDS = f"{SALES}$refunds"
 
 
 @pytest.fixture
-def estate(governed_catalog: GovernedCatalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GovernedCatalog:
-    """Project ``acme`` with warehouse ``WAREHOUSE``, namespace ``sales`` holding ``orders`` and ``refunds``, drops kept a week.
-
-    alice administers the project and owns everything in it, as the doors that made it seed her; bob owns ``orders``
-    alone and is a member; carol is a member reading ``refunds`` alone. The project's and warehouse's records and the
-    warehouse's project edge are written where their doors write them, since the warehouse door provisions a bucket a
-    ``dir`` estate has none of.
-    """
+def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> WarehouseRecord:
+    """Warehouse ``WAREHOUSE`` of project ``PROJECT`` on its bucket, as its create door provisions one, drops under it
+    kept a week."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     get_settings.cache_clear()
-    root, catalog, client = str(tmp_path), governed_catalog, governed_catalog.client
-    seeding.put_project(root, get_settings().storage_options(), {"id": PROJECT, "created_at": "t"})
-    seeding.put_warehouse(
-        root,
-        get_settings().storage_options(),
-        {"id": WAREHOUSE, "bucket": WAREHOUSE, "root_uri": root, "project": PROJECT, "status": "active", "created_at": "t"},
-    )
-    warehouses.ensure_catalog_row(app_of(client).dependency_overrides[get_namespace](), WAREHOUSE)
+    return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
+
+
+@pytest.fixture
+def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
+    """Project ``acme`` with ``warehouse``, namespace ``sales`` holding ``orders`` and ``refunds``.
+
+    alice administers the project and owns everything in it, as the doors that made it seed her; bob owns ``orders``
+    alone and is a member; carol is a member reading ``refunds`` alone. The warehouse's project edge is written as its
+    create door writes it.
+    """
+    catalog, client = governed_catalog, governed_catalog.client
     project = f"project:{PROJECT}"
     catalog.store.write(
         (project, "project", f"warehouse:{WAREHOUSE}"),
@@ -61,7 +61,7 @@ def estate(governed_catalog: GovernedCatalog, tmp_path: Path, monkeypatch: pytes
     assert client.post(f"/v1/namespace/{SALES}/create", json={}).status_code == 200
     for table in (ORDERS, REFUNDS):
         assert client.post(f"/v1/table/{table}/create?mode=create", content=ROWS, headers=ARROW).status_code == 200
-    orders, refunds = _object(client, "table", ORDERS), _object(client, "table", REFUNDS)
+    orders, refunds = _object(warehouse, "table", ORDERS), _object(warehouse, "table", REFUNDS)
     catalog.store.write(
         (catalog.person("bob"), "owner", orders),
         (catalog.person("bob"), "member", project),
@@ -71,9 +71,9 @@ def estate(governed_catalog: GovernedCatalog, tmp_path: Path, monkeypatch: pytes
     return catalog
 
 
-def _object(client: TestClient, kind: str, name: str) -> str:
+def _object(warehouse: WarehouseRecord, kind: str, name: str) -> str:
     """The FGA object the catalog governs ``name`` as, read where the catalog keeps its uuid (ADR 0173 §8)."""
-    ns = app_of(client).dependency_overrides[get_namespace]()
+    ns = served_warehouses.catalog_of(get_settings(), warehouse)
     segments = name.split("$")
     if kind == "namespace":
         return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, segments))
@@ -132,7 +132,7 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
     assert _code(client.get(f"/management/v1/projects/{PROJECT}/labels")) == (404, 4)
 
 
-def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(estate: GovernedCatalog) -> None:
+def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(estate: GovernedCatalog, warehouse: WarehouseRecord) -> None:
     """bob owns ``orders``: he attaches ``domain=finance``, is refused a value the label does not allow, a label the
     project does not define and a marker with a value (13), and ``refunds``, which he does not own (15). A rename keeps
     the labels, since they are kept under the table's uuid."""
@@ -156,7 +156,7 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(es
     described = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={})
     assert described.json()["labels"] == {"domain": "finance", "pii": None}
     # An owner who is no member of the project still reads what it may attach, on the object it reads.
-    estate.store.write((estate.person("erin"), "owner", _object(client, "table", f"{SALES}$ledger")))
+    estate.store.write((estate.person("erin"), "owner", _object(warehouse, "table", f"{SALES}$ledger")))
     estate.act_as("erin")
     offered = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["available"]
     assert sorted(d["name"] for d in offered) == ["domain", "pii"]
