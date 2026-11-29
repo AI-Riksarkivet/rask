@@ -11,6 +11,12 @@ password and its expiry; the doors are driven over HTTP under authorization.
 * A credential revoked early is the outage a new one heals: the door answers unavailable, then answers again.
 * The migrator's, the catalog's and maintenance's credentials each reach only their role's grants, and none owns
   anything when its lease ends, so each is dropped.
+* A login the server admits while a revocation is still uncommitted (a drop is invisible to a login until it commits)
+  is ended by the engine's next issue, which ends every session on the database whose login role is gone.
+* The issuer ends no session but those: it holds no right to signal a session, only the one function that ends
+  sessions of roles that no longer exist.
+* The pool shows a credential only to a server that proves it holds the credential's SCRAM verifier: one that admits
+  the login with no password is refused, as a server asking for it in clear would be.
 """
 
 import asyncio
@@ -24,13 +30,18 @@ import httpx2
 import psycopg
 import pytest
 from psycopg import sql
+from sqlalchemy import literal
+from sqlmodel import select
 
+from catalog.core.config import DATABASE_APPLICATION_NAME
 from catalog.core.schema import migrate
+from lakehouse.database import DatabaseSettings, open_database
+from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from tests import database_credentials
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.governed_catalog import GovernedCatalog
-from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
+from tests.postgres_server import ROLES, SUPERUSER, PostgresDatabase, PostgresServer
 
 
 #: The Lance Namespace spec's error code a stock client reads for a retryable outage (`spec.yaml`).
@@ -133,3 +144,97 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
     remaining = [database_credentials.role_exists(url, credential.username) for credential in issued]
 
     assert (owners, refused, revoked, remaining) == ({ROLES.migrator}, (True, True), [True, True, True], [False, False, False])
+
+
+def _session(credential: IssuedCredential, database: PostgresDatabase, port: int) -> psycopg.Connection:
+    """A session ``credential`` opens on ``database``, acting as its base role as the catalog's sessions do."""
+    return psycopg.connect(
+        host="127.0.0.1",
+        port=port,
+        dbname=database.name,
+        user=credential.username,
+        password=credential.password,
+        options=f"-c role={credential.base}",
+        autocommit=True,
+    )
+
+
+def _answers(session: psycopg.Connection) -> bool:
+    """Whether ``session`` still reads a record its base role may read."""
+    try:
+        session.execute("SELECT count(*) FROM rask.principals")
+    except psycopg.OperationalError:
+        return False
+    return True
+
+
+def _sessions_of_dropped_roles(database: PostgresDatabase, *, within: float = 10.0) -> int:
+    """How many sessions on ``database`` belong to a login role the server no longer holds, once the sessions being
+    ended have left, or still there after ``within`` seconds: an ended backend tells its client before it leaves the
+    server's list of sessions."""
+    deadline = time.monotonic() + within
+    with psycopg.connect(database.url, autocommit=True) as connection:
+        while True:
+            row = connection.execute(
+                "SELECT count(*) FROM pg_stat_activity AS s WHERE s.datname = %s AND s.usesysid IS NOT NULL "
+                "AND NOT EXISTS (SELECT FROM pg_roles AS r WHERE r.oid = s.usesysid)",
+                (database.name,),
+            ).fetchone()
+            left = int(row[0]) if row is not None else 0
+            if left == 0 or time.monotonic() > deadline:
+                return left
+            time.sleep(0.05)
+
+
+def test_a_login_made_while_its_credential_is_revoked_ends_at_the_next_issue(
+    postgres: PostgresServer, catalog_database: PostgresDatabase, issue_credential: CredentialIssuer
+) -> None:
+    revoked = issue_credential(ROLES.catalog)
+    survivors: list[psycopg.Connection] = []
+    # The login lands inside the revocation's transaction, after its statements and before its commit.
+    ended = database_credentials.revoke(
+        catalog_database.issuer_url, revoked, before_commit=lambda: survivors.append(_session(revoked, catalog_database, postgres.port))
+    )
+    try:
+        issue_credential(ROLES.catalog)
+        left = (_answers(survivors[0]), _sessions_of_dropped_roles(catalog_database))
+    finally:
+        survivors[0].close()
+
+    assert (ended, left) == (True, (False, 0))
+
+
+def test_the_issuer_ends_no_session_of_a_credential_that_stands(
+    postgres: PostgresServer, catalog_database: PostgresDatabase, issue_credential: CredentialIssuer
+) -> None:
+    standing = issue_credential(ROLES.catalog)
+    with _session(standing, catalog_database, postgres.port) as session, psycopg.connect(catalog_database.issuer_url, autocommit=True) as issuer:
+        try:
+            issuer.execute("SELECT pg_terminate_backend(%s)", (session.info.backend_pid,))
+        except psycopg.errors.InsufficientPrivilege:
+            refused = True
+        else:
+            refused = False
+        # The one function it may call ends only the sessions of roles that are gone.
+        swept = issuer.execute("SELECT rask_revocation.end_sessions_of_dropped_roles()").fetchone()
+        left = (refused, swept, _answers(session))
+
+    assert left == (True, (0,), True)
+
+
+@pytest.mark.asyncio
+async def test_the_pool_refuses_a_server_that_admits_its_login_with_no_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The suite's server admits its superuser on loopback with no password, as no server the pool trusts may.
+    credentials = tmp_path / "no-password"
+    credentials.mkdir()
+    database_credentials.render(
+        credentials, IssuedCredential(username=SUPERUSER, password="", base=ROLES.catalog, valid_until=datetime.now(UTC) + timedelta(hours=1))
+    )
+    monkeypatch.setenv("RASK_DATABASE_CREDENTIALS_DIR", str(credentials))
+    database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
+    try:
+        with pytest.raises(DatabaseUnansweredError):
+            async with database.reading() as session:
+                await session.exec(select(literal(1)))
+    finally:
+        await database.dispose()

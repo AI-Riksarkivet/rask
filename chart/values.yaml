@@ -1758,7 +1758,7 @@ postgres:
       catalog: rask_catalog
       # -- Base role maintenance acts as: what each revision grants it, and no more; it logs in as nobody.
       maintenance: rask_maintenance
-      # -- Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `pg_signal_backend` to end a revoked credential's sessions; nothing else.
+      # -- Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `EXECUTE` on the one function that ends sessions of dropped roles (`rask_revocation.end_sessions_of_dropped_roles()`, owned by a role nobody logs in as, the one holder of `pg_signal_backend`); nothing else.
       issuer: rask_issuer
     issuer:
       # -- Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it.

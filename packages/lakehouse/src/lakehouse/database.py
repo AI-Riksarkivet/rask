@@ -416,6 +416,9 @@ async def _connect(settings: DatabaseSettings, credential: _Credential, *, appli
         user=credential.username,
         password=credential.password or None,
         connect_timeout=settings.database_connect_timeout_seconds,
+        # The client refuses a server that asks for the password in clear or admits it with none: a credential is shown
+        # only to a server that proves it holds its SCRAM verifier (libpq 16 and later; psycopg-binary bundles 18).
+        require_auth="scram-sha-256",
         application_name=application_name,
         # A time the database stamps is read back in UTC, as every time the catalog answers is.
         options=(

@@ -495,8 +495,8 @@ the projects' roles, the tables' data contracts and the maintenance policies are
 applies the schema, and the platform's DBA creates the database and its roles once. In development the `postgres`
 fixture's provisioning Job (`rask-postgres-provision-r<n>`) runs the same statements on every install of the fixture,
 from `deploy/fixtures/postgres/chart/files/provision.sql`, which a DBA can run as it is (`psql -v migrator=... -v
-catalog=... -v maintenance=... -v issuer=... -v database=... -v issuer_password_file=<the issuer's password file> -f
-provision.sql`).
+catalog=... -v maintenance=... -v issuer=... -v ender=... -v database=... -v issuer_password_file=<the issuer's password
+file> -f provision.sql`).
 
 **Every session is a credential the store issues** ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)
 §8, [[LH-614]]). Nobody logs in as the three base roles: they hold the grants, and each consumer connects with a login role
@@ -513,21 +513,32 @@ CREATE ROLE rask_catalog     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLI
 CREATE ROLE rask_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 CREATE ROLE rask_issuer      LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '<the engine connection's password>';
 GRANT rask_migrator, rask_catalog, rask_maintenance TO rask_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
-GRANT pg_signal_backend TO rask_issuer;
+CREATE ROLE rask_session_ender NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
+GRANT pg_signal_backend TO rask_session_ender;
 CREATE DATABASE catalog OWNER rask_migrator;
 REVOKE ALL ON DATABASE catalog FROM PUBLIC;
 GRANT CONNECT ON DATABASE catalog TO rask_catalog, rask_maintenance, rask_issuer;
 -- for each other database on the server, unless a role of another tenant relies on PUBLIC's CONNECT there:
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+-- connected to the catalog's database (\connect catalog):
+CREATE SCHEMA rask_revocation AUTHORIZATION rask_session_ender;
+REVOKE ALL ON SCHEMA rask_revocation FROM PUBLIC;
+GRANT USAGE ON SCHEMA rask_revocation TO rask_issuer;
+-- then rask_revocation.end_sessions_of_dropped_roles(), exactly as provision.sql defines it: owned by
+-- rask_session_ender, SECURITY DEFINER with search_path pinned, EXECUTE revoked from PUBLIC and granted to rask_issuer.
 ```
 
 The issuer may grant the base roles (`ADMIN`) but neither acts as one (`SET FALSE`) nor holds what one may do (`INHERIT
 FALSE`), and it is a member of no role it creates (leave `createrole_self_grant` unset for it), so its own login is
-refused schema `rask`. The engine's revocation ends a credential's sessions before it drops its role, and ending another
-role's session takes `pg_signal_backend`: without it the revocation is refused and the role and its session outlive the
-lease (measured 2026-11-28 on postgres 16.13 and OpenBao 2.2.0). `pg_signal_backend` lets the issuer end any session on
-the server but a superuser's, and reach no data; on a server other tenants share, that is the issuer's whole reach beyond
-the catalog's roles. The `ADMIN` it needs to issue credentials is the one strong right it holds: it could make itself a
+refused schema `rask`. The issuer holds no right to signal a session. At every revocation and every issue the engine drops
+the credential's role (at a revocation) and then calls `rask_revocation.end_sessions_of_dropped_roles()`, the one function
+the issuer may call: owned by `rask_session_ender`, a role nobody logs in as and the one holder of `pg_signal_backend`, it
+ends the sessions on the catalog's database whose login role no longer exists and takes no argument, so the issuer names
+no session it ends and reaches no other tenant's. The engine runs each statement set in one transaction, and a drop
+refuses no login until it commits (Postgres takes no lock on a role at login), so a session that logs in while its
+credential is being revoked outlives that revocation, acting as its base role, until the next issue or revocation of
+any consumer ends it: at most `postgres.catalog.credentials.refreshSeconds` later, and at once in the early revocation
+below, which issues straight after. The `ADMIN` it needs to issue credentials is the one strong right it holds: it could make itself a
 login in a base role, which is why its password is the store's alone (rotate it into the store, below). The `REVOKE
 CONNECT ... FROM PUBLIC` keeps a credential inside the catalog's database: PUBLIC holds `CONNECT` on every database by
 default, and an issued role reached `postgres` through it in the same measurement. On a server whose other databases
@@ -584,11 +595,13 @@ and replaces a pooled connection after `postgres.catalog.pool.recycleSeconds` (9
 its credential's life with no restart; the render refuses `recycleSeconds + refreshSeconds + 120 +
 catalog.requestDeadlineSeconds >= ttlSeconds`. Every connection acts as its base role
 (`-c role=`, `RASK_DATABASE_ROLE`), so what the migrator creates belongs to `rask_migrator` and a dropped credential owns
-nothing. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
+nothing. Every connection requires SCRAM (`require_auth=scram-sha-256`): the server must authenticate the issued roles with
+`scram-sha-256`, as the engine's `password_authentication=scram-sha-256` stores their verifiers, and the client refuses a
+server that asks for the password in clear or admits a login with none. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
 (`postgres.catalog.pool.idleInTransactionTimeoutSeconds`, 300 s): a process that stops driving an open transaction loses
-its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its
-sessions end, its role is dropped, and the catalog answers 503 until ESO writes the next one (its `force-sync`
-annotation issues one at once).
+its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its role
+is dropped, its sessions end, and the catalog answers 503 until ESO writes the next one (its `force-sync` annotation
+issues one at once, which also ends a session that logged in during the revocation).
 
 **The migration Job**, `<release>-catalog-migrate-<revision>` (component `catalog-migrate`), runs with every release
 (an Argo CD `Sync` hook under Argo CD) as the migrator: `python -m catalog.schema migrate`. It applies every pending

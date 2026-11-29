@@ -26,6 +26,7 @@ const (
 	catalogDatabaseRole     = "rask_catalog"
 	catalogDatabaseMaintain = "rask_maintenance"
 	catalogDatabaseIssuer   = "rask_issuer"
+	catalogDatabaseEnder    = "rask_session_ender"
 )
 
 const (
@@ -117,7 +118,7 @@ func (m *Rask) catalogDatabase(ctx context.Context, src *dagger.Directory) (*cat
 		WithEnvVariable("PGPASSFILE", "/tmp/pgpass").
 		WithEnvVariable("PGCONNECT_TIMEOUT", "5").
 		WithExec([]string{"sh", "/etc/rask/provision/provision.sh",
-			catalogDatabaseMigrator, catalogDatabaseRole, catalogDatabaseMaintain, catalogDatabaseIssuer, catalogDatabaseName}).
+			catalogDatabaseMigrator, catalogDatabaseRole, catalogDatabaseMaintain, catalogDatabaseIssuer, catalogDatabaseEnder, catalogDatabaseName}).
 		Sync(ctx); err != nil {
 		return nil, err
 	}

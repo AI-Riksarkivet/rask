@@ -14,6 +14,7 @@ import pathlib
 import secrets
 import shutil
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Final, LiteralString, Protocol, cast
 
@@ -57,12 +58,15 @@ def _filled(statement: str, credential: IssuedCredential) -> LiteralString:
     return cast("LiteralString", filled)
 
 
-def _run(conninfo: str, kind: str, credential: IssuedCredential) -> None:
-    """Run the ``kind`` statements for ``credential`` in one transaction, which a refused statement rolls back whole."""
+def _run(conninfo: str, kind: str, credential: IssuedCredential, *, before_commit: Callable[[], None] | None = None) -> None:
+    """Run the ``kind`` statements for ``credential`` in one transaction, which a refused statement rolls back whole;
+    ``before_commit`` runs once every statement has, before the transaction commits."""
     statements = json.loads(STATEMENTS.read_text(encoding="utf-8"))[kind]
     with psycopg.connect(conninfo) as connection:
         for statement in statements:
             connection.execute(_filled(statement, credential))
+        if before_commit is not None:
+            before_commit()
 
 
 def issue(conninfo: str, *, base: str, lifetime: timedelta = timedelta(hours=1)) -> IssuedCredential:
@@ -74,13 +78,13 @@ def issue(conninfo: str, *, base: str, lifetime: timedelta = timedelta(hours=1))
     return credential
 
 
-def revoke(conninfo: str, credential: IssuedCredential) -> bool:
-    """End ``credential``'s lease as the engine does, logged in as the issuer ``conninfo`` names: its sessions are ended
-    and its role dropped. False when the server refuses it, which leaves both as they were: the issuer may not end another
-    role's session (measured 2026-11-28 on postgres 16.13: an issuer without `pg_signal_backend` is refused it), or the
-    role still owns something its drop would orphan."""
+def revoke(conninfo: str, credential: IssuedCredential, *, before_commit: Callable[[], None] | None = None) -> bool:
+    """End ``credential``'s lease as the engine does, logged in as the issuer ``conninfo`` names, with ``before_commit``
+    run inside its transaction once its statements have: its role is dropped and its sessions are ended. False when the
+    server refuses it, which leaves both as they were: the role still owns something its drop would orphan, or the issuer
+    may not end the sessions."""
     try:
-        _run(conninfo, "revocation_statements", credential)
+        _run(conninfo, "revocation_statements", credential, before_commit=before_commit)
     except psycopg.errors.InsufficientPrivilege, psycopg.errors.DependentObjectsStillExist:
         return False
     return True

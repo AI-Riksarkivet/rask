@@ -2,7 +2,7 @@
 # fixture's Job (templates/provision.yaml) and by the Dagger lane's database (.dagger/catalog_database.go), which run it
 # as it stands.
 #
-#   sh provision.sh <migrator> <catalog> <maintenance> <issuer> <database>
+#   sh provision.sh <migrator> <catalog> <maintenance> <issuer> <ender> <database>
 #
 # libpq's PG* variables name the server and its superuser, PGPASSFILE where the pgpass goes. The superuser's password
 # is the file /run/secrets/postgres-superuser/password, and the issuer's the file /run/secrets/database-issuer/password.
@@ -12,6 +12,6 @@ umask 077
 # A pgpass field escapes `:` and `\` (libpq, "The Password File"); libpq ignores one any other account may read.
 printf '*:*:*:%s:%s\n' "$PGUSER" "$(sed 's/[\\:]/\\&/g' /run/secrets/postgres-superuser/password)" > "$PGPASSFILE"
 until pg_isready -q; do echo wait-postgres; sleep 2; done
-psql -X -q -v migrator="$1" -v catalog="$2" -v maintenance="$3" -v issuer="$4" -v database="$5" \
+psql -X -q -v migrator="$1" -v catalog="$2" -v maintenance="$3" -v issuer="$4" -v ender="$5" -v database="$6" \
   -v issuer_password_file=/run/secrets/database-issuer/password -f "$(dirname "$0")/provision.sql"
-echo "provisioned database $5, the base roles $1, $2, $3 and the issuer $4"
+echo "provisioned database $6, the base roles $1, $2, $3, the issuer $4 and the ender $5"

@@ -1329,7 +1329,7 @@
                                     "type": "string"
                                 },
                                 "issuer": {
-                                    "description": "Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `pg_signal_backend` to end a revoked credential's sessions; nothing else.",
+                                    "description": "Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `EXECUTE` on the one function that ends sessions of dropped roles (`rask_revocation.end_sessions_of_dropped_roles()`, owned by a role nobody logs in as, the one holder of `pg_signal_backend`); nothing else.",
                                     "type": "string"
                                 },
                                 "maintenance": {

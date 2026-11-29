@@ -70,7 +70,7 @@ class PostgresInstallMissingError(FileNotFoundError):
 
 
 class CatalogRoles(BaseModel):
-    """The catalog's three base roles and the issuer, as the platform's provisioning names them by default."""
+    """The catalog's three base roles, the issuer and the ender, as the platform's provisioning names them by default."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -78,6 +78,7 @@ class CatalogRoles(BaseModel):
     catalog: str = "rask_catalog"
     maintenance: str = "rask_maintenance"
     issuer: str = "rask_issuer"
+    ender: str = "rask_session_ender"
 
 
 #: The roles every worker's server holds, cluster-wide.

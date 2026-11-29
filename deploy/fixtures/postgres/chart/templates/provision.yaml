@@ -69,7 +69,7 @@ spec:
       containers:
         - name: provision
           image: {{ .Values.image }}
-          args: ["sh", "/etc/rask/provision/provision.sh", {{ $c.roles.migrator | quote }}, {{ $c.roles.catalog | quote }}, {{ $c.roles.maintenance | quote }}, {{ $c.roles.issuer | quote }}, {{ $c.database | quote }}]
+          args: ["sh", "/etc/rask/provision/provision.sh", {{ $c.roles.migrator | quote }}, {{ $c.roles.catalog | quote }}, {{ $c.roles.maintenance | quote }}, {{ $c.roles.issuer | quote }}, {{ $c.roles.ender | quote }}, {{ $c.database | quote }}]
           env:
             - { name: PGHOST, value: {{ .Values.name | quote }} }
             - { name: PGPORT, value: {{ .Values.port | quote }} }

@@ -17,7 +17,7 @@ catalog:
   # -- The catalog's database, owned by the migrator role: rask's `postgres.catalog.database`.
   database: catalog
   # -- The three base roles, which log in as nobody, and the issuer the store's database engine logs in as: rask's `postgres.catalog.roles`.
-  roles: { migrator: rask_migrator, catalog: rask_catalog, maintenance: rask_maintenance, issuer: rask_issuer }
+  roles: { migrator: rask_migrator, catalog: rask_catalog, maintenance: rask_maintenance, issuer: rask_issuer, ender: rask_session_ender }
   issuer:
     # -- The store secret holding the issuer's password (field `password`): rask's `postgres.catalog.issuer.secret`.
     secret: database-issuer

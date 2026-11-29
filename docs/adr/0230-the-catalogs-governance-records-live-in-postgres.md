@@ -134,6 +134,16 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    `SELECT` and nothing else. Its readiness reports the database and gates on nothing, and a pass whose policy read the
    database does not answer decides nothing and is tried again. The catalog's database code moved into the library
    (`lakehouse.database`, ADR 0224) for it.
+   *Amended 2026-11-29 ([[LH-614]], its review):* the issuer holds no signal right, and a revocation ends every
+   session it can. The store's engine runs a statement set in one transaction (OpenBao 2.2.0's postgres plugin), and
+   Postgres takes no lock on a role at login, so a drop refuses no login until it commits and no ordering inside the set
+   closes that window. The engine therefore drops the role and then calls `rask_revocation.end_sessions_of_dropped_roles()`,
+   at every revocation and every issue: a function owned by the ender (`rask_session_ender`, `NOLOGIN`, the one holder
+   of `pg_signal_backend`), executable by the issuer alone, taking no argument, that ends the sessions on the catalog's
+   database whose login role no longer exists. The revoked credential's sessions end in its revocation, and one that
+   logged in during it is ended by the next issue or revocation of any consumer (at most `refreshSeconds` later). The
+   issuer can no longer end any other session on a shared server. Every connection requires SCRAM
+   (`require_auth=scram-sha-256`), so a credential is shown only to a server holding its verifier.
 9. **Maintenance holds a database role of its own**: read on the tables it reads today, write on cadence stamps and
    the due list, insert on events owed. Lineage holds none.
 10. **The stack is psycopg 3, SQLModel and Alembic.** Transactions run at the default isolation level; a race is

@@ -7,19 +7,23 @@
 -- Nobody logs in as a base role: every session is a credential the store's database engine issues, a login role of its
 -- own that expires, made by the issuer as a member of one base role. The issuer may grant the base roles (ADMIN) but
 -- neither acts as one nor inherits what one may do (INHERIT FALSE, SET FALSE), and it is a member of no role it creates
--- (`createrole_self_grant` unset), so its own login reaches no record. Ending a credential's sessions before its role is
--- dropped takes the right to signal another role's session, which `pg_signal_backend` grants (measured 2026-11-28 on
--- postgres 16.13 and OpenBao 2.2.0: with neither it nor a membership in the issued role the engine's revocation is
--- refused and the role and its session survive; with it, and no membership, the issuer is refused schema `rask` and
--- `SET ROLE`, and the revocation ends the session and drops the role).
+-- (`createrole_self_grant` unset), so its own login reaches no record.
 --
--- psql variables (-v): migrator, catalog, maintenance, issuer (the role names), database (the catalog's database), and
--- issuer_password_file (the file holding the issuer's password).
+-- The issuer holds no right to signal a session. Ending another role's session takes `pg_signal_backend`, which the
+-- ender holds: a role nobody logs in as, owning the one function the issuer may call. The function ends the sessions on
+-- the catalog's database whose login role no longer exists and takes no argument, so the issuer names no session it
+-- ends. The engine drops a credential's role and then calls it, at every revocation and at every issue, each set in one
+-- transaction (OpenBao 2.2.0's postgres plugin runs a statement set so). Postgres takes no lock on a role at login, so a
+-- drop refuses no login until it commits: a session that logs in between the drop and its commit is ended by the next
+-- issue or revocation (pinned by services/catalog/tests/test_the_catalogs_database_credential_is_renewed_without_a_restart.py).
+--
+-- psql variables (-v): migrator, catalog, maintenance, issuer, ender (the role names), database (the catalog's
+-- database), and issuer_password_file (the file holding the issuer's password).
 \set ON_ERROR_STOP on
 \set issuer_password `cat :'issuer_password_file'`
 
 SELECT format('CREATE ROLE %I', role)
-FROM unnest(ARRAY[:'migrator', :'catalog', :'maintenance', :'issuer']) AS role
+FROM unnest(ARRAY[:'migrator', :'catalog', :'maintenance', :'issuer', :'ender']) AS role
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = role) \gexec
 
 -- No role but the server's superuser may create databases, only the migrator owns anything, and only the issuer creates roles.
@@ -28,8 +32,10 @@ ALTER ROLE :"catalog" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION 
 ALTER ROLE :"maintenance" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 ALTER ROLE :"issuer" LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'issuer_password';
 ALTER ROLE :"issuer" RESET createrole_self_grant;
+ALTER ROLE :"ender" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 GRANT :"migrator", :"catalog", :"maintenance" TO :"issuer" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
-GRANT pg_signal_backend TO :"issuer";
+GRANT pg_signal_backend TO :"ender";
+REVOKE pg_signal_backend FROM :"issuer";
 
 SELECT format('CREATE DATABASE %I OWNER %I', :'database', :'migrator')
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'database') \gexec
@@ -45,3 +51,28 @@ GRANT CONNECT ON DATABASE :"database" TO :"catalog", :"maintenance", :"issuer";
 SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname)
 FROM pg_database
 WHERE datname <> :'database' AND datallowconn \gexec
+
+-- The function the engine calls, in the catalog's database, where its sessions are. It reads the server's sessions once
+-- per transaction unless told to read them again, so it clears that snapshot first; a backend with no login role
+-- (autovacuum, the background workers) is no credential's and is left alone.
+\connect :"database"
+CREATE SCHEMA IF NOT EXISTS rask_revocation AUTHORIZATION :"ender";
+ALTER SCHEMA rask_revocation OWNER TO :"ender";
+REVOKE ALL ON SCHEMA rask_revocation FROM PUBLIC;
+GRANT USAGE ON SCHEMA rask_revocation TO :"issuer";
+CREATE OR REPLACE FUNCTION rask_revocation.end_sessions_of_dropped_roles() RETURNS integer
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE ended integer;
+BEGIN
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
+  SELECT count(*) FILTER (WHERE pg_catalog.pg_terminate_backend(s.pid)) INTO ended
+  FROM pg_catalog.pg_stat_activity AS s
+  WHERE s.datname = pg_catalog.current_database()
+    AND s.pid <> pg_catalog.pg_backend_pid()
+    AND s.usesysid IS NOT NULL
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles AS r WHERE r.oid = s.usesysid);
+  RETURN ended;
+END $fn$;
+ALTER FUNCTION rask_revocation.end_sessions_of_dropped_roles() OWNER TO :"ender";
+REVOKE ALL ON FUNCTION rask_revocation.end_sessions_of_dropped_roles() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION rask_revocation.end_sessions_of_dropped_roles() TO :"issuer";

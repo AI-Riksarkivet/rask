@@ -371,8 +371,9 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
   fixture's own image as uid 999) runs `files/provision.sql` on every install of the fixture, so the database, its
   three base roles and the issuer (`postgres.catalog.roles`: the migrator owns the database and schema `rask`, the
   catalog and maintenance roles get `CONNECT` and what each revision grants, all three `NOLOGIN` with no password; the
-  issuer `LOGIN CREATEROLE` with `ADMIN` on them but neither `INHERIT` nor `SET`, and `pg_signal_backend` to end a revoked
-  credential's sessions; PUBLIC's `CONNECT`
+  issuer `LOGIN CREATEROLE` with `ADMIN` on them but neither `INHERIT` nor `SET` and no signal right, only `EXECUTE` on
+  `rask_revocation.end_sessions_of_dropped_roles()`, which the NOLOGIN ender (`rask_session_ender`, the one holder of
+  `pg_signal_backend`) owns and the engine calls after every drop and issue; PUBLIC's `CONNECT`
   taken from every other database) converge on a volume initdb will never touch again; the platform's DBA runs the
   same statements in production (docs/OPERATORS.md § 9). The one password is the issuer's, a dev credential
   (`lance.devCredentials`: `database-issuer-password`, an ESO Password generator made once and kept), which the seed
