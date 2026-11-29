@@ -245,8 +245,10 @@ def test_a_warehouse_git_declares_in_another_project_than_it_stands_in_is_left_a
 
 
 def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Estate) -> None:
-    """One warehouse sorts before the estate's own id and one after it: the cursor walks them in one order."""
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("aaa", "acme"), _warehouse("zzz", "acme")])
+    """Warehouses sort before the estate's own id and one after it, and two of them sort one way by code point and the
+    other by the database's collation (`a-ac` and `aab`): the cursor walks them all in one order, a page at a time."""
+    warehouses = [_warehouse(name, "acme") for name in ("aab", "a-ac", "aad", "zzz")]
+    estate.declare(projects=[_project("acme")], warehouses=warehouses)
     estate.tick()
     estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "reader", "warehouse:lance_catalog"))
     alice, seen, token = estate.bearer("alice"), [], ""
@@ -256,7 +258,7 @@ def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Esta
         seen += page["namespaces"]
         token = page.get("page_token")
 
-    assert seen == ["aaa", "lance_catalog", "zzz"]
+    assert seen == ["a-ac", "aab", "aad", "lance_catalog", "zzz"]
 
 
 def test_a_deactivated_warehouse_is_told_only_to_a_caller_its_door_would_admit(estate: Estate) -> None:

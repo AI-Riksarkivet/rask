@@ -123,7 +123,16 @@ class PostgresServer:
         self._own_directory = None if self._account is None else _directory_owned_by(self._account)
         self._data = (root if self._own_directory is None else self._own_directory) / "data"
         try:
-            self._run("initdb", "-D", str(self._data), "-U", SUPERUSER, "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions")
+            # Every database orders text as a deployed one does, by a language's collation and not by code point: the
+            # platform's and the fixture's databases take their cluster's default (the fixture's `en_US.utf8`, measured
+            # 2026-11-29), and ICU's en-US with punctuation ignored at its first level orders an id as glibc's does
+            # (`'a-c' < 'ab'` false under both), so an order that holds only under C fails here. ICU travels with this
+            # install, where an OS locale may be missing.
+            self._run(
+                "initdb",
+                *("-D", str(self._data), "-U", SUPERUSER, "--auth=trust", "-E", "UTF8", "--no-locale"),
+                *("--locale-provider=icu", "--icu-locale=en-US-u-ka-shifted", "--no-sync", "--no-instructions"),
+            )
             hba = self._data / "pg_hba.conf"
             hba.write_text(_ISSUED_CREDENTIALS_AUTHENTICATE + hba.read_text(encoding="utf-8"), encoding="utf-8")
             self._process, self.port = self._start(root)

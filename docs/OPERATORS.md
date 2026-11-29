@@ -515,7 +515,7 @@ CREATE ROLE rask_issuer      LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOREPLICATI
 GRANT rask_migrator, rask_catalog, rask_maintenance TO rask_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 CREATE ROLE rask_session_ender NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL;
 GRANT pg_signal_backend TO rask_session_ender;
-CREATE DATABASE catalog OWNER rask_migrator;
+CREATE DATABASE catalog OWNER rask_migrator;  -- any collation: every key column of the schema compares by code point (revision 0006)
 REVOKE ALL ON DATABASE catalog FROM PUBLIC;
 GRANT CONNECT ON DATABASE catalog TO rask_catalog, rask_maintenance, rask_issuer;
 -- for each other database on the server, unless a role of another tenant relies on PUBLIC's CONNECT there:
@@ -632,7 +632,7 @@ written its role, and the store issues it no credential while its engine cannot 
 development, until the fixture's provisioning Job has run): that run fails and the Job runs it again within its
 deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
-- `the catalog's database schema is at revision 0005`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision 0006`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
 - `the migration was issued no database credential: ...`: the store did not admit the Job's login (its role
   `<release>-database-migrator`, bound to `<release>-sa-catalog-migrate` for `openbao.identity.audience`, or the network
@@ -653,10 +653,10 @@ refusing to start, as below, until a release at least as new is applied.
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
 to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0005: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs 0006: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0005): a newer
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0006): a newer
   release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
   a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
 

@@ -71,6 +71,13 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    2026-11-29): two deletes of one warehouse or project at once are not exclusive, since the mark names no attempt;
    once one ends and a create makes the object again, the other's steps before its end (its catalog row's drop, its
    purge) act on the new one. A delete that runs alone, and the finishing of one that crashed, are #869's.
+   *Amended 2026-11-29 ([[LH-617]] reopened, from the Postgres foundation review's F1):* every key and ordering column of
+   the catalog's records is declared `COLLATE "C"` (revision 0006): a listing pages by a key and names are ordered by code
+   point, as Python orders them, while a database created with a language's collation (the fixture's `en_US.utf8`, a
+   platform cluster's default) ordered `a-ac` after `aab`, so a paged root listing skipped a warehouse. Declared on the
+   columns, the order holds whatever the database's own collation and each key's index still serves it. The suite's
+   Postgres runs on ICU's en-US with punctuation ignored at its first level, as such a database orders, so an order that
+   holds only under C fails offline.
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The
