@@ -37,6 +37,7 @@ spec:
             {{- include "lance.secretStoreEnv" (list . "database-migrator") | nindent 12 }}
             - { name: RASK_DATABASE_CATALOG_ROLE, value: {{ $c.roles.catalog | quote }} }
             - { name: RASK_DATABASE_MAINTENANCE_ROLE, value: {{ $c.roles.maintenance | quote }} }
+            - { name: RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS, value: {{ include "lance.bootstrapJobDeadlineSeconds" . | quote }} }
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
             limits: { cpu: "500m", memory: "512Mi" }

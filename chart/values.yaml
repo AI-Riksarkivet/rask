@@ -1781,6 +1781,8 @@ postgres:
       recycleSeconds: 900
       # -- Seconds the database lets a session of the catalog's or maintenance's pool sit idle inside a transaction before it ends the session and its locks: a bound on a process that stopped driving its transaction, far above any wait a transaction makes between two statements (a grant or a revoke in OpenFGA).
       idleInTransactionTimeoutSeconds: 300
+      # -- Seconds the database lets one statement of the catalog's or maintenance's pool run before it cancels it, answered as the outage a retry may heal (503): a bound on a statement nothing waits for any more, since a request answered at its deadline leaves its statement running. Above the ten seconds a write waits on a row lock, so a lock wait still answers its conflict first. The migration Job's statements are bounded by its deadline instead.
+      statementTimeoutSeconds: 30
     # -- Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.
     schemaWaitSeconds: 600
   # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, maintenance's worker, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.

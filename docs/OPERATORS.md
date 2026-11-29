@@ -610,7 +610,17 @@ nothing. Every connection requires SCRAM (`require_auth=scram-sha-256`): the ser
 `scram-sha-256`, as the engine's `password_authentication=scram-sha-256` stores their verifiers, and the client refuses a
 server that asks for the password in clear or admits a login with none. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
 (`postgres.catalog.pool.idleInTransactionTimeoutSeconds`, 300 s): a process that stops driving an open transaction loses
-its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied. To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its role
+its session, and the row and advisory locks it held, within that bound, and its write answers 503 with nothing applied.
+They carry `statement_timeout` too (`postgres.catalog.pool.statementTimeoutSeconds`, 30 s): the server cancels a statement
+nothing waits for any more (a request answered at its deadline leaves its statement running), and its door answers 503.
+The migration Job's statements are bounded by its deadline instead, and each revision's change waits at most 10 s for a
+lock another session holds (`RASK_DATABASE_LOCK_TIMEOUT_SECONDS`), so a live table's first `ALTER` cannot queue behind a
+long transaction and hold that table's readers behind it. Every connection keeps TCP alive (a first probe after 30 s
+idle, three 10 s apart, and sent data unacknowledged for 60 s), so a server lost with no reset frees its pool slot in
+about a minute, not the node's two hours. **Connect them to Postgres directly or through a pooler in session mode**: each
+connection carries its base role, time zone and timeouts as startup options (`-c role=...`), which a transaction-mode
+pooler drops, and psycopg prepares a statement on its connection after its fifth run, which a transaction-mode pooler
+breaks (`prepared statement "..." does not exist`). To end a credential early, revoke its lease (`bao lease revoke -prefix database/creds/<release>-catalog`): its role
 is dropped, its sessions end, and the catalog answers 503 until ESO writes the next one (its `force-sync` annotation
 issues one at once, which also ends a session that logged in during the revocation).
 
@@ -631,6 +641,8 @@ deadline. It retries a server that refuses its connection for 600 s. Its log end
 - `stopped (SIGTERM) before it finished: what it had not committed was rolled back`: the Job's deadline, an eviction or
   a drain stopped the run; it applied no revision it had not committed (it commits them all in one transaction) and its
   store login was ended.
+- `the catalog's database refused: canceling statement due to lock timeout ...`: another session held what a revision
+  changes past the migration's 10 s bound; nothing was applied, and the Job runs the migration again.
 - a connection error (`password authentication failed for user "v-..."`, `connection refused`): the issuer, the store's
   engine connection or roles, or the network path (`postgres.egress`) is not in place.
 

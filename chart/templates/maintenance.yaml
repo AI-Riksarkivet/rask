@@ -92,6 +92,7 @@
 - { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }
 - { name: RASK_DATABASE_RECYCLE_SECONDS, value: {{ required "postgres.catalog.pool.recycleSeconds is required" .recycleSeconds | quote }} }
 - { name: RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.idleInTransactionTimeoutSeconds is required" .idleInTransactionTimeoutSeconds | quote }} }
+- { name: RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.statementTimeoutSeconds is required" .statementTimeoutSeconds | quote }} }
 {{- end }}
 {{- end -}}
 {{- end -}}

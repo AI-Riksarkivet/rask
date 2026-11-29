@@ -2,7 +2,8 @@
 both runs succeed and the revisions are applied once (ADR 0230 §11), as two releases' Jobs, or a Job and its retry, may.
 Its sessions name themselves to the server apart from the catalog pods'. Against a database a newer release migrated it
 refuses, applying nothing, with the line a catalog pod refuses with; a refusal of the database itself (a role it does not
-know, a grant a role lacks) ends the command, and a catalog pod's wait, at once on one line. Stopped by SIGTERM (the Job's
+know, a grant a role lacks) ends the command, and a catalog pod's wait, at once on one line, and so does a change that
+waits on another session's lock past the migration's bound. Stopped by SIGTERM (the Job's
 deadline, an eviction, a drain), it unwinds as on a failure, on one line: its transaction rolls back, and the store login
 its credential was issued under ends, which ends the credential.
 
@@ -146,6 +147,23 @@ def test_a_refusal_of_the_database_ends_the_command_at_once_on_one_line(
     run = subprocess.run([sys.executable, "-m", "catalog.schema", command], env=env, capture_output=True, text=True, timeout=60)
 
     assert (run.returncode, run.stdout, run.stderr) == (1, "", said)
+
+
+def test_a_migration_whose_change_waits_past_its_lock_bound_ends_on_one_line_and_applies_nothing(
+    postgres: PostgresServer, catalog_database: PostgresDatabase, migrator: IssuedCredential, tmp_path: Path
+) -> None:
+    _stage(catalog_database, "DROP SCHEMA rask CASCADE")
+    env = {**_migrator_env(postgres, catalog_database, migrator, tmp_path), "RASK_DATABASE_LOCK_TIMEOUT_SECONDS": "1"}
+    with psycopg.connect(catalog_database.url) as holder:
+        # The schema's name held uncommitted past the one second the migration's change may wait for it.
+        holder.execute("CREATE SCHEMA rask")
+        run = subprocess.run([sys.executable, "-m", "catalog.schema", "migrate"], env=env, capture_output=True, text=True, timeout=60)
+        holder.rollback()
+        applied = holder.execute("SELECT to_regnamespace('rask') IS NOT NULL").fetchone()
+
+    # The server's words on one line, the CONTEXT it adds (the index tuple it waited on) included.
+    refused = run.stderr.startswith("the catalog's database refused: canceling statement due to lock timeout")
+    assert (run.returncode, run.stdout, run.stderr.count("\n"), refused, applied) == (1, "", 1, True, (False,))
 
 
 def test_a_migration_stopped_by_sigterm_ends_its_store_login_and_applies_nothing(

@@ -115,6 +115,10 @@ class DatabaseAddress(BaseSettings):
     #: a bound on a process that stopped driving its transaction, far above any wait a transaction makes on purpose between
     #: two of its statements (a grant or a revoke in OpenFGA).
     database_idle_in_transaction_timeout_seconds: int = Field(default=300, gt=0, alias="RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
+    #: How long the server lets one statement run before it cancels it: the bound on a statement nothing waits for any
+    #: more (a request answered at its deadline leaves its statement running), above the ten seconds a write waits on a
+    #: row lock (`catalog.services.row_locks`), so a lock wait still answers its conflict first.
+    database_statement_timeout_seconds: int = Field(default=30, gt=0, alias="RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS")
 
 
 class DatabaseSettings(DatabaseAddress):
@@ -209,6 +213,9 @@ _SESSION_ENDED: Final = frozenset({"57P01", "57P02", "57P03", _IDLE_IN_TRANSACTI
 _COMMIT_UNKNOWN_CLASSES: Final = ("08", "53", "57", "58", "XX")
 #: The server's own "statement completion unknown".
 _COMPLETION_UNKNOWN: Final = "40003"
+#: A statement the server cancelled, past the session's `statement_timeout` or at an operator's cancel: its transaction
+#: did not commit, and the same request asked again may be answered.
+_STATEMENT_CANCELLED: Final = "57014"
 
 
 def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespaceError | None:
@@ -244,7 +251,7 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
     if sqlstate is None:
         # The server sent nothing: a connection's failure is the outage, and anything else the client's own fault.
         return DatabaseUnansweredError() if isinstance(exc, sa_exc.OperationalError | sa_exc.InterfaceError) else None
-    if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED:
+    if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED or sqlstate == _STATEMENT_CANCELLED:
         return DatabaseUnansweredError()
     return _refusal(exc.orig)
 
@@ -465,10 +472,20 @@ async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, 
         # The client refuses a server that asks for the password in clear or admits it with none: a credential is shown
         # only to a server that proves it holds its SCRAM verifier (libpq 16 and later; psycopg-binary bundles 18).
         require_auth="scram-sha-256",
+        # A server lost with no reset (a node gone, a partition) is noticed in about a minute: a first probe after 30 s
+        # idle, three 10 s apart, and sent data unacknowledged for 60 s, instead of the node's two hours of TCP keepalive
+        # (measured 2026-11-29 on the development node: `net.ipv4.tcp_keepalive_time` 7200), so a statement in flight
+        # frees its pool slot.
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+        tcp_user_timeout=60_000,
         application_name=application_name,
         # A time the database stamps is read back in UTC, as every time the catalog answers is.
         options=(
-            f"-c TimeZone=UTC -c role={address.database_role} -c idle_in_transaction_session_timeout={address.database_idle_in_transaction_timeout_seconds}s"
+            f"-c TimeZone=UTC -c role={address.database_role} -c idle_in_transaction_session_timeout={address.database_idle_in_transaction_timeout_seconds}s "
+            f"-c statement_timeout={address.database_statement_timeout_seconds}s"
         ),
     )
 

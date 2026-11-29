@@ -166,6 +166,14 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     while their transaction holds the row and the id's advisory lock, so every session the catalog's and maintenance's
     pools open carries `idle_in_transaction_session_timeout` (`postgres.catalog.pool.idleInTransactionTimeoutSeconds`,
     300 s): the server ends a transaction its process stopped driving, and the locks with it, within that bound.
+    *Amended 2026-11-29 ([[LH-614]], the review of this foundation against the Postgres best-practices skill):* every
+    session also carries `statement_timeout` (`postgres.catalog.pool.statementTimeoutSeconds`, 30 s for the pools; the
+    Job's deadline for the migration), so a statement nothing waits for any more ends in the server, and its cancel
+    (SQLSTATE 57014) is the outage a retry may heal (503), never a fault. Each connection keeps TCP alive, so a server
+    lost with no reset frees a pool slot in about a minute. Each revision's change waits at most 10 s for another
+    session's lock (`lock_timeout`, set after the migration's advisory lock, so a second migration still waits for the
+    first). The catalog connects to Postgres directly or through a session-mode pooler: its role, time zone and timeouts
+    ride the connection's startup options, and psycopg prepares a statement after its fifth run.
 11. **The schema is applied by the release**: a Job runs the migrations as a hook of the upgrade, every migration in
     one transaction behind an advisory lock; a pod waits for it and refuses to start against a schema behind or ahead
     of its own; there are no down migrations.

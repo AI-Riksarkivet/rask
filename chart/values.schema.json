@@ -1317,6 +1317,10 @@
                                 "size": {
                                     "description": "Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.",
                                     "type": "integer"
+                                },
+                                "statementTimeoutSeconds": {
+                                    "description": "Seconds the database lets one statement of the catalog's or maintenance's pool run before it cancels it, answered as the outage a retry may heal (503): a bound on a statement nothing waits for any more, since a request answered at its deadline leaves its statement running. Above the ten seconds a write waits on a row lock, so a lock wait still answers its conflict first. The migration Job's statements are bounded by its deadline instead.",
+                                    "type": "integer"
                                 }
                             },
                             "additionalProperties": false

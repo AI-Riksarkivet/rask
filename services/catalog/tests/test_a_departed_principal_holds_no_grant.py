@@ -358,3 +358,23 @@ async def test_a_session_the_database_ended_while_it_idled_in_its_transaction_is
                 await _until_its_session_ends(catalog_database)
     finally:
         await database.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_statement_past_the_sessions_bound_is_ended_by_the_server_and_is_the_outage(
+    catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pool's own bound on one statement, at one second: a read held behind the test's lock is cancelled by the server
+    # (SQLSTATE 57014) while the lock still stands, so no statement of the catalog's runs on after it was answered, and the
+    # read answers the outage a retry may heal.
+    monkeypatch.setenv("RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS", "1")
+    database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
+    try:
+        with psycopg.connect(catalog_database.url) as holder:
+            holder.execute("LOCK TABLE rask.principals IN ACCESS EXCLUSIVE MODE")
+            with pytest.raises(ServiceUnavailableError, match="did not answer"):
+                async with database.reading() as session:
+                    await asyncio.wait_for(principals.read_record(session, ALICE), timeout=15)
+            _until_the_catalog_rests(catalog_database)
+    finally:
+        await database.dispose()

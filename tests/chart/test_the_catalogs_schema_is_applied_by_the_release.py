@@ -84,7 +84,13 @@ def test_the_release_migrates_the_catalogs_schema_and_each_pod_reading_it_waits_
     assert [doc["kind"] for doc in docs if doc["metadata"]["name"] == "rask-database-migrator"] == []
     identities, deadline = store_identities(docs), job["spec"]["activeDeadlineSeconds"]
     engine, login = json.loads(identities["database-role-rask-migrator.json"]), json.loads(identities["role-rask-database-migrator.json"])
-    assert (engine["default_ttl"], engine["max_ttl"], login["token_ttl"], login["token_max_ttl"]) == (deadline, deadline, f"{deadline}s", f"{deadline}s")
+    assert (engine["default_ttl"], engine["max_ttl"], login["token_ttl"], login["token_max_ttl"], told["RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS"]) == (
+        deadline,
+        deadline,
+        f"{deadline}s",
+        f"{deadline}s",
+        str(deadline),
+    )
     # The Job's token issues its credential and nothing else, and may end itself, which ends the credential with it.
     assert json.loads(identities["policy-rask-database-migrator.json"]) == {
         "path": {

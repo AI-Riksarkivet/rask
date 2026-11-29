@@ -99,6 +99,11 @@ class MigrateSettings(DatabaseAddress):
     database_connect_wait_seconds: float = Field(default=600, gt=0, alias="RASK_DATABASE_CONNECT_WAIT_SECONDS")
     database_catalog_role: str = Field(alias="RASK_DATABASE_CATALOG_ROLE")
     database_maintenance_role: str = Field(alias="RASK_DATABASE_MAINTENANCE_ROLE")
+    #: How long each revision's change waits for a lock another session holds before the run fails on one line, for the
+    #: Job to run it again: a live table's first ALTER would otherwise queue behind a transaction held across an OpenFGA
+    #: call and hold that table's readers behind it. Set after the advisory lock, so a second migration waits for the
+    #: first as long as its Job's deadline lets it.
+    database_lock_timeout_seconds: float = Field(default=10, gt=0, alias="RASK_DATABASE_LOCK_TIMEOUT_SECONDS")
     #: The directory holding a credential handed to the migration as the files ``username`` and ``password``.
     database_credentials_dir: Path | None = Field(default=None, alias="RASK_DATABASE_CREDENTIALS_DIR")
     #: The mount of the store's database engine and the engine role it issues the migration's credential as, each one
@@ -285,14 +290,16 @@ async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncC
             await asyncio.sleep(_POLL_SECONDS)
 
 
-async def _apply(connection: AsyncConnection, roles: MigrationRoles) -> None:
-    """Every pending revision on ``connection``, in one transaction behind the advisory lock.
+async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_timeout_seconds: float) -> None:
+    """Every pending revision on ``connection``, in one transaction behind the advisory lock, each change waiting at most
+    ``lock_timeout_seconds`` for a lock another session holds.
 
     Raises:
         SchemaAheadError: The database holds a revision this image does not know; nothing was applied.
     """
     async with connection.begin():
         await connection.execute(select(func.pg_advisory_xact_lock(_MIGRATION_LOCK)))
+        await connection.execute(select(func.set_config("lock_timeout", f"{round(lock_timeout_seconds * 1000)}ms", True)))
         # Alembic writes its version table into the schema before the first revision runs.
         await connection.execute(CreateSchema(SCHEMA, if_not_exists=True))
         if (ahead := _ahead(await _held(connection), head())) is not None:
@@ -315,7 +322,7 @@ async def migrate(settings: MigrateSettings) -> str:
         try:
             connection = await _connect_patiently(engine, settings.database_connect_wait_seconds)
             try:
-                await _apply(connection, roles)
+                await _apply(connection, roles, lock_timeout_seconds=settings.database_lock_timeout_seconds)
             finally:
                 await connection.close()
         finally:

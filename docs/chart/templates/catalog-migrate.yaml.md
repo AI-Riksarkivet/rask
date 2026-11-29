@@ -59,6 +59,13 @@ only this Job is issued its credential; the catalog's pods hold the catalog's.
 Each revision grants the catalog and maintenance roles exactly what their code reads and writes, by the names the
 platform gave them (`postgres.catalog.roles`), so the grants are reviewed in git with the table they are on.
 
+## `- { name: RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS, value: {{ include "lance.bootstrapJobDeadlineSeconds" . | quote }} }`
+
+The migration's statements are bounded by the Job's deadline, not by the pools' `postgres.catalog.pool.statementTimeoutSeconds`:
+a revision's change may run long on a large table, and the deadline ends the run anyway, so the server ends a statement of
+a run the deadline killed rather than leave it running. A change's wait for another session's lock is bounded on its own
+(`RASK_DATABASE_LOCK_TIMEOUT_SECONDS`, 10 s by default), and a run that hits it fails on one line for the Job to run again.
+
 ## `args: ["python", "-m", "catalog.schema", "migrate"]`
 
 The catalog's own image runs the migration, so the revisions applied are the ones the image's code was built for. `args`,
