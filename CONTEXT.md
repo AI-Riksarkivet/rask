@@ -210,3 +210,33 @@ A derived table whose write came before its source's erasure obligation was rele
 obligation following the released one could hold it. It is reported for whoever may erase it to record an obligation
 of its own; the release itself stays final.
 _Avoid_: missed table, escaped table
+
+### Lineage
+
+**Provenance**:
+The catalog's own record of a commit: the run and job it belongs to, who made it, the table and version it wrote, and
+each table and version it declared as input. It is fact, because the catalog made the commit.
+_Avoid_: edge list, lineage feed, provenance graph
+
+**Lineage**:
+What a table was built from and what was built from it, with the run behind each step, answered by the catalog from
+provenance and shown to a reader only as far as that reader may see each table.
+_Avoid_: lineage graph (for the catalog's answer), data flow
+
+**Run**:
+One execution of a job. A write names the run it belongs to when it commits; under the run rule it must.
+_Avoid_: execution, attempt
+
+**Job**:
+A named piece of work a pipeline runs again and again, named as OpenLineage names it, by a namespace and a name.
+_Avoid_: task, stage, workflow
+
+**Commit feed**:
+The ordered list of commit announcements a pipeline follows to react to writes, each reader seeing only the tables it
+may see.
+_Avoid_: lineage feed, event log, run feed
+
+**Lineage tool**:
+A product outside the lakehouse that draws lineage across systems, down to columns, from what engines report to it and
+from the lakehouse's commit announcements. The lakehouse runs none and delivers to none.
+_Avoid_: graph backend, lineage service

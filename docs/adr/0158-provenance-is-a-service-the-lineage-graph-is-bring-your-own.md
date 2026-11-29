@@ -1,6 +1,6 @@
 # 0158. Provenance is a rask service; the lineage graph is bring-your-own (2026-10-12)
 
-**Status:** accepted. Source: owner, 2026-10-12, grilling after ADR 0157. Narrows the lineage service.
+**Status:** superseded by ADR 0231 (2026-11-29). Was accepted. Source: owner, 2026-10-12, grilling after ADR 0157. Narrows the lineage service.
 
 ## Context
 
