@@ -173,18 +173,22 @@ named the table by its id.
   looked at from its register on (LH-550): the versions it held then were committed past the catalog, so none is
   announced, whatever author it names, and the register's own `register_table` event is the one the feed carries.
 - A table's lifecycle markers (a declare, a register, a rename, a drop, a deregister, an undrop) and the control
-  events the doors that change grants, roles, projects and principals send are filed on the control root before their
-  change ([ADR 0205](adr/0205-a-changes-announcements-are-filed-before-it-and-a-failed-doors-are-finished.md)). A door
-  that fails after its change has them sent by the catalog's finish within about 75 minutes, once the store shows the
-  change landed: a filing is judged only once its lease has passed (15 minutes, `announcement_intents.LEASE`, the
-  location claim's `LEASE`), and the finish is asked by maintenance's audit (`@hourly`, `MAINTENANCE_AUDIT_SCHEDULE`),
-  as the events the door built: a marker's run id and a control event's `event_id` are the ones the door
-  would have sent, so a copy that did go out lands one row; the namespace and warehouse cascades file theirs the same
-  way. A drop's or a deregister's announcement is finished once the table is registered under no name, and the store
+  events the doors that change grants, roles, projects and principals send are filed before their change, as rows of
+  the events the catalog owes written `intended` in a transaction that commits before the change
+  ([ADR 0205](adr/0205-a-changes-announcements-are-filed-before-it-and-a-failed-doors-are-finished.md), ADR 0230 §7).
+  The door marks each owed and publishes it once its change is made; a door whose change is itself a row (an
+  offboarding, a role's end, a project's create or delete, a warehouse's delete) marks it owed in that change's own
+  transaction. A door that fails after its change has them sent by the catalog's relay of events owed within about
+  15 minutes, once the store shows the change landed: a filing is judged only once its lease has passed (15 minutes,
+  `announcement_intents.LEASE`, the location claim's `LEASE`), on the relay's next tick, as the events the door built:
+  a marker's run id and a control event's `event_id` are the ones the door would have sent, so a copy that did go out
+  lands one row; the namespace and warehouse cascades file theirs the same way. A filing whose change did not land is
+  deleted unsent. A drop's or a deregister's announcement is sent once the table is registered under no name, and the store
   cannot tell who retired it: when such a door died and another request then deregistered or destroyed the same table,
   both announcements go out, under different ids, and the dead door's names its own verb. A follower that must not miss
   a table coming or going still reads `ListTables` and `DescribeTable` as the truth, and the marker as its cue.
-- Every control event on `catalog.control.v1` the catalog sends is a row it owes the bus
+- Every control event on `catalog.control.v1` the catalog sends, and every lifecycle marker a door files, is a row it
+  owes the bus
   ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7): written in the transaction of the
   change it announces where that change is a row of the catalog's database (a principal's offboarding, a role, a data
   contract, a maintenance policy, a project, a warehouse), right after the change otherwise, and published by its door

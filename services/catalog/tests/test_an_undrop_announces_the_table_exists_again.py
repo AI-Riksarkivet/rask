@@ -29,8 +29,8 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.core.lineage_emit import NoopEmitter
 from catalog.core.vending import ModeBVendor
 from catalog.services import warehouses
+from catalog.services.owed_control import NoControl
 from catalog.services.tables.creation import create_table
-from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
@@ -83,12 +83,13 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
         (NamespaceRootDep, str(tmp_path / "data")),
         (CurrentToken, _CALLER),
         (FgaClientDep, None),
-        (ControlEmitterDep, NoopControlEmitter()),
+        (ControlEmitterDep, NoControl()),
     ):
         application.dependency_overrides[dependency.__metadata__[0].dependency] = _returning(value)
     # The lifespan's off vendor and emitter: `emit_write_event` below records what the doors hand it.
     application.state.vendor = ModeBVendor()
     application.state.lineage_emitter = NoopEmitter()
+    application.state.owed_publisher = None
 
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None
@@ -99,12 +100,12 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     # The request's resolver and uuid reader route each name to the estate's connection, which the lifespan would build.
     monkeypatch.setattr(dependencies, "estate_namespace", _estate)
 
-    async def _record(_emitter: Any, segments: list[str], **kwargs: Any) -> None:
-        emitted.append({"segments": list(segments), **kwargs})
+    async def _record(_emitter: Any, marker: Any) -> None:  # noqa: ANN401 — the emitter, and the LineageMarker the door files
+        emitted.append(marker.model_dump())
 
     monkeypatch.setattr(namespace_doors, "emit_control", _noop)
     # Each undrop sends from the filing it files first ([[LH-576]]).
-    monkeypatch.setattr(announcing, "emit_write_event", _record)
+    monkeypatch.setattr(announcing, "seal_marker", _record)
     with TestClient(application) as test_client:
         yield test_client
 

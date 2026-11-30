@@ -759,7 +759,7 @@ class UuidNamingControlEmitter:
     and sets it, and it stands. An object no uuid identifies is named by its name ([[LH-534]]) and keeps no ``object_uuid``.
 
     The namespace's uuid is read through the store, so an event owed in a door's transaction is :meth:`named` before
-    that transaction opens; :meth:`owe` fills only what the event's own ``object_id`` says.
+    that transaction opens; :meth:`owe` and :meth:`seal` fill only what the event's own ``object_id`` says.
     """
 
     def __init__(self, inner: CatalogControl, uuids: ObjectUuids) -> None:
@@ -780,6 +780,9 @@ class UuidNamingControlEmitter:
 
     async def send(self, *owed: OwedEvent | None) -> None:
         await self._inner.send(*owed)
+
+    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
+        return self._inner.seal(_with_own_uuid(event))
 
 
 def _names_by_name(event: CatalogControlEvent) -> bool:

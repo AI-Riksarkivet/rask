@@ -160,19 +160,20 @@ ternary (NOT `| default`, which treats false as empty) so a key missing under
 
 ## `- { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — ...`
 
-The relay of the events the catalog owes the bus, and how long it keeps what it sent. Every control event is a row of
-the catalog's database (ADR 0230 §7), written with the change it announces and published by its door once that commits;
-`catalog/api/events_relay.py` publishes, on the catalog's `catalog-events-relay` timer, what the bus did not take, in
-the order written and under each event's id, keeps what the bus can never take for the refused events door, and prunes
-the rows it sent after `LANCE_EVENTS_SENT_RETENTION_DAYS`. A control event lost to a NATS blip (a grant, a tag's move)
+The relay of the events the catalog owes the bus, and how long it keeps what it sent. Every control event, and every
+lifecycle marker a door files, is a row of the catalog's database (ADR 0230 §7), published by its door once its change
+is made; `catalog/api/events_relay.py`, on the catalog's `catalog-events-relay` timer, judges what a door that stopped
+left filed past its lease, publishes what the bus did not take, in the order written and under each event's id, keeps
+what the bus can never take for the refused events door, and prunes the rows it sent after
+`LANCE_EVENTS_SENT_RETENTION_DAYS`. A control event lost to a NATS blip (a grant, a tag's move)
 would otherwise reach nobody, not a notifier on the control lane and not any replica's `GET /management/v1/events`, with
 every pod green.
 
 Each of the catalog's periodic ticks is a fixed timer (`lakehouse.timers`, `catalog/api/timers.py`): a loop in every
 catalog replica that wakes once a period, claims the window with one conditional write of `_timers/<timer>.json` under
 the control root, and runs the tick only where that write landed, so a tick runs once a window whatever the replica
-count. A period of 0 runs no timer. Rendered only where control events are emitted, since nothing is owed otherwise; the
-period stays well under the stream's two-minute duplicate window, so a resend is stored once.
+count. A period of 0 runs no timer. Rendered whatever `controlEmit` says, since a door's lineage markers are owed with
+control emission off; the period stays well under the stream's two-minute duplicate window, so a resend is stored once.
 
 ## `- { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is un...`
 

@@ -835,7 +835,7 @@ async def undrop_namespace(
     # What the undrop announces is filed before it rebuilds anything, as the table undrop files its own ([[LH-576]]): a
     # marker per table it re-registers, landed once the table's name names it again, and its own `namespace_undropped`,
     # landed once the namespace's name does. A restored table lineage never hears of is skipped by its feed for good
-    # ([[LH-144]]), so an undrop that stops midway leaves each one to the finish.
+    # ([[LH-144]]), so an undrop that stops midway leaves each one to the relay of events owed.
     restored_tables = _restored_table_markers(table_records, announcer, author=token.subject if token is not None else None)
     declared_only = sum(1 for t_rec in table_records if not t_rec.location)
     restored_namespace = Announcement(

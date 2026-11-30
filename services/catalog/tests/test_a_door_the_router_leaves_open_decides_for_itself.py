@@ -225,7 +225,6 @@ _DOORS: list[_Door] = [
     # Maintenance's reclaim of expired idempotency records, on the same rung ([[LH-576]]).
     _Refusing(method="POST", route="/management/v1/idempotency-keys/reclaim"),
     # Maintenance's finish of what a failed door left to announce, on the same rung ([[LH-576]]).
-    _Refusing(method="POST", route="/management/v1/announcement-intents/finish"),
     # The events the bus refused, the estate admin's to read and ask for again, each asked before any row is read.
     _Refusing(method="GET", route="/management/v1/events-owed/refused"),
     _Refusing(method="POST", route="/management/v1/events-owed/{event_id}/retry", params={"event_id": "e" * 32}),

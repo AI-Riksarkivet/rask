@@ -23,6 +23,8 @@ type TickWork = Callable[[Tick], Awaitable[BaseModel]]
 
 #: Where the app keeps the timers it runs, by name.
 TIMERS_STATE = "timers"
+#: The relay of the events the catalog owes the bus, which every catalog runs (its period is positive).
+EVENTS_RELAY_TIMER = "catalog-events-relay"
 
 
 def _nothing() -> None:
@@ -44,7 +46,7 @@ def catalog_timers(settings: Settings) -> dict[str, CatalogTimer]:
     """Each catalog timer by name."""
     return {
         # The relay measures what the catalog owes on each tick, so a replica another ran the window of drops its own reading.
-        "catalog-events-relay": CatalogTimer(period=settings.events_relay_period_seconds, tick=events_relay.tick, elsewhere=events_relay.forget_backlog),
+        EVENTS_RELAY_TIMER: CatalogTimer(period=settings.events_relay_period_seconds, tick=events_relay.tick, elsewhere=events_relay.forget_backlog),
         "catalog-erasure-release": CatalogTimer(period=settings.erasure_release_period_seconds, tick=erasure_release.tick),
         "catalog-commit-reconcile": CatalogTimer(period=settings.commit_reconcile_period_seconds, tick=commit_reconcile.tick),
         "catalog-commit-walk": CatalogTimer(period=settings.commit_walk_period_seconds, tick=commit_reconcile.walk),

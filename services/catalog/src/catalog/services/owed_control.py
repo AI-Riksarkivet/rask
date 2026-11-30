@@ -10,7 +10,7 @@ the event, and one that dies after it leaves the row for the relay (`catalog.api
 Each row is SIGNED WHEN IT IS WRITTEN, with the catalog's own key, for the person the event names ([[XC-078]]): the body
 is the signed envelope as the bus carries it, the request's trace among its attributes (ADR 0209). One event id is one
 row: a write under an id a row already holds keeps that row, and what is published is always the row's own body
-(:func:`publish_owed`), whichever door, finish or relay sends it.
+(:func:`publish_owed`), whichever door or relay sends it.
 
 The door's own publish is one bounded attempt and never an error of the request: the change committed, and a publish the
 bus did not take leaves the row owed for the relay. A publish that failed counts under ``staged="true"`` where its row is
@@ -41,6 +41,7 @@ __all__ = [
     "ControlEventUnsignedError",
     "NoControl",
     "OwedControlEmitter",
+    "OwedPublisher",
     "bounded",
     "make_catalog_control",
     "owe_control",
@@ -91,6 +92,15 @@ class CatalogControl(Protocol):
         """Publish what each row ``owed`` holds once its transaction committed, and mark it sent; never raises."""
         ...
 
+    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
+        """``event`` signed and enveloped as a row keeps it, written nowhere; ``None`` where emission is off. What a door
+        files before its change (`catalog.api.announcing`).
+
+        Raises:
+            ControlEventUnsignedError: The event cannot be signed: the catalog's key is unresolved.
+        """
+        ...
+
 
 class NoControl:
     """The off state (control emission disabled, or no bus to publish on): nothing is owed or published."""
@@ -107,6 +117,9 @@ class NoControl:
 
     async def send(self, *owed: OwedEvent | None) -> None:
         del owed
+
+    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
+        del event
 
 
 def owed_body(envelope: CloudEvent) -> str:
@@ -185,23 +198,17 @@ class OwedControlEmitter:
         return event
 
     async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
-        try:
-            owed = self._signed(event)
-        except SigningKeyUnavailableError as exc:
-            raise ControlEventUnsignedError(f"the catalog cannot sign the {event.action} this change announces, so nothing was changed; retry") from exc
-        held = await events_owed.owe(session, [owed])
+        held = await events_owed.owe(session, [self.seal(event)])
         return held[0] if held else None
 
-    async def send(self, *owed: OwedEvent | None) -> None:
-        published = [event.event_id for event in owed if event is not None and await self._publish(event, owing=True)]
-        if not published:
-            return
+    def seal(self, event: CatalogControlEvent) -> OwedEvent:
         try:
-            async with self._database.writing() as session:
-                await events_owed.mark_sent(session, published)
-        except Exception as exc:  # noqa: BLE001 — after the publish: an unmarked row is the relay's to send again, never the request's failure
-            # Published and still owed: the relay sends it again under its id, which the stream stores once in its window.
-            log.warning("control_event_sent_unmarked", extra={"event_ids": published[:20], "error": bounded(f"{type(exc).__name__}: {exc}")})
+            return self._signed(event)
+        except SigningKeyUnavailableError as exc:
+            raise ControlEventUnsignedError(f"the catalog cannot sign the {event.action} this change announces, so nothing was changed; retry") from exc
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        await _mark_sent(self._database, [event.event_id for event in owed if event is not None and await self._publish(event, owing=True)])
 
     def _signed(self, event: CatalogControlEvent) -> OwedEvent:
         """``event`` signed and enveloped as a row keeps it.
@@ -218,15 +225,62 @@ class OwedControlEmitter:
 
     async def _publish(self, owed: OwedEvent, *, owing: bool) -> bool:
         """Publish the row ``owed`` once; whether the bus took it. A failure is counted, by whether a row holds the event."""
-        try:
-            await publish_owed(self._bus, owed, lineage_topic=self._lineage_topic, timeout_seconds=self._timeout_seconds)
-        except Exception as exc:  # noqa: BLE001 — after the change: the bus's failure is never the request's
+        if (exc := await _published_once(self._bus, owed, lineage_topic=self._lineage_topic, timeout_seconds=self._timeout_seconds)) is not None:
             self._undelivered.unpublished(staged=owing)
             log.warning(
                 "control_publish_failed",
                 extra={"event_id": bounded(owed.event_id), "staged": owing, "error": bounded(f"{type(exc).__name__}: {exc}")},
                 exc_info=exc,
             )
+            return False
+        return True
+
+
+async def _published_once(bus: Bus, owed: OwedEvent, *, lineage_topic: str, timeout_seconds: float) -> Exception | None:
+    """Publish the row ``owed`` once after its change; what kept the bus from taking it, or ``None`` where it took it."""
+    try:
+        await publish_owed(bus, owed, lineage_topic=lineage_topic, timeout_seconds=timeout_seconds)
+    except Exception as exc:  # noqa: BLE001 — after the change: the bus's failure is never the request's, and the row stays owed
+        return exc
+    return None
+
+
+async def _mark_sent(database: Database, published: list[str]) -> None:
+    """Mark the rows ``published`` sent; never raises."""
+    if not published:
+        return
+    try:
+        async with database.writing() as session:
+            await events_owed.mark_sent(session, published)
+    except Exception as exc:  # noqa: BLE001 — after the publish: an unmarked row is the relay's to send again, never the request's failure
+        # Published and still owed: the relay sends it again under its id, which the stream stores once in its window.
+        log.warning("event_owed_sent_unmarked", extra={"event_ids": published[:20], "error": bounded(f"{type(exc).__name__}: {exc}")})
+
+
+class OwedPublisher:
+    """A door's publish of the rows of the lineage lane it marked owed, once their transaction committed: each published
+    as its row holds it (:func:`publish_owed`) and marked sent, and one the bus did not take left owed for the relay.
+
+    Args:
+        bus: This process's connection to the bus.
+        database: The catalog's database, where each event is owed.
+        timeout_seconds: How long one publish may take.
+        lineage_topic: The lineage lane's topic.
+    """
+
+    def __init__(self, bus: Bus, database: Database, *, timeout_seconds: float, lineage_topic: str) -> None:
+        self._bus = bus
+        self._database = database
+        self._timeout_seconds = timeout_seconds
+        self._lineage_topic = lineage_topic
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        """Publish what each row ``owed`` holds and mark it sent; never raises."""
+        await _mark_sent(self._database, [event.event_id for event in owed if event is not None and await self._published(event)])
+
+    async def _published(self, owed: OwedEvent) -> bool:
+        if (exc := await _published_once(self._bus, owed, lineage_topic=self._lineage_topic, timeout_seconds=self._timeout_seconds)) is not None:
+            log.warning("event_owed_publish_failed", extra={"event_id": bounded(owed.event_id), "error": bounded(f"{type(exc).__name__}: {exc}")})
             return False
         return True
 

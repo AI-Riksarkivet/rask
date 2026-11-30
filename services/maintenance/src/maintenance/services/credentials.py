@@ -466,7 +466,7 @@ def release_trash(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor) 
         VendingNotDirect: No catalog door is configured.
         MaintenanceDenied: The door refused: this identity holds no reclaim rung (403), or the record's deadline has not
             settled or a live object holds it again (409 code 19, noted on the record), or a door's filing on the object
-            stands unsent (409 code 19, a wait for the catalog's finish, which writes no note).
+            stands unsent (409 code 19, a wait for the catalog's relay of events owed, which writes no note).
         TableNotGoverned: No trash record holds the uuid.
         VendUndecided: The door could not be asked or decided nothing.
     """
@@ -600,39 +600,6 @@ def reclaim_idempotency_keys(settings: MaintenanceCatalogDoor) -> IdempotencyKey
         denial=reclaim_denial_remedy(identity=settings.catalog_service_identity),
     )
     return _parsed(_answered(settings, door), IdempotencyKeysReclaimResponse, asked_for=door.asked_for)
-
-
-class AnnouncementIntentsFinished(BaseModel):
-    """What one finish of the announcements failed doors left did, as the catalog answers it."""
-
-    finished: int
-    sent: int
-    unlanded: int
-    young: int
-    #: Filings past the call's limit, which a further call finishes.
-    left: int
-    #: Where the next call of the same pass resumes; ``None`` once the catalog looked at the last filing.
-    next: str | None = None
-
-
-def finish_announcement_intents(settings: MaintenanceCatalogDoor, *, after: str | None = None) -> AnnouncementIntentsFinished:
-    """Have the catalog send what each failed door left to announce, where its change landed ([[LH-576]]).
-
-    Maintenance holds none of the catalog's emitters and signs for none of its callers; the catalog does.
-
-    Raises:
-        VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403).
-        VendUndecided: The door could not be asked or decided nothing.
-    """
-    door = Door(
-        path="/management/v1/announcement-intents/finish",
-        params={"after": after} if after is not None else {},
-        answer="the finish of what failed doors left to announce",
-        asked_for="the announcements failed doors left",
-        denial=reclaim_denial_remedy(identity=settings.catalog_service_identity),
-    )
-    return _parsed(_answered(settings, door), AnnouncementIntentsFinished, asked_for=door.asked_for)
 
 
 def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | None:

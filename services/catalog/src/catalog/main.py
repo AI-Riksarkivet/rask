@@ -25,7 +25,7 @@ from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
 from catalog.api.control_lane import ControlLane, create_signature_refused_series
 from catalog.api.dependencies import app_wire
-from catalog.api.events_relay import attach_published_keys
+from catalog.api.events_relay import attach_filings_resume, attach_published_keys
 from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, is_bulk_write
 from catalog.api.maintenance_mode import maintenance_refusal
 from catalog.api.path_reading import PathReadingMiddleware
@@ -43,7 +43,7 @@ from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
 from catalog.services import provenance_namespace, warehouses
-from catalog.services.owed_control import make_catalog_control
+from catalog.services.owed_control import OwedPublisher, make_catalog_control
 from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
 from lakehouse.events.signing import SigningKey, parse_published_keys
@@ -242,6 +242,7 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     attach_signing(app, signing)
     # The reader the relay and the control lane verify with, built per start and before either can ask for it.
     attach_published_keys(app, secrets)
+    attach_filings_resume(app)
     # THE KEY EVERY COMMIT'S RUN ID IS DERIVED UNDER ([[LH-497]]): read from the store like the signing seed, or the empty
     # key for a stack with no store. Published for the gate, the readiness check and the reconciler.
     commit_ids = make_commit_ids(secrets)
@@ -426,6 +427,12 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     # relay of events owed publishes each row verbatim, never a re-serialization of the model, so it cannot go through
     # `control_emitter`. `None` when the chart names this process no bus.
     app.state.bus = bus
+    # A filed lineage marker is a row too, published by the door that marked it owed; with no bus the relay holds it.
+    app.state.owed_publisher = (
+        OwedPublisher(bus, app_wire(app, "database", Database), timeout_seconds=settings.publish_timeout_seconds, lineage_topic=settings.lineage_topic)
+        if bus is not None
+        else None
+    )
     app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
         bus=bus,

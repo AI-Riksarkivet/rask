@@ -30,11 +30,12 @@ from typing import Any, LiteralString
 import httpx
 import psycopg
 import pytest
+from announcement_filings import filed_doors
 from lance_namespace import ServiceUnavailableError
 from psycopg import sql
 
 from catalog.core.config import DATABASE_APPLICATION_NAME, get_settings
-from catalog.services import announcement_intents, principals
+from catalog.services import principals
 from lakehouse.database import DatabaseSettings, open_database
 from lakehouse.governed import fga_ids, fga_reads
 from tests.catalog_sessions import until_waiting_on_a_lock
@@ -212,7 +213,7 @@ def test_an_offboarding_the_database_stops_answering_is_retryable_only_before_it
     # The catalog's session waits on what the test holds, at its insert or at the commit's deferred check, and is ended
     # there as an operator or a failover ends one. Ended before its commit, the write applied nothing, so a retry is what
     # heals it; ended at its commit, the write may have applied, which a retry could apply twice (ADR 0230 §6). Either way
-    # nothing is undone after it: the grants it revoked stay revoked and its filed announcement stands, for the finish to
+    # nothing is undone after it: the grants it revoked stay revoked and its filed announcement stands, for the relay to
     # send once the store shows the deletion landed, so a deletion that applied is announced and one that did not is not.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _WAITS)
@@ -224,14 +225,13 @@ def test_an_offboarding_the_database_stops_answering_is_retryable_only_before_it
         holder.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'rask-catalog'")
         holder.commit()
         answered = offboarding.result(timeout=30)
-    settings = get_settings()
-    standing = announcement_intents.standing(settings.registry_root, settings.storage_options(), target=fga_ids.user_object(ALICE))
+    standing = filed_doors(catalog_database.url, fga_ids.user_object(ALICE))
 
     body = answered.json()
     assert (
         (answered.headers["content-type"], (answered.status_code, body["code"], body["title"])),
         _naming(catalog, ALICE),
-        [filing.intent.door for filing in standing.filings],
+        standing,
     ) == (("application/problem+json", answer), set(), ["delete_principal"])
 
 
@@ -284,10 +284,16 @@ def _until_the_catalog_rests(database: PostgresDatabase) -> None:
 
 @pytest.mark.usefixtures("short_deadline")
 @pytest.mark.parametrize(
-    ("held", "answer", "recorded"),
+    ("held", "answer", "recorded", "standing"),
     [
-        pytest.param(("SELECT pg_advisory_lock(%s)", (_COMMIT_LOCK,)), (500, INTERNAL, "CommitOutcomeUnknownError"), 200, id="held-at-its-commit"),
-        pytest.param(("LOCK TABLE rask.principals IN SHARE MODE", ()), (503, SERVICE_UNAVAILABLE, "Service Unavailable"), 404, id="held-before-its-commit"),
+        pytest.param(("SELECT pg_advisory_lock(%s)", (_COMMIT_LOCK,)), (500, INTERNAL, "CommitOutcomeUnknownError"), 200, [], id="held-at-its-commit"),
+        pytest.param(
+            ("LOCK TABLE rask.principals IN SHARE MODE", ()),
+            (503, SERVICE_UNAVAILABLE, "Service Unavailable"),
+            404,
+            ["delete_principal"],
+            id="held-before-its-commit",
+        ),
     ],
 )
 def test_an_offboarding_past_its_request_deadline_is_answered_by_whether_its_commit_began(
@@ -296,10 +302,12 @@ def test_an_offboarding_past_its_request_deadline_is_answered_by_whether_its_com
     held: tuple[LiteralString, tuple[int, ...]],
     answer: tuple[int, int, str],
     recorded: int,
+    standing: list[str],
 ) -> None:
     # Held at its commit's deferred check past the deadline, the offboarding may have applied, and does once let through:
-    # its caller is never asked to retry. Held before its commit, its caller is answered 503, and the commit it reaches
-    # afterwards is refused, so its record never lands (ADR 0203, amendment of 2026-11-28).
+    # its caller is never asked to retry, and its event is owed with its record. Held before its commit, its caller is
+    # answered 503, and the commit it reaches afterwards is refused, so its record never lands (ADR 0203, amendment of
+    # 2026-11-28): the filing it committed before is no commit of the request's, and stands intended for the relay.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _WAITS)
     statement, params = held
@@ -311,6 +319,7 @@ def test_an_offboarding_past_its_request_deadline_is_answered_by_whether_its_com
     record = catalog.client.get(f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root"))
     body = answered.json()
     assert ((answered.status_code, body["code"], body["title"]), record.status_code) == (answer, recorded)
+    assert filed_doors(catalog_database.url, fga_ids.user_object(ALICE)) == standing
 
 
 @pytest.mark.usefixtures("short_deadline")

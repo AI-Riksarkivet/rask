@@ -554,7 +554,15 @@ other grant is made by the revision that creates the table, so least privilege i
 `rask.maintenance_policies`; from revision `0007` it also holds `SELECT, INSERT, UPDATE, DELETE` on `rask.events_owed`,
 the rows it owes the bus, which it writes, marks sent or refused and prunes. Maintenance's role holds `USAGE`, `SELECT`
 on `rask.alembic_version` and `SELECT` on `rask.maintenance_policies`, and changes nothing; it holds no grant on
-`rask.events_owed`. A refused row an operator will not send again is ended at
+`rask.events_owed`. A door that announces a change made in OpenFGA or the object store writes its events
+`intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
+lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). The
+catalog reads nothing under the control root's `_announcement_intents/`. An image that filed announcements there,
+and whose hourly maintenance audit asked the catalog to finish them, can leave filings there when it is upgraded:
+nothing judges them after the roll, so the announcements they hold are not sent. Before upgrading, list the prefix
+(`aws s3 ls s3://<objectStore.bucket>/_announcement_intents/ --recursive`, or the store's console); while any filing
+stands, let the previous image's hourly audit run once more (it settles every filing past its 15-minute lease), and
+upgrade once the listing is empty. After the roll what the prefix holds may be removed. A refused row an operator will not send again is ended at
 `DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
 list and clears `CatalogEventsRefused`. The catalog reads nothing under `s3://<objectStore.bucket>/_control_outbox/`: what
 an earlier image staged there is never delivered from it, and the prefix may be removed. Neither may create or alter anything. Size the server's connection

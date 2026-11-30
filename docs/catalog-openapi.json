@@ -2362,54 +2362,6 @@
         "title": "AnalyzeTableQueryPlanRequest",
         "type": "object"
       },
-      "AnnouncementIntentsFinishResponse": {
-        "description": "What one finish of the announcements doors left did ([[LH-576]]).",
-        "properties": {
-          "failed": {
-            "default": 0,
-            "title": "Failed",
-            "type": "integer"
-          },
-          "finished": {
-            "default": 0,
-            "title": "Finished",
-            "type": "integer"
-          },
-          "left": {
-            "default": 0,
-            "title": "Left",
-            "type": "integer"
-          },
-          "next": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next"
-          },
-          "sent": {
-            "default": 0,
-            "title": "Sent",
-            "type": "integer"
-          },
-          "unlanded": {
-            "default": 0,
-            "title": "Unlanded",
-            "type": "integer"
-          },
-          "young": {
-            "default": 0,
-            "title": "Young",
-            "type": "integer"
-          }
-        },
-        "title": "AnnouncementIntentsFinishResponse",
-        "type": "object"
-      },
       "AssigneeRequest": {
         "additionalProperties": false,
         "description": "One assignee of a role: a principal (``dex~gina``), its ``user:`` id, or another role of the same project\n(``role:<id>#assignee``).",
@@ -14265,109 +14217,6 @@
         "summary": "Write Access Tuple",
         "tags": [
           "access"
-        ]
-      }
-    },
-    "/management/v1/announcement-intents/finish": {
-      "post": {
-        "description": "Send what each filing a failed door left names, wherever the store shows its change landed, and remove the filing.\n\nA filing younger than a door can act is left to its door, and one that cannot be judged is left standing. A call\njudges at most a batch and answers ``next`` while filings remain past it, which the caller's next call passes as\n``after``, so a pass reaches the filings behind any it left standing. Each announcement goes out as its door built\nit, under its own id, so one the door had sent before failing is the same event again.",
-        "operationId": "finish_announcement_intents_management_v1_announcement_intents_finish_post",
-        "parameters": [
-          {
-            "description": "The `next` an earlier call of the same pass answered, to resume past every filing it looked at.",
-            "in": "query",
-            "name": "after",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The `next` an earlier call of the same pass answered, to resume past every filing it looked at.",
-              "title": "After"
-            }
-          },
-          {
-            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
-            "in": "query",
-            "name": "delimiter",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
-              "title": "Delimiter"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AnnouncementIntentsFinishResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Service Unavailable",
-            "headers": {
-              "Retry-After": {
-                "description": "How many seconds to wait before retrying.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Finish Announcement Intents",
-        "tags": [
-          "announcement-intents"
         ]
       }
     },
@@ -30387,7 +30236,7 @@
     },
     "/v1/table/{id}/deregister": {
       "post": {
-        "description": "Deregister the table at ``id`` (detach it without deleting data) via lance_namespace\n``deregister_table``, then revoke its FGA ownership and emit a best-effort ``deregister_table`` marker.\n\nProtection-gated like drop (#73): deregister keeps bytes but REMOVES the object from governance \u2014\nthe flag's whole jurisdiction \u2014 so leaving it ungated would make \"deregister, then delete the\nfiles by hand\" the unprotected path around the protected drop.\n\nA table no uuid identifies is the estate admin's to deregister (the router asks that rung for it, [[LH-534]]): it\nholds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its\nlocation's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming\na table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names\nno uuid the finish could judge a name by. Every other deregister's announcements are filed before the detach, so a\ndoor failing after it still announces it ([[LH-576]]).",
+        "description": "Deregister the table at ``id`` (detach it without deleting data) via lance_namespace\n``deregister_table``, then revoke its FGA ownership and emit a best-effort ``deregister_table`` marker.\n\nProtection-gated like drop (#73): deregister keeps bytes but REMOVES the object from governance \u2014\nthe flag's whole jurisdiction \u2014 so leaving it ungated would make \"deregister, then delete the\nfiles by hand\" the unprotected path around the protected drop.\n\nA table no uuid identifies is the estate admin's to deregister (the router asks that rung for it, [[LH-534]]): it\nholds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its\nlocation's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming\na table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names\nno uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a\ndoor failing after it still announces it ([[LH-576]]).",
         "operationId": "deregister_table_v1_table__id__deregister_post",
         "parameters": [
           {

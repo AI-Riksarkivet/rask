@@ -135,9 +135,10 @@ await emit_control(  # best-effort; never raises into a committed mutation
 ```
 
 Send it **after** the backend mutation and its audit succeed, so a change that did not happen is never announced, and
-in the catalog **file it before the mutation** (`catalog.api.announcing.Announcer.announcing`, ADR 0205): a door that
-fails between its change and its send then has the event sent by the catalog's finish, under the `event_id` it built,
-once the store shows the change landed.
+in the catalog **file it before the mutation** (`catalog.api.announcing.Announcer.announcing`, ADR 0205): the event is
+written `intended` in `rask.events_owed` before the change and marked owed when the door sends it, so a door that fails
+between its change and its send has the event sent by the catalog's relay of events owed, under the `event_id` it built,
+once the lease has passed and the store shows the change landed.
 
 **In the catalog every control event is a row it owes the bus** (`rask.events_owed`, ADR 0230 §7,
 `catalog.services.owed_control`). A door whose change is itself a row of the catalog's database (a principal's

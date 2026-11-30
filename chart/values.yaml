@@ -637,12 +637,13 @@ catalog:
   # catalog Service balances every request across its replicas.
   # -- Publish catalog control events (catalog.control.v1) on the catalog's own bus connection, where every replica follows them; declares the CATALOG_CONTROL stream. Best-effort.
   controlEmit: true
-  # The events the catalog owes the bus (ADR 0230 §7): every control event is a row of the catalog's database, written in
-  # the transaction of the change it announces where that change is a row, and published by its door once that commits.
-  # The RELAY is the backstop, a catalog timer run by one replica a window: it publishes what the bus did not take, in the
-  # order the rows were written, under each event's id (the stream stores one message an id within its two-minute
-  # duplicate window, so the period stays well under it), keeps what the bus can never take for the refused events door,
-  # and prunes the rows it sent. Rendered with `controlEmit`: nothing is owed when emission is off.
+  # The events the catalog owes the bus (ADR 0230 §7): every control event, and every lifecycle marker a door files, is a
+  # row of the catalog's database, published by its door once its change is made. The RELAY is the backstop, a catalog
+  # timer run by one replica a window: it judges what a door that stopped left filed past its lease, publishes what the
+  # bus did not take, in the order the rows were written, under each event's id (the stream stores one message an id
+  # within its two-minute duplicate window, so the period stays well under it), keeps what the bus can never take for the
+  # refused events door, and prunes the rows it sent. Rendered whatever `controlEmit` says: a door's lineage markers are
+  # owed with control emission off.
   eventsRelay:
     # -- Seconds between two ticks of the relay of events owed (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`); bounds how long an event the bus did not take waits once the bus is back.
     periodSeconds: 10 # @schema type: integer; minimum: 1

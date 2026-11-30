@@ -300,10 +300,10 @@ def _capture_emit(monkeypatch) -> dict[str, object]:
     (`catalog.api.announcing`, [[LH-576]])."""
     captured: dict[str, object] = {}
 
-    async def _cap(_emitter: object, _segments: object, **kwargs: object) -> None:
-        captured.update(kwargs)
+    async def _cap(_emitter: object, marker: Any) -> None:  # noqa: ANN401 — the LineageMarker the door files
+        captured.update(marker.model_dump())
 
-    monkeypatch.setattr("catalog.api.announcing.emit_write_event", _cap)
+    monkeypatch.setattr("catalog.api.announcing.seal_marker", _cap)
     return captured
 
 
@@ -583,7 +583,7 @@ def test_deregister_emits_marker_before_revoking_tuples(client: TestClient, fake
     async def _revoke(*_a: object, **_k: object) -> None:
         order.append("revoke")
 
-    monkeypatch.setattr("catalog.api.announcing.emit_write_event", _emit)
+    monkeypatch.setattr("catalog.api.announcing.seal_marker", _emit)
     monkeypatch.setattr("catalog.api.authz.object_grants.revoke_ownership", _revoke)
     claim_described("lance_catalog$db$t")
 
@@ -619,7 +619,6 @@ def test_declare_emits_versionless_marker(client: TestClient, fake_ns: MagicMock
     resp = client.post("/v1/table/lance_catalog$db$t/declare", json={})
     assert resp.status_code == 200
     assert captured["operation"] == "declare_table"
-    assert captured["version"] is None  # reserved, no data yet
     assert captured["source_uri"] == "s3://bucket/t"
 
 

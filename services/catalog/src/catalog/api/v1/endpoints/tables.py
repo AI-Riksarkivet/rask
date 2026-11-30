@@ -953,7 +953,7 @@ async def deregister_table(
     holds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its
     location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
     a table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names
-    no uuid the finish could judge a name by. Every other deregister's announcements are filed before the detach, so a
+    no uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a
     door failing after it still announces it ([[LH-576]])."""
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
     # retires the id while the bytes stay. OPTIONAL, because the spec defines no such header and a stock client must keep working.

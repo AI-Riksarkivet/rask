@@ -276,31 +276,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/management/v1/announcement-intents/finish": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Finish Announcement Intents
-         * @description Send what each filing a failed door left names, wherever the store shows its change landed, and remove the filing.
-         *
-         *     A filing younger than a door can act is left to its door, and one that cannot be judged is left standing. A call
-         *     judges at most a batch and answers ``next`` while filings remain past it, which the caller's next call passes as
-         *     ``after``, so a pass reaches the filings behind any it left standing. Each announcement goes out as its door built
-         *     it, under its own id, so one the door had sent before failing is the same event again.
-         */
-        post: operations["finish_announcement_intents_management_v1_announcement_intents_finish_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/management/v1/classification/{id}/access/grant": {
         parameters: {
             query?: never;
@@ -3644,7 +3619,7 @@ export interface paths {
          *     holds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its
          *     location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
          *     a table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names
-         *     no uuid the finish could judge a name by. Every other deregister's announcements are filed before the detach, so a
+         *     no uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a
          *     door failing after it still announces it ([[LH-576]]).
          */
         post: operations["deregister_table_v1_table__id__deregister_post"];
@@ -5486,44 +5461,6 @@ export interface components {
              * @description If true, return the row id as a column called `_rowid`
              */
             with_row_id?: boolean | null;
-        };
-        /**
-         * AnnouncementIntentsFinishResponse
-         * @description What one finish of the announcements doors left did ([[LH-576]]).
-         */
-        AnnouncementIntentsFinishResponse: {
-            /**
-             * Failed
-             * @default 0
-             */
-            failed?: number;
-            /**
-             * Finished
-             * @default 0
-             */
-            finished?: number;
-            /**
-             * Left
-             * @default 0
-             */
-            left?: number;
-            /** Next */
-            next?: string | null;
-            /**
-             * Sent
-             * @default 0
-             */
-            sent?: number;
-            /**
-             * Unlanded
-             * @default 0
-             */
-            unlanded?: number;
-            /**
-             * Young
-             * @default 0
-             */
-            young?: number;
         };
         /**
          * AssigneeRequest
@@ -10853,60 +10790,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessTuple"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    finish_announcement_intents_management_v1_announcement_intents_finish_post: {
-        parameters: {
-            query?: {
-                /** @description The `next` an earlier call of the same pass answered, to resume past every filing it looked at. */
-                after?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
-                delimiter?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AnnouncementIntentsFinishResponse"];
                 };
             };
             /** @description Validation Error */

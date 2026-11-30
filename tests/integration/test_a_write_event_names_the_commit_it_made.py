@@ -35,6 +35,7 @@ from lance.dataset import Branches
 from lance_namespace import connect
 
 from catalog.core.lineage_emit import make_emitter
+from catalog.services.owed_control import OwedPublisher
 from catalog.services.tables import versions
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -77,7 +78,10 @@ def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDoubl
         dataset_namespace="lance-namespace://localhost/api/catalog",
         project_resolver=_tenant_of,
     )
-    monkeypatch.setattr(app_of(real_ns_client).state, "lineage_emitter", emitter, raising=False)
+    state = app_of(real_ns_client).state
+    monkeypatch.setattr(state, "lineage_emitter", emitter, raising=False)
+    # A filed marker is a row the door publishes once it marks it owed.
+    monkeypatch.setattr(state, "owed_publisher", OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1"), raising=False)
     return bus
 
 

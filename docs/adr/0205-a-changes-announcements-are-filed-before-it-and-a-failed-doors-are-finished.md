@@ -6,6 +6,19 @@ on 2026-11-12, through the multi-question tool. Amends [ADR 0188](0188-a-lost-pu
 whose lifecycle-marker decision [ADR 0199](0199-nats-is-the-one-bus-and-the-design-review-reopens-eight-decisions.md)
 reopened.
 
+**Amended 2026-11-30 ([[LH-624]], #873):** what a door files is rows of the catalog's events owed, and the catalog's relay
+finishes them. What stands: a door files what it will announce before its change, with evidence a judge reads to tell
+whether the change landed (the evidence classes below keep their meaning); a filing is the door's for `LEASE` (the
+location claim's 15 minutes) and judged only after it; a claim that changed or carries a live fence while judged leaves
+the filing for the next judgement; one change is one event across requests, under the id the first request filed. What
+changed: a filing is `intended` rows of `rask.events_owed` (ADR 0230 §7), written in one committed transaction before the
+change and marked owed by the door once its change is made (in the change's own transaction where that change is a
+row); the catalog's relay of events owed (`catalog-events-relay`) judges what a door that stopped left, every few
+seconds, and deletes what did not land. Replaced: the records under `_announcement_intents/` on the control root, the
+finish door `POST /management/v1/announcement-intents/finish`, maintenance's hourly call to it, and the alerts
+`CatalogAnnouncementFilingStanding` and `CatalogAnnouncementFilingRemovedUnread` (now `CatalogEventsIntendedPastLease`
+and `CatalogEventsFilingDeletedUnread`). The design is `docs/research/postgres-move/lh624-design.md`.
+
 ## Context
 
 A door that changes state and tells people about it announces only after its change, so a change that did not happen

@@ -18,7 +18,6 @@ from typing import Final
 
 
 __all__ = [
-    "ANNOUNCEMENT_INTENTS",
     "BACKUPS",
     "BASES",
     "BRANCH_TRASH",
@@ -76,8 +75,6 @@ TABLE_INPUTS: Final = "_table_inputs"
 
 # The queues: events staged before they are published.
 LINEAGE_OUTBOX: Final = "_lineage_outbox"
-#: A door's announcements, filed before the change they announce and removed once announced ([[LH-576]]).
-ANNOUNCEMENT_INTENTS: Final = "_announcement_intents"
 
 # The leases and caches: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
@@ -119,8 +116,8 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
 )
 """The records a control-root backup copies and a restore brings back."""
 
-QUEUE_PREFIXES: Final[frozenset[str]] = frozenset({LINEAGE_OUTBOX, ANNOUNCEMENT_INTENTS})
-"""The outboxes and the announcements filed for them: a restore would publish events the estate already acted on, so a
+QUEUE_PREFIXES: Final[frozenset[str]] = frozenset({LINEAGE_OUTBOX})
+"""The outboxes: a restore would publish events the estate already acted on, so a
 queue's recovery is to be empty."""
 
 LEASE_PREFIXES: Final[frozenset[str]] = frozenset({COMMIT_TURNS, COMMIT_PENDING, HISTORY_FENCES, IDEMPOTENCY, TIMERS})

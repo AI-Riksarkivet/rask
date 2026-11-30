@@ -183,8 +183,7 @@ def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(
 ) -> None:
     """A clone's tag a door could not release is released by the catalog, asked by the audit for each ending the catalog
     lists (ADR 0198 §1): maintenance's store policy writes no source's tags. A refusal is reported by the ending's id and
-    never stops the audit. The same audit asks the catalog to send what a failed door filed to announce (ADR 0205), once
-    while nothing is left."""
+    never stops the audit."""
     _Reconciler().stand_in(monkeypatch)
     catalog = "http://catalog.test"
     settings = _settings(catalog_url=catalog).model_copy(update={"control_root": str(tmp_path)})
@@ -197,14 +196,10 @@ def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(
         young = doors.post(f"/management/v1/clone-endings/{refused}/finish").mock(
             return_value=httpx.Response(409, json={"code": 19, "detail": "the ending was filed less than 0:15:00 ago"})
         )
-        announced = doors.post("/management/v1/announcement-intents/finish").mock(
-            return_value=httpx.Response(200, json={"finished": 2, "sent": 3, "unlanded": 1, "young": 0, "left": 0})
-        )
         out = _the_hourly_audit(settings, opened_maintenance_pool)
 
-    assert (done.call_count, young.call_count, announced.call_count) == (1, 1, 1)
+    assert (done.call_count, young.call_count) == (1, 1)
     assert (out["clone_endings"]["finished"], list(out["clone_endings"]["refused"])) == ([finished], [refused])
-    assert out["announcement_intents"] == {"finished": 2, "sent": 3, "unlanded": 1, "left": 0}
 
 
 class _HoldingQueue:

@@ -164,6 +164,5 @@ def catalog_doors(catalog: TestClient) -> Generator[respx.MockRouter]:
         router.route(url__regex=rf"^{CATALOG_URL}/management/v1/grants/", name="grants").mock(side_effect=_forward)
         router.route(url__regex=rf"^{CATALOG_URL}/management/v1/clone-endings", name="clone-endings").mock(side_effect=_forward)
         router.route(url__regex=rf"^{CATALOG_URL}/management/v1/idempotency-keys/", name="idempotency-keys").mock(side_effect=_forward)
-        router.route(url__regex=rf"^{CATALOG_URL}/management/v1/announcement-intents/", name="announcement-intents").mock(side_effect=_forward)
         router.route().pass_through()
         yield router

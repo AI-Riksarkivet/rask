@@ -823,26 +823,6 @@ class CredentialResponse(BaseModel):
     file_format: TableFileFormat | None = None
 
 
-class AnnouncementIntentsFinishResponse(BaseModel):
-    """What one finish of the announcements doors left did ([[LH-576]])."""
-
-    #: Filings judged and removed.
-    finished: int = 0
-    #: Announcements sent, their change shown landed.
-    sent: int = 0
-    #: Announcements not sent, the store showing their change did not land.
-    unlanded: int = 0
-    #: Filings left to their door, younger than a door can act, or a drop's while a door is at work on its table.
-    young: int = 0
-    #: Filings left standing because judging one raised: each is logged by its key, door and target.
-    failed: int = 0
-    #: Filings past this call's limit, for the caller to ask again.
-    left: int = 0
-    #: The cursor the caller's next call passes as ``after`` to resume past every filing this one looked at; ``None``
-    #: once it looked at the last.
-    next: str | None = None
-
-
 class RefusedEventSummary(BaseModel):
     """One event the catalog owes the bus and the bus can never take, as the refused events door lists it."""
 

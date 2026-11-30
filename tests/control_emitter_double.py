@@ -1,5 +1,5 @@
 """A service's control emitter, for a test whose claim is what a door announces on the control lane: each event the door
-emits, or owes and then sends, is kept, in order, where the real emitter would sign it, write its row and publish it on
+emits, or owes or seals and then sends, is kept, in order, where the real emitter would sign it, write its row and publish it on
 the bus.
 
 A test hands it to the app in place of the emitter its lifespan builds (`app.dependency_overrides[get_control_emitter]`).
@@ -33,6 +33,11 @@ class ControlEmitterDouble:
     async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
         """Hold ``event`` for its send; nothing is written in ``session``."""
         del session
+        self._owed[event.event_id] = event
+        return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
+
+    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
+        """Hold ``event`` for its send, as a door files it before its change; its body is the event, no envelope."""
         self._owed[event.event_id] = event
         return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
 

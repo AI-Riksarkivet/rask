@@ -34,8 +34,8 @@ from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints import namespaces as door
 from catalog.core.identifiers import with_minted_uuid
 from catalog.core.lineage_emit import NoopEmitter
+from catalog.services.owed_control import NoControl
 from catalog.services.tables.creation import create_table
-from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
@@ -88,15 +88,16 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[NamespaceDep.__metadata__[0].dependency] = lambda: ns
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
     application.dependency_overrides[FgaClientDep.__metadata__[0].dependency] = lambda: None
-    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = NoopControlEmitter
-    # The lifespan's off emitter: `emit_write_event` below records what it is handed.
+    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = NoControl
+    # The lifespan's off emitter: `seal_marker` below records each marker the door files.
     application.state.lineage_emitter = NoopEmitter()
+    application.state.owed_publisher = None
 
-    async def _record(_emitter: Any, segments: list[str], **kwargs: Any) -> None:
-        emitted.append({"segments": list(segments), **kwargs})
+    async def _record(_emitter: Any, marker: Any) -> None:  # noqa: ANN401 — the emitter, and the LineageMarker the door files
+        emitted.append(marker.model_dump())
 
     # The cascade sends each table's marker from the filing it files before it removes anything ([[LH-576]]).
-    monkeypatch.setattr(announcing, "emit_write_event", _record)
+    monkeypatch.setattr(announcing, "seal_marker", _record)
     yield application
 
 

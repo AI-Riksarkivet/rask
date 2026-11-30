@@ -206,6 +206,43 @@ groups:
             one again at `POST /management/v1/events-owed/{event_id}/retry` once its cause is fixed, or end one nobody
             will send at `DELETE /management/v1/events-owed/{event_id}`; the catalog's `event_owed_refused` log names each. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
+      # [[LH-576]] A door writes the events it will announce intended before its change, and the relay judges each filing
+      # its door left once the lease (15 minutes) has passed, every few seconds: an event intended for 30 minutes is a
+      # filing the relay leaves, or a relay that does not run. Reported by the replica that ran the relay's last window.
+      - alert: CatalogEventsIntendedPastLease
+        expr: max(catalog_events_owed_oldest_intended_age_seconds) > 1800
+        for: 10m
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "A door's filed announcement has stood unjudged for over 30 minutes"
+          description: >-
+            An event a door filed before its change has stood intended for more than 1800s, past the lease after which
+            the relay judges every filing whose door stopped. Two causes keep one standing, read off the
+            `catalog_events_owed_filings_left_total` counter's reason: `failed`, a judgement that keeps raising on a trash
+            record or a location claim it cannot read (the catalog's `event_owed_filing_unjudged` log names the filing,
+            door, target and error), and `at_work`, a drop whose table a door keeps acting on; with neither rising, read
+            `LakehouseTimerStopped` for the relay's timer. While it stands, the change it announces (a table's drop among
+            them) is told to nobody, and a trashed object it names is not released. A filing the relay deleted unread is
+            counted in `catalog_events_owed_filings_unreadable_total` and logged as `event_owed_filing_unreadable`.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
+
+      # A filing deleted unread announced nothing and never will: each one is an announcement lost, so one is enough.
+      - alert: CatalogEventsFilingDeletedUnread
+        expr: sum(increase(catalog_events_owed_filings_unreadable_total[1h])) > 0
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "The catalog deleted a filed announcement it could not read"
+          description: >-
+            The catalog's relay deleted a filing it could not read as one: its evidence is no kind this catalog reads
+            exactly (an earlier shape, or a row another writer made), so it could never be judged and nothing of it was
+            sent. The announcement it held is lost; the catalog's `event_owed_filing_unreadable` log names the filing and
+            its age, and `ListTables` and `DescribeTable` remain the truth for what changed. Runbook:
+            docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
+
       # A control emit that did not reach the bus when it was announced (`<service>_control_emit_failed_total`, by
       # `reason` and by `staged`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an
       # event withheld unsigned is never written, maintenance keeps no row of its emits, and a catalog event whose row could
@@ -681,42 +718,6 @@ groups:
             could not be read, or its handling raised. A forged event among them was not counted in
             catalog_signature_refused. The change-event feed is unaffected: it serves the event once its keys are read. Read the replica's `bus_followed_message_not_handled` log for
             the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
-
-      # [[LH-576]] A filing stands at most its lease (15 minutes) and one hourly audit while every judgement of it
-      # settles, about 75 minutes. The catalog reports the oldest one standing on every finish; three hours is well past
-      # that bound, so a filing still standing then is one no finish will settle on its own.
-      - alert: CatalogAnnouncementFilingStanding
-        expr: max(catalog_announcement_intents_oldest_seconds) > 3 * 3600
-        for: 10m
-        labels:
-          severity: warning
-          service: catalog
-        annotations:
-          summary: "A catalog announcement filing has stood unsent for over three hours"
-          description: >-
-            A door's filed announcements have stood unsent for over three hours, past the lease and the hourly audit
-            that settle every filing whose change can be judged. Two causes keep one standing, read off the
-            `catalog.announcement_intents.left` counter's reason: `failed`, a judgement that keeps raising on a trash
-            record or a location claim it cannot read (the catalog's `announcement_intent_unjudged` log names the
-            filing's key, door, target and error), and `at_work`, a drop whose table a door keeps acting on. While it
-            stands, the change it announces (a table's drop among them) is told to nobody, and a trashed object it names
-            is neither released nor purged. The value is the oldest filing the last finish pass left standing, as the
-            replica that served it reported it. Runbook: docs/runbooks/RUNBOOK-oncall.md
-
-      # A filing removed unread announced nothing and never will: each one is an announcement lost, so one is enough.
-      - alert: CatalogAnnouncementFilingRemovedUnread
-        expr: sum(increase(catalog_announcement_intents_unreadable_total[1h])) > 0
-        labels:
-          severity: warning
-          service: catalog
-        annotations:
-          summary: "The catalog removed an announcement filing it could not read"
-          description: >-
-            The catalog's finish removed a filing it could not read as one: its evidence is no kind this catalog knows
-            exactly (an earlier shape, or a corrupt object), so it could never be judged and nothing of it was sent. The
-            announcement it held is lost; the catalog's `announcement_intent_unreadable` log names the filing's key and
-            when the store wrote it, and `ListTables` and `DescribeTable` remain the truth for what changed. Runbook:
-            docs/runbooks/RUNBOOK-oncall.md
 
       - alert: CatalogWritesShedSustained
         expr: sum(rate(catalog_writes_shed_total[5m])) > 0

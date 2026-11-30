@@ -207,8 +207,14 @@ class TestThePublicDoor:
             return _record
 
         class _Control:
-            async def emit(self, _event: object) -> None:
+            async def named(self, event: object) -> object:
+                return event
+
+            def seal(self, _event: object) -> None:
                 called.append("control")
+
+            async def send(self, *owed: object) -> None:
+                del owed
 
         _create_namespace(catalog, "lance_catalog$db")
         if case == "unstable":
@@ -224,7 +230,7 @@ class TestThePublicDoor:
                 manifest.write_bytes(b"not a manifest")
         monkeypatch.setattr(object_grants, "seed_ownership", _spy("seed"))
         monkeypatch.setattr(object_grants, "take_back_seed", _spy("taken back"))
-        monkeypatch.setattr(announcing, "emit_write_event", _spy("lineage"))
+        monkeypatch.setattr(announcing, "seal_marker", _spy("lineage"))
         app_of(catalog).dependency_overrides[get_control_emitter] = _Control
 
         resp = catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"})
@@ -291,16 +297,22 @@ class TestThePublicDoor:
 
         sent: dict[str, object] = {}
 
-        async def _lineage(*_a: object, **kwargs: object) -> None:
-            sent["source_uri"] = kwargs.get("source_uri")
+        async def _lineage(_emitter: object, marker: Any) -> None:  # noqa: ANN401 — the LineageMarker the door files
+            sent["source_uri"] = marker.source_uri
 
         class _Control:
-            async def emit(self, event: CatalogControlEvent) -> None:
+            async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
+                return event
+
+            def seal(self, event: CatalogControlEvent) -> None:
                 sent["control"] = event.extra.get("location")
+
+            async def send(self, *owed: object) -> None:
+                del owed
 
         _create_namespace(catalog, "lance_catalog$db")
         _write(root / "t", [1], version="2.2")
-        monkeypatch.setattr(announcing, "emit_write_event", _lineage)
+        monkeypatch.setattr(announcing, "seal_marker", _lineage)
         app_of(catalog).dependency_overrides[get_control_emitter] = _Control
 
         assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200

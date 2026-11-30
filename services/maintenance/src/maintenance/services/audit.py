@@ -39,7 +39,6 @@ from maintenance.services.credentials import (
     TableNotGoverned,
     VendUndecided,
     end_trash,
-    finish_announcement_intents,
     grant_census,
     reclaim_idempotency_keys,
 )
@@ -249,36 +248,7 @@ async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconci
     payload["trash_release"] = await _release_expired_trash(settings, database)
     # ADR 0198 §1: a clone's tag a door could not release is released by the catalog, asked here; it deletes no byte.
     payload["clone_endings"] = (await finish_clone_endings(settings)).model_dump(mode="json")
-    # ADR 0188 as amended ([[LH-576]]): what a failed door left to announce is sent by the catalog, asked here.
-    payload["announcement_intents"] = await _finish_announcement_intents(settings)
     return payload, found
-
-
-#: The most calls one audit makes to the catalog's finish door, each judging up to the door's own limit, so an audit
-#: stays bounded however many filings failed doors left; what is left waits for the next audit.
-_FINISH_CALLS = 20
-
-
-async def _finish_announcement_intents(settings: MaintenanceCatalogDoor) -> dict[str, Any]:
-    """Ask the catalog to send what failed doors left to announce, a batch a call while any are left. A refusal or an
-    unanswered door is logged and asked again by the next audit, never fatal to this one; each send the catalog makes is
-    logged NAMED by the catalog, which knows what it sent."""
-    finished = sent = unlanded = left = 0
-    after: str | None = None
-    for _ in range(_FINISH_CALLS):
-        try:
-            # Each call resumes past what the one before looked at, so filings left standing hold back none behind them.
-            done = await run_in_threadpool(partial(finish_announcement_intents, settings, after=after))
-        except (MaintenanceDenied, VendUndecided, TableNotGoverned) as exc:
-            log.warning("announcement_intents_unfinished", extra={"reason": str(exc)})
-            return {"finished": finished, "sent": sent, "unlanded": unlanded, "left": left, "reason": str(exc)}
-        finished, sent, unlanded, left = finished + done.finished, sent + done.sent, unlanded + done.unlanded, done.left
-        after = done.next
-        if after is None:
-            break
-    if sent or unlanded:
-        log.warning("announcement_intents_finished", extra={"finished": finished, "sent": sent, "unlanded": unlanded, "left": left})
-    return {"finished": finished, "sent": sent, "unlanded": unlanded, "left": left}
 
 
 async def _release_expired_trash(settings: MaintenanceSettings, database: Database) -> dict[str, Any]:

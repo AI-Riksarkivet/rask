@@ -18,7 +18,6 @@ from typing import Any, Final
 
 import pyarrow.fs as pafs
 import pytest
-from announcement_filings import age_filings
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import get_control_emitter
@@ -226,18 +225,6 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(  # noqa
     assert (seeding.read_project(catalog_database.url, PROJECT) is None) is finished
     deleted = [(event.object_id, event.actor) for event in announced.events if event.action == "project_deleted"]
     assert deleted == ([(f"project:{PROJECT}", estate.person(finisher))] if finished else [])
-    # The failed attempt's filing is finished once its door is gone: each change it filed is told under the id the retry
-    # told it with, or under its own where only it reached that change ([[LH-576]]). Its revoke landed whoever finishes
-    # the delete, so the three who lost acme are told it whether or not the project is gone.
-    estate.store.write((estate.person(RECLAIMER), "reclaimer", "estate:rask"))
-    age_filings()
-    told = len(announced.events)
-    assert estate.client.post("/management/v1/announcement-intents/finish", headers=estate.bearer(RECLAIMER)).status_code == 200
-    ids = {event.event_id: (event.action, event.extra.get("subject")) for event in announced.events[:told]}
-    late = [
-        (event.action, event.extra.get("subject")) for event in announced.events[told:] if ids.get(event.event_id) != (event.action, event.extra.get("subject"))
-    ]
-    assert sorted(late) == [("grant_revoked", estate.person(who)) for who in sorted((ADMIN, CO_ADMIN, MEMBER))]
 
 
 def test_a_project_that_still_holds_a_warehouse_is_refused_and_names_it_in_a_member_a_client_parses(

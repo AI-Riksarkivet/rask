@@ -41,14 +41,14 @@ async def _stamp_the_drop(
     ONLY ONCE THE DETACH RETURNED: a record a drop filed before dying ahead of the detach describes a table still live,
     and must not prove that drop. Held, a record withdrawn meanwhile is filed again, stamped (`trash.stamp_detached`). A
     stamp the store refuses, or does not answer, is logged as which and the drop answers: its fence is left to lapse,
-    which is how the finish tells this drop's detach (`Announcer.landed`).
+    which is how the relay tells this drop's detach (`Announcer.landed`).
 
     LOST, the detach having returned after the fence lapsed, the door answers the drop's success where its record stands
-    stamped for it (the finish judged it), and where no record stands and the table resolves under no name: the finish
+    stamped for it (the relay judged it), and where no record stands and the table resolves under no name: the relay
     withdrew the record while the detach was in flight, judging the table still registered, and the record is filed
     again, stamped, create-if-absent. That cannot keep a live table in the trash: an undrop restores only from a record,
     and none stands; a registration since makes the table resolve; a record another drop filed since makes the create
-    fail. Anything else answers the conflict a lost fence answers, and is the finish's to judge.
+    fail. Anything else answers the conflict a lost fence answers, and is the relay's to judge.
 
     Raises:
         ConcurrentModificationError: The drop lost its fence, and its record is not stamped for it.
@@ -85,7 +85,7 @@ async def _settle_a_failed_drop(
 
     Stamped where the detach returned (``detached``); withdrawn where the table still resolves, at this name or at the
     one its claim names, so the drop did not reach it. Otherwise whether the detach landed is unknown (it raised), and a
-    drop that lost its fence touches nothing: the record and the claim are left, and the finish judges the record by the
+    drop that lost its fence touches nothing: the record and the claim are left, and the relay judges the record by the
     claim once the fence has lapsed (`Announcer.landed`), as it does where a read or write here fails.
     """
     claims = table_claims.claim_store(settings)
@@ -99,7 +99,7 @@ async def _settle_a_failed_drop(
             settled = await run_in_threadpool(partial(trash.withdraw, root, so, record, claims=claims, token=fenced.token, margin=location_claims.DOOR_MARGIN))
         else:
             settled = False
-    except Exception as exc:  # noqa: BLE001 — the drop's own failure is what the caller answers; the finish settles this
+    except Exception as exc:  # noqa: BLE001 — the drop's own failure is what the caller answers; the relay settles this
         log.warning("drop_unsettled", extra={"uuid": record.uuid, "drop": record.drop, "error": str(exc)[:300]})
         return
     if settled:
@@ -138,12 +138,12 @@ async def drop_resolved(
     resolution read, which a recoverable drop sets under its id.
 
     A recoverable drop acts on its record and on the registration only while it holds its fence with
-    ``location_claims.DOOR_MARGIN`` of the lease left (`table_claims.holds_fence`), and the finish judges a stopped drop
+    ``location_claims.DOOR_MARGIN`` of the lease left (`table_claims.holds_fence`), and the relay judges a stopped drop
     only once that lease has passed. WHAT CANNOT BE CLOSED: the detach is a Lance manifest write, which cannot check the
-    claim's fence, so a ``deregister_table`` call that outlasts the margin at the very end of the lease, with a finish
+    claim's fence, so a ``deregister_table`` call that outlasts the margin at the very end of the lease, with a relay
     pass and a second actor (an undrop, a rename, another drop) inside that window, can still interleave with them. It
     is bounded by the margin, by the door filing its record again where its detach landed and none stands
-    (`_stamp_the_drop`), and by the alert on a filing left standing (``CatalogAnnouncementFilingStanding``). Accepted by
+    (`_stamp_the_drop`), and by the alert on a filing left standing (``CatalogEventsIntendedPastLease``). Accepted by
     the owner, 2026-11-20.
     """
     canonical = fga_ids.canonical_object_id(segments)
@@ -248,7 +248,7 @@ async def _drop_into_the_trash(held: _FencedDrop, *, grace: float, drop: str | N
             await run_in_threadpool(table_claims.lift_fence, held.claims, held.fenced)
         raise
     # [[LH-204]] The trashed id keeps its location's claim until undrop or purge, so no other id registers over
-    # bytes someone can still restore. An unstamped record keeps the fence too, which the finish judges it by.
+    # bytes someone can still restore. An unstamped record keeps the fence too, which the relay judges it by.
     if stamped:
         await run_in_threadpool(table_claims.lift_fence, held.claims, held.fenced)
     # A recoverable drop keeps its maintenance policy for the undrop, as it keeps its grants, and the trash purge ends
@@ -297,7 +297,7 @@ async def _drop_and_destroy(held: _FencedDrop, *, so: StorageOptions) -> DropTab
     except destroy.TableBytesLeftError:
         # The row is gone and bytes remain: the claim stays held, kept by the residue record once the fence lapses, and the
         # grants stay. The trash purge reclaims the objects; the drop's announcements wait in the door's filing, which the
-        # finish sends, since the table is registered under no name ([[LH-576]]).
+        # relay sends, since the table is registered under no name ([[LH-576]]).
         raise
     except Exception:
         # An ending filed before a failure stays: a describe cannot tell whether the row the failure followed is still

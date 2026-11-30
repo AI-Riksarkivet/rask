@@ -30,7 +30,7 @@ from catalog.api.announcing import Announcer, get_announcer
 from catalog.api.authz import decisions, hierarchy, warehouse_grants
 from catalog.api.authz.context import AuthzContext
 from catalog.api.declared import DECLARATION
-from catalog.api.dependencies import ObjectUuids, Resolver, get_database, get_fga_client, get_vendor
+from catalog.api.dependencies import Resolver, get_database, get_fga_client, get_vendor
 from catalog.api.ticks import Tick
 from catalog.api.v1.endpoints import projects as project_doors
 from catalog.api.v1.endpoints import warehouses as warehouse_doors
@@ -357,7 +357,6 @@ async def tick(ctx: Tick) -> ConvergeTick:
         database=database,
         resolver=resolver,
         control=ctx.control,
-        uuids=ObjectUuids(request, settings, resolver=resolver),
     )
     converger = _Converger(request, settings, client=client, database=database, control=ctx.control, announcer=announcer, vendor=await get_vendor(request))
     converged = await converger.run(declared)

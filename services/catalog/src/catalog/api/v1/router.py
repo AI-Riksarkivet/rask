@@ -8,7 +8,6 @@ from catalog.api.security import authenticate
 from catalog.api.v1.endpoints import (
     access,
     access_admin,
-    announcement_intents,
     branches,
     clone_endings,
     columns,
@@ -96,7 +95,6 @@ for _router in (
     trash_reclaim.management_router,
     clone_endings.management_router,
     idempotency_keys.management_router,
-    announcement_intents.management_router,
     events_owed.management_router,
 ):
     api_router.include_router(_router)

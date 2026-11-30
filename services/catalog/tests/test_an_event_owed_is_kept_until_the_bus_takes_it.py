@@ -76,7 +76,8 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
     moto_url: str,
     catalog_database: PostgresDatabase,
     *,
-    relay_period: str = "0",
+    # The period git gives the relay; its timer runs only where the test asks for `relay_on_its_timer`.
+    relay_period: str = "10",
 ) -> Generator[_Estate]:
     from catalog import main
 
@@ -110,6 +111,19 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
 ) -> Iterator[_Estate]:
     with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database) as estate:
         yield estate
+
+
+def test_a_catalog_given_no_relay_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The relay alone judges what a door that stopped left filed: a catalog given a period of 0 runs none, so it is
+    refused at its start, saying why."""
+    from pydantic import ValidationError
+
+    from catalog.core.config import Settings
+
+    monkeypatch.setenv("LANCE_EVENTS_RELAY_PERIOD_SECONDS", "0")
+
+    with pytest.raises(ValidationError, match="runs no relay of events owed"):
+        Settings()
 
 
 def test_a_change_that_rolled_back_produces_no_event(estate: _Estate) -> None:
@@ -266,6 +280,7 @@ def test_an_event_that_did_not_reach_the_bus_is_counted_by_why_and_whether_a_row
     assert (at_start, undelivered_counts(reader, service="catalog", lane="control")) == (nothing, nothing | {counted: 1})
 
 
+@pytest.mark.usefixtures("relay_on_its_timer")
 def test_the_catalogs_timer_runs_the_relay_with_no_call_from_outside(  # noqa: PLR0913 — the root conftest's fixtures
     openfga_store: Any,  # noqa: ANN401
     dex_issuer: Any,  # noqa: ANN401

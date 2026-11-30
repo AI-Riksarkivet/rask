@@ -112,6 +112,7 @@ TIMER_PERIODS = {
 }
 
 
+@pytest.mark.usefixtures("relay_on_its_timer")
 def test_every_catalog_timer_is_held_through_the_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     with _catalog_in_a_window(monkeypatch, tmp_path, **TIMER_PERIODS) as client:
         timers: dict[str, Timer] = getattr(app_of(client).state, TIMERS_STATE)

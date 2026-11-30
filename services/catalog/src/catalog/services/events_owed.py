@@ -10,17 +10,25 @@ order the rows were written (:func:`owed_batch`), and keeps a row the bus can ne
 (:func:`mark_refused`), until an operator asks for it again (:func:`ask_again`) or ends it (:func:`end_refused`). The relay reads by state, never by a
 cursor, so a row that commits after a later one is not passed over.
 
+A door whose change is made in OpenFGA or the object store writes the events it will announce ``intended`` before the
+change (:func:`intend`), each with the filing it belongs to and the evidence its judge reads, and marks each owed once
+the change is made (:func:`mark_owed`). What a door that died left ``intended`` is judged past its lease
+(:func:`filings_past_lease`), and each event is marked owed where its change landed (:func:`mark_filing_owed`) or deleted
+where it did not (:func:`delete_filing`).
+
 Every function runs in the session its caller's one transaction holds, and none calls the bus: no transaction is held
 across a publish.
 """
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Final
+from typing import Any, Final
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, Interval, delete, func, literal, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import ColumnElement, DateTime, Interval, RowMapping, case, cast, delete, func, literal, tuple_, update
+from sqlalchemy.dialects.postgresql import array, insert
+from sqlalchemy.orm import Mapped
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -29,12 +37,20 @@ from catalog.core.rows import EventOwedRow, EventTopic
 
 __all__ = [
     "Backlog",
+    "FiledEvent",
+    "FilingCursor",
     "OwedEvent",
     "RefusedEvent",
     "RefusedPage",
     "ask_again",
     "backlog",
+    "delete_filing",
     "end_refused",
+    "filed_on",
+    "filings_past_lease",
+    "intend",
+    "mark_filing_owed",
+    "mark_owed",
     "mark_refused",
     "mark_sent",
     "owe",
@@ -80,14 +96,38 @@ class RefusedPage(BaseModel):
     next: int | None
 
 
+class FiledEvent(BaseModel):
+    """An event a door wrote ``intended`` before its change: the event, its filing, the evidence its judge reads, and how
+    long ago it was written on the database's clock."""
+
+    model_config = ConfigDict(frozen=True)
+
+    event: OwedEvent
+    filing: UUID
+    evidence: dict[str, Any]
+    age_seconds: float
+    owed_at: datetime
+
+
+class FilingCursor(BaseModel):
+    """Where a pass over the filings past their lease resumes: past the filing written at ``owed_at`` with id ``filing``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    owed_at: datetime
+    filing: UUID
+
+
 class Backlog(BaseModel):
-    """What the catalog owes the bus now: the rows owed, how long the oldest has been owed, and the rows refused."""
+    """What the catalog owes the bus now: the rows owed, how long the oldest has been owed, the rows refused, and how
+    long the oldest event written before its change has waited for it."""
 
     model_config = ConfigDict(frozen=True)
 
     owed: int = Field(ge=0)
     oldest_owed_seconds: float = Field(ge=0)
     refused: int = Field(ge=0)
+    oldest_intended_seconds: float = Field(ge=0)
 
 
 def _seconds(seconds: float) -> ColumnElement[timedelta]:
@@ -98,7 +138,7 @@ def _seconds(seconds: float) -> ColumnElement[timedelta]:
 async def owe(session: AsyncSession, events: Sequence[OwedEvent]) -> list[OwedEvent]:
     """Write ``events`` owed in ``session``'s transaction; the rows of their ids still owed, each as the row holds it.
 
-    An event whose id a row already holds keeps that row, whichever door, finish or retry wrote it first: the answer is
+    An event whose id a row already holds keeps that row, whichever door, judge or retry wrote it first: the answer is
     that row's body while it is owed, and nothing for it once it is sent or refused, so what is published under an id is
     only ever its row's.
     """
@@ -195,12 +235,150 @@ async def end_refused(session: AsyncSession, event_id: str) -> OwedEvent | None:
     return None if row is None else OwedEvent.model_validate(dict(row))
 
 
+async def intend(session: AsyncSession, filing: UUID, events: Sequence[tuple[OwedEvent, dict[str, Any]]]) -> None:
+    """Write ``events`` ``intended`` in ``session``'s transaction, each of ``filing`` with the evidence beside it.
+
+    An event whose id a row still ``intended`` holds (an earlier request filed the same change within its lease) becomes
+    this filing's: its filing, its evidence and its body are this door's, and it is owed from now, so its lease is this
+    door's and the relay judges it on this door's clock. Whichever door makes the change marks the one row owed by its id.
+    One whose id a row owed, sent or refused holds keeps that row, which goes out, or went out, already.
+
+    The row keeps the EARLIER of the two filings' ``filed_at`` where both carry one: the earlier door may be the one that
+    makes the change, and a record the store stamped after that door filed and before this one did is its change's, which
+    a judge reading this door's later clock would take for one that was there before.
+    """
+    if not events:
+        return
+    statement = insert(EventOwedRow).values(
+        [
+            {"event_id": event.event_id, "topic": event.topic, "body": event.body, "state": "intended", "filing": filing, "evidence": evidence}
+            for event, evidence in events
+        ]
+    )
+    excluded = statement.excluded
+    stood, filed = _filed_at(col(EventOwedRow.evidence)), _filed_at(excluded.evidence)
+    evidence = case(
+        (stood.is_not(None) & filed.is_not(None), func.jsonb_set(excluded.evidence, array(["filed_at"]), func.to_jsonb(func.least(stood, filed)))),
+        else_=excluded.evidence,
+    )
+    await session.exec(
+        statement.on_conflict_do_update(
+            index_elements=["event_id"],
+            set_={"filing": excluded.filing, "evidence": evidence, "body": excluded.body, "owed_at": func.now()},
+            where=col(EventOwedRow.state) == "intended",
+        )
+    )
+
+
+def _filed_at(evidence: Mapped[dict[str, Any] | None] | ColumnElement[Any]) -> ColumnElement[datetime]:
+    """The store's clock an ``evidence`` document says it was filed at, as a timestamp; NULL where it carries none."""
+    return cast(evidence["filed_at"].astext, DateTime(timezone=True))
+
+
+async def mark_owed(session: AsyncSession, event_id: str, *, body: str | None = None) -> OwedEvent | None:
+    """Mark the ``intended`` event ``event_id`` owed from now, as it was filed or holding ``body``: the event as the door
+    that made its change sends it, under the id it was filed with. ``None`` where no intended row has the id (another
+    filing's door or the relay settled it, or nothing was filed)."""
+    owed = await session.exec(
+        update(EventOwedRow)
+        .where(col(EventOwedRow.event_id) == event_id, col(EventOwedRow.state) == "intended")
+        .values(state="owed", owed_at=func.now(), **({} if body is None else {"body": body}))
+        .returning(col(EventOwedRow.event_id), col(EventOwedRow.topic), col(EventOwedRow.body))
+    )
+    row = owed.mappings().first()
+    return None if row is None else OwedEvent.model_validate(dict(row))
+
+
+async def mark_filing_owed(session: AsyncSession, filing: UUID, event_ids: Sequence[str]) -> list[OwedEvent]:
+    """Mark the events ``event_ids`` of ``filing`` still ``intended`` owed from now, each holding what it was filed with."""
+    if not event_ids:
+        return []
+    owed = await session.exec(
+        update(EventOwedRow)
+        .where(col(EventOwedRow.filing) == filing, col(EventOwedRow.event_id).in_(list(event_ids)), col(EventOwedRow.state) == "intended")
+        .values(state="owed", owed_at=func.now())
+        .returning(col(EventOwedRow.event_id), col(EventOwedRow.topic), col(EventOwedRow.body))
+    )
+    return [OwedEvent.model_validate(dict(row)) for row in owed.mappings()]
+
+
+async def delete_filing(session: AsyncSession, filing: UUID, *, event_ids: Sequence[str] | None = None) -> int:
+    """Delete the events of ``filing`` still ``intended``, or only those of ``event_ids``; how many."""
+    statement = delete(EventOwedRow).where(col(EventOwedRow.filing) == filing, col(EventOwedRow.state) == "intended")
+    if event_ids is not None:
+        statement = statement.where(col(EventOwedRow.event_id).in_(list(event_ids)))
+    deleted = await session.exec(statement.returning(col(EventOwedRow.event_id)))
+    return len(deleted.all())
+
+
+def _filed(row: RowMapping) -> FiledEvent:
+    return FiledEvent(
+        event=OwedEvent(event_id=row["event_id"], topic=row["topic"], body=row["body"]),
+        filing=row["filing"],
+        evidence=row["evidence"],
+        age_seconds=max(float(row["age"]), 0.0),
+        owed_at=row["owed_at"],
+    )
+
+
+def _filed_columns() -> tuple[Any, ...]:
+    return (
+        col(EventOwedRow.event_id),
+        col(EventOwedRow.topic),
+        col(EventOwedRow.body),
+        col(EventOwedRow.filing),
+        col(EventOwedRow.evidence),
+        col(EventOwedRow.owed_at),
+        func.extract("epoch", func.now() - col(EventOwedRow.owed_at)).label("age"),
+    )
+
+
+async def filings_past_lease(session: AsyncSession, *, lease_seconds: float, limit: int, after: FilingCursor | None = None) -> list[FiledEvent]:
+    """The ``intended`` events of at most ``limit`` filings whose oldest event was written more than ``lease_seconds`` ago
+    on the database's clock, oldest filing first, from past ``after``: what doors that stopped left to judge. A filing is
+    read whole, and a pass that resumes past the filings it left reaches the ones behind them."""
+    first = func.min(col(EventOwedRow.owed_at))
+    oldest = (
+        select(col(EventOwedRow.filing))
+        .where(col(EventOwedRow.state) == "intended", col(EventOwedRow.owed_at) <= func.now() - _seconds(lease_seconds))
+        .group_by(col(EventOwedRow.filing))
+        .order_by(first, col(EventOwedRow.filing))
+        .limit(limit)
+    )
+    if after is not None:
+        oldest = oldest.having(tuple_(first, col(EventOwedRow.filing)) > tuple_(literal(after.owed_at), literal(after.filing)))
+    rows = await session.exec(
+        select(*_filed_columns())
+        .where(col(EventOwedRow.state) == "intended", col(EventOwedRow.filing).in_(oldest.scalar_subquery()))
+        .order_by(col(EventOwedRow.owed_at), col(EventOwedRow.filing), col(EventOwedRow.seq))
+    )
+    return [_filed(row) for row in rows.mappings()]
+
+
+async def filed_on(session: AsyncSession, target: str) -> list[FiledEvent]:
+    """The ``intended`` events filed on the object ``target`` (their evidence's ``target``), oldest written first."""
+    rows = await session.exec(
+        select(*_filed_columns())
+        .where(col(EventOwedRow.state) == "intended", col(EventOwedRow.evidence)["target"].astext == target)
+        .order_by(col(EventOwedRow.owed_at), col(EventOwedRow.seq))
+    )
+    return [_filed(row) for row in rows.mappings()]
+
+
 async def backlog(session: AsyncSession) -> Backlog:
-    """How many events are owed, how long the oldest has been, and how many are refused, on the database's clock.
+    """How many events are owed, how long the oldest has been, how many are refused, and how long the oldest event written
+    before its change has waited, on the database's clock.
 
     Each count reads by the predicate of its own partial index.
     """
     owed = select(func.count(), func.extract("epoch", func.now() - func.min(col(EventOwedRow.owed_at)))).where(col(EventOwedRow.state) == "owed")
     refused = select(func.count()).where(col(EventOwedRow.state) == "refused").select_from(EventOwedRow)
+    intended = select(func.extract("epoch", func.now() - func.min(col(EventOwedRow.owed_at)))).where(col(EventOwedRow.state) == "intended")
     count, oldest = (await session.exec(owed.select_from(EventOwedRow))).one()
-    return Backlog(owed=count, oldest_owed_seconds=max(float(oldest or 0), 0.0), refused=(await session.exec(refused)).one())
+    waited = (await session.exec(intended.select_from(EventOwedRow))).one()
+    return Backlog(
+        owed=count,
+        oldest_owed_seconds=max(float(oldest or 0), 0.0),
+        refused=(await session.exec(refused)).one(),
+        oldest_intended_seconds=max(float(waited or 0), 0.0),
+    )

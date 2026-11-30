@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidTableStateError, NamespaceNotFoundError, TableNotFoundError
 
 from catalog.api import announcing
-from catalog.api.announcing import AnnouncerDep, Filing
+from catalog.api.announcing import Announcer, AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, object_grants
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import ClockDep, DatabaseDep, Resolver, ResolverDep, SettingsDep, VendorDep
@@ -28,14 +28,13 @@ from catalog.core.config import CatalogStore
 from catalog.core.identifiers import parse_identifier
 from catalog.core.vending import reclaim_or_refuse, role_session_name
 from catalog.schemas import CredentialResponse, VendedCredentials
-from catalog.services import announcement_intents, object_endings, trash_reclaim
+from catalog.services import object_endings, trash_reclaim
 from catalog.services.announcement_intents import Announcement
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.maintenance_doors import TrashEndResponse, TrashRefusalRequest, TrashRefusalResponse, TrashReleaseResponse
-from lakehouse.problems.outage import store_refusal
 from lakehouse.records.location_claims import LocationClaim
 from lakehouse.records.trash import TrashKind, TrashRecord
 
@@ -70,10 +69,10 @@ async def release_trash(
     """
     try:
         record = await run_in_threadpool(trash_reclaim.read_record, context.settings, kind, uuid)
-        # A wait for the finish, not a judgement of the record, so nothing is noted on it: the finish orders a record
+        # A wait for the relay, not a judgement of the record, so nothing is noted on it: the relay orders a record
         # against a filing by the store's stamp of the record's last write, and a note written now would read as a drop
         # of the table since the filing, which loses a dead deregister's announcement.
-        if (waiting := await _unannounced_refusal(context.settings, kind=kind, uuid=uuid)) is not None:
+        if (waiting := await _unannounced_refusal(announcer, kind=kind, uuid=uuid)) is not None:
             raise InvalidTableStateError(waiting)
         claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
         if (reason := trash_reclaim.release_refusal(record, now=clock()) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
@@ -199,26 +198,20 @@ async def _noted(settings: CatalogStore, *, kind: TrashKind, uuid: str, reason: 
     return InvalidTableStateError(reason)
 
 
-async def _unannounced_refusal(settings: CatalogStore, *, kind: TrashKind, uuid: str) -> str | None:
-    """Why the record waits for the finish, or ``None``: a door's filing on the object still stands.
+async def _unannounced_refusal(announcer: Announcer, *, kind: TrashKind, uuid: str) -> str | None:
+    """Why the record waits for the relay, or ``None``: a door's announcements on the object stand intended.
 
-    A drop that ended after its detach is announced from its filing by the finish, which reads the drop's own record to
-    tell it landed. Released, the record is the purge's to end, and a purge ending it first would leave the drop announced
-    by nobody. The finish settles every filing whose door has stopped (``catalog.api.announcing.Announcer.finish``), so
-    the wait lasts as long as its lease and one finish.
+    A drop that ended after its detach is announced from its filing by the relay of events owed, which reads the drop's
+    own record to tell it landed. Released, the record is the purge's to end, and a purge ending it first would leave the
+    drop announced by nobody. The relay judges every filing whose door has stopped (``Announcer.settle_left``), so the
+    wait lasts as long as its lease and one tick.
 
     Raises:
-        ServiceUnavailableError: The store did not answer the listing.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    try:
-        filed = (
-            await run_in_threadpool(
-                partial(announcement_intents.standing, settings.registry_root, settings.storage_options(), target=fga_ids.object_of(kind, uuid))
-            )
-        ).filings
-    except OSError as exc:
-        raise store_refusal(exc, reading="what a door filed on the trashed object", so="nothing was released") from exc
-    return "a door's announcements on the object are not sent yet; the finish sends them before its grants go" if filed else None
+    if await announcer.filed_on(fga_ids.object_of(kind, uuid)):
+        return "a door's announcements on the object are not sent yet; the relay sends them before its grants go"
+    return None
 
 
 async def _standing_refusal(resolver: Resolver, record: TrashRecord, claim: LocationClaim | None, *, kind: TrashKind, uuid: str) -> str | None:

@@ -128,9 +128,37 @@ def catalog_database(
     So every door test runs on rows under the role's grants (a missing GRANT fails offline), and a request path that takes
     a second connection while its transaction holds the first waits out the acquire timeout and fails. A test that sends
     two requests at once raises ``RASK_DATABASE_POOL_SIZE`` itself.
+
+    The catalog runs no relay of events owed on its timer here: a catalog always has one (its period is positive), and a
+    tick on its own clock would take a connection of the pool of one and send rows a test reads as owed. A test ticks the
+    relay itself on the app's loop; a test of the timer asks for :func:`relay_on_its_timer`.
     """
     _point_the_catalog_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
+    from catalog.api import timers
+
+    # The catalog's own, as imported: a test's patch of it is undone at its teardown, so the first read is the module's.
+    _CATALOG_TIMERS.setdefault("catalog", timers.catalog_timers)
+    monkeypatch.setattr(timers, "catalog_timers", _without_the_relay)
     return postgres_database
+
+
+#: The catalog's own `catalog.api.timers.catalog_timers`, which :func:`catalog_database` filters.
+_CATALOG_TIMERS: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {}
+
+
+def _without_the_relay(settings: Any) -> dict[str, Any]:  # noqa: ANN401 — the catalog's Settings and its timers
+    from catalog.api.timers import EVENTS_RELAY_TIMER
+
+    return {name: timer for name, timer in _CATALOG_TIMERS["catalog"](settings).items() if name != EVENTS_RELAY_TIMER}
+
+
+@pytest.fixture
+def relay_on_its_timer(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A catalog built in this test runs the relay of events owed on its own timer, as a deployed one does."""
+    del catalog_database
+    from catalog.api import timers
+
+    monkeypatch.setattr(timers, "catalog_timers", _CATALOG_TIMERS["catalog"])
 
 
 class OpenedPool(BaseModel):

@@ -1,62 +1,47 @@
-"""Announcements filed before the change they announce ([[LH-576]], ADR 0205).
+"""Announcements filed before the change they announce ([[LH-576]], ADR 0205): what each says, and the evidence that
+shows its change landed.
 
 A door that changes state and tells people about it (a grant added or revoked, a role or a project ended, a table
 declared, registered, renamed, dropped or deregistered) announces only after its change, so a change that did not
-happen is never announced. Each emitter stages what it publishes before the publish, so a bus that loses an event loses
-nothing; what lay between the change and the emitter's stage, an error or a process death, lost the announcement for
-good. So the door files its announcements first, one record under ``_announcement_intents/<target>/`` on the control
-root, the object its change is made on naming the directory, makes its change, emits them as it always has, and
-removes the record last.
+happen is never announced. So the door files its announcements first, as ``intended`` rows of the catalog's events owed
+(`catalog.services.events_owed`, ADR 0230 §7), each carrying a :class:`Filed`: the evidence that shows its change
+landed, the object the change is made on, and what makes it one event with another request's. It makes its change, and
+marks each owed as it sends it.
 
-A record its door left (it failed, or its process died) is finished by the catalog when maintenance's hourly audit
-asks: once :data:`LEASE` has passed since the filing, the door that filed it has stopped, and each announcement goes out
-only where the store shows its change landed (its :data:`Evidence`), as the event the door built, so one the door sent
-already arrives again under its own id (a control event's ``event_id``, a marker's run derived from the time the door
-fixed) and its reader recognises it. The record goes last, so a finish that fails part-way is finished by the next.
+A filing its door left (it failed, or its process died) is judged by the catalog's relay of events owed once
+:data:`LEASE` has passed since the filing, its door having stopped: each announcement goes out only where the store shows
+its change landed (its :data:`Evidence`), as the event the door built, so one the door sent already arrives again under
+its own id (a control event's ``event_id``, a marker's run derived from the time the door fixed) and its reader
+recognises it.
 
 The store shows a change landed, never whose request landed it: a request that failed before its change landed leaves
-a record a retry's change satisfies, and one that failed after it leaves a record a retry announces again. So a door
+a filing a retry's change satisfies, and one that failed after it leaves a filing a retry announces again. So a door
 reads what is filed on its object before it files, and announces each change an earlier request filed under the id that
-request filed it with (:func:`identity`, :func:`reusing`): the retry, the earlier request and the finish then send one
+request filed it with (:func:`identity`, :func:`reusing`): the retry, the earlier request and the relay then send one
 event, and its reader keeps the copy that reaches it first.
-
-All IO here is blocking; callers threadpool it.
 """
 
-import hashlib
 import json
-import logging
-import re
-from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
-from uuid import uuid7
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.records import control_prefixes, location_claims
-from lakehouse.storage import conditional_records, stored_objects
-from lakehouse.storage.options import StorageOptions
+from lakehouse.records import location_claims
 
-
-log = logging.getLogger(__name__)
-
-PREFIX = control_prefixes.ANNOUNCEMENT_INTENTS
 
 #: How long a filing belongs to the door that filed it. A request runs at most the request deadline, so past this the
 #: door has stopped and what it filed is the store's to decide.
 LEASE = location_claims.LEASE
 
-_FILING_RE = re.compile(r"/([0-9a-f]{32})/([0-9a-f]{32})\.json$")
-
 
 class _Evidence(BaseModel):
     """What a filing says the store shows once its change landed. Read exactly or not at all: a field the code does not
     know (one an earlier shape carried, ``held`` on a name's evidence) may reverse what the evidence means, so a filing
-    whose evidence the code cannot read exactly is never judged: the finish sends nothing of it, and removes it once it
-    has stood past its lease, counted in ``catalog.announcement_intents.unreadable``."""
+    whose evidence the code cannot read exactly is never judged: the relay sends nothing of it, and removes it once it
+    has stood past its lease, counted in ``catalog.events_owed.filings_unreadable``."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -108,7 +93,7 @@ class Unregistered(_Evidence):
     record on a live table; the single drop's stamp (``TrashedUnder``) closes that for the drop door, and the cascade has
     no stamp. The stamp compared is the record's last write, so a stale record rewritten since the filing reads as a
     drop since (no step rewrites one while a filing on its object stands). A filing whose evidence the code cannot read
-    exactly is removed unread by the finish once past its lease, with an ERROR line and a counter as its trace.
+    exactly is removed unread by the relay once past its lease, with an ERROR line and a counter as its trace.
     """
 
     kind: Literal["unregistered"] = "unregistered"
@@ -213,11 +198,11 @@ class LineageMarker(BaseModel):
     uuids: DatasetUuids
     source_uri: str | None = None
     renamed_from: list[str] | None = None
-    #: The person a service made the change for, as the door's request claimed it (``x-lance-originator``), so a finish
+    #: The person a service made the change for, as the door's request claimed it (``x-lance-originator``), so the relay
     #: names them as the door would have.
     originator: str | None = None
     #: When the door announced the change, fixed at its filing: the marker's run id is derived from it, so the door's
-    #: emit and a finish's are one run (``catalog.core.commit_ids.lifecycle_run_id``).
+    #: emit and the relay's are one run (``catalog.core.commit_ids.lifecycle_run_id``).
     event_time: str
 
 
@@ -242,139 +227,28 @@ def identity(announcement: Announcement) -> str:
     return json.dumps([announcement.evidence.model_dump(mode="json"), message.lane, *told], sort_keys=True)
 
 
-def reusing(current: Announcement, earlier: Announcement) -> Announcement:
-    """``current`` as one event with ``earlier``, which an earlier request filed for the same change (:func:`identity`): a
-    control event as ``current`` tells it under ``earlier``'s id, a marker as ``earlier`` was filed, its run derived from
-    the time that request fixed."""
-    if isinstance(current.message, ControlMessage) and isinstance(earlier.message, ControlMessage):
-        event = current.message.event.model_copy(update={"event_id": earlier.message.event.event_id})
-        return current.model_copy(update={"message": ControlMessage(event=event)})
-    return earlier
+def reusing(current: Announcement, *, event_id: str, event_time: str | None) -> Announcement:
+    """``current`` as one event with what an earlier request filed for the same change (:func:`identity`): a control event
+    as ``current`` tells it under the earlier ``event_id``, a marker at the earlier ``event_time``, which its run id, and
+    so its event's id, derive from."""
+    message = current.message
+    if isinstance(message, ControlMessage):
+        return current.model_copy(update={"message": ControlMessage(event=message.event.model_copy(update={"event_id": event_id}))})
+    if event_time is None:
+        return current
+    return current.model_copy(update={"message": message.model_copy(update={"event_time": event_time})})
 
 
-class Intent(BaseModel):
-    """What one door filed before its change."""
+class Filed(BaseModel):
+    """What an ``intended`` row carries as its evidence: the door that filed it, the object its change is made on, the
+    evidence its judge reads, what makes it one event with another filing's (:func:`identity`), and the store's clock when
+    it was filed, which a record the store stamped since is ordered against (``Unregistered``), where its evidence reads
+    one. Read exactly or not at all, as :class:`_Evidence` is."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     door: str
-    #: The object the door's change is made on, which names the filing's directory.
     target: str
-    announcements: list[Announcement]
-
-
-class Standing(BaseModel):
-    """A filing still standing, and how old the store's clock read it."""
-
-    model_config = ConfigDict(frozen=True)
-
-    #: Where it lives on the control root, which :func:`settle` removes.
-    key: str
-    intent: Intent
-    #: The store's clock at the listing, less the stamp the store put on the filing.
-    age: timedelta
-    #: The stamp the store put on the filing, on the store's clock: what a record written since is ordered against.
-    filed_at: datetime
-
-    @property
-    def young(self) -> bool:
-        """Whether the door that filed it may still be at work."""
-        return self.age < LEASE
-
-
-def _directory(target: str) -> str:
-    return f"{PREFIX}/{hashlib.sha256(target.encode()).hexdigest()[:32]}"
-
-
-def file(control_root: str, storage_options: StorageOptions, *, door: str, target: str, announcements: Sequence[Announcement]) -> str:
-    """File ``announcements`` before ``door``'s change on ``target``; the filing's key, which :func:`settle` removes.
-
-    Raises:
-        OSError: The store refused the write or did not answer; the door has changed nothing yet.
-    """
-    # Time-ordered (UUIDv7): the filings `standing` lists oldest first by the store's stamp break a tie in filing order.
-    key = f"{_directory(target)}/{uuid7().hex}.json"
-    conditional_records.create_json(
-        control_root, storage_options, key, record=Intent(door=door, target=target, announcements=list(announcements)).model_dump(mode="json")
-    )
-    return key
-
-
-def settle(control_root: str, storage_options: StorageOptions, key: str) -> None:
-    """Remove a filing whose announcements went out, or were judged unlanded, in one request; one already gone is no error.
-
-    Raises:
-        OSError: The store refused the delete or did not answer.
-    """
-    stored_objects.remove_object(control_root, storage_options, key)
-
-
-class Listed(BaseModel):
-    """What one read of the standing filings found."""
-
-    model_config = ConfigDict(frozen=True)
-
-    filings: list[Standing]
-    #: The key, the store's stamp and the age of each filing looked at that is no filing this code reads exactly, which
-    #: this code can never judge (:meth:`catalog.api.announcing.Announcer.finish` removes it once past its lease).
-    unread: list[tuple[str, datetime, timedelta]] = []
-    #: How many filings the listing held past the cursor it was read after.
-    listed: int
-    #: Where the next read resumes: past the last filing this one looked at, whatever became of it; ``None`` once it looked
-    #: at the last one (:func:`standing`'s ``after``).
-    next: str | None = None
-
-
-def standing(control_root: str, storage_options: StorageOptions, *, target: str | None = None, limit: int | None = None, after: str | None = None) -> Listed:
-    """The filings still standing, or only those on ``target``, oldest first (by the store's stamp, then key), from past
-    the cursor ``after`` a read before this one returned: at most ``limit`` of them read, so a caller bounded by it reads
-    no more than it judges, and a caller resuming from the cursor reaches the filings behind any it could not settle.
-    One that cannot be read as a filing is left out of ``filings`` and named in ``unread``: it names nothing a finish
-    could send.
-
-    Raises:
-        OSError: The store refused the listing or a read, or did not answer.
-        ValueError: ``after`` is no cursor this function returned.
-    """
-    resume = _resumed(after)
-    under = _directory(target) if target is not None else PREFIX
-    listing = stored_objects.list_under_at(f"{control_root.rstrip('/')}/{under}", storage_options)
-    named = sorted(
-        (listed.modified, f"{PREFIX}/{found.group(1)}/{found.group(2)}.json")
-        for listed in listing.objects
-        if (found := _FILING_RE.search(listed.path)) is not None
-    )
-    if resume is not None:
-        named = [(modified, key) for modified, key in named if (modified, key) > resume]
-    looked = named[:limit]
-    found: list[Standing] = []
-    unread: list[tuple[str, datetime, timedelta]] = []
-    for modified, key in looked:
-        try:
-            read = conditional_records.read_json(control_root, storage_options, key)
-            intent = None if read is None else Intent.model_validate(read[0])
-        except ValueError:  # bytes that are no JSON, or JSON that is no filing (pydantic's ValidationError is one)
-            unread.append((key, modified, listing.at - modified))
-            continue
-        if intent is not None:
-            found.append(Standing(key=key, intent=intent, age=listing.at - modified, filed_at=modified))
-    following = f"{looked[-1][0].isoformat()} {looked[-1][1]}" if looked and len(looked) < len(named) else None
-    return Listed(filings=found, listed=len(named), next=following, unread=unread)
-
-
-def _resumed(after: str | None) -> tuple[datetime, str] | None:
-    """The (stamp, key) the cursor ``after`` names.
-
-    Raises:
-        ValueError: It names none.
-    """
-    if after is None:
-        return None
-    stamp, _, key = after.partition(" ")
-    if not _FILING_RE.search(f"/{key}") or not key.startswith(f"{PREFIX}/"):
-        raise ValueError(f"{after!r} is no cursor of the standing filings")
-    at = datetime.fromisoformat(stamp)
-    # The store's stamps carry their zone, and one without cannot be ordered against them.
-    if at.tzinfo is None:
-        raise ValueError(f"{after!r} is no cursor of the standing filings")
-    return at, key
+    identity: str
+    evidence: Evidence
+    filed_at: datetime | None = None

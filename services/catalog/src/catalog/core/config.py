@@ -290,9 +290,10 @@ class CatalogControlBusSettings(BaseSettings):
     #: answered (the last this many). Each is one read by sequence on the bus.
     control_page_size: int = Field(default=512, ge=1, alias="LANCE_CONTROL_PAGE_SIZE")
     #: Seconds between two ticks of the relay of the events the catalog owes the bus (`catalog/api/events_relay.py`), on
-    #: the catalog's own timer (`catalog/api/timers.py`). 0 = no relay: a door still publishes its own event, and nothing
-    #: publishes one the bus did not take.
-    events_relay_period_seconds: float = Field(default=0, ge=0, alias="LANCE_EVENTS_RELAY_PERIOD_SECONDS")
+    #: the catalog's own timer (`catalog/api/timers.py`). Positive, always: the relay alone judges what a door that stopped
+    #: left filed and publishes what the bus did not take, so with no relay a stopped door's announcement is never sent and
+    #: a trash release on its object is refused for good.
+    events_relay_period_seconds: float = Field(default=10, alias="LANCE_EVENTS_RELAY_PERIOD_SECONDS")
     #: How long an event has been owed before the relay publishes it: a door publishes its own once its transaction
     #: commits, and a relay inside that moment would only publish it a second time.
     events_relay_grace_seconds: float = Field(default=5, ge=0, alias="LANCE_EVENTS_RELAY_GRACE_SECONDS")
@@ -547,6 +548,18 @@ class Settings(
     # every governed root and bucket (``table_bases.requested_external_blob_base``); a create that names none
     # registers none. Empty approves no base. Managed and inline blobs (bytes in) always work.
     external_blob_bases: dict[str, list[str]] = Field(default_factory=dict, alias="LANCE_EXTERNAL_BLOB_BASES")
+
+    @field_validator("events_relay_period_seconds")
+    @classmethod
+    def _a_relay_runs(cls, period: float) -> float:
+        """The relay's period, refused where it runs no relay: the relay alone judges what a door that stopped left filed,
+        so with none a stopped door's announcement is never sent and a trash release on its object is refused for good."""
+        if period <= 0:
+            raise ValueError(
+                f"LANCE_EVENTS_RELAY_PERIOD_SECONDS={period} runs no relay of events owed, which alone judges what a door that stopped "
+                "left filed; give it a positive period"
+            )
+        return period
 
     @field_validator("external_blob_bases")
     @classmethod

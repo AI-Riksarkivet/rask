@@ -3,18 +3,23 @@
 A door publishes its event once its transaction commits; a publish the bus did not take, and a door that died before it
 published, leave the row owed (`catalog.services.owed_control`). The relay is one catalog timer
 (``catalog-events-relay``), run by one replica a window and held in a read-only window like the others. Each tick it
-prunes the rows sent longer ago than git keeps them, reads the rows owed longer than a short grace (the door's own
-publish is in flight within it), in the order they were written and at most a batch, publishes the envelope each row
-holds, as it was written, under its ``event_id`` as the message id (`catalog.services.owed_control.publish_owed`, the one
-publish a door makes too), and marks it sent. It holds no transaction across a bus call. A publish twice inside the
-stream's duplicate window is stored once; past it, a reader keys on ``event_id``.
+prunes the rows sent longer ago than git keeps them, then JUDGES WHAT A DOOR THAT STOPPED LEFT: the events a door wrote
+``intended`` before its change and never marked owed, once their filing has stood past its lease
+(`catalog.services.announcement_intents.LEASE`), each judged by its evidence with the judges a door's own takeover uses
+(`catalog.api.announcing.Announcer.settle_left`) and marked owed where its change landed or deleted where it did not; a
+filing a door is still at work on stays for the next tick. It then reads the rows owed longer than a short grace (the
+door's own publish is in flight within it), in the order they were written and at most a batch, publishes the envelope
+each row holds, as it was written, under its ``event_id`` as the message id
+(`catalog.services.owed_control.publish_owed`, the one publish a door makes too), and marks it sent. It holds no
+transaction across a bus, OpenFGA or store call. A publish twice inside the stream's duplicate window is stored once;
+past it, a reader keys on ``event_id``.
 
 **IT DELIVERS ONLY WHAT THIS CATALOG SIGNED, AND SIGNS NOTHING** ([[XC-078]]). A row proves nothing about who wrote it, so
-the relay verifies each control event as signed by THIS catalog's own identity, against the keys that identity publishes,
-and publishes the row as it is. What it does with a row:
+the relay verifies each control event, and each lineage marker a door filed, as signed by THIS catalog's own identity,
+against the keys that identity publishes, and publishes the row as it is. What it does with a row:
 
 * verified and taken by the bus: marked sent;
-* not an envelope of a control event, not signed by this catalog, one the bus can never carry (the publish seam's own
+* not an envelope of a control event or a lineage event, not signed by this catalog (an unsigned lineage event too), one the bus can never carry (the publish seam's own
   size refusal, before any I/O), or one whose id the stream holds for another event: marked refused with its reason,
   kept and listed at the refused events door, and the pass goes on;
 * the published keys cannot be read, or the bus is away: the pass stops and every row stays owed.
@@ -22,8 +27,9 @@ and publishes the row as it is. What it does with a row:
 A catalog that does not sign has no key to verify against and adds nothing to what it forwards: it delivers what parses.
 
 **WHAT IT MEASURES** is what the catalog owes on the database's clock, after each pass: the rows owed, how long the oldest
-has been, and the rows refused, reported by the replica that ran the window and forgotten by one another ran, and by one
-whose tick failed.
+has been, the rows refused, and how long the oldest event written before its change has stood intended, reported by the
+replica that ran the window and forgotten by one another ran, and by one whose tick failed. It logs a tick only when the
+tick did something: sent, refused, pruned, judged or stopped.
 """
 
 import logging
@@ -32,20 +38,33 @@ from typing import Any, Final
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
+from lance_namespace import ServiceUnavailableError
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from catalog.api.dependencies import app_wire
+from catalog.api import announcing
+from catalog.api.announcing import FilingsSettled, get_announcer
+from catalog.api.dependencies import Resolver, app_wire, get_fga_client
 from catalog.api.ticks import Tick
 from catalog.core.config import Settings
-from catalog.services import events_owed
-from catalog.services.events_owed import Backlog, OwedEvent
+from catalog.core.rows import EventTopic
+from catalog.services import announcement_intents, events_owed
+from catalog.services.events_owed import Backlog, FilingCursor, OwedEvent
 from catalog.services.owed_control import bounded, publish_owed
 from lakehouse.database import Database
 from lakehouse.events.bus import Bus, BusUnavailableError, MessageIdTakenError
 from lakehouse.events.cloud_events import CloudEvent, control_envelope
 from lakehouse.events.published_keys import PublishedKeys
-from lakehouse.events.signing import KeySourceUnavailableError, SignatureError, SigningKey, VerifiedSignature, control_signature_of, verify_control_signature
+from lakehouse.events.signing import (
+    KeySourceUnavailableError,
+    SignatureError,
+    SigningKey,
+    VerifiedSignature,
+    control_signature_of,
+    signature_of,
+    verify_control_signature,
+    verify_signature,
+)
 from lakehouse.governed.secrets import SecretStore
 from lakehouse.governed.signing_key import SIGNING_STATE, SigningKeyHolder, published_key_fetch
 
@@ -54,7 +73,10 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "BATCH_LIMIT",
+    "FILINGS_RESUME_STATE",
     "EventsRelayReport",
+    "FilingsResume",
+    "attach_filings_resume",
     "attach_published_keys",
     "create_series",
     "forget_backlog",
@@ -62,10 +84,10 @@ __all__ = [
     "tick",
 ]
 
-#: Checks one control event as THIS catalog's: answers what its signature established, and raises `SignatureError` for
+#: Checks one event of a lane as THIS catalog's: answers what its signature established, and raises `SignatureError` for
 #: an event this catalog did not sign and `KeySourceUnavailableError` while the keys it publishes cannot be read.
 #: Blocking, since a key read is a call to the secret store.
-type OwedVerifier = Callable[[Mapping[str, Any]], VerifiedSignature]
+type OwedVerifier = Callable[[EventTopic, Mapping[str, Any]], VerifiedSignature]
 
 #: How many owed events one tick reads. The control lane's rate is bounded by the catalog's changes, not by rows, so a
 #: backlog drains over a few ticks, oldest first, and a tick's work stays bounded however long the bus was away.
@@ -84,10 +106,36 @@ class EventsRelayReport(BaseModel):
     refused: int = 0
     #: Sent rows older than git keeps them, deleted.
     pruned: int = 0
+    #: Filings a stopped door left past their lease, judged: their events landed marked owed, the rest deleted.
+    judged: int = 0
+    #: Events of judged filings whose change the store shows did not land, deleted.
+    unlanded: int = 0
+    #: Filings past their lease left intended: a door at work on their object, or a judgement that raised.
+    left: int = 0
+    #: Filings past their lease holding evidence this catalog cannot read exactly, deleted unread.
+    unreadable: int = 0
     #: The pass stopped at a bus that took nothing, or at keys that could not be read; everything left stays owed.
     stopped: bool = False
+    #: The judging stopped at an outage of the store, OpenFGA or the database; what it judged before is counted.
+    interrupted: bool = False
     #: What the catalog owes after the pass.
     backlog: Backlog | None = None
+
+
+#: Where the app keeps where the relay's next pass over the filings resumes (:class:`FilingsResume`).
+FILINGS_RESUME_STATE: Final = "filings_resume"
+
+
+class FilingsResume(BaseModel):
+    """Where this replica's next pass over the filings past their lease resumes, past the last filing its pass before
+    read, so filings it leaves hold back none behind them; ``None`` starts again from the oldest. The start's own."""
+
+    next: FilingCursor | None = None
+
+
+def attach_filings_resume(app: FastAPI) -> None:
+    """Give ``app`` a resume point of its own, empty: the catalog's start calls it."""
+    setattr(app.state, FILINGS_RESUME_STATE, FilingsResume())
 
 
 def attach_published_keys(app: FastAPI, secrets: SecretStore | None) -> None:
@@ -117,9 +165,14 @@ def _verifier(request: Request) -> OwedVerifier | None:
     keys = published_keys(request.app)
     own = frozenset({holder.identity})
 
-    def verify(envelope: Mapping[str, Any]) -> VerifiedSignature:
-        claim = control_signature_of(envelope)
-        return verify_control_signature(envelope, source=keys.for_event(claim.kid if claim else None), signers=own, delegators=own)
+    def verify(topic: EventTopic, event: Mapping[str, Any]) -> VerifiedSignature:
+        if topic == "control":
+            claim = control_signature_of(event)
+            return verify_control_signature(event, source=keys.for_event(claim.kid if claim else None), signers=own, delegators=own)
+        # A lineage marker is signed in its facets as the catalog signs every lineage event it emits; an unsigned one is
+        # refused, as a forged one is: the catalog leaves only an event naming no author unsigned, and files none.
+        signed = signature_of(event)
+        return verify_signature(event, source=keys.for_event(signed.kid if signed else None), signers=own, delegators=own)
 
     return verify
 
@@ -166,6 +219,13 @@ def _instruments(meter: metrics.Meter) -> _Instruments:
         unit="{event}",
         description="Events the bus can never take, kept and listed at the refused events door until an operator asks for each again.",
     )
+    meter.create_observable_gauge(
+        "catalog.events_owed.oldest_intended_age",
+        callbacks=[_observe(lambda backlog: backlog.oldest_intended_seconds)],
+        unit="s",
+        description="How long the oldest event a door wrote before its change has stood intended, on the database's clock: 0 "
+        "when none stands. Past the lease the relay judges it; one that stays past it is a filing the relay cannot settle.",
+    )
     return _Instruments(
         refused=meter.create_counter(
             "catalog.events_owed.refusals",
@@ -179,9 +239,10 @@ _INSTRUMENTS: Final = _instruments(metrics.get_meter("lance.catalog"))
 
 
 def create_series() -> None:
-    """Create every refusal reason's series at 0, so the first refusal of each is an increase."""
+    """Create every refusal reason's series at 0, and every reason a filing is left for, so the first of each is an increase."""
     for reason in ("invalid", "signature", "identity", "oversize", "duplicate"):
         _INSTRUMENTS.refused.add(0, {"lance.catalog.reason": reason})
+    announcing.create_series()
 
 
 def forget_backlog() -> None:
@@ -216,7 +277,8 @@ class _NotTheRowsEventError(Exception):
 
 async def _check(relay: _Relay, owed: OwedEvent) -> None:
     """Check the row ``owed`` as this catalog's before it goes out: an envelope, of a control event where its topic is the
-    control lane's, under the row's own id, signed by this catalog where the catalog signs. Nothing of the row is rewritten by the check.
+    control lane's, under the row's own id, signed by this catalog where the catalog signs, on either lane. Nothing of the
+    row is rewritten by the check.
 
     Raises:
         ValidationError: The row holds no envelope, or no control event where its topic is the control lane's.
@@ -229,12 +291,10 @@ async def _check(relay: _Relay, owed: OwedEvent) -> None:
         # The row's id is the message id the stream deduplicates on: an envelope under another row's id would go out as
         # a new message, a signed event replayed.
         raise _NotTheRowsEventError("the row's id is not its envelope's")
-    if owed.topic != "control":
-        return
-    if control_envelope(held.data).id != held.id:
+    if owed.topic == "control" and control_envelope(held.data).id != held.id:
         raise _NotTheRowsEventError("the envelope's id is not its event's")
     if relay.verify is not None:
-        await run_in_threadpool(relay.verify, held.data)
+        await run_in_threadpool(relay.verify, owed.topic, held.data)
 
 
 class _Outcome(BaseModel):
@@ -276,10 +336,12 @@ async def _relay_one(relay: _Relay, owed: OwedEvent) -> _Outcome:
     return _Outcome(sent=1)
 
 
-async def _relay_batch(relay: _Relay) -> _Outcome:
-    """Relay one batch of what is owed, oldest written first, until the batch ends or the pass stops."""
+async def _relay_batch(relay: _Relay, judged: list[OwedEvent]) -> _Outcome:
+    """Relay what judging marked owed this tick, then one batch of what is owed, oldest written first, until the batch
+    ends or the pass stops."""
     async with relay.database.reading() as session:
-        batch = await events_owed.owed_batch(session, older_than_seconds=relay.settings.events_relay_grace_seconds, limit=BATCH_LIMIT)
+        owed = await events_owed.owed_batch(session, older_than_seconds=relay.settings.events_relay_grace_seconds, limit=BATCH_LIMIT)
+    batch = [*judged, *(event for event in owed if event.event_id not in {j.event_id for j in judged})]
     total = _Outcome()
     for owed in batch:
         outcome = await _relay_one(relay, owed)
@@ -296,8 +358,33 @@ async def _measure(database: Database) -> Backlog:
     return measured
 
 
+async def _judged(ctx: Tick, database: Database) -> FilingsSettled:
+    """Judge the filings doors that stopped left past their lease, through a door's own judges; a judgement the store,
+    OpenFGA or the database did not answer stops the judging for this tick and leaves its filing for the next."""
+    request, settings = ctx.request, ctx.settings
+    resolver = Resolver(request, settings)
+    # A door's announcer, for a judgement no caller asked for: the tick's scope carries no originator and no bearer.
+    announcer = await get_announcer(
+        request,
+        settings=settings,
+        client=await get_fga_client(request),
+        database=database,
+        resolver=resolver,
+        control=ctx.control,
+    )
+    resume = app_wire(ctx.app, FILINGS_RESUME_STATE, FilingsResume)
+    try:
+        settled = await announcer.settle_left(lease_seconds=announcement_intents.LEASE.total_seconds(), after=resume.next)
+    except ServiceUnavailableError as exc:
+        log.warning("events_relay_judging_stopped", extra={"error": bounded(f"{type(exc).__name__}: {exc}")})
+        return FilingsSettled(interrupted=True)
+    resume.next = settled.next
+    return settled
+
+
 async def tick(ctx: Tick) -> EventsRelayReport:
-    """One relay tick: prune what was sent long enough ago, relay what is owed, and measure what is left."""
+    """One relay tick: prune what was sent long enough ago, judge what doors that stopped left, relay what is owed, and
+    measure what is left."""
     settings = ctx.settings
     database = app_wire(ctx.app, "database", Database)
     bus = app_wire(ctx.request, "bus", Bus, none_is_off=True)
@@ -306,28 +393,49 @@ async def tick(ctx: Tick) -> EventsRelayReport:
     try:
         async with database.writing() as session:
             pruned = await events_owed.prune_sent(session, older_than_days=settings.events_sent_retention_days)
+        settled = await _judged(ctx, database)
         if bus is None:
-            # Nothing here can be delivered, and nothing is marked: the rows are the only copies.
-            log.warning("events_relay_no_bus")
+            # Nothing here can be delivered, and nothing is marked: the rows are the only copies. A process the chart names
+            # no bus is in this state for good, so a line each tick says nothing the readiness and the backlog do not.
+            log.debug("events_relay_no_bus")
             total = _Outcome()
         else:
-            total = await _relay_batch(_Relay(database=database, bus=bus, verify=verify, settings=settings))
+            total = await _relay_batch(_Relay(database=database, bus=bus, verify=verify, settings=settings), settled.owed)
         backlog = await _measure(database)
     except BaseException:
         # A tick that did not end, the database's outage among the causes: this replica's last reading says nothing about
         # what is owed now.
         forget_backlog()
         raise
-    report = EventsRelayReport(sent=total.sent, refused=total.refused, pruned=pruned, stopped=total.stop, backlog=backlog)
-    log.info(
-        "events_relay_tick",
-        extra={
-            "sent": report.sent,
-            "refused": report.refused,
-            "pruned": pruned,
-            "stopped": report.stopped,
-            "owed": backlog.owed,
-            "oldest_owed_seconds": backlog.oldest_owed_seconds,
-        },
+    report = EventsRelayReport(
+        sent=total.sent,
+        refused=total.refused,
+        pruned=pruned,
+        judged=settled.judged,
+        unlanded=settled.unlanded,
+        left=settled.left,
+        unreadable=settled.unreadable,
+        stopped=total.stop,
+        interrupted=settled.interrupted,
+        backlog=backlog,
     )
+    # An idle tick says nothing: the timer runs every few seconds, and a line each would bury the ticks that acted.
+    if report.sent or report.refused or pruned or settled.judged or settled.left or settled.unreadable or report.stopped or settled.interrupted:
+        log.info(
+            "events_relay_tick",
+            extra={
+                "sent": report.sent,
+                "refused": report.refused,
+                "pruned": pruned,
+                "judged": settled.judged,
+                "unlanded": settled.unlanded,
+                "left": settled.left,
+                "unreadable": settled.unreadable,
+                "stopped": report.stopped,
+                "interrupted": report.interrupted,
+                "owed": backlog.owed,
+                "oldest_owed_seconds": backlog.oldest_owed_seconds,
+                "oldest_intended_seconds": backlog.oldest_intended_seconds,
+            },
+        )
     return report

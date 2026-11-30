@@ -717,7 +717,7 @@ def fence_listed(ns: LanceNamespace, store: ClaimStore, resolved: ResolvedTable,
 def holds_fence(store: ClaimStore, fenced: DoorFence) -> bool:
     """Whether the door that set ``fenced`` still holds it: its claim carries the fence's token with more than
     ``location_claims.DOOR_MARGIN`` of its lease left, on the store's clock (:meth:`LocationClaim.fenced_by`). A door that
-    does not has lost its turn, and acts on nothing of the table: what it filed is the finish's to judge, which fences
+    does not has lost its turn, and acts on nothing of the table: what it filed is the relay's to judge, which fences
     the claim before it withdraws a record and stamps one only by a conditional replace of the record it judged.
 
     Raises:

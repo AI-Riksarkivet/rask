@@ -186,7 +186,8 @@ def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the
     pool_metrics: InMemoryMetricReader, administered: tuple[GovernedCatalog, ControlEmitterDouble], postgres: PostgresServer, catalog_database: PostgresDatabase
 ) -> None:
     # The catalog's pool holds one connection here (`catalog_database`): an offboarding waiting on the test's lock at its
-    # insert holds it, so a read asks the pool for a connection it has not got, past the pool's acquire timeout.
+    # insert holds it, so a read asks the pool for a connection it has not got, past the pool's acquire timeout. The
+    # offboarding is given three: the read of what was filed on its principal, its filing, and its change.
     catalog, _ = administered
     pool = f"{DATABASE_APPLICATION_NAME}@127.0.0.1:{postgres.port}/{catalog_database.name}"
     before = exported_pools(pool_metrics)[pool]
@@ -206,4 +207,4 @@ def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the
         (_answer(refused), offboarded.status_code),
         (held.connections, held.limit),
         (waited, after.timeouts - before.timeouts),
-    ) == ((UNAVAILABLE, 200), ({"used": 1, "idle": 0}, 1), ({"": 1, "TimeoutError": 1}, 1))
+    ) == ((UNAVAILABLE, 200), ({"used": 1, "idle": 0}, 1), ({"": 3, "TimeoutError": 1}, 1))

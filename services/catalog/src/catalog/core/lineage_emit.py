@@ -37,7 +37,7 @@ from catalog.core.run_context import RunContext
 from catalog.core.schema_facet import SchemaFields
 from lakehouse.events import outbox, outbox_metrics
 from lakehouse.events.bus import Bus
-from lakehouse.events.cloud_events import lineage_envelope
+from lakehouse.events.cloud_events import CloudEvent, lineage_envelope
 from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.events.openlineage import (
     BRANCH_IDENTIFIER,
@@ -129,7 +129,7 @@ REGISTER_TABLE = "register_table"
 #: A table moved to a new name, its uuid, data and grants kept: one DatasetEvent on the new name, whose standard
 #: ``lifecycleStateChange`` is ``RENAME`` with the old name as ``previousIdentifier`` ([[LH-554]]).
 RENAME_TABLE = "rename_table"
-#: A table coming into the catalog or leaving it: versionless markers whose door files them before its act, so a finish
+#: A table coming into the catalog or leaving it: versionless markers whose door files them before its act, so the relay
 #: can send one a failure left ([[LH-576]]).
 LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGISTER_TABLE, RENAME_TABLE})
 
@@ -563,6 +563,12 @@ class EmitFields(BaseModel):
 NO_FIELDS: Final = EmitFields()
 
 
+class UnsignedMarkerError(Exception):
+    """An event the catalog would publish unsigned while it signs (one naming no author), asked to be sealed for a row of
+    events owed: the relay publishes only a row it can verify as the catalog's own, so such an event is sent as it always
+    was, after its change, and never filed."""
+
+
 @runtime_checkable
 class LineageEmitter(Protocol):
     """Emits catalog write events to the lineage service (best-effort)."""
@@ -591,6 +597,26 @@ class LineageEmitter(Protocol):
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> None: ...
+
+    async def seal_write(
+        self,
+        *,
+        table_id: str,
+        namespace: str,
+        author: str | None,
+        version: int | None,
+        operation: str,
+        fields: EmitFields = NO_FIELDS,
+    ) -> CloudEvent | None:
+        """The event :meth:`emit_write` would publish, signed and enveloped as the bus carries it and published nowhere;
+        ``None`` where it goes unannounced. What a door files before its change (`catalog.api.announcing`).
+
+        Raises:
+            UnsignedMarkerError: The catalog signs and would leave the event unsigned (it names no author).
+            SigningKeyUnavailableError: The catalog signs and does not hold its key.
+            CanonError: The event has no canonical form.
+        """
+        ...
 
 
 class OriginatorBoundEmitter(BaseModel):
@@ -650,6 +676,20 @@ class OriginatorBoundEmitter(BaseModel):
     ) -> None:
         await self.inner.emit_write(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields))
 
+    async def seal_write(
+        self,
+        *,
+        table_id: str,
+        namespace: str,
+        author: str | None,
+        version: int | None,
+        operation: str,
+        fields: EmitFields = NO_FIELDS,
+    ) -> CloudEvent | None:
+        return await self.inner.seal_write(
+            table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=self._bind(fields)
+        )
+
 
 class NoopEmitter:
     """The emitter used when lineage emission is disabled — does nothing."""
@@ -678,6 +718,18 @@ class NoopEmitter:
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> None:
+        return None
+
+    async def seal_write(
+        self,
+        *,
+        table_id: str,
+        namespace: str,
+        author: str | None,
+        version: int | None,
+        operation: str,
+        fields: EmitFields = NO_FIELDS,
+    ) -> CloudEvent | None:
         return None
 
 
@@ -750,28 +802,59 @@ class _BaseLineageEmitter:
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> None:
-        # HERE, the one place every catalog emit passes through, so no door can announce a provenance row.
-        if self._unannounced is not None and self._unannounced(namespace, operation):
-            return
-        # THE EVENT'S TENANT, resolved once, here, for the same reason: a tenant owns a warehouse, so the key is the
-        # warehouse the table's name begins with however deep the table lies ([[LH-573]], [[LH-593]]). Best-effort: this
-        # runs on a committed write, so an unresolvable tenant costs a notification, not a request.
-        project = await self.project_for(warehouse_of(namespace))
         try:
-            run_id = self._run_id(version, operation, fields)
+            event = await self._built(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=fields)
         except SigningKeyUnavailableError as exc:
             # The gate (`catalog.api.signing_gate`) refuses the write before its commit while the key is missing, so only a
             # key lost between the gate and here reaches this; the reconciler announces the commit once the key is back.
             self._undelivered.withheld("derive")
             log.warning("lineage_emit_withheld_underived", extra={"operation": operation, "table": table_id, "error": str(exc)})
             return
-        event = build_write_event(
+        if event is not None:
+            await self._send(event, operation=operation, table_id=table_id)
+
+    async def seal_write(
+        self,
+        *,
+        table_id: str,
+        namespace: str,
+        author: str | None,
+        version: int | None,
+        operation: str,
+        fields: EmitFields = NO_FIELDS,
+    ) -> CloudEvent | None:
+        event = await self._built(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=fields)
+        return None if event is None else self._sealed(event)
+
+    async def _built(
+        self,
+        *,
+        table_id: str,
+        namespace: str,
+        author: str | None,
+        version: int | None,
+        operation: str,
+        fields: EmitFields,
+    ) -> dict[str, Any] | None:
+        """The OpenLineage event of a write, unsigned; ``None`` where it goes unannounced.
+
+        Raises:
+            SigningKeyUnavailableError: Its run id is derived under a key the catalog does not hold.
+        """
+        # HERE, the one place every catalog emit passes through, so no door can announce a provenance row.
+        if self._unannounced is not None and self._unannounced(namespace, operation):
+            return None
+        # THE EVENT'S TENANT, resolved once, here, for the same reason: a tenant owns a warehouse, so the key is the
+        # warehouse the table's name begins with however deep the table lies ([[LH-573]], [[LH-593]]). Best-effort: this
+        # runs on a committed write, so an unresolvable tenant costs a notification, not a request.
+        project = await self.project_for(warehouse_of(namespace))
+        return build_write_event(
             table_id=table_id,
             namespace=self._dataset_namespace,
             author=author,
             version=version,
             operation=operation,
-            run_id=run_id,
+            run_id=self._run_id(version, operation, fields),
             event_time=fields.event_time or datetime.now(UTC).isoformat(),
             job_namespace=self._job_namespace,
             source_uri=fields.source_uri,
@@ -788,13 +871,12 @@ class _BaseLineageEmitter:
             catalog_impl=self._catalog_impl,
             warehouse_uri=self._warehouse_uri,
         )
-        await self._send(event, operation=operation, table_id=table_id)
 
     def _run_id(self, version: int | None, operation: str, fields: EmitFields) -> str:
         """The event's run id, for a version of a table the catalog minted a uuid for: derived from the commit, so every
         announcement of one commit is one run ([[LH-497]]). A table's lifecycle marker
         (a drop, a declare) whose door fixed its time when it filed the announcement is derived from that time, so the
-        door's announcement and a finish's are one run ([[LH-576]]). A fresh id for any other versionless event.
+        door's announcement and the relay's are one run ([[LH-576]]). A fresh id for any other versionless event.
 
         Raises:
             SigningKeyUnavailableError: The catalog reads its key from the store and does not hold it.
@@ -811,6 +893,9 @@ class _BaseLineageEmitter:
         return commit_run_id(key, table_uuid=table_uuid, branch=fields.branch, branch_identifier=fields.branch_identifier, version=version)
 
     async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:  # pragma: no cover — abstract
+        raise NotImplementedError
+
+    def _sealed(self, event: dict[str, Any]) -> CloudEvent:  # pragma: no cover — abstract
         raise NotImplementedError
 
 
@@ -879,6 +964,17 @@ class BusEmitter(_BaseLineageEmitter):
             return event
         on_behalf_of = None if author == self._signing.identity else author
         return attach_signature(event, key=key, identity=self._signing.identity, on_behalf_of=on_behalf_of)
+
+    def _sealed(self, event: dict[str, Any]) -> CloudEvent:
+        """``event`` signed and in the envelope the bus carries it in, raising what :meth:`_signed` raises.
+
+        Raises:
+            UnsignedMarkerError: This catalog signs and the event names no author, so :meth:`_signed` leaves it unsigned:
+                a row holding it could never prove it the catalog's, so it is not sealed for one.
+        """
+        if self._signing is not None and author_of(event) is None:
+            raise UnsignedMarkerError("the catalog signs, and an event naming no author goes out unsigned, so it is not sealed for a row")
+        return lineage_envelope(self._signed(event))
 
     async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
         try:
@@ -974,8 +1070,6 @@ async def emit_write_event(
     run: RunContext | None = None,
     commits_rows: bool = False,
     event_time: str | None = None,
-    renamed_from: list[str] | None = None,
-    originator: str | None = None,
 ) -> None:
     """Publish a best-effort lineage event for a catalog mutation, awaited INLINE in the handler.
 
@@ -987,9 +1081,7 @@ async def emit_write_event(
     ``source_uri`` attaches the standard dataSource facet (the physical storage URI) — passed by ops that
     (re)attach a location, e.g. ``register``/``declare``.
     ``inputs`` names the source dataset(s) this write is DERIVED FROM, each optionally version-pinned (a pipeline's write
-    passes the inputs its run names); ``run`` is that run, the event's ``parent``. ``renamed_from`` is the identifier a rename
-    moved the table from. ``originator`` names the person a service made the change for, where the emitter's request
-    did not (a filed announcement sent by another request, ``catalog.api.announcing``).
+    passes the inputs its run names); ``run`` is that run, the event's ``parent``.
     ``commits_rows`` says the commit added rows, which makes a create a write (:func:`build_write_event`).
     ``event_time`` is when the commit was made, the event's ``eventTime``; a versioned event's run id is derived from
     the commit (:mod:`catalog.core.commit_ids`).
@@ -1018,7 +1110,5 @@ async def emit_write_event(
             commits_rows=commits_rows,
             uuids=table_uuids,
             event_time=event_time,
-            renamed_from=fga_ids.canonical_object_id(renamed_from) if renamed_from is not None else None,
-            originator=originator,
         ),
     )

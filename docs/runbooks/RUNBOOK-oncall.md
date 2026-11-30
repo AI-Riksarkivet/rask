@@ -20,7 +20,8 @@ fixture's) or a user report — not a page.
 - **Signals**: Perses panels, `kubectl logs`, and the domain metrics —
   `lineage_events_processed_total{lance_lineage_outcome}` (incl. `dead_lettered`),
   `outbox_depth` / `outbox_oldest_age_seconds` by `lance_outbox_lane` (`lineage`), what the catalog owes the bus
-  (`catalog_events_owed_owed`, `catalog_events_owed_oldest_age_seconds`, `catalog_events_owed_refused`), the request thread pool
+  (`catalog_events_owed_owed`, `catalog_events_owed_oldest_age_seconds`, `catalog_events_owed_refused`,
+  `catalog_events_owed_oldest_intended_age_seconds`), the request thread pool
   (`threadpool_busy`, `threadpool_limit`, `threadpool_waiting`), the catalog's bulk writes in flight
   (`catalog_writes_in_flight`), and each bus lane's own: `bus.deliveries` by `lance.bus.consumer` and
   `lance.bus.outcome` (`taken`, `again`, `parked` for a pulled consumer; `taken`, `failed` for the catalog's followed
@@ -246,20 +247,30 @@ the outbox prefix is mended.
 ## Events owed not sent
 
 **Symptom.** `CatalogEventsOwedAging` (critical): `catalog_events_owed_oldest_age_seconds` past 300 s, with
-`catalog_events_owed_owed` the rows waiting; or `CatalogEventsRefused` (warning): `catalog_events_owed_refused` above 0.
+`catalog_events_owed_owed` the rows waiting; or `CatalogEventsRefused` (warning): `catalog_events_owed_refused` above 0;
+or `CatalogEventsIntendedPastLease` (warning): `catalog_events_owed_oldest_intended_age_seconds` past 1800 s; or
+`CatalogEventsFilingDeletedUnread` (warning): the relay deleted a filing it could not read.
 
 **Cause.** Every control event is a row the catalog owes the bus (ADR 0230 §7), written with the change it announces and
 published by its door once that commits; the catalog's relay (`catalog-events-relay`, one replica a window) publishes
 what the bus did not take, in the order written, under each event's id. A row owed for minutes is a bus that takes
 nothing, a relay that does not run, or keys the relay cannot verify a row with. A refused row is one the bus can never
-take: too large for it (`oversize`), no control event (`invalid`), not signed by the catalog's own key (`signature`), or holding an event under another id than its row's (`identity`).
+take: too large for it (`oversize`), no control or lineage event (`invalid`), not signed by the catalog's own key (`signature`), or holding an event under another id than its row's (`identity`).
+A door that announces a change made in OpenFGA or the object store writes its events `intended` before the change and
+marks them owed after it; the relay judges what a door that stopped left once the 15-minute lease has passed, marking
+each event owed where its change landed and deleting it where it did not. One intended for 30 minutes is a filing the
+relay leaves on every tick: `catalog_events_owed_filings_left_total` by reason, `failed` (a judgement that keeps raising,
+logged as `event_owed_filing_unjudged` with its filing, door, target and error) or `at_work` (a drop whose table a door
+keeps acting on). While it stands, a trash release of its object answers 409 code 19.
 
 **Diagnose.** The catalog's `events_relay_publish_failed` (the bus's answer), `events_relay_keys_unavailable` (the
 catalog cannot read `signing-public-<catalog identity>` from the secret store, so nothing owed is delivered until it
 can) and `events_relay_no_bus` logs; `LakehouseTimerStopped` for the relay's timer. A refused row is logged as
 `event_owed_refused` with its reason, and listed at `GET /management/v1/events-owed/refused` (the estate admin's
 `can_read_parked_events`). A `signature` refusal is a row the catalog did not write: treat it as a forgery
-(§ A bus door refusing events).
+(§ A bus door refusing events). A filing the relay deleted unread, its evidence of a shape this catalog does not
+read, is logged as `event_owed_filing_unreadable` and counted in `catalog_events_owed_filings_unreadable_total`: what it
+announced is lost, and `ListTables` and `DescribeTable` remain the truth for what changed.
 
 **Act.** Restore the bus or the relay; it publishes every owed row once the bus takes it. A resend inside the stream's
 two-minute duplicate window is stored once; with the database away longer than that window, a row sent whose mark was

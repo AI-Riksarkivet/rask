@@ -224,19 +224,29 @@ def test_every_event_a_write_causes_is_signed_as_the_catalog_for_the_subject_it_
     }
 
 
-def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_events_signed_as_the_catalog(boot: Boot, bus: BusDouble, event_signer: Any) -> None:
+def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_events_signed_as_the_catalog(
+    boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase
+) -> None:
+    """A drop is announced too, its marker sent unsigned as the write's are and filed as no row of events owed, which the
+    relay could never verify as the catalog's own."""
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), None)
 
     _write_a_table_and_a_row(client)
+    assert client.post("/v1/table/lance_catalog$db$t/drop", json={}).status_code == 200
 
     lineage = _on(bus, LINEAGE_TOPIC)
     unsigned = [event for event in lineage if SIGNATURE_FACET not in (event.get("run") or event["dataset"])["facets"]]
     assert lineage, "nothing was announced"
     assert unsigned == lineage, "an event with no author was signed, and a signature on it could never verify"
+    assert any(event["dataset"]["facets"]["rask_lance"]["operation"] == "drop_table" for event in lineage if "dataset" in event), "the drop was not announced"
+    with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+        filed = superuser.execute("SELECT count(*) FROM rask.events_owed WHERE topic = 'lineage'").fetchone()
+    assert filed == (0,), "an unsigned marker was filed as a row the relay could never verify"
     assert {event["action"]: _control_verdict(event, pair.public) for event in _on(bus, CONTROL_TOPIC)} == {
         "namespace_created": (CATALOG, None),
         "table_created": (CATALOG, None),
+        "table_dropped": (CATALOG, None),
     }
 
 
@@ -330,19 +340,39 @@ MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 
 def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None = None) -> str:
     """Write ``event`` as a row owed past every door, as a writer of the table other than the catalog could, under its own
-    id or the id ``under``; the row's id."""
+    id or the id ``under``, on the lineage lane where it is a lineage event; the row's id."""
     from catalog.services.owed_control import owed_body
-    from lakehouse.events.cloud_events import control_envelope
+    from lakehouse.events.cloud_events import control_envelope, lineage_envelope
 
-    body = owed_body(control_envelope(event))
+    topic = "lineage" if "eventTime" in event else "control"
+    envelope = lineage_envelope(event) if topic == "lineage" else control_envelope(event)
     with psycopg.connect(database_url, autocommit=True) as superuser:
-        superuser.execute("INSERT INTO rask.events_owed (event_id, topic, body, state) VALUES (%s, 'control', %s, 'owed')", (under or event["event_id"], body))
-    return str(under or event["event_id"])
+        superuser.execute(
+            "INSERT INTO rask.events_owed (event_id, topic, body, state) VALUES (%s, %s, %s, 'owed')", (under or envelope.id, topic, owed_body(envelope))
+        )
+    return str(under or envelope.id)
 
 
 def _forged(case: str, pair: Any, other: Any) -> dict[str, Any]:  # noqa: ANN401 — the root conftest's EventSigner
     """A control event naming the person, as ``case`` forges it: unsigned, signed by another listed identity, signed by
-    the catalog and altered after, or signed by the catalog and left as it was (a replay, told only by its row's id)."""
+    the catalog and altered after, or signed by the catalog and left as it was (a replay, told only by its row's id); or a
+    table's lifecycle marker, as a door files one on the lineage lane, signed by another listed identity."""
+    if case == "a-marker-another-signer":
+        from datetime import UTC, datetime
+
+        from catalog.core.lineage_emit import build_write_event
+
+        marker = build_write_event(
+            table_id="lance_catalog$db$t",
+            namespace="lance-namespace://localhost/api/catalog",
+            author=PERSON_USER,
+            version=None,
+            operation="drop_table",
+            run_id=str(uuid.uuid4()),
+            event_time=datetime.now(UTC).isoformat(),
+            job_namespace="lance-catalog",
+        )
+        return other.sign(marker, on_behalf_of=PERSON_USER)
     event = CatalogControlEvent(action="namespace_created", object_type="namespace", object_id=f"namespace:{uuid.uuid4()}", actor=PERSON_USER).model_dump(
         mode="json"
     )
@@ -357,13 +387,14 @@ def _forged(case: str, pair: Any, other: Any) -> dict[str, Any]:  # noqa: ANN401
             return {**pair.sign_control(event, on_behalf_of=PERSON_USER), "object_id": f"namespace:{uuid.uuid4()}"}
 
 
-@pytest.mark.parametrize("case", ["unsigned", "another-signer", "altered", "replayed-under-another-id", "keys-unreadable"])
+@pytest.mark.parametrize("case", ["unsigned", "another-signer", "altered", "replayed-under-another-id", "a-marker-another-signer", "keys-unreadable"])
 def test_the_relay_publishes_only_rows_this_catalog_signed(  # noqa: PLR0913 — the booted catalog, its database and the case
     boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A row proves nothing about who wrote it: one the catalog did not sign (unsigned, another identity's, altered after
-    signing, or a signed event under a row id of its own, which would go out as a new message) is refused, listed at the
-    refused events door and never published, while the genuine row behind it is sent.
+    signing, or a signed event under a row id of its own, which would go out as a new message), on the control lane or
+    the lineage lane a door's filed markers ride, is refused, listed at the refused events door and never published,
+    while the genuine row behind it is sent.
     While the keys the catalog publishes cannot be read, the pass stops, nothing is refused, and the row is sent once they
     can be."""
     from catalog import main
@@ -388,6 +419,7 @@ def test_the_relay_publishes_only_rows_this_catalog_signed(  # noqa: PLR0913 —
     refused = client.get("/management/v1/events-owed/refused").json()["events"]
     assert [event["action"] for event in _on(bus, CONTROL_TOPIC)] == ["namespace_created"]
     assert [event["event_id"] for event in _on(bus, CONTROL_TOPIC)] != [forged]
+    assert [sent.message_id for sent in bus.sent if sent.message_id == forged] == []
     assert [(event["event_id"], event["refusal"].split(":")[0]) for event in refused] == (
         [] if forged is None else [(forged, "identity" if under else "signature")]
     )

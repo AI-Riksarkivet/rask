@@ -482,6 +482,24 @@ class Database:
                 await session.commit()
 
     @asynccontextmanager
+    async def filing(self) -> AsyncGenerator[AsyncSession]:
+        """One read-write transaction that writes what a request will announce of a change it has still to make, committed
+        when the block returns and rolled back when it raises. Its commit is not the request's commit: it applies nothing of
+        the change, so a deadline passing after it still answers the request as one that applied nothing, and a commit
+        whose outcome is unknown is only the outage.
+
+        Raises:
+            ServiceUnavailableError: No connection was given in time, or the database did not answer, the commit included.
+            InternalError: The database refused a statement of the block or the commit.
+            SecondTransactionError: A transaction is already open in this context.
+        """
+        async with self._session() as session:
+            with _answered_as_the_spec():
+                await self._begin(session)
+                yield session
+                await session.commit()
+
+    @asynccontextmanager
     async def _session(self) -> AsyncGenerator[AsyncSession]:
         """A session of this context's one transaction; it rolls back whatever it did not commit when it closes."""
         if _OPEN.get():
