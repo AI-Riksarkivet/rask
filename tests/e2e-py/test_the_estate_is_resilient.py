@@ -7,7 +7,7 @@ criteria 1 and 4 hold the scenario to (`correctness`):
 - every version of the drill's table is a commit the pipeline made, carrying exactly the run it named and who committed
   it, no write refused while the dependency was gone landed, and no run landed twice;
 - the edge list holds exactly one edge for each input those versions name;
-- nothing parked by lineage's ingest lane from the drill's start, and both of the catalog's outboxes drained.
+- nothing parked by lineage's ingest lane from the drill's start, and the lineage outbox drained.
 
 The drills, and what each outage must look like while it lasts:
 
@@ -19,8 +19,8 @@ The drills, and what each outage must look like while it lasts:
 3. Lineage, the commit feed's recorder. Commits go on landing, and each announcement is recorded once lineage is back:
    its durable consumer resumes where it stopped.
 4. The bus, held down past the window a service's own NATS client reconnects for. Commits and grants go on landing while
-   NATS is gone, each announcement staged in the catalog's outbox, and the lineage relay records the staged writes
-   without the bus. The outage closes each service's connection for good, and each opens another in-process once the bus
+   NATS is gone, each announcement a row the catalog owes the bus, which the catalog's relay of events owed sends once
+   NATS answers again. The outage closes each service's connection for good, and each opens another in-process once the bus
    answers again (`lakehouse.events.bus`): no pod of the catalog or lineage restarts, both relays publish what they hold, and
    every consumer delivers again: lineage's records each commit, the catalog's control feed takes the grant made while
    the bus was gone, and the maintenance worker's commit lane, where the release runs it, settles every announcement.
@@ -48,7 +48,7 @@ holds, so the outage meets no announcement in flight, and its window for parked 
 a drill that fails hands the release back with what it took down serving again.
 
 WHAT IS NOT CLAIMED, and why. A commit whose writer never got its answer may lack its announcement: a kill between the
-Lance commit and the outbox stage loses it (LH-497, #641, parked; ADR 0037), so such a version is held to at most one
+Lance commit and its row of events owed loses it until the commit reconcile finds it (LH-497), so such a version is held to at most one
 edge, never two. The service-account issuer is the cluster's API server, which no drill can take down without the
 cluster. The seal is held past the catalog's login and one re-read of its signing key (`chaos.signer_drop_seconds`) and
 no longer, so what every other reader of the store does across a longer seal is not driven here.

@@ -1,4 +1,9 @@
-"""#4 — REAL crash injection: SIGKILL a producer between the Lance commit and the publish ack.
+"""#4 — REAL crash injection: SIGKILL a producer that stages to the lineage outbox between its stage and its publish ack.
+
+The lineage outbox (`_lineage_outbox`) is staged by maintenance, the one producer in the release that stages there
+(`MAINTENANCE_LINEAGE_OUTBOX_URI`), and drained by lineage's relay; the catalog stages nothing there, its events being rows
+it owes the bus (ADR 0230 §7). The relay judges a staged event by its signature and its author, whoever staged it, so the
+child below stands in for any producer staging to the prefix.
 
 This is the test the outbox actually exists for, and it never existed. The prior e2e *simulated* a crash by
 writing the staged object itself, then asserted the relay drained it — which proves the relay works but says
@@ -9,15 +14,15 @@ whole point of the feature.
 
 What this drives, for real:
   1. a child process stages a full RunEvent to the object-store outbox — exactly as
-     `publish_with_outbox` does, in the window AFTER the Lance commit,
+     `publish_with_outbox` does for a producer, in the window AFTER its commit,
   2. the OS kills it with SIGKILL (-9) before it can publish or drop — no cleanup, no finally, no flush,
   3. the staged object must SURVIVE on object storage (the durable copy is all that is left),
   4. the relay tick must drain it into lineage's durable `/events` feed,
   5. the outbox must end empty (the recovered object is removed, not left to re-ingest forever).
 
 THE STAGED EVENT IS SIGNED, because an estate that enforces signing ([[LH-064]]) refuses and retires an event no listed signer's
-key verifies, and an unsigned one is exactly that. The harness signs as the catalog, the one identity that may stamp a person as
-the author, with the catalog's seed: `LANCE_E2E_SIGNING_SEED` when the stack script exports it, else read the way an operator
+key verifies, and an unsigned one is exactly that. The harness signs as the catalog, the one listed identity that may stamp a
+person as the author, so the event's author can be the probe table's owner, with the catalog's seed: `LANCE_E2E_SIGNING_SEED` when the stack script exports it, else read the way an operator
 reads it, from the dev store's own `seed` container. The seed is never printed or logged. An estate that enforces nothing ignores
 the signature, so signing is harmless there; where no seed can be read the event is staged unsigned, and an enforcing estate then
 refuses it, which the drain assertion below names.
@@ -55,7 +60,7 @@ OUTBOX_URI = os.environ.get("LANCE_E2E_OUTBOX_URI", "s3://lance-catalog/_lineage
 S3 = os.environ.get("LANCE_E2E_S3", "http://localhost:9900")
 
 #: The job namespace the catalog stamps on its own events (`LANCE_LINEAGE_JOB_NAMESPACE`, default `lance-catalog`).
-#: The staged event is the one the catalog's insert announces, so it names the job the way the catalog does.
+#: The staged event is built by the catalog's own builder, so it names the job the way the catalog does.
 CATALOG_JOB_NAMESPACE = os.environ.get("LANCE_E2E_CATALOG_JOB_NAMESPACE", "lance-catalog")
 
 #: WHO THE HARNESS SIGNS AS: the catalog, the one chart-listed identity that may stamp a person as the author. The release names the
@@ -229,8 +234,8 @@ def test_sigkilled_producer_loses_nothing(lineage: str) -> None:
     # as `refused` on every sweep and never drained. A leg that cannot pass is bad; a leg that leaves
     # permanent residue behind each time it cannot pass is worse.
     author = owned_output_table(PROBE_NAMESPACE, PROBE_TABLE)
-    # The event the catalog's own insert announces, from the catalog's own builder, so the staged object
-    # is the shape the relay drains in production rather than a hand-made look-alike.
+    # A write event from the catalog's own builder, a lineage event every verifier reads, so the staged object is the
+    # shape of a real event rather than a hand-made look-alike.
     event = build_write_event(
         table_id=f"{PROBE_NAMESPACE}${PROBE_TABLE}",
         namespace=PROBE_NAMESPACE,

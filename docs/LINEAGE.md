@@ -152,7 +152,8 @@ the relay is what records events while the bus is away. Through a read-only wind
 window after it does the work. Every step is idempotent besides, so a tick that outlasts its window and overlaps the
 next needs no lock:
 
-1. **Drain the outbox.** Producers stage each event under `_lineage_outbox` before publishing it; the tick records
+1. **Drain the outbox.** Maintenance stages each of its events under `_lineage_outbox` before publishing it (the
+   catalog's own announcements are rows of its database, which its relay of events owed sends); the tick records
    each survivor, re-publishes it and deletes it, oldest first and bounded per tick. An event governance refuses is
    recorded to `lance_catalog$provenance$refusals` before its staged object is deleted. Lineage's object-store grant is this
    prefix (list, get, delete) and its timer's claim record (get, put), nothing else.

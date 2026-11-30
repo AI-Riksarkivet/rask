@@ -565,8 +565,14 @@ stands, let the previous image's hourly audit run once more (it settles every fi
 upgrade once the listing is empty. After the roll what the prefix holds may be removed. A refused row an operator will not send again is ended at
 `DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
 list and clears `CatalogEventsRefused`. The catalog reads nothing under `s3://<objectStore.bucket>/_control_outbox/`: what
-an earlier image staged there is never delivered from it, and the prefix may be removed. Neither may create or alter anything. Size the server's connection
-limit for `postgres.catalog.pool.size` connections a catalog replica and `postgres.catalog.pool.maintenanceSize` (one) a
+an earlier image staged there is never delivered from it, and the prefix may be removed. A write's announcement is a
+row the catalog owes the bus too, written right after its Lance commit, and the catalog stages nothing under
+`_lineage_outbox/`: what an earlier image staged there is drained by lineage's relay, which keeps draining that prefix
+for maintenance's events, so an upgrade needs no step for it. Neither may create or alter anything. Size the server's connection
+limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4,
+20: each write admitted at once announces through the database after its commit, and a pool smaller than the writes
+admitted at once queues them, measured at 16 concurrent inserts as about 80 ms more on the median at 4 connections than at
+20) and `postgres.catalog.pool.maintenanceSize` (one) a
 maintenance replica, a readiness login of each pod beside them, and one for each running migration Job.
 
 **The store's database engine** (the store operator's, once). Enable the database secrets engine at

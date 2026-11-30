@@ -206,7 +206,7 @@
                     "type": "object",
                     "properties": {
                         "graceSeconds": {
-                            "description": "Seconds a committed version waits before the reconciler looks for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS): longer than the inline publish and the outbox relay take to deliver it.",
+                            "description": "Seconds a committed version waits before the reconciler looks for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS): longer than the inline publish and the catalog's relay of events owed take to deliver it.",
                             "type": "integer"
                         },
                         "horizonSeconds": {
@@ -1316,8 +1316,9 @@
                                     "type": "integer"
                                 },
                                 "size": {
-                                    "description": "Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.",
-                                    "type": "integer"
+                                    "description": "Connections each catalog replica holds open at most to its database; 0 derives it as `catalog.maxConcurrentWrites` + 4 (one for each write admitted at once, which announces through the database after its commit, and four for read doors and timers). The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.",
+                                    "type": "integer",
+                                    "minimum": 0
                                 },
                                 "statementTimeoutSeconds": {
                                     "description": "Seconds the database lets one statement of the catalog's or maintenance's pool run before it cancels it, answered as the outage a retry may heal (503): a bound on a statement nothing waits for any more, since a request answered at its deadline leaves its statement running. Above the ten seconds a write waits on a row lock, so a lock wait still answers its conflict first. The migration Job's statements are bounded by its deadline instead.",
@@ -1697,7 +1698,7 @@
                             "type": "object",
                             "properties": {
                                 "enabled": {
-                                    "description": "Stages each lineage event to `s3://\u003cobjectStore.bucket\u003e/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.",
+                                    "description": "Maintenance stages each of its lineage events to `s3://\u003cobjectStore.bucket\u003e/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.",
                                     "type": "boolean"
                                 }
                             },

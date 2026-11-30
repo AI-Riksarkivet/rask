@@ -764,43 +764,39 @@ def _secret_refs(doc: object) -> list[str]:
     return found
 
 
-def test_the_catalog_stages_its_write_announcement_into_the_prefix_the_relay_drains() -> None:
-    """The catalog's lineage outbox must be rendered, and must name the prefix the lineage relay reads.
+def test_maintenance_stages_its_lineage_events_into_the_prefix_the_relay_drains() -> None:
+    """Maintenance's lineage outbox is rendered, and names the prefix the lineage relay reads.
 
-    `LANCE_LINEAGE_OUTBOX_URI` exists in `catalog/core/config.py` and is threaded all the way to
-    `outbox.publish_with_outbox` in `lineage_emit.py` — and rendered NOWHERE, so on every shipped
-    chart the catalog's emit degraded to the pre-#4 plain publish. This is the same failure class as the
-    `MEDALLION_LINEAGE_OUTBOX_URI` dead-env above, mirrored: there the chart set what no code read, here
-    the code reads what no chart sets. Only a RENDER can tell either of them apart from a working feature.
-
-    What it costs on the catalog specifically: the emit is inline-awaited and best-effort AFTER the Lance
-    write commits, and a pipeline reading the commit feed reacts to that announcement — so a lost
-    publish does not merely under-report provenance, the downstream run silently never happens.
-
-    THE PREFIX EQUALITY IS THE LOAD-BEARING HALF. Staging is only durable because
-    `lineage/api/relay.py` drains `LINEAGE_OUTBOX_URI` and re-publishes what it finds; a catalog
-    staging anywhere else would write objects that nothing on the estate ever reads, which looks exactly
-    like durability and is not.
+    A pass's emit runs after its reclamation commits, so without staging a crash between the commit and the publish loses
+    the event. Staging is only durable because `lineage/api/relay.py` drains `LINEAGE_OUTBOX_URI` and re-publishes what it
+    finds: a worker staging anywhere else would write objects nothing on the estate reads, which looks exactly like
+    durability and is not. The catalog stages nothing there: its announcements are rows of its database (ADR 0230 §7).
     """
     docs = _rendered_docs()
-    catalog_env = _env_by_component(docs, "catalog")
+    worker_env = _env_by_component(docs, "maintenance-worker")
     lineage_env = _env_by_component(docs, "lineage")
-    assert catalog_env, "no catalog Deployment rendered"
+    assert worker_env, "no maintenance worker Deployment rendered"
 
-    staged = catalog_env.get("LANCE_LINEAGE_OUTBOX_URI", "")
-    assert staged, (
-        "the catalog Deployment renders no LANCE_LINEAGE_OUTBOX_URI, so `publish_with_outbox` "
-        "degrades to a plain publish: a crash between the Lance commit and the publish loses the write "
-        "announcement, and with it every run that announcement triggers"
-    )
+    staged = worker_env.get("MAINTENANCE_LINEAGE_OUTBOX_URI", "")
+    assert staged, "the maintenance worker renders no MAINTENANCE_LINEAGE_OUTBOX_URI, so a crash between a pass's commit and its publish loses the event"
     drained = lineage_env.get("LINEAGE_OUTBOX_URI", "")
     assert staged == drained, (
-        f"the catalog stages to {staged!r} but the lineage relay drains {drained!r} — staged events would "
+        f"maintenance stages to {staged!r} but the lineage relay drains {drained!r} — staged events would "
         "sit in a prefix nothing re-ingests or re-publishes, which is indistinguishable from durability "
         "until an outage"
     )
 
     # The pair is ONE mechanism behind ONE switch: staging with the drain off leaves objects nothing
     # collects, so an operator turning the chain off must turn off both halves, not one.
-    off = _env_by_component(_rendered_docs("services.lineage.outbox.enabled=false"), "catalog")
-    assert "LANCE_LINEAGE_OUTBOX_URI" not in off, "services.lineage.outbox.enabled=false must also stop the catalog staging (the drain is off with it)"
+    off = _env_by_component(_rendered_docs("services.lineage.outbox.enabled=false"), "maintenance-worker")
+    assert "MAINTENANCE_LINEAGE_OUTBOX_URI" not in off, "services.lineage.outbox.enabled=false must also stop maintenance's staging (the drain is off with it)"
+
+
+def test_the_catalogs_pool_holds_a_connection_for_each_write_it_admits_at_once() -> None:
+    """Each admitted write announces through the catalog's database after its commit, one transaction after another, so
+    a pool smaller than the writes admitted at once queues them; measured 2026-11-30, LH-624's design note § Connections.
+    The chart derives the size from `catalog.maxConcurrentWrites` unless git sets one."""
+    derived = _env_by_component(_rendered_docs("catalog.maxConcurrentWrites=10"), "catalog")
+    pinned = _env_by_component(_rendered_docs("postgres.catalog.pool.size=7"), "catalog")
+
+    assert (derived["RASK_DATABASE_POOL_SIZE"], pinned["RASK_DATABASE_POOL_SIZE"]) == ("14", "7")

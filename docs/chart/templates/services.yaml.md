@@ -40,8 +40,9 @@ old pods keep serving meanwhile (`lance.rollout`). The app checks again before i
 ## `{{- include "lance.databaseEnv" (list $root) | nindent 12 }}`
 
 The catalog's database (ADR 0230): its address (`lance.databaseEnv`) and the pool each replica holds
-(`postgres.catalog.pool`: its size, how long a request waits for a connection before its door answers unavailable, and
-the age at which a connection is replaced, inside the life of the credential it opened with). The credential is the
+(`postgres.catalog.pool`: its size, by default `catalog.maxConcurrentWrites` + 4 since each write admitted at once
+announces through the database after its commit, how long a request waits for a connection before its door answers
+unavailable, and the age at which a connection is replaced, inside the life of the credential it opened with). The credential is the
 mounted file `lance.databaseCredential` gives, read at each new connection. The server's connection limit must cover
 every replica's pool beside OpenFGA's.
 
@@ -127,18 +128,6 @@ The catalog announces every committed write on the bus. `lance.busEnv` renders `
 every render, since `nats.url` is required, and a catalog told to emit on the bus with no bus named refuses to start
 (`catalog.core.config`), so the switch is on wherever the catalog runs. Pinned by
 `tests/chart/test_invariants.py::test_the_catalog_is_switched_to_publish_on_the_bus_it_is_named`.
-
-## `- { name: LANCE_LINEAGE_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_lineage_outbox" }`
-
-#4 transactional outbox on the catalog's LINEAGE lane. The emit is inline-awaited and
-best-effort AFTER the Lance write commits, so without staging a crash between the commit and
-the publish loses the write announcement outright — and a pipeline polling the commit feed reacts
-to that announcement, so the loss is not only a provenance hole but a downstream run that silently
-never happens.
-
-The SAME prefix `LINEAGE_OUTBOX_URI` names below, because that is the only thing that drains
-it: lineage's relay records and re-publishes what it finds there. A private prefix
-would stage objects nothing ever reads, which looks like durability and is not.
 
 ## `- { name: LANCE_PROVENANCE_NAMESPACE, value: {{ include "lance.provenanceNamespace" $root | quote }} }`
 

@@ -6,7 +6,7 @@ What happens when a service goes down, can we get corrupted state, and how do we
 > one dependency down at a time (the object store, OpenFGA, lineage, the bus, the issuer, the secret store) or kill the
 > catalog mid-commit, drive the doors a pipeline uses while it is gone, restore it, and hold the estate to criteria 1
 > and 4: every version a commit the pipeline made, one edge for each input it names, no delivery parked by lineage's
-> ingest lane, the lineage outbox drained. The e2e-stack kind lane runs them on every push, last, with `--chaos`; the deployed release runs
+> ingest lane, the lineage outbox drained, and the catalog owing the bus nothing. The e2e-stack kind lane runs them on every push, last, with `--chaos`; the deployed release runs
 > them only when invoked explicitly (`bash scripts/e2e_live.sh -m phase1 --require-live --chaos`), and a plain live
 > drive selects none. Their measured record is the next section; the table after it is the earlier point-in-time
 > record, each row run once by hand.
@@ -27,7 +27,7 @@ Two properties make it safe:
 
 Each drill ends with the readings criteria 1 and 4 hold the scenario to. Every version is a commit the pipeline made,
 carrying the run it named. The edge list holds one edge per input those versions name, and at most one for a commit whose
-answer was lost (LH-497). Lineage's ingest lane parks no delivery, and both of the catalog's outboxes drain. The durations are each drill's
+answer was lost (LH-497). Lineage's ingest lane parks no delivery, and the lineage outbox drains. The durations are each drill's
 whole run, outage and recovery included, on the e2e-stack kind lane (run 39049821010).
 
 | Dependency | Taken down | What the doors answer while it is gone | Kind lane, 2026-10-17 |
@@ -35,7 +35,7 @@ whole run, outage and recovery included, on the e2e-stack kind lane (run 3904982
 | Object store (`rask-rustfs`)¹ | scaled to zero | A write through the catalog's insert door is refused 503 code 17, or gets no answer within the bound the catalog's own store timeouts set (2 × 6 listings × (retries + 1) × max(connect, request): 60 s at the defaults). It never lands while the store is gone. | 24 s |
 | OpenFGA | scaled to zero | A governed write answers 503 code 17 at its authorization check: never an allow, and never a deny that would read as a missing grant. | 20 s |
 | Lineage | scaled to zero | Commits go on landing; its durable consumer resumes where it stopped and records each announcement once. | 39 s |
-| The bus (`rask-nats`, three nodes) | scaled 3 → 0 for 150 s | Commits and grants land, their announcements staged in the outboxes, and the lineage relay records the staged writes without the bus. Each service's own connection is opened again by its own loop (`lakehouse.events.bus`), and its consumers are pulled or followed again on it (below). | 320 s, 150 s of it the outage² |
+| The bus (`rask-nats`, three nodes) | scaled 3 → 0 for 150 s | Commits and grants land, and their announcements wait as rows the catalog owes the bus, which its relay sends once the bus is back (measured on the outboxes the rows replaced; the row path is not yet drilled on this lane). Each service's own connection is opened again by its own loop (`lakehouse.events.bus`), and its consumers are pulled or followed again on it (below). | 320 s, 150 s of it the outage² |
 | Dex | its Service cut from its pod | A door holding the issuer's key set (300 s) accepts an existing token. A door that must fetch the key set answers 503 code 17, never 401, and accepts the token again once Dex is back, with no restart. | 69 s |
 | The secret store (`rask-openbao`) | sealed in place | The catalog goes on signing with the key it holds for as long as the login the store last admitted it under stands (`openbao.identity.tokenTtl`, 15m by default; ADR 0203), so a write it can still announce lands. Once that login has run out it drops the key at its next re-read (300 s), then refuses every write it would announce with 503 code 17 before committing it. The store's contents survive the seal, so nothing is minted again. | 5 to 6 min on a 2-minute login (a kind lane of my own, 2026-11-22) |
 | The catalog | its uvicorn SIGKILLed, four writers committing through `version/create` | Every acknowledged commit lands once, a commit whose answer the kill lost lands at most once, and no run lands twice: Lance's put-if-not-exists of each `_versions/` manifest keeps one history. | 168 s |
@@ -48,7 +48,8 @@ again on the estate rebuilt on RustFS from empty the same day (helm rev 1, "XC-1
 
 **A bus outage of any length leaves every service pulling again once the bus is back, with no pod restarted.** Each
 service publishes and takes its deliveries on a connection of its own (`lakehouse.events.bus`). While that connection is away
-a publish fails at once, so its event stays staged in the outbox for its relay. nats-py reconnects by itself through a
+a publish fails at once, so its event stays where its producer keeps it for its relay: a row the catalog owes the bus,
+or maintenance's staged copy in the lineage outbox. nats-py reconnects by itself through a
 short cut; past its attempts, or when the bus ends the session, the service's own loop (`Bus.keep_connected`) opens a
 new client with the credential the secret store holds then. A pull consumer (`Bus.consume`) is pulled again on the new
 connection, where the bus has kept every message the service had not settled; the catalog's control topic
@@ -95,20 +96,19 @@ asked for again by the lane that met it, on the numbers that lane names (`lakeho
 
 ## Where it CAN bite — the real gaps (honest)
 
-1. **The catalog outbox gap (the #1 weakness).** The catalog emits lineage **inline-awaited + best-effort**
-   *after* the Lance write commits to S3 (`services/catalog/src/catalog/core/lineage_emit.py`) — awaited (not a
-   BackgroundTasks fire-and-forget) so the event reaches JetStream, over the catalog's own connection, before the
-   response returns, but its errors are swallowed so a lineage outage never fails the write. If the catalog
-   crashes (or the bus cannot be reached) **between the S3 write and the publish**, the data exists on storage but
-   **the lineage event is lost** — the feed under-reports that write. No corruption, but a provenance hole.
-   *Mitigation (shipped):* the **object-store outbox** (`lakehouse.events.outbox`, opt-in via the
-   catalog's `LANCE_LINEAGE_OUTBOX_URI` and the relay's `LINEAGE_OUTBOX_URI`) narrows the window to commit→stage
-   for producers that stage the event before publishing. A crash between the write and the stage is not detected:
-   nothing compares on-disk versions with the feed (parked as LH-497, "the commit is the outbox"). *Ops surface (#83):* the outbox
-   backlog is now viewable + replayable on demand — `GET /admin/dlq` (the saturation snapshot + the governed
-   at-risk events) and `POST /admin/dlq/{run_id}/replay` (re-ingest one event, re-publish it, then drop; same `can_write_data`
-   authz as a fresh ingest, audited), surfaced in the frontend at `/dlq`. This is the manual twin of the
-   relay tick's drain, for an operator who does not want to wait for the next tick.
+1. **The commit-to-row window.** The catalog announces a write *after* the Lance write commits to S3
+   (`catalog.services.owed_lineage`): the announcement is a row the catalog owes the bus (ADR 0230 §7), written
+   signed in a transaction of its own right after the commit, published by the door and marked sent, and a publish the
+   bus did not take is sent by the catalog's relay of events owed. A Lance commit is the object store's, so it cannot
+   share that row's transaction: a crash **between the S3 write and the row** loses the announcement while the data
+   exists on storage. The commit reconcile closes that window ([[LH-497]], "the commit is the outbox"): it reads each
+   table's version log and announces every committed version the feed lacks, under the event id the row would have
+   held. With the database not answering after the commit, the announcement is published once with no row behind it;
+   if the bus does not take it either, it waits for the reconcile. Maintenance's own lineage events still stage in the
+   object-store outbox (`lakehouse.events.outbox`, the worker's `MAINTENANCE_LINEAGE_OUTBOX_URI`, drained by lineage's
+   relay at `LINEAGE_OUTBOX_URI`); *ops surface (#83):* that outbox's backlog is viewable and replayable on demand,
+   `GET /admin/dlq` and `POST /admin/dlq/{run_id}/replay`. What the catalog owes is measured by its relay
+   (`catalog.events_owed.owed`, `.oldest_age`) and refused rows are listed at `GET /management/v1/events-owed/refused`.
 
 2. **A delivery lineage cannot record is parked where the estate admin can replay it.** A pull consumer has no dead
    letter, so the rule that ends a delivery is the lakehouse's own (`lakehouse.events.bus_delivery.judged`, pinned by
@@ -154,8 +154,8 @@ asked for again by the lane that met it, on the numbers that lane names (`lakeho
    - **The catalog** — lineage's feed and edge list are read and written through its doors. Down → lineage
      ingest asks for each delivery again (buffered, then parked, as above) and lineage's `/readyz` reports the catalog unavailable.
    - **NATS / JetStream** — three nodes, `streamReplicas=3`, each on its own volume; the one bus every event rides. All
-     down → no event flows: the catalog's writes still land and stage their announcements in its outboxes, which the
-     relays deliver once the bus is back.
+     down → no event flows: the catalog's writes still land and their announcements wait as rows it owes the bus, and
+     maintenance's in the lineage outbox; the relays deliver both once the bus is back.
    - **The object store** (the RustFS fixture in development) — the S3 data plane. Down → no Lance read/write.
    - **The secret store / OpenFGA / Dex** — one pod each in development (the store and Dex are fixtures; production
      names the platform's). The store sealed or unreachable: a signer goes on signing with the key it holds until the
@@ -246,10 +246,11 @@ PSA would reject `lineage`/`openfga-migrate` until their root init containers ar
 ## Bottom line
 
 - **Corruption:** not possible on the event path — insert-only merges on each provenance table's primary key.
-- **Loss:** only in the commit->stage window the outbox narrows the gap to (a crash between the write and
-  the stage, or a stage that fails AND a publish that fails). Everything staged or successfully published is
-  durable + replayed.
+- **Loss:** only in the commit-to-row window (a crash between the write and its row, or a row the database refuses
+  AND a publish that fails), which the commit reconcile closes from the version log; for maintenance, the
+  commit-to-stage window of its outbox. Everything owed, staged or successfully published is durable and replayed.
 - **Recovery:** automatic — a delivery asked for again for transient faults, JetStream buffer + replay for downed
   services, and a parked delivery replayed by the estate admin.
 - **Hardening roadmap (for prod):** durable pull consumers the chart declares + each lane's retry and park (shipped)
-  · a transactional outbox that closes the commit→stage window (the remaining item).
+  · the catalog's events owed as rows of its database (shipped, ADR 0230 §7) · maintenance's events moved off the
+  object-store outbox (#881, #874).

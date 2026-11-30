@@ -110,7 +110,9 @@ event = {
 event = attach_signature(event, key=holder.key(), identity=holder.identity)
 # Staged, then published on this process's own connection to the bus (`bus`, the `lakehouse.events.bus.Bus` its lifespan
 # opened) in the envelope derived from the event (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's
-# identity and state, the message id the stream deduplicates on, so a relay's copy is stored once.
+# identity and state, the message id the stream deduplicates on, so a relay's copy is stored once. This is maintenance's
+# shape; in the catalog every announcement is a row it owes the bus instead (`catalog.services.owed_lineage.BusEmitter`
+# over `owed_publisher.OwedPublisher`, ADR 0230 §7), written signed right after the commit and published by the door.
 await outbox.publish_with_outbox(
     bus,
     lineage_envelope(event),
@@ -211,7 +213,7 @@ the action names it reads must survive a member it does not know, since the lake
    (`lineage/api/fga_deps.py`) **overwrites** the facet with that service's sub — "never trust the request body" is
    doing its job, and your human is gone. Carrying the human's sub through your own call graph is the only fix.
 3. **No `rask_lance.project` disables WATCH silently.** The catalog resolves the tenant in the emitter itself, in
-   `_BaseLineageEmitter.emit_write` (`catalog/core/lineage_emit.py`), the one method every catalog event passes, through
+   `BaseLineageEmitter.emit_write` (`catalog/core/lineage_emit.py`), the one method every catalog event passes, through
    `project_for` on the table's warehouse, the first segment of its name (`identifiers.warehouse_of`), whose registry
    record names its project (`warehouses.project_of`, one read, at any depth; [[LH-573]], [[LH-593]]); no caller passes a
    project. Two

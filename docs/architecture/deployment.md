@@ -515,8 +515,8 @@ A client integrates with it as its production release does ([[XC-189]]), with no
 
 - **The object store** (RustFS in development, the platform's S3 in production): every Lance table the catalog
   governs (lineage's commit feed, edge list, outbox refusals and forwarder cursors among them, in the catalog's
-  provenance namespace, ADR 0158), and the catalog's governance records not yet moved to its database (the outbox, the
-  trash and the registries among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
-- **Postgres**: the catalog's database (`catalog`, schema `rask`: the principals, and each record kind as ADR 0230 moves
-  it) and OpenFGA's datastore, served by the `postgres` fixture (`rask-postgres`) in development and by the platform in
+  provenance namespace, ADR 0158), maintenance's lineage outbox, and the catalog's governance records not yet moved
+  to its database (the trash and the location claims among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
+- **Postgres**: the catalog's database (`catalog`, schema `rask`: the principals, the events it owes the bus, and each
+  record kind as ADR 0230 moves it) and OpenFGA's datastore, served by the `postgres` fixture (`rask-postgres`) in development and by the platform in
   production; the chart runs none (ADR 0228). Lineage keeps no database (ADR 0158, LH-468 #592).

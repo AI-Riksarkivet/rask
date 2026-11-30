@@ -233,10 +233,11 @@ configured from a creds file or a password or token in the environment (`lakekee
 The Kafka backend keys each record by the `tabular-id` extension, so one table's events share a partition and keep their
 order (`lakekeeper-events-kafka/src/lib.rs:120-149`). Delivery is at most once end to end; there is no outbox.
 
-**What rask does.** Better on every guarantee. The catalog stages each event in an object-store outbox before it
-publishes, delivery into the feed is at least once, lineage records each event once by its key, a crash before the stage
-is closed by the reconcile timer from the table's version log, and every event's identity is derived, never minted
-(`docs/COMMIT-EVENTS.md:150-180`, `:277-292`; `packages/lakehouse/src/lakehouse/events/outbox.py:1-20`). A pod holds no bus
+**What rask does.** Better on every guarantee. Each event the catalog announces is a row of its database it owes the
+bus (ADR 0230 §7), written signed after the commit and relayed until the bus takes it; delivery into the feed is at least
+once, lineage records each event once by its key, a crash before the row is closed by the reconcile timer from the
+table's version log, and every event's identity is derived, never minted (`docs/COMMIT-EVENTS.md` § Delivery,
+`services/catalog/src/catalog/services/owed_publisher.py`). A pod holds no bus
 credential: it presents its ServiceAccount token to the bus (`lakehouse.events.bus`). Readers order one table's writes by
 `rask_lance.version`, not by arrival (`COMMIT-EVENTS.md:176-177`).
 

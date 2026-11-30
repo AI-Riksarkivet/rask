@@ -1,22 +1,18 @@
-"""Best-effort OpenLineage emission from the catalog to the lineage service.
+"""The catalog's OpenLineage announcements of its writes.
 
 The catalog is the only component that knows the *verified* principal on every write, so it is
 the authoritative source of "who created/changed a table". On a table create it emits an
 OpenLineage ``RunEvent`` (output = the table, ``author`` = the token sub, plus a ``lance`` run
 facet naming the operation + version) on the bus, where the lineage service takes it.
 
-Emission is **inline-awaited + best-effort**: the write endpoints ``await`` it (NOT a FastAPI
-BackgroundTasks fire-and-forget — that dies with the worker + can't reach the durable transport before
-the response) but it swallows every error, so the lineage service being down/slow can never block or
-fail a catalog write. There is one transport, :class:`BusEmitter`: it publishes on the bus, NATS JetStream, over this
-process's own connection (``lakehouse.events.bus``), so the catalog hands no caller's credential to another service. One bounded
-attempt whose acknowledgement means the stream holds the event. The lineage service pulls it from its own durable
-consumer on its own connection, and a delivery it cannot record within its lane's attempts is parked: kept in the
-provenance namespace's ``refusals`` table, ERROR-logged and counted, for the estate admin to replay
-(``lineage.api.ingest_lane``, docs/RESILIENCE.md). With ``LANCE_LINEAGE_OUTBOX_URI`` set the event is staged in the
-object-store outbox (``lakehouse.events.outbox``) before the publish, which narrows the loss window
-to commit→stage; the catalog's commit reconcile announces a version whose event a crash in that window lost,
-from the version log (``catalog.api.commit_reconcile``, [[LH-497]]).
+Emission is **inline-awaited and never fails the write**: the write endpoints ``await`` it (NOT a FastAPI
+BackgroundTasks fire-and-forget, which dies with the worker before the event is held anywhere), and it swallows every
+error, since the write is committed when it runs. This module builds the event (:func:`build_write_event`) and holds the
+emit logic every transport shares (:class:`BaseLineageEmitter`); the one transport is
+`catalog.services.owed_lineage.BusEmitter`, which owes each announcement as a row of the catalog's database
+(``rask.events_owed``, ADR 0230 §7) and publishes it over this process's own connection to the bus, so the catalog hands
+no caller's credential to another service. The commit reconcile seals the same event (:func:`seal_write_event`) and
+announces it again by its row (`catalog.api.commit_reconcile`, [[LH-497]]).
 
 A versioned announcement's run id is derived from its commit (:mod:`catalog.core.commit_ids`), and its ``eventTime`` is
 the commit's own time, so the original and a re-announcement of one commit are one event.
@@ -35,9 +31,7 @@ from catalog.core.commit_ids import CommitIds, UnkeyedCommitIds, commit_run_id, 
 from catalog.core.identifiers import warehouse_of
 from catalog.core.run_context import RunContext
 from catalog.core.schema_facet import SchemaFields
-from lakehouse.events import outbox, outbox_metrics
-from lakehouse.events.bus import Bus
-from lakehouse.events.cloud_events import CloudEvent, lineage_envelope
+from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.events.openlineage import (
     BRANCH_IDENTIFIER,
@@ -59,26 +53,14 @@ from lakehouse.events.openlineage import (
     symlinks_facet,
     table_type_facet,
 )
-from lakehouse.events.signing import CanonError, SigningKey, attach_signature, author_of
 from lakehouse.events.undelivered import Undelivered
 from lakehouse.governed import fga_ids
-from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailableError
+from lakehouse.governed.signing_key import SigningKeyUnavailableError
 from lakehouse.governed.subjects import is_person_subject
 from lakehouse.naming import is_safe_project
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
-
-#: What `catalog.lineage_emit.failed` says it counts, which an operator reads to judge what a rising count lost.
-_UNDELIVERED_DESCRIPTION = (
-    "Catalog lineage emits that did not reach the bus, by `reason`: `publish` (the bus refused or did not answer), "
-    "`unsigned` (the catalog had no signing key, or the event no canonical form) or `derive` (its run id could not be "
-    "derived while the catalog's key was away), and by `staged`: whether the lineage outbox holds the event for lineage's "
-    "relay. A write's announcement no outbox holds reaches lineage only when the commit reconcile announces that version "
-    "from the table's log; one the outbox holds waits for the relay."
-)
-
 
 #: Operation markers carried in the OpenLineage ``rask_lance`` run facet. Lineage's ingest authorizer reads them to
 #: pick the relation a write needs and to admit a drop (``lineage.api.fga_deps``), and a notifier renders them, so the
@@ -518,7 +500,7 @@ class EmitFields(BaseModel):
     """The OPTIONAL metadata every emit accepts, declared ONCE (CAT-CORE-07).
 
     All eight emitter methods (the Protocol's two, and ``OriginatorBoundEmitter``'s, ``NoopEmitter``'s and
-    ``_BaseLineageEmitter``'s pairs) take this one model as ``fields`` rather than restating its members, because a copy
+    ``BaseLineageEmitter``'s pairs) take this one model as ``fields`` rather than restating its members, because a copy
     that misses a keyword does not fail to type: it silently DROPS the field. ``originator`` names the person a service
     wrote FOR, so dropping it puts the row in the wrong inbox. A forwarding layer hands the model on whole.
 
@@ -733,12 +715,13 @@ class NoopEmitter:
         return None
 
 
-class _BaseLineageEmitter:
-    """Shared emit logic; subclasses implement only the transport (``_send``).
+class BaseLineageEmitter:
+    """Shared emit logic; a subclass implements only the transport (``_send``) and the envelope it seals an event in
+    (``_sealed``), as `catalog.services.owed_lineage.BusEmitter` does.
 
     ``emit_create`` is ``emit_write`` with ``operation=create_table``; ``emit_write`` builds the standard
-    OpenLineage RunEvent (identical for every transport) and hands it to ``_send``. Both transports are
-    best-effort — ``_send`` swallows failures so a lineage outage never breaks a catalog write."""
+    OpenLineage RunEvent (identical for every transport) and hands it to ``_send``, which swallows every failure, so
+    nothing after a commit breaks the catalog write."""
 
     _job_namespace: str
     #: The namespace every dataset this catalog names is under: its endpoint (:data:`lakehouse.naming.CATALOG_DATASET_SCHEME`,
@@ -899,160 +882,6 @@ class _BaseLineageEmitter:
         raise NotImplementedError
 
 
-class BusEmitter(_BaseLineageEmitter):
-    """Publishes OpenLineage events on the bus, NATS JetStream, over this process's own connection.
-
-    One bounded publish per event (`lakehouse.events.bus.publish_event`): the stream's acknowledgement is the delivery, and
-    an event it did not acknowledge stays in the outbox for lineage's relay. Each event rides
-    the envelope derived from it (`lakehouse.events.cloud_events.lineage_envelope`), with the publish's trace context. The topic
-    is versioned (``lineage.events.v1``). The bus says which of its users published
-    an event and not which person the producer wrote it for, so the ``author`` stamped inside is a claim until the
-    event is signed. A catalog holding a signing key signs each authored event as itself (:meth:`_signed`), and
-    where signing is enforced the subscriber admits an event only when that signature verifies against the keys
-    the catalog publishes (the anti-forgery ``enforce_author`` guard is only for the open HTTP endpoint).
-    """
-
-    def __init__(
-        self,
-        bus: Bus,
-        topic: str,
-        *,
-        job_namespace: str,
-        dataset_namespace: str,
-        timeout_seconds: float,
-        outbox_uri: str = "",
-        storage_options: Callable[[], StorageOptions] | None = None,
-        signing: SigningKeyHolder[SigningKey] | None = None,
-    ) -> None:
-        self._bus = bus
-        self._topic = topic
-        self._job_namespace = job_namespace
-        self._dataset_namespace = dataset_namespace
-        self._timeout_seconds = timeout_seconds
-        self._outbox_uri = outbox_uri
-        outbox_metrics.create_series("lineage")
-        self._undelivered = Undelivered("catalog", "lineage", description=_UNDELIVERED_DESCRIPTION, withheld=("unsigned", "derive"))
-        #: Read at every stage, never held: the key pair in it rotates while the catalog runs ([[XC-082]]).
-        self._storage_options = storage_options
-        #: THIS CATALOG'S OWN SIGNING KEY ([[LH-064]]). None is a catalog with no store to sign from, which emits
-        #: unsigned as it always did. A holder without a key emits nothing at all, never an unsigned event.
-        self._signing = signing
-
-    def _signed(self, event: dict[str, Any]) -> dict[str, Any]:
-        """The event as it goes on the wire: signed by this catalog, or unchanged when it does not sign.
-
-        THE AUTHOR DECIDES THE SHAPE. A catalog event is authored by the signed-in PERSON, and this
-        service holds no credential of theirs — so it signs as ITSELF and DECLARES the subject it is
-        acting for. That is an attestation ("the catalog authenticated this person and says so"), not
-        a claim that the person signed; only their own credential could make the second. A RunEvent and a
-        DatasetEvent are signed alike: the author rides the dataset's facets on the second shape.
-
-        AN UNAUTHORED EVENT IS LEFT UNSIGNED, and this is the leg that would be easy to get backwards: a verifier
-        refuses a signer that is not its event's author, so a signature on an event with none could never verify.
-        The catalog stamps no author when it authenticated nobody, and that estate does not enforce signatures.
-        The key is asked for first, so a signer without one emits nothing, whatever the event.
-
-        Raises:
-            SigningKeyUnavailableError: this catalog signs and has no key.
-            CanonError: the event has no canonical form.
-        """
-        if self._signing is None:
-            return event
-        key = self._signing.key()
-        author = author_of(event)
-        if author is None:
-            return event
-        on_behalf_of = None if author == self._signing.identity else author
-        return attach_signature(event, key=key, identity=self._signing.identity, on_behalf_of=on_behalf_of)
-
-    def _sealed(self, event: dict[str, Any]) -> CloudEvent:
-        """``event`` signed and in the envelope the bus carries it in, raising what :meth:`_signed` raises.
-
-        Raises:
-            UnsignedMarkerError: This catalog signs and the event names no author, so :meth:`_signed` leaves it unsigned:
-                a row holding it could never prove it the catalog's, so it is not sealed for one.
-        """
-        if self._signing is not None and author_of(event) is None:
-            raise UnsignedMarkerError("the catalog signs, and an event naming no author goes out unsigned, so it is not sealed for a row")
-        return lineage_envelope(self._signed(event))
-
-    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
-        try:
-            # SIGNED INSIDE THE TRY, like everything else about an emit: this runs AFTER the Lance write committed, so a
-            # signature that cannot be made is a lost announcement, counted and logged, and never a failed request.
-            event = self._signed(event)
-            # STAGED, then published, then dropped on ack (#4). The emit is inline-awaited and
-            # best-effort AFTER the Lance write commits, so an unstaged event is lost to a crash between the
-            # write and the publish until the commit reconcile finds the version the feed lacks ([[LH-497]]); a
-            # user's pipeline reads this announcement off lineage's `GET /events` to start its next hop, so
-            # staging keeps that wait to a crash between the commit and the stage.
-            #
-            # Degrades to exactly the previous plain publish when `outbox_uri` is empty, which is the
-            # default — so this is inert until a deployment sets LANCE_LINEAGE_OUTBOX_URI. Bounded by
-            # the same timeout, so a bus that does not answer still cannot pin the request path.
-            await outbox.publish_with_outbox(
-                self._bus,
-                lineage_envelope(event),
-                outbox_uri=self._outbox_uri,
-                storage_options=self._storage_options() if self._storage_options is not None else StorageOptions(),
-                topic=self._topic,
-                timeout_seconds=self._timeout_seconds,
-                lane="lineage",
-            )
-        except (SigningKeyUnavailableError, CanonError) as exc:
-            self._undelivered.withheld("unsigned")
-            log.warning("lineage_emit_withheld_unsigned", extra={"operation": operation, "table": table_id, "error": str(exc)})
-        except Exception as exc:
-            staged = outbox.left_staged(exc)
-            self._undelivered.unpublished(staged=staged)
-            log.warning("lineage_publish_failed", extra={"operation": operation, "table": table_id, "error": str(exc), "staged": staged}, exc_info=exc)
-
-
-def make_emitter(
-    *,
-    enabled: bool,
-    bus: Bus | None,
-    topic: str,
-    job_namespace: str,
-    dataset_namespace: str,
-    timeout_seconds: float = 5.0,
-    project_resolver: ProjectResolver | None = None,
-    outbox_uri: str = "",
-    storage_options: Callable[[], StorageOptions] | None = None,
-    catalog_impl: str = "",
-    warehouse_uri: str = "",
-    signing: SigningKeyHolder[SigningKey] | None = None,
-    unannounced: Callable[[str, str], bool] | None = None,
-    commit_ids: CommitIds | None = None,
-) -> LineageEmitter:
-    """The catalog's lineage emitter: the bus emitter over this process's own connection, or the no-op when emission is
-    off or the process is named no bus.
-
-    ``unannounced`` answers, for a write's parent namespace and operation, whether it goes unannounced (the provenance
-    namespace's own rows). ``commit_ids`` holds the key a versioned announcement's run id is derived under.
-    ``dataset_namespace`` is the catalog's endpoint, every dataset's namespace ([[LH-553]])."""
-    if not enabled or bus is None:
-        return NoopEmitter()
-    emitter = BusEmitter(
-        bus,
-        topic,
-        job_namespace=job_namespace,
-        dataset_namespace=dataset_namespace,
-        timeout_seconds=timeout_seconds,
-        outbox_uri=outbox_uri,
-        storage_options=storage_options,
-        # The bus says which of its users published an event, never which person it was written for: the signature is
-        # what names that person to lineage.
-        signing=signing,
-    )
-    emitter._project_resolver = project_resolver
-    emitter._catalog_impl = catalog_impl
-    emitter._warehouse_uri = warehouse_uri
-    emitter._unannounced = unannounced
-    emitter._commit_ids = commit_ids
-    return emitter
-
-
 async def emit_write_event(
     emitter: LineageEmitter,
     segments: list[str],
@@ -1092,23 +921,86 @@ async def emit_write_event(
     ``source_uri``, the location the door acted on, names the table, so a rename landing since cannot lend the event
     another table's uuid; a door that names no location reads the claim of the table its name names now.
     """
-    refs = await input_refs(inputs, uuids=uuids)
-    table_uuids = known if known is not None else await uuids.table(segments, location=source_uri)
-    await emitter.emit_write(
-        table_id=fga_ids.canonical_object_id(segments),
-        namespace=fga_ids.parent_namespace_id(segments) or "",
+    written = WrittenCommit(
+        segments=segments,
         author=author,
         version=version,
         operation=operation,
+        known=known,
+        branch=branch,
+        branch_identifier=branch_identifier,
+        schema_fields=schema_fields,
+        source_uri=source_uri,
+        inputs=inputs,
+        run=run,
+        commits_rows=commits_rows,
+        event_time=event_time,
+    )
+    call = await _write_call(written, uuids=uuids)
+    await emitter.emit_write(table_id=call.table_id, namespace=call.namespace, author=author, version=version, operation=operation, fields=call.fields)
+
+
+class WrittenCommit(BaseModel):
+    """A commit as its announcement names it (:func:`emit_write_event`'s arguments, which the commit reconcile builds
+    from the version log)."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    segments: list[str]
+    author: str | None
+    version: int | None
+    operation: str
+    known: InstanceOf[DatasetUuids] | None = None
+    branch: str | None = None
+    branch_identifier: str | None = None
+    schema_fields: SchemaFields | None = None
+    source_uri: str | None = None
+    inputs: list[InputPin] | None = None
+    run: InstanceOf[RunContext] | None = None
+    commits_rows: bool = False
+    event_time: str | None = None
+
+
+class _WriteCall(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    table_id: str
+    namespace: str
+    fields: EmitFields
+
+
+async def _write_call(written: WrittenCommit, *, uuids: UuidReader) -> _WriteCall:
+    """The emitter's arguments for ``written``: its names as the catalog names the table, and its fields with each uuid."""
+    refs = await input_refs(written.inputs, uuids=uuids)
+    segments = written.segments
+    table_uuids = written.known if written.known is not None else await uuids.table(segments, location=written.source_uri)
+    return _WriteCall(
+        table_id=fga_ids.canonical_object_id(segments),
+        namespace=fga_ids.parent_namespace_id(segments) or "",
         fields=EmitFields(
-            source_uri=source_uri,
-            schema_fields=schema_fields,
+            source_uri=written.source_uri,
+            schema_fields=written.schema_fields,
             inputs=refs,
-            run=run,
-            branch=branch,
-            branch_identifier=branch_identifier,
-            commits_rows=commits_rows,
+            run=written.run,
+            branch=written.branch,
+            branch_identifier=written.branch_identifier,
+            commits_rows=written.commits_rows,
             uuids=table_uuids,
-            event_time=event_time,
+            event_time=written.event_time,
         ),
+    )
+
+
+async def seal_write_event(emitter: LineageEmitter, written: WrittenCommit, *, uuids: UuidReader) -> CloudEvent | None:
+    """The event :func:`emit_write_event` would announce for ``written``, signed and enveloped as the bus carries it and
+    published nowhere; ``None`` where it goes unannounced. What the commit reconcile announces again by its row.
+
+    Raises:
+        UnsignedMarkerError: The catalog signs and would leave the event unsigned (it names no author).
+        SigningKeyUnavailableError: The catalog signs and does not hold its key.
+        CanonError: The event has no canonical form.
+    """
+    call = await _write_call(written, uuids=uuids)
+    return await emitter.seal_write(
+        table_id=call.table_id, namespace=call.namespace, author=written.author, version=written.version, operation=written.operation, fields=call.fields
     )

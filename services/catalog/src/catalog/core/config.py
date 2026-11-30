@@ -326,16 +326,6 @@ class CatalogLineageSettings(BaseSettings):
     lineage_dataset_namespace: Annotated[str, AfterValidator(require_dataset_namespace)] = Field(
         default=DEFAULT_DATASET_NAMESPACE, alias="LANCE_LINEAGE_DATASET_NAMESPACE"
     )
-    #: Stage lineage events here before publishing (docs/RESILIENCE.md gap #1, the estate's #1
-    #: weakness). EMPTY = today's behaviour exactly: `publish_with_outbox` degrades to a plain
-    #: publish when this is unset, so the wiring is inert until a deployment opts in.
-    #:
-    #: Why it matters HERE specifically: the catalog's emit is inline-awaited and best-effort AFTER the
-    #: Lance write commits, so a crash between the write and the publish loses the event. The data
-    #: exists and the graph never learns of it — and because the catalog's write announcement is what a
-    #: user's pipeline reads off lineage's `GET /events` to start its next hop, a lost one does not merely
-    #: under-report provenance: the next tier's run silently never happens.
-    lineage_outbox_uri: str = Field(default="", alias="LANCE_LINEAGE_OUTBOX_URI")
     #: The namespace this catalog keeps for provenance (ADR 0158): lineage's commit feed and edge list are tables
     #: in it, governed like any other. The catalog creates it at boot, protects it, and never announces a write
     #: under it on lineage, because lineage records every announcement as a row of those tables. Empty, the code
@@ -395,8 +385,8 @@ class CatalogMaintenanceSettings(BaseSettings):
     #: Seconds between two walks of every claimed table for a committed version the feed lacks ([[XC-204]]): what counts a
     #: version committed past every door, which files no entry for the timer above to read. 0 = no timer.
     commit_walk_period_seconds: float = Field(default=0, ge=0, alias="LANCE_COMMIT_WALK_PERIOD_SECONDS")
-    #: How old a version is before the reconciler looks for its announcement: the inline publish and the outbox relay
-    #: deliver a commit's own announcement within it, so a younger one is still in flight, not lost.
+    #: How old a version is before the reconciler looks for its announcement: the inline publish and the relay of events
+    #: owed deliver a commit's own announcement within it, so a younger one is still in flight, not lost.
     commit_reconcile_grace_seconds: int = Field(default=600, ge=0, alias="LANCE_COMMIT_RECONCILE_GRACE_SECONDS")
     #: How old a version may be and still be looked for: the feed keeps rows for its retention only, so a version older
     #: than that may have had its row pruned, and announcing it again would put a write back on the feed it left. Kept

@@ -16,7 +16,8 @@ The event also names the tenant whose watchers it reaches, ``rask_lance.project`
 table's name begins with, however deep the table lies ([[LH-573]]).
 
 Driven through the real catalog app on real pylance, and the event is captured on the WIRE: the real
-``BusEmitter`` builds and publishes it, and the bus double stands in for the bus.
+``BusEmitter`` builds it, owes it as a row of the catalog's database and publishes it, and the bus double stands in for
+the bus.
 """
 
 import json
@@ -34,8 +35,8 @@ from fastapi.testclient import TestClient
 from lance.dataset import Branches
 from lance_namespace import connect
 
-from catalog.core.lineage_emit import make_emitter
-from catalog.services.owed_control import OwedPublisher
+from catalog.services.owed_lineage import LineageWiring, make_emitter
+from catalog.services.owed_publisher import OwedPublisher
 from catalog.services.tables import versions
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -70,18 +71,17 @@ def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDoubl
     async def _tenant_of(warehouse_id: str) -> str | None:
         return TENANTS.get(warehouse_id)
 
+    state = app_of(real_ns_client).state
+    # Each announcement is a row the door publishes once it is owed: a write's right after its commit, a filed marker once
+    # its door marks it owed.
+    publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
     emitter = make_emitter(
         enabled=True,
-        bus=bus,
-        topic="lineage.events.v1",
-        job_namespace="lance-catalog",
-        dataset_namespace="lance-namespace://localhost/api/catalog",
-        project_resolver=_tenant_of,
+        publisher=publisher,
+        wiring=LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog", project_resolver=_tenant_of),
     )
-    state = app_of(real_ns_client).state
     monkeypatch.setattr(state, "lineage_emitter", emitter, raising=False)
-    # A filed marker is a row the door publishes once it marks it owed.
-    monkeypatch.setattr(state, "owed_publisher", OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1"), raising=False)
+    monkeypatch.setattr(state, "owed_publisher", publisher, raising=False)
     return bus
 
 

@@ -1,10 +1,14 @@
-"""A committed version whose announcement was lost reaches the feed within one reconcile tick, exactly once ([[LH-497]]).
+"""A committed version whose announcement the feed lacks reaches the feed within one reconcile tick, exactly once ([[LH-497]]).
 
-The catalog announces a write after its commit, and a crash between the commit and the staging of its event loses the
-announcement while the version stays committed. Here the loss is real rather than simulated: the catalog announces on
-a bus that refuses every publish while it is away, and keeps no outbox, so each write's own announcement fails and
-nothing is staged. One tick of the catalog's reconcile then finds each version from the table's version log and announces it,
-under the run id derived from the commit, so the write's own announcement, delivered late, lands no second row.
+The catalog announces a write after its commit, as a row it owes the bus (ADR 0230 §7). The reconcile finds a version
+the feed lacks from the table's version log and announces it under the run id derived from the commit, the event id the
+commit's row holds, by that row's state. Here each write's own announcement was published and its row marked sent while
+lineage consumed nothing, so the bus took it and the feed lacks it, as after a stream purged or recreated: one tick of
+the reconcile publishes each row's stored body again, which lineage records, and audits each once; the relay of events
+owed then has nothing to send, and a redelivery of the write's own announcement lands no second row. A write whose row
+is lost (a process that died between its commit and its row, staged by deleting the row) is written owed by the tick and
+sent. A commit the bus has not taken (its row owed, or written by the tick and refused by the bus) is the relay's, and
+one whose row was refused is counted apart; the tick neither counts nor audits either as re-announced.
 
 A re-announcement is signed only for the author the catalog recorded authorizing the commit ([[LH-550]]), the caller its
 door authenticated, so it names the author the write's own announcement names. A version committed past every door names
@@ -34,6 +38,7 @@ import json
 import logging
 import os
 import struct
+from collections import Counter
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -43,6 +48,7 @@ from typing import Any, Final
 
 import httpx
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from lance.fragment import write_fragments
@@ -56,6 +62,7 @@ from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.naming import UUID_PROPERTY
 from tests.integration.lineage_app import JoinedBus, catalog_tick, joined_bus, live_catalog, live_lineage
+from tests.postgres_server import PostgresDatabase
 from tests.traces import trace_id_of
 
 
@@ -132,10 +139,17 @@ class _Counter:
         self.added.append((amount, attributes))
 
 
-def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dex_issuer: Any, sa_issuer: Any
+def _lose_owed_rows(database: PostgresDatabase) -> None:
+    """Delete every lineage row still owed, as the server's superuser: what a process that died between a commit and its
+    row leaves, no row at all."""
+    with psycopg.connect(database.url, autocommit=True) as superuser:
+        superuser.execute("DELETE FROM rask.events_owed WHERE topic = 'lineage' AND state = 'owed'")
+
+
+def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(  # noqa: PLR0913 — the root conftest's fixtures
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dex_issuer: Any, sa_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
-    from catalog.api import commit_reconcile
+    from catalog.api import commit_reconcile, events_relay
     from catalog.core.config import get_settings
     from catalog.services import commit_authors
     from lakehouse.records import commit_records
@@ -145,11 +159,12 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
     monkeypatch.setattr(commit_authors, "_unrecorded", unrecorded)
     alice = {"Authorization": f"Bearer {dex_issuer.mint('alice', connector='local', audience='lance-catalog')}"}
     bus = joined_bus(monkeypatch)
-    bus.away = True
     env = {
         "LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0",
         # The reconciler runs, so doors file their commits; its own timer claims one window at the start and no other.
         "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": "86400",
+        # The relay of events owed, ticked here, sends what is owed at once.
+        "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
         "RASK_OIDC_ENABLED": "true",
         "RASK_OIDC_ISSUER": dex_issuer.issuer,
         "RASK_OIDC_AUDIENCE": "lance-catalog",
@@ -170,16 +185,17 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
             return catalog_tick(catalog_url, commit_reconcile.tick)
 
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
-        # The bus is away, so each write's own announcement is lost after its commit. Each write is made in the
-        # caller's own trace, which its commit records as `rask.traceparent` (ADR 0209).
+        # Lineage consumes nothing yet, so the bus takes each write's own announcement and hands it to nobody: its row is
+        # sent and the feed lacks it. Each write is made in the caller's own trace, which its commit records as
+        # `rask.traceparent` (ADR 0209).
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW | _TRACED).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/insert", content=_rows(3, 5), headers=_ARROW | _TRACED).status_code == 200
         # A delete commits detached and is finalized by the catalog, where the create and the insert commit through Lance.
         assert catalog.post("/v1/table/lance_catalog$db$t/delete", json={"predicate": "id = 0"}, headers=_TRACED).status_code == 200
         # A table only declared holds no version: nothing to announce, and nothing the tick cannot read.
         assert catalog.post("/v1/table/lance_catalog$db$declared/declare", json={}).status_code == 200
-        originals = [refused for refused in bus.refused if "run" in refused.event and refused.event["outputs"][0]["name"] == "lance_catalog$db$t"]
-        assert len(originals) == 3, bus.refused
+        originals = [sent for sent in bus.sent if "run" in sent.event and sent.event["outputs"][0]["name"] == "lance_catalog$db$t"]
+        assert len(originals) == 3, bus.sent
         # The caller the catalog authenticated, as each write's own announcement names it.
         author = originals[0].event["run"]["facets"]["rask_author"]["sub"]
 
@@ -189,7 +205,6 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
         monkeypatch.setenv("RASK_CATALOG_IDENTITY_TOKEN_FILE", str(lineage_token))
         monkeypatch.setenv("RASK_OIDC_ENABLED", "false")
         with live_lineage(catalog_url, monkeypatch) as lineage_url, httpx.Client(base_url=lineage_url, timeout=60) as lineage:
-            bus.away = False
             assert _commits(_follow(lineage), "lance_catalog$db$t") == [], "the writes' own announcements reached the feed, so none was lost"
 
             # The feed, then the table, described while the store does not answer: the tick announces nothing, counts the
@@ -240,21 +255,26 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
             blocked = reconcile()
             assert (blocked.reannounced, blocked.unreadable) == (0, 1), blocked
 
-            tick = reconcile()
+            with caplog.at_level(logging.INFO, logger="lance.audit"):
+                tick = reconcile()
             assert tick.reannounced == 3, tick
-            # Each re-announcement is made in the trace of the request whose commit it announces, not the tick's own.
-            reannounced = [
-                sent.envelope.get("traceparent") for sent in bus.sent if "run" in sent.event and sent.event["outputs"][0]["name"] == "lance_catalog$db$t"
-            ]
-            assert [trace_id_of(traceparent) if traceparent else None for traceparent in reannounced] == [_TRACE] * 3
+            audited = [getattr(record, "audit.version") for record in caplog.records if getattr(record, "audit.action", None) == "commit_version_announced"]
+            caplog.clear()
+            # Each sent row's stored body is published once more, in the trace of the request whose commit it announces,
+            # not the tick's own; the relay has nothing more to send.
+            catalog_tick(catalog_url, events_relay.tick)
+            on_t = [sent for sent in bus.sent if "run" in sent.event and sent.event["outputs"][0]["name"] == "lance_catalog$db$t"]
+            ids = Counter(sent.message_id for sent in on_t)
+            assert (sorted(ids.values()), set(ids), sorted(audited)) == ([2, 2, 2], {original.message_id for original in originals}, [1, 2, 3])
+            assert [trace_id_of(sent.envelope.get("traceparent") or "") for sent in on_t[3:]] == [_TRACE] * 3
             assert _commits(_follow(lineage), "lance_catalog$db$t") == [
                 ("lance_catalog$db$t", "create_table", "1", author),
                 ("lance_catalog$db$t", "insert", "2", author),
                 ("lance_catalog$db$t", "delete", "3", author),
             ]
 
-            # Each write's own announcement arriving late, as the outbox relay delivers one it had staged; the tick that
-            # then finds them on the feed is refused one delete of a version's author record.
+            # Each write's own announcement delivered again, as a broker redelivers one; the tick that then finds them on
+            # the feed is refused one delete of a version's author record.
             for original in originals:
                 assert bus.hand_late(original).outcome is Outcome.TAKEN
             real_forget = commit_records.forget_author
@@ -362,6 +382,7 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
             assert registered.status_code == 200, registered.text
             assert catalog.post("/v1/table/lance_catalog$db$registered/insert", content=_rows(4, 5), headers=_ARROW).status_code == 200
             bus.away = False
+            _lose_owed_rows(catalog_database)
 
             after_register = reconcile()
             assert (after_register.reannounced, after_register.unauthored, after_register.unreadable) == (1, 0, 0), after_register
@@ -378,6 +399,7 @@ def test_a_lost_announcement_is_on_the_feed_after_one_tick_exactly_once(
             bus.away = True
             assert catalog.post("/v1/table/lance_catalog$db$late/insert", content=_rows(1, 2), headers=_ARROW).status_code == 200
             bus.away = False
+            _lose_owed_rows(catalog_database)
             _stamped_behind(catalog.post("/v1/table/lance_catalog$db$late/describe", json={"vend_credentials": False}).json()["location"], 2, timedelta(days=2))
             assert reconcile().reannounced == 1
             assert _commits(_follow(lineage), "lance_catalog$db$late") == [
@@ -410,6 +432,8 @@ def _governed_estate(
         "LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0",
         # The reconciler runs, so doors file their commits; its own timer claims one window at the start and no other.
         "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": reconcile_period,
+        # The relay of events owed, ticked here, sends what is owed at once.
+        "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
         "RASK_OIDC_ENABLED": "true",
         "RASK_OIDC_ISSUER": dex_issuer.issuer,
         "RASK_OIDC_AUDIENCE": "lance-catalog",
@@ -509,10 +533,10 @@ def test_a_table_the_tick_could_not_read_keeps_its_entries_and_the_tables_it_rea
 
 
 def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, sa_issuer: Any
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, sa_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
-    """Each table's create was lost while the bus was away; the store then fails to open u's version for its
-    re-announcement. The tick counts that version unreadable and keeps u's entries, and still announces t."""
+    """Each table's create was lost, its row with it, while the bus was away; the store then fails to open u's version for
+    its re-announcement. The tick counts that version unreadable and keeps u's entries, and still announces t."""
     from catalog.api import commit_reconcile
     from catalog.services.tables import versions
 
@@ -522,6 +546,7 @@ def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(
         for table in ("u", "t"):
             assert catalog.post(f"/v1/table/lance_catalog$db${table}/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
         bus.away = False
+        _lose_owed_rows(catalog_database)
         unread = _uuid_of(catalog, "u")
         _lapse_every_pending_entry()
         real_read = versions.read_version_and_schema
@@ -535,6 +560,57 @@ def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(
         ticked = catalog_tick(catalog_url, commit_reconcile.tick)
 
         assert (ticked.reannounced, ticked.unreadable, _filed_for()) == (1, 1, {unread})
+
+
+@pytest.mark.parametrize(
+    ("row", "refused", "relayed"),
+    [
+        pytest.param("owed", 0, 1, id="a-row-still-owed"),
+        pytest.param("written-unsent", 0, 1, id="a-row-the-tick-writes-and-the-bus-refuses"),
+        pytest.param("refused", 1, 0, id="a-row-refused"),
+    ],
+)
+def test_a_commit_the_bus_has_not_taken_is_never_counted_or_audited_as_reannounced(  # noqa: PLR0913 — the root conftest's fixtures and the case
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    dex_issuer: Any,
+    sa_issuer: Any,
+    catalog_database: PostgresDatabase,
+    row: str,
+    refused: int,
+    relayed: int,
+) -> None:
+    """An insert's announcement the bus did not take, which the feed lacks. A row still owed is the relay's: the tick
+    leaves it, and the relay sends it once. A row the tick writes itself (the insert's row lost) that the bus refuses
+    then is the relay's as well. A row refused is published by nobody and counted apart, for the refused events door.
+    In no case does the tick count, publish or audit it as re-announced."""
+    from catalog.api import commit_reconcile, events_relay
+
+    with _governed_estate(tmp_path, monkeypatch, dex_issuer, sa_issuer) as (catalog, catalog_url, bus):
+        assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
+        assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
+        bus.away = True
+        assert catalog.post("/v1/table/lance_catalog$db$t/insert", content=_rows(3, 5), headers=_ARROW).status_code == 200
+        bus.away = row == "written-unsent"
+        if row == "written-unsent":
+            _lose_owed_rows(catalog_database)
+        if row == "refused":
+            with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+                superuser.execute(
+                    "UPDATE rask.events_owed SET state = 'refused', settled_at = now(), refusal = 'oversize: staged' WHERE topic = 'lineage' AND state = 'owed'"
+                )
+        _lapse_every_pending_entry()
+
+        with caplog.at_level(logging.INFO, logger="lance.audit"):
+            ticked = catalog_tick(catalog_url, commit_reconcile.tick)
+        sent_by_the_tick = [sent for sent in bus.sent if "run" in sent.event and sent.event["run"]["facets"]["rask_lance"]["operation"] == "insert"]
+        bus.away = False
+        catalog_tick(catalog_url, events_relay.tick)
+
+        inserts = [sent.message_id for sent in bus.sent if "run" in sent.event and sent.event["run"]["facets"]["rask_lance"]["operation"] == "insert"]
+    audited = [record for record in caplog.records if getattr(record, "audit.action", None) == "commit_version_announced"]
+    assert (ticked.reannounced, ticked.refused, sent_by_the_tick, audited, len(inserts)) == (0, refused, [], [], relayed), ticked
 
 
 def test_a_table_the_walk_could_not_read_is_filed_for_the_next_tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, sa_issuer: Any) -> None:

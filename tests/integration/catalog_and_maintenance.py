@@ -22,7 +22,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from catalog.core.config import get_settings as catalog_settings
-from catalog.core.lineage_emit import BusEmitter
+from catalog.services.owed_lineage import BusEmitter, LineageWiring
+from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.process.supervision import Supervisor
 from lakehouse.storage.client import S3Client
 from maintenance.core.config import get_settings as maintenance_settings
@@ -114,12 +115,11 @@ def catalog_and_maintenance(
     from catalog.main import app as catalog_app
 
     maintenance_app = FastAPI(lifespan=_standing)
-    lineage = BusEmitter(
-        BusDouble(), "lineage.events.v1", job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog", timeout_seconds=5.0
-    )
     bearer = f"Bearer {dex_issuer.mint('alice', connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}" if openfga_store is not None else "Bearer t"
     try:
         with TestClient(catalog_app, headers={"Authorization": bearer}) as catalog, TestClient(maintenance_app) as maintenance:
+            publisher = OwedPublisher(BusDouble(), catalog_app.state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
+            lineage = BusEmitter(publisher, LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog"))
             monkeypatch.setattr(catalog_app.state, "lineage_emitter", lineage, raising=False)
             if catalog_control is not None:
                 monkeypatch.setattr(catalog_app.state, "control_emitter", catalog_control, raising=False)

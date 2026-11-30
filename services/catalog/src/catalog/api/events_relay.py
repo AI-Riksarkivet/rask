@@ -10,13 +10,14 @@ prunes the rows sent longer ago than git keeps them, then JUDGES WHAT A DOOR THA
 filing a door is still at work on stays for the next tick. It then reads the rows owed longer than a short grace (the
 door's own publish is in flight within it), in the order they were written and at most a batch, publishes the envelope
 each row holds, as it was written, under its ``event_id`` as the message id
-(`catalog.services.owed_control.publish_owed`, the one publish a door makes too), and marks it sent. It holds no
+(`catalog.services.owed_publisher.publish_owed`, the one publish a door makes too), and marks it sent. It holds no
 transaction across a bus, OpenFGA or store call. A publish twice inside the stream's duplicate window is stored once;
 past it, a reader keys on ``event_id``.
 
 **IT DELIVERS ONLY WHAT THIS CATALOG SIGNED, AND SIGNS NOTHING** ([[XC-078]]). A row proves nothing about who wrote it, so
-the relay verifies each control event, and each lineage marker a door filed, as signed by THIS catalog's own identity,
-against the keys that identity publishes, and publishes the row as it is. What it does with a row:
+the relay verifies each control event, and each lineage event (a marker a door filed, a write's announcement), as
+signed by THIS catalog's own identity, against the keys that identity publishes, and publishes the row as it is. What it
+does with a row:
 
 * verified and taken by the bus: marked sent;
 * not an envelope of a control event or a lineage event, not signed by this catalog (an unsigned lineage event too), one the bus can never carry (the publish seam's own
@@ -50,7 +51,7 @@ from catalog.core.config import Settings
 from catalog.core.rows import EventTopic
 from catalog.services import announcement_intents, events_owed
 from catalog.services.events_owed import Backlog, FilingCursor, OwedEvent
-from catalog.services.owed_control import bounded, publish_owed
+from catalog.services.owed_publisher import bounded, publish_owed
 from lakehouse.database import Database
 from lakehouse.events.bus import Bus, BusUnavailableError, MessageIdTakenError
 from lakehouse.events.cloud_events import CloudEvent, control_envelope
@@ -169,8 +170,8 @@ def _verifier(request: Request) -> OwedVerifier | None:
         if topic == "control":
             claim = control_signature_of(event)
             return verify_control_signature(event, source=keys.for_event(claim.kid if claim else None), signers=own, delegators=own)
-        # A lineage marker is signed in its facets as the catalog signs every lineage event it emits; an unsigned one is
-        # refused, as a forged one is: the catalog leaves only an event naming no author unsigned, and files none.
+        # A lineage event is signed in its facets as the catalog signs every lineage event it emits; an unsigned one is
+        # refused, as a forged one is: the catalog leaves only an event naming no author unsigned, and owes no row of one.
         signed = signature_of(event)
         return verify_signature(event, source=keys.for_event(signed.kid if signed else None), signers=own, delegators=own)
 

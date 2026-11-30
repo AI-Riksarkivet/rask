@@ -497,8 +497,8 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     signing_identity: str = Field(default="", alias="RASK_SIGNING_IDENTITY")
     #: Stage lineage events here before publishing. EMPTY = today's behaviour exactly, because
     #: `publish_with_outbox` degrades to a plain publish when unset — so this is inert until a
-    #: deployment opts in. The twin of the catalog's `LANCE_LINEAGE_OUTBOX_URI`: `_PUBLISH_INTENT`
-    #: pinned exactly two bare lineage publishers and this is the second.
+    #: deployment opts in. The prefix lineage's relay drains (`LINEAGE_OUTBOX_URI`), of which maintenance is the one
+    #: producer: the catalog's own lineage events are rows of its database.
     lineage_outbox_uri: str = Field(default="", alias="MAINTENANCE_LINEAGE_OUTBOX_URI")
 
 

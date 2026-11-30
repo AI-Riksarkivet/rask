@@ -75,8 +75,9 @@ data-directory files removed), so a dropped publish loses the record of the one 
 actually deleted bytes — the graph then shows a dataset whose files changed with nothing
 saying what changed them.
 
-The SAME prefix the catalog names, because `lineage`'s relay tick (its own fixed timer,
-`lineage.api.relay`) is the only thing that reads it. A private prefix here
+The SAME prefix lineage's `LINEAGE_OUTBOX_URI` names, because `lineage`'s relay tick (its own fixed timer,
+`lineage.api.relay`) is the only thing that reads it, and maintenance is the one producer that stages there: the
+catalog's announcements are rows of its database (ADR 0230 §7). A private prefix here
 would stage objects nothing ever collects, which reads as durability and is not.
 
 ## `- { name: MAINTENANCE_TRASH_PURGE_ENABLED, value: {{ hasKey .Values.maintenance "trashPurge" | ternary .Val...`

@@ -81,11 +81,11 @@ Reminders:
 {{- if not (and $relay $outbox) }}
 
   !! DATA LOSS WINDOW OPEN — the #4 lineage durability chain is broken.
-     A lineage event is staged to the outbox, published fire-and-forget, then dropped; the relay
+     Maintenance stages each lineage event to the outbox, publishes it, then drops it; the relay
      drains whatever a crash left behind. Both halves are ON by default; this install disabled:
 {{- if not $outbox }}
-       - services.lineage.outbox.enabled=false  -> nothing is staged, so a crash between the Lance
-         commit and the publish loses the event, its author and its inputs PERMANENTLY.
+       - services.lineage.outbox.enabled=false  -> nothing is staged, so a crash between a maintenance
+         pass's commit and the publish loses its event PERMANENTLY.
 {{- end }}
 {{- if not $relay }}
        - services.lineage.relay.enabled=false -> nothing drains the outbox, prunes the feed or forwards it.

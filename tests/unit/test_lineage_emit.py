@@ -1,19 +1,15 @@
 """Unit tests for catalog → lineage emission (P0 #3, ``catalog.core.lineage_emit``).
 
-Infra-free: the pure event builder is checked directly, the HTTP emitter is exercised with a
-fake client (best-effort: it must swallow failures), and a round-trip pins the wire contract
+Infra-free: the pure event builder is checked directly, the emitter's own building through a transport that keeps
+what it is handed, and a round-trip pins the wire contract
 the lineage service ingests (``RunEvent`` parses the emitted event; the ``create_table``
 operation string is shared by both sides).
 """
 
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from catalog.core.commit_ids import commit_run_id
 from catalog.core.config import Settings
@@ -22,26 +18,19 @@ from catalog.core.lineage_emit import (
     DROP_TABLE,
     INSERT,
     MERGE_INSERT,
-    BusEmitter,
+    BaseLineageEmitter,
     EmitFields,
     InputPin,
     InputRef,
-    NoopEmitter,
     build_write_event,
     emit_write_event,
-    make_emitter,
 )
 from catalog.core.run_context import RunContext
-from lakehouse.events.bus import BusUnavailableError
 from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids
 from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
-from lakehouse.storage.options import StorageOptions
 from lineage.models import RunEvent
-from tests.bus_double import BusDouble
 from tests.catalog_settings import DATABASE
 from tests.lineage_emitter_double import LineageEmitterDouble
-from tests.undelivered_counts import counting, undelivered_counts
-from tests.unit.no_store_session import no_store_session
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 
@@ -176,23 +165,18 @@ def test_emitted_event_round_trips_into_lineage_model() -> None:
     assert set(event["run"]["facets"]) == {"rask_author", "rask_lance", "processing_engine"}
 
 
-def _emitting(bus: BusDouble) -> BusEmitter:
-    """The catalog's emitter on ``bus``, which keeps what it publishes."""
-    return BusEmitter(bus, "lineage.events.v1", job_namespace="lance-catalog", dataset_namespace=DEFAULT_DATASET_NAMESPACE, timeout_seconds=5.0)
+class _Recording(BaseLineageEmitter):
+    """The catalog's emitter with a transport that keeps each event it is handed, as built: the claims below are about
+    the event, never its delivery (`catalog.services.owed_lineage.BusEmitter`'s, driven through the doors)."""
 
+    _job_namespace = "lance-catalog"
+    _dataset_namespace = DEFAULT_DATASET_NAMESPACE
 
-def test_the_emitter_names_the_table_under_the_catalogs_endpoint_with_its_version_and_author() -> None:
-    bus = BusDouble()
-    asyncio.run(_emitting(bus).emit_create(table_id="a$b", namespace="a", author="alice", version=3))
-    [sent] = bus.sent
-    assert sent.topic == "lineage.events.v1"
-    event = sent.event
-    output = _written(event)
-    # Every dataset is named under the catalog's endpoint, not the table's parent namespace ([[LH-553]]).
-    assert output["namespace"] == DEFAULT_DATASET_NAMESPACE
-    assert output["name"] == "a$b"
-    assert output["facets"]["version"]["datasetVersion"] == "3"  # #20
-    assert _facets(event)["rask_author"]["sub"] == "alice"
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
+        self.events.append(event)
 
 
 # --------------------------------------------------------------------------- #
@@ -314,65 +298,6 @@ def test_an_emission_the_catalog_is_named_no_bus_for_is_refused_at_boot(monkeypa
         Settings.model_validate(dict(DATABASE))
 
 
-def test_the_catalog_emits_on_the_bus_or_not_at_all() -> None:
-    def _make(**over: object) -> object:
-        kw: dict[str, Any] = {
-            "enabled": True,
-            "bus": BusDouble(),
-            "topic": "lineage.events.v1",
-            "job_namespace": "lance-catalog",
-            "dataset_namespace": DEFAULT_DATASET_NAMESPACE,
-        }
-        kw.update(over)
-        return make_emitter(**kw)
-
-    assert isinstance(_make(), BusEmitter)
-    assert isinstance(_make(enabled=False), NoopEmitter)  # disabled: no-op
-    assert isinstance(_make(bus=None), NoopEmitter)  # no connection to the bus: no-op
-
-
-@pytest.mark.parametrize(
-    ("outbox_at", "storage_options", "staged"),
-    [
-        pytest.param("lineage-outbox", None, True, id="the-outbox-holds-it"),
-        pytest.param("occupied/lineage-outbox", None, False, id="the-stage-fails"),
-        pytest.param("lineage-outbox", no_store_session, False, id="the-store-session-is-gone"),
-    ],
-)
-def test_the_bus_emitter_swallows_a_failed_publish_and_says_whether_the_outbox_holds_it(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    outbox_at: str,
-    storage_options: Callable[[], StorageOptions] | None,
-    staged: bool,
-) -> None:
-    """A bus outage at publish never breaks the catalog write, and the line it logs says whether the relay
-    can still deliver the event ([[LH-573]]). The failure is counted on a series the emitter created at 0 when it was
-    built, so the first one is an increase the alert reads."""
-    reader = InMemoryMetricReader()
-    counting(monkeypatch, MeterProvider(metric_readers=[reader]))
-    (tmp_path / "occupied").write_text("a file where the outbox's directory would be")
-    emitter = BusEmitter(
-        BusDouble(failing=BusUnavailableError("this process is not connected to the bus")),
-        "lineage.events.v1",
-        job_namespace="x",
-        dataset_namespace=DEFAULT_DATASET_NAMESPACE,
-        timeout_seconds=5.0,
-        outbox_uri=f"file://{tmp_path}/{outbox_at}",
-        storage_options=storage_options,
-    )
-
-    at_start = undelivered_counts(reader, service="catalog", lane="lineage")
-
-    asyncio.run(emitter.emit_write(table_id="a$b", namespace="a", author=None, version=2, operation=INSERT))
-
-    assert [getattr(record, "staged", None) for record in caplog.records if record.getMessage() == "lineage_publish_failed"] == [staged]
-    nothing = {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0, ("derive", "false"): 0}
-    after = undelivered_counts(reader, service="catalog", lane="lineage")
-    assert (at_start, after) == (nothing, nothing | {("publish", "true" if staged else "false"): 1})
-
-
 # --- #19: lineage on every write (not just create) ---
 
 
@@ -414,16 +339,15 @@ def test_build_write_event_merge_carries_version() -> None:
 
 
 def test_a_write_is_announced_with_its_operation_and_version_under_the_commits_run_id() -> None:
-    bus = BusDouble()
-    emitter = _emitting(bus)
+    emitter = _Recording()
 
     def announce() -> str:
         uuids = DatasetUuids(table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
         asyncio.run(emitter.emit_write(table_id="a$b", namespace="a", author="alice", version=4, operation=MERGE_INSERT, fields=EmitFields(uuids=uuids)))
-        return str(bus.events[-1]["run"]["runId"])
+        return str(emitter.events[-1]["run"]["runId"])
 
     first, second = announce(), announce()
-    posted = bus.events[-1]
+    posted = emitter.events[-1]
     assert posted["job"]["name"] == "merge_insert.a$b"
     assert posted["outputs"][0]["facets"]["version"]["datasetVersion"] == "4"
     # Two announcements of one commit are one run ([[LH-497]]), under the empty key of a stack with no store.
@@ -441,13 +365,13 @@ async def test_a_service_run_can_name_the_person_it_runs_for() -> None:
     It is a TARGETING hint and authorizes nothing: a notifier re-derives every recipient's visibility at
     delivery, so a forged one can at worst tell a person about a run whose outputs they can already see.
     """
-    bus = BusDouble()
+    emitter = _Recording()
 
-    await _emitting(bus).emit_create(
+    await emitter.emit_create(
         table_id="acme-cleaned$annotations", namespace="acme-cleaned", author="service-publisher", version=1, fields=EmitFields(originator="dex~08a8684b-db88")
     )
 
-    [event] = bus.events
+    [event] = emitter.events
     lance = _facets(event)["rask_lance"]
     assert lance["originator"] == "dex~08a8684b-db88"
     assert _facets(event)["rask_author"]["sub"] == "service-publisher", "the service remains the author; originator is additive"
@@ -458,9 +382,9 @@ async def test_a_service_run_can_name_the_person_it_runs_for() -> None:
 async def test_a_non_personal_originator_is_dropped(junk: str) -> None:
     """An originator is an address, so it must identify a person; a role, a wildcard or a userset is not one, and
     carrying it would address whatever it names (`lakehouse.governed.subjects.is_person_subject`)."""
-    bus = BusDouble()
+    emitter = _Recording()
 
-    await _emitting(bus).emit_create(table_id="db$t", namespace="db", author="svc", version=1, fields=EmitFields(originator=junk))
+    await emitter.emit_create(table_id="db$t", namespace="db", author="svc", version=1, fields=EmitFields(originator=junk))
 
-    [event] = bus.events
+    [event] = emitter.events
     assert "originator" not in _facets(event)["rask_lance"]

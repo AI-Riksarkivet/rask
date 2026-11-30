@@ -1,10 +1,12 @@
-"""Every control event the catalog announces is a row it owes the bus, kept until the bus takes it (ADR 0230 §7, LH-624).
+"""Every event the catalog announces is a row it owes the bus, kept until the bus takes it (ADR 0230 §7, LH-624).
 
 A change whose own record is a row of the catalog's database writes its event in the same transaction, so a change that
 rolled back announces nothing. One event id is one row, and what goes out under an id is that row's own body. What the
 catalog owes and has not sent is measured with its age, by the replica that ran the relay's window and by no other. An
 event the bus can never take is refused, listed at its door, and sent once an operator asks for it again or ended. The
-catalog's own timer runs the relay with no call from outside.
+catalog's own timer runs the relay with no call from outside. A commit's announcement, owed right after a Lance commit
+no transaction of the database can share, still reaches the bus once when no row of it can be written, and the door
+answers as it would have.
 
 Driven through the real app, governed as deployed (a loopback Dex and a real OpenFGA), on the catalog's own database, with
 the connection to the bus a recording stand-in (`tests.bus_double`) and the relay ticked on the app's own loop, as its
@@ -21,16 +23,17 @@ import psycopg
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from pydantic import BaseModel, ConfigDict
 
 from catalog.api import events_relay
-from lakehouse.database import Database
+from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.events.bus import MessageIdTakenError
 from lakehouse.events.control_events import CONTROL_TOPIC, CatalogControlEvent
 from lakehouse.governed.signing_key import SigningKeyUnavailableError
 from lakehouse.process.request_commits import CommitMark, marking
 from tests.bus_double import BusDouble, session_holding
 from tests.exported_points import Exported
-from tests.governed_catalog import GovernedCatalog, governed_catalog_app
+from tests.governed_catalog import ROWS, GovernedCatalog, governed_catalog_app
 from tests.postgres_server import PostgresDatabase
 from tests.undelivered_counts import counting, undelivered_counts
 
@@ -78,6 +81,7 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
     *,
     # The period git gives the relay; its timer runs only where the test asks for `relay_on_its_timer`.
     relay_period: str = "10",
+    **env: str,
 ) -> Generator[_Estate]:
     from catalog import main
 
@@ -95,6 +99,7 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
         RASK_BUS_USER="catalog",
         LANCE_EVENTS_RELAY_GRACE_SECONDS="0",
         LANCE_EVENTS_RELAY_PERIOD_SECONDS=relay_period,
+        **env,
     ) as catalog:
         catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
         yield _Estate(catalog, bus, catalog_database)
@@ -249,13 +254,13 @@ def _never_signs(_event: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("case", "counted"),
     [
-        pytest.param("a-row-holds-it", ("publish", "true"), id="a-row-holds-it"),
-        pytest.param("no-row-holds-it", ("publish", "false"), id="no-row-holds-it"),
-        pytest.param("unsigned", ("unsigned", "false"), id="withheld-unsigned"),
+        pytest.param("a-row-holds-it", {("publish", "true"): 1}, id="a-row-holds-it"),
+        pytest.param("no-row-holds-it", {("publish", "false"): 1, ("no_row", "false"): 1}, id="no-row-holds-it"),
+        pytest.param("unsigned", {("unsigned", "false"): 1}, id="withheld-unsigned"),
     ],
 )
 def test_an_event_that_did_not_reach_the_bus_is_counted_by_why_and_whether_a_row_holds_it(
-    estate: _Estate, monkeypatch: pytest.MonkeyPatch, case: str, counted: tuple[str, str]
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, case: str, counted: dict[tuple[str, str], int]
 ) -> None:
     """``catalog.control_emit.failed`` says why an event did not reach the bus when it was announced and whether a row of
     events owed holds it for the relay, the two labels `ControlEventsLost` and `ControlEmitFailing` route on; every
@@ -265,10 +270,7 @@ def test_an_event_that_did_not_reach_the_bus_is_counted_by_why_and_whether_a_row
 
     reader = InMemoryMetricReader()
     counting(monkeypatch, MeterProvider(metric_readers=[reader]))
-    database: Database = main.app.state.database
-    emitter = OwedControlEmitter(
-        estate.bus, database, timeout_seconds=1.0, sign=_never_signs if case == "unsigned" else None, lineage_topic="lineage.events.v1"
-    )
+    emitter = OwedControlEmitter(main.app.state.owed_publisher, sign=_never_signs if case == "unsigned" else None)
     at_start = undelivered_counts(reader, service="catalog", lane="control")
     estate.bus.failing = TimeoutError("the bus did not answer")
     if case == "no-row-holds-it":
@@ -276,8 +278,137 @@ def test_an_event_that_did_not_reach_the_bus_is_counted_by_why_and_whether_a_row
 
     estate.call(emitter.emit, CatalogControlEvent(action="table_tag_updated", object_type="table", object_id="table:acme$t", actor=None))
 
-    nothing = {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0}
-    assert (at_start, undelivered_counts(reader, service="catalog", lane="control")) == (nothing, nothing | {counted: 1})
+    nothing = {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0, ("no_row", "false"): 0}
+    assert (at_start, undelivered_counts(reader, service="catalog", lane="control")) == (nothing, nothing | counted)
+
+
+def _no_envelope(_envelope: object) -> str:
+    raise ValueError("an envelope that does not serialize")
+
+
+#: The lineage lane's count of what did not reach the bus, every series at 0.
+_NOTHING = frozendict(
+    {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0, ("derive", "false"): 0, ("unbuilt", "false"): 0, ("no_row", "false"): 0}
+)
+
+
+class _Announcing(BaseModel):
+    """One case of a commit's announcement: whether the lane is on, the row can be written and the bus takes the publish,
+    and what follows: the announcements on the bus, the rows that hold one, and what is counted beyond 0."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    emitting: bool = True
+    envelope_fails: bool = False
+    row_refused: bool = False
+    failing: Exception | None = None
+    on_the_bus: int
+    rows: int
+    counted: dict[tuple[str, str], int] = {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_Announcing(row_refused=True, on_the_bus=1, rows=0, counted={("no_row", "false"): 1}), id="no-row-the-bus-takes-it"),
+        pytest.param(
+            _Announcing(
+                row_refused=True,
+                failing=TimeoutError("the bus did not answer"),
+                on_the_bus=0,
+                rows=0,
+                counted={("no_row", "false"): 1, ("publish", "false"): 1},
+            ),
+            id="no-row-the-bus-does-not-answer",
+        ),
+        pytest.param(_Announcing(failing=TimeoutError("the bus did not answer"), on_the_bus=0, rows=1, counted={("publish", "true"): 1}), id="a-row-holds-it"),
+        pytest.param(_Announcing(emitting=False, on_the_bus=0, rows=0), id="emission-off"),
+        pytest.param(_Announcing(envelope_fails=True, on_the_bus=0, rows=0, counted={("unbuilt", "false"): 1}), id="the-envelope-fails"),
+    ],
+)
+def test_a_commits_announcement_is_published_held_and_counted_by_what_the_database_and_the_bus_take(  # noqa: PLR0913 — the root conftest's fixtures and the case
+    openfga_store: Any,  # noqa: ANN401
+    dex_issuer: Any,  # noqa: ANN401
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+    case: _Announcing,
+) -> None:
+    """A commit's announcement whose row the database refuses after the commit is published once with no row behind it,
+    as the catalog built it: named under the catalog's endpoint, at the version committed, for the caller, and counted as
+    one no row holds however its publish went. One the bus does not take is held by its row for the relay and counted so;
+    one that cannot be enveloped after the commit is withheld and counted; with emission off nothing is published or
+    held. The door answers as it would have in every case."""
+    from catalog.core.config import get_settings
+
+    reader = InMemoryMetricReader()
+    counting(monkeypatch, MeterProvider(metric_readers=[reader]))
+    lane = "true" if case.emitting else "false"
+    with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, LANCE_LINEAGE_EMIT_ENABLED=lane) as estate:
+        catalog = estate.catalog
+        assert catalog.create_in_the_estate("root", "db").status_code == 200
+        catalog.create_table("root", "lance_catalog$db$t")
+        if case.row_refused:
+            estate.revoke("REVOKE INSERT, UPDATE ON rask.events_owed FROM rask_catalog")
+        if case.envelope_fails:
+            from catalog.services import owed_lineage
+
+            monkeypatch.setattr(owed_lineage, "owed_body", _no_envelope)
+        estate.bus.failing = case.failing
+
+        inserted = catalog.client.post(
+            "/v1/table/lance_catalog$db$t/insert", content=ROWS, headers={**catalog.bearer("root"), "content-type": ARROW_STREAM_MEDIA_TYPE}
+        )
+
+        inserts = [
+            sent.event
+            for sent in estate.bus.sent
+            if sent.topic == "lineage.events.v1" and "run" in sent.event and sent.event["run"]["facets"]["rask_lance"]["operation"] == "insert"
+        ]
+        with psycopg.connect(estate.database.url, autocommit=True) as superuser:
+            rows = superuser.execute("SELECT count(*) FROM rask.events_owed WHERE topic = 'lineage' AND body LIKE '%insert.lance_catalog$db$t%'").fetchone()
+        counts = undelivered_counts(reader, service="catalog", lane="lineage")
+        dataset_namespace = get_settings().lineage_dataset_namespace
+
+    assert (inserted.status_code, inserted.json()["version"], len(inserts), rows) == (200, 2, case.on_the_bus, (case.rows,)), inserted.text
+    assert [
+        (
+            event["outputs"][0]["namespace"],
+            event["outputs"][0]["name"],
+            event["outputs"][0]["facets"]["version"]["datasetVersion"],
+            event["run"]["facets"]["rask_author"]["sub"],
+        )
+        for event in inserts
+    ] == [(dataset_namespace, "lance_catalog$db$t", "2", "dex~root")] * case.on_the_bus
+    assert counts == _NOTHING | case.counted
+
+
+def test_a_filed_marker_the_bus_did_not_take_is_held_and_counted_as_one_a_row_holds(  # noqa: PLR0913 — the root conftest's fixtures
+    openfga_store: Any,  # noqa: ANN401
+    dex_issuer: Any,  # noqa: ANN401
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+) -> None:
+    """A drop's lifecycle marker, filed before the drop and published by its door after it, that the bus does not take
+    stays owed for the relay and is counted on the lineage lane as one a row holds."""
+    reader = InMemoryMetricReader()
+    counting(monkeypatch, MeterProvider(metric_readers=[reader]))
+    with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, LANCE_LINEAGE_EMIT_ENABLED="true") as estate:
+        catalog = estate.catalog
+        assert catalog.create_in_the_estate("root", "db").status_code == 200
+        catalog.create_table("root", "lance_catalog$db$t")
+        estate.bus.failing = TimeoutError("the bus did not answer")
+
+        dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", json={}, headers=catalog.bearer("root"))
+
+        with psycopg.connect(estate.database.url, autocommit=True) as superuser:
+            held = superuser.execute("SELECT state FROM rask.events_owed WHERE topic = 'lineage' AND body LIKE '%drop_table%'").fetchall()
+        counts = undelivered_counts(reader, service="catalog", lane="lineage")
+
+    assert (dropped.status_code, held, counts) == (200, [("owed",)], _NOTHING | {("publish", "true"): 1}), dropped.text
 
 
 @pytest.mark.usefixtures("relay_on_its_timer")

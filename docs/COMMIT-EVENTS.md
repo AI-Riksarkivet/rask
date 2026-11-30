@@ -154,17 +154,29 @@ named the table by its id.
 
 ## Delivery
 
-- The catalog stages each write's event in its outbox (the chart sets `LANCE_LINEAGE_OUTBOX_URI`) before
-  publishing; from there, delivery into the feed is at least once, and lineage records each event once
-  (an insert-only merge on the row's key), so a redelivery lands no second row.
-- A crash between the Lance commit and the stage loses that announcement, not the write: the catalog recorded the
+- Each write's announcement is a row the catalog owes the bus
+  ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7), written signed right after the Lance
+  commit, in a transaction of its own, and published by the door once that transaction commits; a publish the bus did
+  not take leaves the row for the catalog's relay (below). From there, delivery into the feed is at least once, and
+  lineage records each event once (an insert-only merge on the row's key), so a redelivery lands no second row. A write
+  nobody authenticated, where the catalog signs, is announced unsigned and held by no row: the relay sends only what
+  verifies as the catalog's own. With the catalog's database not answering after the commit, the announcement is
+  published once with no row behind it, and the door answers as it would have.
+- A Lance commit is the object store's and shares no transaction with the database, so a crash between the commit and
+  its row loses that announcement, not the write: the catalog recorded the
   caller it authorized the commit for and the commit names its operation, and the catalog's reconcile timer (`catalog.commitReconcile`, every 10 minutes by default) announces
   every committed version older than `catalog.commitReconcile.graceSeconds` that the feed holds no row for, from the
   table's version log (LH-497). It reads the tables a door committed to lately; a walk of every table
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
   version, keyed by a secret only the catalog holds), so the write's own announcement and a re-announcement are one
-  run and land one row, whichever arrives first. A versioned dataset change carries its commit's time as `eventTime`
+  run and land one row, whichever arrives first. The reconcile announces such a version by the state of the row of its
+  id: where no row stands it writes one owed and publishes it, as a door does (a row the bus then does not take is
+  the relay's, and not counted as re-announced); where a row stands owed it does nothing,
+  since the relay sends it, and does not count it as re-announced; where the row was sent and the feed still lacks the
+  commit (the stream purged or recreated, a delivery parked) it publishes the row's stored body again, counted and
+  audited as re-announced only once the bus took it; where the row was refused it publishes nothing and counts it apart,
+  for the estate admin at the refused events door. A versioned dataset change carries its commit's time as `eventTime`
   for the same reason. A re-announcement names the same commit, at the same version and for the same author, as the
   write's own announcement would: the catalog signs it only for the caller it recorded authorizing that commit, at that
   version and for the manifest it judged. Where the catalog authenticates its callers, a version it recorded no author
@@ -187,8 +199,8 @@ named the table by its id.
   cannot tell who retired it: when such a door died and another request then deregistered or destroyed the same table,
   both announcements go out, under different ids, and the dead door's names its own verb. A follower that must not miss
   a table coming or going still reads `ListTables` and `DescribeTable` as the truth, and the marker as its cue.
-- Every control event on `catalog.control.v1` the catalog sends, and every lifecycle marker a door files, is a row it
-  owes the bus
+- Every control event on `catalog.control.v1` the catalog sends, every lifecycle marker a door files and every write's
+  announcement is a row it owes the bus
   ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7): written in the transaction of the
   change it announces where that change is a row of the catalog's database (a principal's offboarding, a role, a data
   contract, a maintenance policy, a project, a warehouse), right after the change otherwise, and published by its door
@@ -199,8 +211,12 @@ named the table by its id.
   signed by the catalog's own key) is refused and kept: the estate admin lists it at
   `GET /management/v1/events-owed/refused` and asks for it again at `POST /management/v1/events-owed/{event_id}/retry`.
   The event's content and the targeting fields below are the same whichever sends it.
-- An event the outbox drain or the reconciler recovers takes a new, larger seq, so it can arrive after events for later
-  commits. Order the writes of one table by `rask_lance.version`, not by `seq`.
+- **Order.** A door publishes its own row in its request, after its commit, so while the bus takes what each door
+  publishes, writes made one after another reach the bus in the order they were committed; two requests committing to
+  one table at once publish in whichever order their requests finish. A row whose door's publish failed is sent later
+  by the relay, in the order the rows were written, after events of later commits that published at once, and an event
+  the reconciler recovers arrives later still; either takes a new, larger seq. So no reader may rely on arrival order:
+  order the writes of one table by `rask_lance.version`, never by `seq` or by the bus's sequence.
 - The feed keeps rows for `services.lineage.eventsRetentionDays` of arrival time (default 7), and longer for a row the
   configured graph backend has not taken yet, so a follower
   that stops for longer can find its cursor below `oldest_seq - 1` (see the cursor rule).

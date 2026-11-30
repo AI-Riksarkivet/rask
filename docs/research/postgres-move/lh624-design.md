@@ -123,7 +123,7 @@ Each is deployed and read back before the next.
   deletes only rows that still carry its own filing id and whose send the door never tried, so a door still alive
   cannot delete a row a retry took over, and a row whose mark failed stays for the relay to judge.
 - **The lineage lane's lifecycle markers ride the filing in this change**, rows of topic `lineage` beside the control
-  event, published by the door through `owed_control.OwedPublisher` and by the relay, which verifies each as the
+  event, published by the door through the process's `OwedPublisher` (`catalog.services.owed_publisher`) and by the relay, which verifies each as the
   catalog's own signed lineage event. A data commit's announcement and the reconciler's stay on the lineage outbox until
   change 3.
 - **A marker the catalog would send unsigned is never filed.** Where the catalog signs, a marker naming no author goes
@@ -144,11 +144,85 @@ Each is deployed and read back before the next.
   and its audit action, maintenance's call to it, and the two filing alerts, replaced by `CatalogEventsIntendedPastLease`
   and `CatalogEventsFilingDeletedUnread`.
 
+## Change 3 as built
+
+- **A write's announcement is a row of kind 3.** `catalog.services.owed_lineage.BusEmitter` (outside
+  `catalog.core.lineage_emit`, since it reaches the database, which the catalog's layers keep out of `core`) signs each
+  announcement and hands it to `OwedPublisher.owe` (`catalog.services.owed_publisher`, the process's one publisher,
+  which the control emitter shares): the row is written `owed` in a transaction of its own right after the Lance
+  commit, published, and marked `sent`. Every caller of `lineage_deps.emit_measured_write` (create, insert, merge,
+  update, delete, the column and metadata doors, restore, drop index, `version/create`) and the create door's own emit
+  reach it the same way, each awaited on the event loop after its commit and after any transaction of the request has
+  closed; no announce runs on a request thread, so no thread-run path writes a row.
+- **The commit reconcile announces by the row's state**, on a path of its own (`seal_write_event`, then
+  `OwedPublisher.reannounce`). The row's `event_id` is the envelope id the bus deduplicates on, and a versioned
+  announcement's run id is derived from its commit, so the reconcile's event and the door's are one id. No row: one is
+  written owed and published, as a door does, counted and audited as re-announced once the bus took it, and left to the
+  relay as any row owed, uncounted, where it did not. A row owed: the relay sends it, and the reconcile neither
+  publishes, counts, logs nor audits it. A row sent, whose commit the feed lacks
+  all the same (a stream purged or recreated, its limits hit, a delivery parked): its stored body is published again,
+  which the stream stores again outside its duplicate window and lineage records once by its key, counted and audited as
+  re-announced only once the bus took it and counted unreadable otherwise. A row refused: nothing is published; it is
+  counted on `catalog.commit_reconcile.refused` and never audited as announced.
+- **Never fails the door.** A row the database will not write (it does not answer, it refuses the statement, or the
+  request is past its deadline and its commit mark is closed) leaves the event published once with no row behind it
+  (`OwedPublisher.direct`), logged `event_not_owed` with its traceback (WARNING for an outage, ERROR for any other
+  failure) and counted under `reason="no_row"` on both lanes whichever way the publish went;
+  `CatalogEventsSentWithoutRow` warns on one in the last 30 minutes. A failure building the envelope after the commit
+  is withheld, logged `lineage_emit_unbuilt` at ERROR with its traceback and counted under `reason="unbuilt"`, never
+  raised. A filed marker the bus did not take is counted on the lineage lane as one a row holds, as a commit's is.
+- **One publish path, one verify.** A door, the relay and the reconcile publish a row through `publish_owed`; the relay
+  verifies a commit's announcement with change 2's lineage check (`events_relay._verifier`).
+- **Trace.** Every lineage envelope the catalog seals carries the trace it was sealed under (`under_current_trace`), a
+  lifecycle marker's included, so a relayed copy publishes in the trace of the request that made it.
+- **Properties.**
+  (a) An announcement the catalog sends unsigned by design (a write nobody authenticated, on an estate that signs and
+  runs authentication off) is published once by its door with no row, and the reconcile never announces such a version
+  again (its seal refuses, `UnsignedMarkerError`): one lost while the bus is away stays lost.
+  (b) With the database and the bus both away after a commit, the event is published once and not taken, and no row holds
+  it: it waits for the commit reconcile, its grace (`catalog.commitReconcile.graceSeconds`, 600 s) plus up to a period
+  (600 s), where the object-store outbox delivered it within lineage's relay period (30 s).
+  (c) A table's announcements reach the bus in commit order only for writes made one after another while the bus takes
+  each door's publish: two requests committing at once publish in whichever order they finish, and a row the relay or
+  the reconcile sends arrives after events of later commits. A reader orders a table's writes by `rask_lance.version`
+  (`docs/COMMIT-EVENTS.md` § Delivery).
+- **Cost on the write path**, measured 2026-11-30 on the suite's Postgres (16, TLS, one pooled connection) and a moto
+  S3 server, 50 announcements of an insert each after 5 warm-ups, the bus a `BusDouble`, on a host at load ~52 on 20
+  cores: the object-store outbox (stage, publish, drop) took a median of 17.6 to 18.2 ms (p90 26 to 28 ms) over three
+  runs; the row (insert, publish, update) 4.9 to 5.2 ms (p90 6.8 to 7.6 ms). The row path is cheaper here; moto is a
+  Python server, so the outbox's absolute cost against RustFS or a platform S3 was not measured (a scratch harness
+  timing `outbox.publish_with_outbox` against `OwedPublisher.owe` on one unsigned insert envelope, not kept in the
+  repository).
+- **Deleted:** the catalog's `LANCE_LINEAGE_OUTBOX_URI` (setting, chart env and its doc), its use of
+  `outbox.publish_with_outbox`, `outbox_metrics` and `outbox.left_staged`. `lakehouse.events.outbox`, `_lineage_outbox`,
+  `services.lineage.outbox.enabled`, lineage's relay and maintenance's staging stay until #881 and #874; the outbox
+  alerts and runbook name maintenance as the one producer staging there.
+
 ## Checked against the Postgres references
 
 - **Indexing:** partial-index predicates equal the readers' filters; key text compares by code point; no GIN for scalar
   equality.
 - **Connections:** no transaction is held across a bus call; the pools' `idle_in_transaction_session_timeout` and
-  `statement_timeout` cover the new statements; no second connection is taken inside a transaction.
+  `statement_timeout` cover the new statements; no second connection is taken inside a transaction. A data commit's
+  announcement takes the pool three times, one after another (its project's read, the row's insert, its mark), where
+  the insert door took it once at most before. Measured 2026-11-30 through the real app on the suite's Postgres (16,
+  TLS), a `dir` namespace on local disk and a `BusDouble`, 16 threads inserting into 16 tables to 200 commits, acquire
+  timeout 5 s, host load ~50 on 20 cores, each case run twice: at pool size 4, p50 379 ms and p95 458 to 530 ms, 649
+  waits for a connection and no timeout, no announcement fell back to `no_row`; the same with the row write replaced by
+  a direct publish, p50 260 to 270 ms, p95 303 to 316 ms; emission off, p50 245 ms, p95 287 to 295 ms. The rows moved
+  the p50 by about 110 ms at size 4, twenty times the row step's own cost: the writes queue for four connections. At
+  size 16 the p50 was 310 ms (p95 374 ms) and at size 20 300 to 303 ms (p95 428 to 493 ms, noisy at that load). So
+  the chart derives the pool's size: `postgres.catalog.pool.size` 0 (the default) renders
+  `catalog.maxConcurrentWrites` + 4, 20 at the defaults, a connection for each write admitted at once (each holds at
+  most one at a time) and four for the doors that only read and the catalog's timers; a size git sets wins. The server's
+  connection limit grows by 16 a catalog replica at the defaults (`docs/OPERATORS.md`).
+  Against the base (b0e95a636, the object-store outbox: stage, publish, drop, on a moto S3 server), measured 2026-11-30
+  with the same harness, same Postgres and host, three rounds back to back, each round the base at pool 4, then this
+  change at pool 4 and at pool 20 (host load per run in brackets): base p50 858 / 748 / 533 ms, p95 1297 / 1066 / 815 ms
+  (60 / 66 / 50); this change at pool 4 p50 441 / 402 / 267 ms, p95 536 / 472 / 362 ms (63 / 63 / 43); at pool 20 p50
+  381 / 236 / 225 ms, p95 534 / 398 / 371 ms (64 / 59 / 42). Every run 200 commits answered 200, 216 events on the
+  bus, no pool timeout, no failed stage and nothing left in the outbox. Round by round, a commit's request at pool 4
+  took about half the base's p50 and 40 to 45 % of its p95; moto is a Python server, so the base's outbox cost against
+  RustFS or a platform S3 is lower than here and was not measured.
 - **Query performance:** the relay's read is bounded by `LIMIT` and an index on its predicate; sent rows are pruned so
   the table stays small.

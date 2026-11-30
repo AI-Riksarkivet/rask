@@ -38,12 +38,13 @@ from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_ids
 from catalog.core.config import DATABASE_APPLICATION_NAME, CatalogReadBounds, Settings, get_settings
 from catalog.core.control_signing import control_sign
-from catalog.core.lineage_emit import make_emitter
 from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
 from catalog.services import provenance_namespace, warehouses
-from catalog.services.owed_control import OwedPublisher, make_catalog_control
+from catalog.services.owed_control import make_catalog_control
+from catalog.services.owed_lineage import LineageWiring, make_emitter
+from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
 from lakehouse.events.signing import SigningKey, parse_published_keys
@@ -278,7 +279,7 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     _follow_control_events(app, settings, bus, loops=loops)
     # What `/readyz` answers, read in the background so the probe never waits on a dependency or a request thread
     # (`lakehouse.process.health`, ADR 0203). The store and OpenFGA gate: no door serves without them. The bus is reported
-    # only, since every announcement it carries is owed as a row or staged in an outbox first, and so is the database: only the doors that
+    # only, since every announcement it carries is owed as a row first, and so is the database: only the doors that
     # read a governance record need it, and each answers its outage itself (ADR 0230 §12). The namespace this catalog
     # serves is a fact read once here: a backend that cannot answer `namespace_id()` is no readiness fault, and per-request
     # resolution surfaces that as a domain error.
@@ -398,28 +399,33 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
         async with app_wire(app, "database", Database).reading() as session:
             return await warehouses.project_of(session, warehouse_id)
 
+    # Each event the catalog owes the bus is a row its door publishes once its transaction commits, a write's announcement
+    # and a filed lineage marker among them; with no bus the relay holds them.
+    publisher = (
+        OwedPublisher(bus, app_wire(app, "database", Database), timeout_seconds=settings.publish_timeout_seconds, lineage_topic=settings.lineage_topic)
+        if bus is not None
+        else None
+    )
     app.state.lineage_emitter = make_emitter(
         enabled=settings.lineage_emit_enabled,
-        bus=bus,
-        topic=settings.lineage_topic,
-        job_namespace=settings.lineage_job_namespace,
-        dataset_namespace=settings.lineage_dataset_namespace,
-        timeout_seconds=settings.publish_timeout_seconds,
-        project_resolver=_resolve_project,
-        # The provenance namespace's own rows are never announced (`services.provenance_namespace`).
-        unannounced=lambda namespace, operation: provenance_namespace.is_unannounced(namespace, operation, settings),
-        outbox_uri=settings.lineage_outbox_uri,
-        storage_options=settings.storage_options,
-        # The catalog's self-description for the standard `catalog` facet ([[LIN-002]]): the Lance
-        # Namespace implementation it is reached through, and where the data it governs physically
-        # lives. Both are read from the SAME settings the catalog serves from, so the facet cannot
-        # describe a catalog other than the one answering.
-        catalog_impl=settings.impl,
-        warehouse_uri=settings.root,
-        # THIS CATALOG'S OWN SIGNING KEY ([[LH-064]]), or None for an estate with no store or no identity. The holder
-        # is built here and started with the app below: an emitter never reaches for the store itself.
-        signing=signing,
-        commit_ids=commit_ids,
+        publisher=publisher,
+        wiring=LineageWiring(
+            job_namespace=settings.lineage_job_namespace,
+            dataset_namespace=settings.lineage_dataset_namespace,
+            project_resolver=_resolve_project,
+            # The provenance namespace's own rows are never announced (`services.provenance_namespace`).
+            unannounced=lambda namespace, operation: provenance_namespace.is_unannounced(namespace, operation, settings),
+            # The catalog's self-description for the standard `catalog` facet ([[LIN-002]]): the Lance
+            # Namespace implementation it is reached through, and where the data it governs physically
+            # lives. Both are read from the SAME settings the catalog serves from, so the facet cannot
+            # describe a catalog other than the one answering.
+            catalog_impl=settings.impl,
+            warehouse_uri=settings.root,
+            # THIS CATALOG'S OWN SIGNING KEY ([[LH-064]]), or None for an estate with no store or no identity. The holder
+            # is built here and started with the app below: an emitter never reaches for the store itself.
+            signing=signing,
+            commit_ids=commit_ids,
+        ),
     )
     # Control-plane change-events (opt-in): each is a row the catalog owes the bus, written with the change it announces
     # where that change is a row, and published on the same connection, from whose stream the poll endpoint reads; the
@@ -427,24 +433,16 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     # relay of events owed publishes each row verbatim, never a re-serialization of the model, so it cannot go through
     # `control_emitter`. `None` when the chart names this process no bus.
     app.state.bus = bus
-    # A filed lineage marker is a row too, published by the door that marked it owed; with no bus the relay holds it.
-    app.state.owed_publisher = (
-        OwedPublisher(bus, app_wire(app, "database", Database), timeout_seconds=settings.publish_timeout_seconds, lineage_topic=settings.lineage_topic)
-        if bus is not None
-        else None
-    )
+    app.state.owed_publisher = publisher
     app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
-        bus=bus,
-        database=app_wire(app, "database", Database),
-        timeout_seconds=settings.publish_timeout_seconds,
+        publisher=publisher,
         # SIGNED AS THIS CATALOG ([[XC-078]]), with the holder the lineage emitter signs with, for the person each event
         # names, BEFORE its row is written; None for a catalog with no store or no identity. An event owed with its change
         # that it cannot sign fails that change's transaction; one emitted after its change is withheld and counted. The
         # relay signs nothing: it delivers only rows that verify as signed by the identity of the holder `attach_signing`
         # above published, against the keys that identity publishes.
         sign=control_sign(signing) if signing is not None else None,
-        lineage_topic=settings.lineage_topic,
     )
 
 

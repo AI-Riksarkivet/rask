@@ -21,7 +21,8 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
-from catalog.core.lineage_emit import BusEmitter
+from catalog.services.owed_lineage import BusEmitter, LineageWiring
+from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
 from tests.app_state import app_of
@@ -43,14 +44,10 @@ def _rows(*ids: int) -> pa.Table:
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
     """The bus the catalog publishes on, which keeps every lineage event as the lineage service would receive it."""
     bus = BusDouble()
-    emitter = BusEmitter(
-        bus,
-        "lineage.events.v1",
-        job_namespace="lance-catalog",
-        dataset_namespace="lance-namespace://localhost/api/catalog",
-        timeout_seconds=5.0,
-    )
-    monkeypatch.setattr(app_of(real_ns_client).state, "lineage_emitter", emitter, raising=False)
+    state = app_of(real_ns_client).state
+    publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
+    emitter = BusEmitter(publisher, LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog"))
+    monkeypatch.setattr(state, "lineage_emitter", emitter, raising=False)
     return bus
 
 

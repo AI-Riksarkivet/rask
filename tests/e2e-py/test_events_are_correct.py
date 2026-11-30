@@ -1,6 +1,6 @@
 """Criterion 4, events are correct, read off one drive of the shared scenario (XC-094, `byo_scenario`).
 
-Delivery durability is proven elsewhere (the outbox and chaos drills); that an event arrives says nothing about
+Delivery durability is proven elsewhere (the events-owed tests and the chaos drills); that an event arrives says nothing about
 whether what arrived is right. This module captures every event the scenario causes, as the bus stored it and as
 lineage's feed serves it, and holds them to six claims:
 
@@ -273,7 +273,7 @@ def captured(byo_tenant: Tenant, byo_run: ScenarioRun) -> Captured:
 def redelivery(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> Redelivery:
     """Cleaned's insert, published again as the bus stored it: signature and CloudEvent id intact, without the
     `Nats-Msg-Id` the stream would drop it on, so lineage receives it a second time. That is the at-least-once path
-    every consumer takes when the outbox relay re-publishes or a broker redelivers."""
+    every consumer takes when a relay re-publishes or a broker redelivers."""
     pipeline = byo_tenant.pipeline
     insert = [row for row in captured.feed if _commit(row) == (byo_run.cleaned_table, "insert", 2)]
     assert len(insert) == 1, f"the feed holds {len(insert)} rows for cleaned's insert"
@@ -405,9 +405,14 @@ def test_each_event_names_the_person_it_grants_and_the_table_it_wrote_by_the_uui
 
 
 def test_each_event_is_recorded_once_and_a_redelivery_of_its_bytes_adds_nothing(captured: Captured, byo_run: ScenarioRun, redelivery: Redelivery) -> None:
+    """Each event once, and each table's commits each once, compared in version order: arrival order is no contract
+    (`docs/COMMIT-EVENTS.md` § Delivery), and lineage records several deliveries at once."""
     keys = Counter((event_identity(row["event"]), row["event_type"]) for row in captured.feed)
     commits = {
-        table: [(operation, version) for named, operation, version in map(_commit, captured.feed) if named == table]
+        table: sorted(
+            ((operation, version) for named, operation, version in map(_commit, captured.feed) if named == table),
+            key=lambda commit: (commit[1] is not None, commit[1] or 0),
+        )
         for table in (byo_run.raw_table, byo_run.cleaned_table)
     }
 

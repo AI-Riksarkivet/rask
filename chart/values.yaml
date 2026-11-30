@@ -150,7 +150,7 @@ services:
     provenanceRetainVersions: 20
     # The relay tick, on lineage's own timer: a loop in each replica, each window claimed by one conditional write
     # under the control root (`_timers/lineage-relay.json`), so the tick runs once a window whatever the replica
-    # count. Each tick drains the outbox (records and re-publishes every event a producer staged but never saw
+    # count. Each tick drains the outbox (records and re-publishes every event maintenance staged but never saw
     # acknowledged), forwards the feed to the graph backend `forward.url` names, and prunes the feed past
     # eventsRetentionDays. It needs the object store and the catalog, never the bus: the relay is what records events
     # while the bus is away. Every 30 s: the forwarder is the graph backend's only feed, so the period bounds how far
@@ -160,12 +160,13 @@ services:
       enabled: true
       # -- Seconds between two relay ticks (`LINEAGE_RELAY_PERIOD_SECONDS`); one replica runs each tick.
       periodSeconds: 30 # @schema type: integer; minimum: 1
-    # The transactional outbox: producers stage each lineage event to s3://<objectStore.bucket>/_lineage_outbox
-    # BEFORE the fire-and-forget publish, and the relay drains any survivor (a crash between the Lance commit
-    # and the publish), recording the FULL event. Staging and draining are one mechanism: the outbox without
-    # the relay stages events nothing ever drains. The cost is one S3 PUT and DELETE per lineage event.
+    # The object-store outbox of maintenance's lineage events: the worker stages each to
+    # s3://<objectStore.bucket>/_lineage_outbox BEFORE its publish, and the relay drains any survivor (a crash between
+    # the pass's commit and the publish), recording the FULL event. Staging and draining are one mechanism: the outbox
+    # without the relay stages events nothing ever drains. The cost is one S3 PUT and DELETE per event. The catalog's own
+    # announcements are rows of its database, relayed by the catalog (`catalog.eventsRelay`).
     outbox:
-      # -- Stages each lineage event to `s3://<objectStore.bucket>/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.
+      # -- Maintenance stages each of its lineage events to `s3://<objectStore.bucket>/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.
       enabled: true
     # Durable /events feed retention, in DAYS of ARRIVAL time (`received_at`, the estate's clock, never the
     # producer-supplied eventTime). Pruned on the relay tick. 0 = unbounded.
@@ -686,7 +687,7 @@ catalog:
     # version goes unpaged; the render refuses one at or past horizonSeconds, past which a version is no longer looked for.
     # -- Seconds between two walks of every claimed table for a committed version lineage's feed lacks (`LANCE_COMMIT_WALK_PERIOD_SECONDS`).
     walkPeriodSeconds: 3600 # @schema type: integer; minimum: 1
-    # -- Seconds a committed version waits before the reconciler looks for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS): longer than the inline publish and the outbox relay take to deliver it.
+    # -- Seconds a committed version waits before the reconciler looks for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS): longer than the inline publish and the catalog's relay of events owed take to deliver it.
     graceSeconds: 600
     # The feed prunes rows past services.lineage.eventsRetentionDays, so a version older than that may be on no row while
     # it was announced; the render refuses a horizon at or past the retention.
@@ -1765,8 +1766,8 @@ postgres:
       # -- Seconds between the credentials ESO issues the catalog and maintenance (each ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds >= ttlSeconds`.
       refreshSeconds: 900
     pool:
-      # -- Connections each catalog replica holds open at most to its database. The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.
-      size: 4
+      # -- Connections each catalog replica holds open at most to its database; 0 derives it as `catalog.maxConcurrentWrites` + 4 (one for each write admitted at once, which announces through the database after its commit, and four for read doors and timers). The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.
+      size: 0 # @schema type: integer; minimum: 0
       # -- Connections each maintenance worker replica holds open at most to the catalog's database: it runs one task at a time, and a task reads its table's policy in one transaction.
       maintenanceSize: 1
       # -- Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable.

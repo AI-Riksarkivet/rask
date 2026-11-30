@@ -52,7 +52,8 @@ from catalog.services.announcement_intents import (
     WarehouseEnded,
 )
 from catalog.services.events_owed import FiledEvent, FilingCursor, OwedEvent
-from catalog.services.owed_control import CatalogControl, ControlEventUnsignedError, OwedPublisher, bounded, owed_body
+from catalog.services.owed_control import CatalogControl, ControlEventUnsignedError
+from catalog.services.owed_publisher import OwedPublisher, bounded, owed_body
 from lakehouse.database import Database
 from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.control_events import CatalogControlEvent

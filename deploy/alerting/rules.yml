@@ -32,8 +32,9 @@ groups:
       # (`outbox_metrics.record_refused`), so in a running estate the series exists — this covers the
       # first tick after a fresh deploy, and a backend that drops an all-zero counter series.
       #
-      # EVERY OUTBOX SERIES NAMES ITS LANE (`lance_outbox_lane`: `lineage`), which the rules select. The catalog's control
-      # events are rows of its database, measured by its relay of events owed (the `catalog_events_owed_*` rules below).
+      # EVERY OUTBOX SERIES NAMES ITS LANE (`lance_outbox_lane`: `lineage`), which the rules select; maintenance is the one
+      # producer that stages there. The catalog's control events and write announcements are rows of its database,
+      # measured by its relay of events owed (the `catalog_events_owed_*` rules below).
       # A depth is reported only by the replica that measured it on the relay's last window, and not at all by a tick that
       # could not list the outbox, which `LakehouseTimerFailing` says.
       - alert: LineageOutboxNotDraining
@@ -123,7 +124,7 @@ groups:
           description: >-
             Publishes on the {{ $labels.lance_outbox_lane }} lane have failed for 15m. Each event is staged and its relay
             delivers it once the bus takes it, so nothing is lost while the outbox is written; every consumer of the lane
-            hears late. Read the publisher's `lineage_publish_failed` log for the bus's answer
+            hears late. Read maintenance's `maintenance_publish_failed` log for the bus's answer
             and `messaging_client_operation_duration_seconds_count` by `error_type`.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
@@ -249,7 +250,7 @@ groups:
       # not be written either is published once and no more. One a row holds (`staged="true"`) waits for the relay.
       - alert: ControlEventsLost
         expr: >-
-          (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false"}[15m])) or vector(0))
+          (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false",lance_catalog_reason!="no_row"}[15m])) or vector(0))
           + (sum(increase(maintenance_control_emit_failed_total{lance_maintenance_staged="false"}[15m])) or vector(0)) > 0
         labels:
           severity: critical
@@ -279,32 +280,53 @@ groups:
             once the bus takes it; subscribers hear late. Read the `control_publish_failed` log for the bus's answer.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A CATALOG WRITE WHOSE PROVENANCE DID NOT GET RECORDED, which nothing else in this file can see.
-      # The outbox rules above describe events that REACHED the outbox; this counts the emits that did not reach the bus,
-      # by `reason` and by whether the outbox holds the event (`staged`), the shape every lane counts in
-      # (`lakehouse.events.undelivered`). A write's announcement no outbox holds reaches lineage only when the commit
-      # reconcile announces that version from the table's log (the LH-497 rules below), so this pages on any sustained
-      # increase and the labels say which to read.
+      # AN EVENT THE CATALOG SENT WITH NO ROW BEHIND IT (`reason="no_row"`, either lane): its row could not be written,
+      # so it was published once and no relay holds it; whether that publish went out is counted under `publish` beside it.
+      # Each one is an announcement without its backstop, however seldom the catalog writes, so one in a window warns: a
+      # window of 30 minutes catches a catalog that writes once every ten. Every series exists at 0 from the start.
+      - alert: CatalogEventsSentWithoutRow
+        expr: >-
+          (sum(increase(catalog_lineage_emit_failed_total{lance_catalog_reason="no_row"}[30m])) or vector(0))
+          + (sum(increase(catalog_control_emit_failed_total{lance_catalog_reason="no_row"}[30m])) or vector(0)) > 0
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "The catalog announced changes with no row of events owed behind them"
+          description: >-
+            In the last 30 minutes the catalog could not write a row that holds one of its announcements for the relay, and
+            published it once with none: an announcement the bus did not take then is lost to the relay, a commit's waits
+            for the commit reconcile, and a control event's is gone. Read the catalog's `event_not_owed` log (ERROR for a
+            fault such as a refused grant, WARNING for an outage) and the database's health and grants on
+            `rask.events_owed`. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
+
+      # A CATALOG WRITE WHOSE ANNOUNCEMENT DID NOT REACH THE BUS when it was announced. The events-owed rules above measure
+      # rows the catalog holds; this counts the emits that did not reach the bus, by `reason` and by whether a row of events
+      # owed holds the event (`staged`), the shape every lane counts in (`lakehouse.events.undelivered`). A write's
+      # announcement no row holds reaches the bus only when the commit reconcile announces that version from the table's
+      # log (the LH-497 rules below), so this warns on any sustained increase and the labels say which to read.
       #
       # `_total` because the OTLP->Prometheus exporter suffixes counters — the identical defect this file
       # records twice already, where a rule naming the bare form matches nothing and can never fire.
       # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first
       # failure is an increase the rate reads.
       - alert: CatalogLineageEmitFailing
-        expr: sum(rate(catalog_lineage_emit_failed_total[5m])) > 0
+        expr: sum(rate(catalog_lineage_emit_failed_total{lance_catalog_reason!="no_row"}[5m])) > 0
         for: 5m
         labels:
           severity: warning
           service: catalog
         annotations:
-          summary: "Catalog writes are committing without recording their provenance"
+          summary: "Catalog write announcements are not reaching the bus when announced"
           description: >-
-            A catalog mutation committed to Lance and its lineage emit failed terminally, so lineage's feed
-            does not record that the write happened and a pipeline following `/events` never hears of it.
-            Read `lance.catalog.reason` — `publish` means the bus refused or did not answer, `unsigned` that the catalog
-            had no signing key or the event no canonical form, `derive` that its run id could not be derived while the
-            catalog's key was away — and `lance.catalog.staged`, `true` when the outbox holds the event for lineage's relay.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
+            A catalog mutation committed to Lance and its announcement did not reach the bus when it was announced, so a
+            pipeline following `/events` has not heard of it. Read `lance.catalog.reason` — `publish` means the bus
+            refused or did not answer, `unsigned` that the catalog had no signing key or the event no canonical form,
+            `derive` that its run id could not be derived while the catalog's key was away, `unbuilt` that its envelope
+            could not be built, a fault of the catalog's own whose `lineage_emit_unbuilt` ERROR log carries the
+            traceback — and `lance.catalog.staged`,
+            `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit
+            reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
       # THE MAINTENANCE TWIN OF THE RULE ABOVE: a pass's lineage event describes a committed reclamation, so one that did
       # not reach the bus leaves the feed under-reporting work that happened, and its log line alone reaches no alert.
@@ -317,7 +339,7 @@ groups:
           severity: warning
           service: maintenance
         annotations:
-          summary: "Maintenance passes are reclaiming without recording their provenance"
+          summary: "Maintenance pass events are not reaching the bus when announced"
           description: >-
             A maintenance pass committed its reclamation and its lineage event did not reach the bus, so lineage's feed
             does not record that the pass happened. Read `lance.maintenance.reason` — `unsigned` means the worker had no
@@ -344,7 +366,7 @@ groups:
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
       # LH-497: the commit is the outbox. A find is a write whose own announcement was lost between its commit and its
-      # staging, which the catalog's commit reconcile has just announced from the version log: the feed now holds it, and a
+      # row of events owed, or whose sent row the feed still lacks, which the catalog's commit reconcile has just announced from the version log: the feed now holds it, and a
       # pipeline following `/events` was late to hear of it. Any find pages, as the closes-when of the row asks.
       # THE SECOND ARM IS A POD'S FIRST FIND. This counter is labelled by operation, an open set, so a series is born at
       # its first find: its first sample is already 1 and `increase()` reads 0 across it; a series present now and absent
@@ -362,7 +384,7 @@ groups:
           description: >-
             The catalog's commit reconciler found committed versions whose own announcement lineage's feed lacked
             past the grace, and announced them from the version log. Each is an announcement lost between a commit
-            and its staging, so a pipeline following `/events` started its next hop late. Read the
+            and its row of events owed, or one whose row was sent and the feed still lacks, so a pipeline following `/events` started its next hop late. Read the
             `lance.catalog.operation` label and the catalog's `commit_reannounced` logs for the tables.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 

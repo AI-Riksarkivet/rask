@@ -17,18 +17,18 @@ records, which the branch lists as the clone it was cut from. So the walk takes 
 never by listing `tree/`, and reads each one's versions past that parent version.
 
 The edge list is read once lineage has acknowledged every message the bus held, so a missing or a duplicated edge is
-lineage's decision, never an announcement still in flight; the read then waits out an announcement the catalog left in
-its outbox for the relay. It is read the way its owner reads any table, by a stock client opening
+lineage's decision, never an announcement still in flight; the read then waits out an announcement the catalog still
+owes the bus, which its relay of events owed sends. It is read the way its owner reads any table, by a stock client opening
 `lance_catalog$provenance$edges` through the namespace: the estate's owner owns the provenance namespace through the
 estate's own warehouse
 (`catalog.services.provenance_namespace`).
 
 EVENTS. Nothing a drive caused is parked by lineage's ingest lane: `parked_since` reads the deliveries the lane keeps in
 the provenance namespace's ``refusals`` table (`lineage.api.ingest_lane`), the way the edge list is read. And the
-catalog's lineage outbox drains: `settled_outbox_depth` is its depth as lineage's admin door reports it, read once the
-settle window allows its relay to drain what is staged. The catalog's control events are rows it owes the bus, which no
-door counts: what it owes is measured by its relay (`catalog.events_owed.owed`) and paged on by
-`CatalogEventsOwedAging`.
+lineage outbox, where maintenance stages its events, drains: `settled_outbox_depth` is its depth as lineage's admin door
+reports it, read once the settle window allows its relay to drain what is staged. The catalog's control events and
+write announcements are rows it owes the bus, which no door counts: what it owes is measured by its relay
+(`catalog.events_owed.owed`) and paged on by `CatalogEventsOwedAging`.
 
 Every wait is bounded by ``within``, the scenario's settle window unless a caller needs longer: a delivery lineage hands
 back waits out its lane's 120 s delay (`services.lineage.delivery.retrySeconds`), so a drill that takes a dependency down
@@ -64,7 +64,7 @@ from lineage.services.provenance import PARKED_KEY_PREFIX, REFUSALS
 #: The namespace the catalog keeps lineage's tables in (`services.lineage.provenanceNamespace`), a namespace of the
 #: estate's own warehouse: its first segment is that warehouse's id.
 PROVENANCE_NAMESPACE = os.environ.get("LANCE_E2E_PROVENANCE_NAMESPACE", "lance_catalog$provenance")
-#: The store the lineage outbox lives in.
+#: The store the lineage outbox (maintenance's staging) lives in.
 STORE = os.environ.get("LANCE_E2E_S3", "")
 
 #: Each version of a set of tables, as ``(table, branch, version)`` with ``None`` for main, and the `rask.*`
@@ -196,7 +196,7 @@ def uuids_of(reader: Identity, tables: Iterable[str]) -> dict[str, str]:
 def recorded_edges(owner: Identity, tables: Iterable[str], *, expected: Iterable[Edge], within: float = scenario.SETTLE_SECONDS) -> list[Edge]:
     """The edge list's rows naming any of ``tables``, read by the estate's ``owner``: first once lineage has acknowledged
     every message the bus holds, then again while ``expected`` names an edge they lack and ``within`` lasts, for an
-    announcement the relay re-publishes from the catalog's outbox.
+    announcement the catalog's relay of events owed sends late.
 
     The edge list keys a governed table by its uuid ([[LH-522]]), so the rows are selected by the tables' uuids, and each
     edge is read by the names its event used (`in_name`, `out_name`), which is what ``expected`` names.
@@ -277,8 +277,8 @@ def _settled(depth: Callable[[], int], within: float) -> int:
 
 
 def settled_outbox_depth(reader: Identity, *, within: float = scenario.SETTLE_SECONDS) -> int:
-    """The depth of the catalog's lineage outbox, once its relay has had ``within`` to drain it: the committed writes
-    not yet confirmed delivered, as lineage's admin door counts them."""
+    """The depth of the lineage outbox, where maintenance stages its events, once its relay has had ``within`` to drain
+    it: the passes' events not yet confirmed delivered, as lineage's admin door counts them."""
     return _settled(lambda: int(scenario.ok(reader.http.get(f"{scenario.LINEAGE}/admin/dlq", params={"limit": 1}, timeout=30))["depth"]), within)
 
 

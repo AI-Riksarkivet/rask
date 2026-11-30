@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from catalog.core.lineage_emit import EmitFields, InputRef, OriginatorBoundEmitter, _BaseLineageEmitter, emit_write_event
+from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter, emit_write_event
 from catalog.core.run_context import RunContext
 from lakehouse.events.lineage_events import DatasetUuids
 from tests.lineage_emitter_double import LineageEmitterDouble
@@ -79,7 +79,7 @@ class TestTheHeaderIsAClaimAndIsBounded:
 # implementation that misses one silently DROPS it, which for `originator` is a row in the wrong person's inbox.
 
 
-class _RecordingEmitter(_BaseLineageEmitter):
+class _RecordingEmitter(BaseLineageEmitter):
     """A real emitter with a recording transport — the bundle must survive the whole chain."""
 
     _job_namespace = "test"

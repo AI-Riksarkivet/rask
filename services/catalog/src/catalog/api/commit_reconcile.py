@@ -1,12 +1,24 @@
 """The tick that announces every committed version lineage's feed lacks: the commit is the outbox ([[LH-497]]).
 
-A write is announced after its commit (`catalog.core.lineage_emit`), and a crash between the commit and the staging of
-its event loses the announcement while the version stays committed, so a pipeline following ``/events?since=`` never
-starts its next hop. This tick finds such a version from the table's own version log
-(`catalog.services.commit_reconcile`) and announces it, as the catalog announced it the first time: the same event,
-under the run id derived from the commit, signed by the catalog for the author it recorded authorizing the commit (ADR
-0187). A late original and the re-announcement are then one run, which lineage's feed records once, on the catalog's
-signature either way.
+A write is announced after its commit, as a row the catalog owes the bus (`catalog.services.owed_lineage`), and a crash
+between the commit and that row loses the announcement while the version stays committed, so a pipeline following
+``/events?since=`` never starts its next hop. This tick finds such a version from the table's own version log
+(`catalog.services.commit_reconcile`) and seals it as the catalog announced it the first time: the same event, under
+the run id derived from the commit, signed by the catalog for the author it recorded authorizing the commit (ADR 0187).
+Its event id is the one the commit's own row holds or would hold, and the tick announces it by that row's state
+(`catalog.services.owed_publisher.OwedPublisher.reannounce`), a path no door takes:
+
+* no row: one is written owed and published, as a door does; counted and audited as re-announced once the bus took it,
+  and left to the relay, uncounted, where it did not;
+* a row owed: the relay sends it, so the tick does nothing, and neither counts, logs nor audits it;
+* a row sent, whose commit the feed lacks all the same (a stream purged or recreated, its limits hit, a delivery
+  parked): its stored body is published again, which the stream stores again outside its duplicate window and lineage
+  records once by its key; counted and audited as re-announced only when the bus took it, and as unreadable otherwise;
+* a row refused: nothing is published; counted on ``catalog.commit_reconcile.refused``, an operator's to ask for again
+  or end at the refused events door, and never audited as announced.
+
+An event the catalog sends unsigned by design (a write nobody authenticated, while it signs) is never written as a row,
+and the tick does not announce it again either: no row could prove it the catalog's.
 
 Each find is counted on ``catalog.commit_reconcile.reannounced``, each version the catalog recorded no author for on
 ``catalog.commit_reconcile.unauthored``, and each ref whose log could not be read on ``catalog.commit_reconcile.unreadable``,
@@ -34,6 +46,7 @@ lands once on the feed; a mark one writes lower than another's costs a re-read, 
 import logging
 from datetime import UTC, timedelta
 from functools import partial
+from typing import Literal
 
 from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
@@ -47,8 +60,10 @@ from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import CatalogLineageSettings, Settings
 from catalog.core.identifiers import parse_identifier
-from catalog.core.lineage_emit import LineageEmitter, emit_write_event, run_inputs
+from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
 from catalog.services import commit_reconcile, erasure_derived, table_claims
+from catalog.services.events_owed import OwedEvent
+from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, owed_body, said
 from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
@@ -68,8 +83,9 @@ _reannounced = _meter.create_counter(
     "catalog.commit_reconcile.reannounced",
     unit="{commit}",
     description="Committed versions whose announcement lineage's feed lacked past the grace, announced again from the "
-    "version log ([[LH-497]]), by operation. Each is an announcement lost between a commit and its staging: a pipeline "
-    "following the feed was not told until now.",
+    "version log ([[LH-497]]), by operation: one whose row was never written, written now and published, or one whose row "
+    "was sent and the feed still lacks, published again and taken by the bus. A pipeline following the feed was not told "
+    "until now.",
 )
 _unreadable = _meter.create_counter(
     "catalog.commit_reconcile.unreadable",
@@ -91,6 +107,13 @@ _late_derived_unwatched = _meter.create_counter(
     description="Ticks whose watch for late derived tables could not read the obligations, the input record, the edge list "
     "or a claim (ADR 0183): until it can, no late derived table is found.",
 )
+_refused = _meter.create_counter(
+    "catalog.commit_reconcile.refused",
+    unit="{commit}",
+    description="Committed versions the feed lacks whose announcement's row the relay refused for good: nothing is published "
+    "again; each is listed at the refused events door (`GET /management/v1/events-owed/refused`) for an operator to ask "
+    "for again or end.",
+)
 _unauthored = _meter.create_counter(
     "catalog.commit_reconcile.unauthored",
     unit="{commit}",
@@ -103,7 +126,7 @@ def create_series() -> None:
     """Create each unlabelled counter's series at 0 when the catalog starts its timers, so its first count is an
     increase an alert can read: a series born at 1 has no 0 before it. `catalog.commit_reconcile.reannounced` is counted
     by operation, an open set, so its alert reads a new series as its first find."""
-    for counter in (_unreadable, _late_derived, _late_derived_unwatched, _unauthored):
+    for counter in (_unreadable, _late_derived, _late_derived_unwatched, _unauthored, _refused):
         counter.add(0)
 
 
@@ -115,6 +138,7 @@ class CommitReconcileTick(BaseModel):
     reannounced: int = 0
     unauthored: int = 0
     unreadable: int = 0
+    refused: int = 0
     late_derived: int = 0
 
 
@@ -218,9 +242,14 @@ def _feed_location(settings: CatalogLineageSettings, ns: LanceNamespace) -> str 
 
 async def _announce(
     emitter: LineageEmitter, *, request: Request, settings: Settings, so: StorageOptions, table: _LiveTable, commit: commit_reconcile.Commit
-) -> None:
-    """Announce ``commit`` as its door announced it, for the author the catalog recorded authorizing it, in the trace of the
-    request that made it (ADR 0209), and audit the announcement."""
+) -> Reannouncement:
+    """Announce ``commit`` again by the state of its row, as its door announced it, for the author the catalog recorded
+    authorizing it, in the trace of the request that made it (ADR 0209); ``PENDING`` where it is not the tick's to
+    announce (its row is owed, emission is off, or the catalog sends it unsigned by design).
+
+    Raises:
+        Exception: The version could not be read back or sealed, or the catalog's database did not take its row.
+    """
     readback = await run_in_threadpool(
         versions.read_version_and_schema,
         table.location,
@@ -230,33 +259,30 @@ async def _announce(
         pin_version=commit.version,
         branch=commit.branch,
     )
-    with continuing(commit.traceparent):
-        await emit_write_event(
-            emitter,
-            table.segments,
-            author=commit.author,
-            version=commit.version,
-            operation=commit.operation,
-            uuids=ObjectUuids(request, settings, resolver=Resolver(request, settings)),
-            known=table.uuids,
-            branch=commit.branch,
-            branch_identifier=commit.branch_identifier,
-            schema_fields=readback.schema_fields,
-            source_uri=readback.uri or table.location,
-            inputs=run_inputs(commit.run),
-            run=commit.run,
-            commits_rows=commit.commits_rows,
-            event_time=commit.committed_at,
-        )
-    audit(
-        AuditAction.COMMIT_VERSION_ANNOUNCED,
-        AuditOutcome.SUCCESS,
-        subject=commit.author,
-        **about_table(fga_ids.canonical_object_id(table.segments), table.uuids.table_uuid),
+    publisher = app_wire(request, "owed_publisher", OwedPublisher, none_is_off=True)
+    written = WrittenCommit(
+        segments=table.segments,
+        author=commit.author,
         version=commit.version,
         operation=commit.operation,
+        known=table.uuids,
         branch=commit.branch,
+        branch_identifier=commit.branch_identifier,
+        schema_fields=readback.schema_fields,
+        source_uri=readback.uri or table.location,
+        inputs=run_inputs(commit.run),
+        run=commit.run,
+        commits_rows=commit.commits_rows,
+        event_time=commit.committed_at,
     )
+    with continuing(commit.traceparent):
+        try:
+            envelope = await seal_write_event(emitter, written, uuids=ObjectUuids(request, settings, resolver=Resolver(request, settings)))
+        except UnsignedMarkerError:
+            envelope = None
+        if envelope is None or publisher is None:
+            return Reannouncement(outcome=Reannounced.PENDING)
+        return await publisher.reannounce(OwedEvent(event_id=envelope.id, topic="lineage", body=owed_body(envelope)))
 
 
 async def tick(ctx: Tick) -> CommitReconcileTick:
@@ -335,12 +361,21 @@ async def _reconcile(ctx: Tick, claims: list[LocationClaim], *, event: str) -> _
         else:
             read.add(table_uuid)
         total = total.plus(reconciled)
-    reannounced, unauthored, unreadable = total.reannounced, total.unauthored, total.unreadable
+    reannounced, unauthored, unreadable, refused = total.reannounced, total.unauthored, total.unreadable, total.refused
     log.info(
         event,
-        extra={"tables": len(tables), "reannounced": reannounced, "unauthored": unauthored, "unreadable": unreadable, "late_derived": late_derived},
+        extra={
+            "tables": len(tables),
+            "reannounced": reannounced,
+            "unauthored": unauthored,
+            "unreadable": unreadable,
+            "refused": refused,
+            "late_derived": late_derived,
+        },
     )
-    done = CommitReconcileTick(tables=len(tables), reannounced=reannounced, unauthored=unauthored, unreadable=unreadable, late_derived=late_derived)
+    done = CommitReconcileTick(
+        tables=len(tables), reannounced=reannounced, unauthored=unauthored, unreadable=unreadable, refused=refused, late_derived=late_derived
+    )
     return _Done(tick=done, read=frozenset(read), unread=unread)
 
 
@@ -358,13 +393,14 @@ class _Pass(BaseModel):
 
 
 class _Reconciled(BaseModel):
-    """How many versions a reconcile re-announced, found unauthored and could not read."""
+    """How many versions a reconcile re-announced, found unauthored, could not read, and found refused."""
 
     model_config = ConfigDict(frozen=True)
 
     reannounced: int = 0
     unauthored: int = 0
     unreadable: int = 0
+    refused: int = 0
 
     def plus(self, other: _Reconciled) -> _Reconciled:
         """The two counts added."""
@@ -372,12 +408,13 @@ class _Reconciled(BaseModel):
             reannounced=self.reannounced + other.reannounced,
             unauthored=self.unauthored + other.unauthored,
             unreadable=self.unreadable + other.unreadable,
+            refused=self.refused + other.refused,
         )
 
 
 async def _reconcile_table(table: _LiveTable, *, tick_pass: _Pass) -> _Reconciled:
     """Announce every committed version of ``table`` past the grace that the tick's feed lacks, and count what it did."""
-    reannounced = unauthored = unreadable = 0
+    reannounced = unauthored = unreadable = refused = 0
     settings, so = tick_pass.settings, tick_pass.so
     try:
         found = await run_in_threadpool(
@@ -404,24 +441,50 @@ async def _reconcile_table(table: _LiveTable, *, tick_pass: _Pass) -> _Reconcile
         if scan.unauthored:
             _unauthored.add(len(scan.unauthored))
             log.error("commit_unauthored", extra={"table": table.segments, "versions": list(scan.unauthored), "branch": scan.branch})
-        reannounced += announced.count(True)
-        unreadable += announced.count(False)
+        reannounced += announced.count("reannounced")
+        unreadable += announced.count("unreadable")
+        refused += announced.count("refused")
         unauthored += len(scan.unauthored)
-    return _Reconciled(reannounced=reannounced, unauthored=unauthored, unreadable=unreadable)
+    return _Reconciled(reannounced=reannounced, unauthored=unauthored, unreadable=unreadable, refused=refused)
 
 
-async def _reannounce(commit: commit_reconcile.Commit, *, table: _LiveTable, tick_pass: _Pass) -> bool:
-    """Announce one missing version of ``table``; whether it was announced, a version this tick cannot open or announce
-    being counted unreadable and left for the next tick."""
+type _Tally = Literal["reannounced", "pending", "unreadable", "refused"]
+
+
+async def _reannounce(commit: commit_reconcile.Commit, *, table: _LiveTable, tick_pass: _Pass) -> _Tally:
+    """Announce one missing version of ``table`` again by the state of its row, and say how the tick counts it: a version
+    this tick cannot open, seal or publish again is counted unreadable and left for the next tick."""
+    where = {"table": table.segments, "version": commit.version, "branch": commit.branch}
     try:
-        await _announce(tick_pass.emitter, request=tick_pass.request, settings=tick_pass.settings, so=tick_pass.so, table=table, commit=commit)
+        done = await _announce(tick_pass.emitter, request=tick_pass.request, settings=tick_pass.settings, so=tick_pass.so, table=table, commit=commit)
     except Exception as exc:  # noqa: BLE001 — one version this tick cannot announce must not stop the others
-        log.error("commit_reannounce_failed", extra={"table": table.segments, "version": commit.version, "branch": commit.branch, "error": str(exc)[:300]})
+        log.error("commit_reannounce_failed", extra={**where, "error": str(exc)[:300]}, exc_info=exc)
         _unreadable.add(1)
-        return False
-    _reannounced.add(1, {"lance.catalog.operation": commit.operation})
-    log.warning("commit_reannounced", extra={"table": table.segments, "version": commit.version, "branch": commit.branch, "operation": commit.operation})
-    return True
+        return "unreadable"
+    match done.outcome:
+        case Reannounced.PENDING:
+            return "pending"
+        case Reannounced.REFUSED:
+            _refused.add(1)
+            log.warning("commit_reannounce_refused", extra={**where, "operation": commit.operation})
+            return "refused"
+        case Reannounced.UNSENT:
+            log.error("commit_reannounce_failed", extra={**where, "error": said(done.failure) if done.failure else ""}, exc_info=done.failure)
+            _unreadable.add(1)
+            return "unreadable"
+        case Reannounced.WRITTEN | Reannounced.RESENT:
+            _reannounced.add(1, {"lance.catalog.operation": commit.operation})
+            log.warning("commit_reannounced", extra={**where, "operation": commit.operation, "outcome": done.outcome.value})
+            audit(
+                AuditAction.COMMIT_VERSION_ANNOUNCED,
+                AuditOutcome.SUCCESS,
+                subject=commit.author,
+                **about_table(fga_ids.canonical_object_id(table.segments), table.uuids.table_uuid),
+                version=commit.version,
+                operation=commit.operation,
+                branch=commit.branch,
+            )
+            return "reannounced"
 
 
 async def _watch_released(settings: Settings, estate: LanceNamespace, so: StorageOptions) -> int:

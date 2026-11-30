@@ -36,9 +36,9 @@ from openfga_sdk.client.models import ClientWriteRequest
 
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.core.lineage_emit import BusEmitter
 from catalog.services import clone_ending_records
-from catalog.services.owed_control import OwedPublisher
+from catalog.services.owed_lineage import BusEmitter, LineageWiring
+from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
@@ -242,16 +242,11 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
     with TestClient(app, headers=bearer) as client:
         store = _Outage(app.state.fga, openfga_store)
         monkeypatch.setattr(app.state, "fga", store)
-        emitter = BusEmitter(
-            bus,
-            "lineage.events.v1",
-            job_namespace="lance-catalog",
-            dataset_namespace="lance-namespace://localhost/api/catalog",
-            timeout_seconds=5.0,
-        )
+        # Each announcement is a row the door publishes once it is owed.
+        publisher = OwedPublisher(bus, app.state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
+        emitter = BusEmitter(publisher, LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog"))
         monkeypatch.setattr(app.state, "lineage_emitter", emitter, raising=False)
-        # A filed marker is a row the door publishes once it marks it owed.
-        monkeypatch.setattr(app.state, "owed_publisher", OwedPublisher(bus, app.state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1"))
+        monkeypatch.setattr(app.state, "owed_publisher", publisher)
         for path, body in (
             ("/management/v1/projects", {"id": PROJECT}),
             ("/management/v1/warehouses", {"id": WAREHOUSE, "project": PROJECT, "bucket": bucket}),

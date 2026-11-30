@@ -1,7 +1,7 @@
 """Find every committed version whose announcement is not on lineage's feed: the commit is the outbox ([[LH-497]]).
 
-The catalog announces a write after its commit, by staging the event in its object-store outbox and publishing it, and a
-crash between the commit and the stage loses the announcement. The version itself is not lost: the catalog recorded the
+The catalog announces a write after its commit, by writing the event as a row it owes the bus and publishing it (ADR
+0230 §7), and a crash between the commit and the row loses the announcement. The version itself is not lost: the catalog recorded the
 caller it authorized every commit for (:mod:`lakehouse.records.commit_records`, ADR 0187), a catalog door's commit
 names its lineage operation (``rask.operation``), and an announcement's run id is derived from the commit itself
 (:mod:`catalog.core.commit_ids`). So each table's own version log is the outbox: a pass reads each ref's versions after
@@ -14,8 +14,8 @@ table renamed since its write is not announced again under its new name. The row
 in-process, as the catalog reads any table it governs, bounded below by the oldest commit the pass looks for.
 
 A version is looked for only once it is older than the grace (``LANCE_COMMIT_RECONCILE_GRACE_SECONDS``): the inline
-publish and the outbox relay deliver a commit's own announcement well within it, and announcing one they are still
-delivering would only be a duplicate, which the derived run id lands once anyway.
+publish and the relay of events owed deliver a commit's own announcement well within it, and an announcement of one
+still owed is that row, under the one event id the derived run id gives both, so it goes out once either way.
 
 A REGISTERED table is looked at only after its register ([[LH-550]]). The versions a register attaches were committed
 past every door, so the catalog announced none of them and vouches for no ``rask.author`` they carry; the register's own

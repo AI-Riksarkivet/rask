@@ -31,7 +31,7 @@ from opentelemetry import metrics
 from pydantic import ValidationError
 
 from catalog.api.events_relay import published_keys
-from catalog.services.owed_control import bounded
+from catalog.services.owed_publisher import bounded
 from lakehouse.events.bus_delivery import Delivery
 from lakehouse.events.control_events import CONTROL_TOPIC, CatalogControlEvent, control_signer_role
 from lakehouse.events.door_verdict import DoorMode, DoorVerdict

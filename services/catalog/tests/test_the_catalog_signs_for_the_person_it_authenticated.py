@@ -313,13 +313,15 @@ def test_a_change_whose_event_the_bus_did_not_take_reaches_it_as_the_catalog_sig
     boot: Boot, bus: BusDouble, event_signer: Any
 ) -> None:
     """A namespace's policy is a row, its event owed in the set's transaction; the namespace is made in the store, its
-    event owed right after. Neither reaches the bus at its door, and the relay delivers both, in the order they were
-    written, each under its own id as its message id, signed for the person and in the request's trace."""
+    event owed right after, and so is a commit's announcement, owed right after its Lance commit. None reaches the bus at
+    its door, and the relay delivers each, in the order they were written, under its own id as its message id, signed for
+    the person and in the request's trace."""
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
     bus.failing = TimeoutError("the bus did not answer")
     assert client.post("/v1/namespace/lance_catalog$db/create", json={}, headers=_TRACED).status_code == 200
     assert client.post("/management/v1/namespace/lance_catalog$db/policy/set", json={"retain_versions": 3}, headers=_TRACED).status_code == 200
+    assert client.post("/v1/table/lance_catalog$db$t/create", content=_rows(), headers=ARROW_STREAM | _TRACED).status_code == 200
     bus.failing = None
 
     tick = _relayed(client)
@@ -327,11 +329,17 @@ def test_a_change_whose_event_the_bus_did_not_take_reaches_it_as_the_catalog_sig
     assert [(event["action"], _control_verdict(event, pair.public)) for event in _on(bus, CONTROL_TOPIC)] == [
         ("namespace_created", (CATALOG, PERSON_USER)),
         ("policy_set", (CATALOG, PERSON_USER)),
+        ("table_created", (CATALOG, PERSON_USER)),
     ]
-    assert [sent.message_id for sent in bus.sent] == [sent.event["event_id"] for sent in bus.sent]
-    assert (tick.sent, tick.refused, tick.backlog.owed if tick.backlog else None) == (2, 0, 0), tick
+    announced = _on(bus, LINEAGE_TOPIC)
+    verified = [verify_signature(event, source=_Published(pair.public), signers=frozenset({CATALOG}), delegators=frozenset({CATALOG})) for event in announced]
+    assert [(event["run"]["facets"]["rask_lance"]["operation"], v.identity, v.on_behalf_of) for event, v in zip(announced, verified, strict=True)] == [
+        ("create_table", CATALOG, PERSON)
+    ]
+    assert [sent.message_id for sent in bus.sent] == [sent.envelope["id"] for sent in bus.sent]
+    assert (tick.sent, tick.refused, tick.backlog.owed if tick.backlog else None) == (4, 0, 0), tick
     # Written and delivered in the trace of the request that made it, not in the relay tick's own ([[XC-048]], ADR 0209).
-    assert [trace_id_of(sent.envelope["traceparent"]) for sent in bus.sent] == [_TRACE, _TRACE]
+    assert [trace_id_of(sent.envelope["traceparent"]) for sent in bus.sent] == [_TRACE] * 4
 
 
 #: Another identity the estate lists as a signer, whose signature is no authority over the catalog's own rows.
@@ -341,7 +349,7 @@ MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None = None) -> str:
     """Write ``event`` as a row owed past every door, as a writer of the table other than the catalog could, under its own
     id or the id ``under``, on the lineage lane where it is a lineage event; the row's id."""
-    from catalog.services.owed_control import owed_body
+    from catalog.services.owed_publisher import owed_body
     from lakehouse.events.cloud_events import control_envelope, lineage_envelope
 
     topic = "lineage" if "eventTime" in event else "control"

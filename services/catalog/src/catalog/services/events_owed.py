@@ -5,7 +5,8 @@ A change whose own record is a row of the catalog's database writes its event in
 the change and its event commit together or not at all; a change made in OpenFGA or the object store writes its event in
 a transaction of its own right after it. Each row carries the signed envelope exactly as it is published, and one event
 id is one row: a write under an id a row already holds keeps that row and answers what it holds. After its transaction
-commits a door publishes the row and marks it sent (:func:`mark_sent`); the relay publishes what stays owed, in the
+commits a door publishes the row and marks it sent (:func:`mark_sent`); the commit reconcile reads or writes the row of an
+event it announces again by its state (:func:`hold`); the relay publishes what stays owed, in the
 order the rows were written (:func:`owed_batch`), and keeps a row the bus can never take, refused with its reason
 (:func:`mark_refused`), until an operator asks for it again (:func:`ask_again`) or ends it (:func:`end_refused`). The relay reads by state, never by a
 cursor, so a row that commits after a later one is not passed over.
@@ -26,19 +27,20 @@ from typing import Any, Final
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, DateTime, Interval, RowMapping, case, cast, delete, func, literal, tuple_, update
+from sqlalchemy import ColumnElement, DateTime, Interval, RowMapping, case, cast, delete, func, literal, literal_column, tuple_, update
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.orm import Mapped
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.core.rows import EventOwedRow, EventTopic
+from catalog.core.rows import EventOwedRow, EventState, EventTopic
 
 
 __all__ = [
     "Backlog",
     "FiledEvent",
     "FilingCursor",
+    "HeldEvent",
     "OwedEvent",
     "RefusedEvent",
     "RefusedPage",
@@ -48,6 +50,7 @@ __all__ = [
     "end_refused",
     "filed_on",
     "filings_past_lease",
+    "hold",
     "intend",
     "mark_filing_owed",
     "mark_owed",
@@ -152,6 +155,37 @@ async def owe(session: AsyncSession, events: Sequence[OwedEvent]) -> list[OwedEv
         )
     )
     return [OwedEvent(event_id=row["event_id"], topic=row["topic"], body=row["body"]) for row in held.mappings() if row["state"] == "owed"]
+
+
+class HeldEvent(BaseModel):
+    """The row an event id names, as :func:`hold` found or wrote it: the event it holds, its state, and whether this write
+    made it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    event: OwedEvent
+    state: EventState
+    written: bool
+
+
+async def hold(session: AsyncSession, event: OwedEvent) -> HeldEvent:
+    """The row of ``event``'s id in ``session``'s transaction: written owed where none stands, else the row that stands,
+    unchanged, whatever its state. Two writers of one id at once are decided by the key: the second waits on the first's
+    row and answers it as standing."""
+    statement = insert(EventOwedRow).values(event_id=event.event_id, topic=event.topic, body=event.body, state="owed")
+    # A conflict sets the key to itself, so the row that holds the id is returned unchanged; a tuple the statement inserted
+    # has no deleting transaction yet (`xmax` 0), which tells it from one it found.
+    held = await session.exec(
+        statement.on_conflict_do_update(index_elements=["event_id"], set_={"event_id": statement.excluded.event_id}).returning(
+            col(EventOwedRow.event_id),
+            col(EventOwedRow.topic),
+            col(EventOwedRow.body),
+            col(EventOwedRow.state),
+            literal_column("xmax = 0").label("written"),
+        )
+    )
+    row = held.mappings().one()
+    return HeldEvent(event=OwedEvent(event_id=row["event_id"], topic=row["topic"], body=row["body"]), state=row["state"], written=row["written"])
 
 
 async def mark_sent(session: AsyncSession, event_ids: Sequence[str]) -> None:

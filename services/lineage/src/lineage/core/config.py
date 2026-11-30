@@ -120,10 +120,10 @@ class LineageRelay(BaseSettings):
     # Required with a period: a relay that could not claim would run on every replica.
     timer_root: str = Field(default="", alias="LINEAGE_TIMER_ROOT")
 
-    # #4: the durable lineage-outbox prefix (shared with the producers that stage there). When set, the relay
-    # tick DRAINS it — re-ingesting any event a producer staged but whose publish never got acked (a crash
-    # between the Lance commit and the publish), then deleting it. Empty = drain disabled. Must point at the
-    # SAME object-store prefix as ``LANCE_LINEAGE_OUTBOX_URI`` and ``MAINTENANCE_LINEAGE_OUTBOX_URI``.
+    # #4: the durable lineage-outbox prefix, maintenance's: the worker stages each of its lineage events there. When
+    # set, the relay tick DRAINS it — re-ingesting any event staged but whose publish never got acked (a crash between
+    # the pass's commit and the publish), then deleting it. Empty = drain disabled. Must point at the SAME object-store
+    # prefix as ``MAINTENANCE_LINEAGE_OUTBOX_URI``; the catalog stages nothing there (its events are rows it owes).
     outbox_uri: str = Field(default="", alias="LINEAGE_OUTBOX_URI")
     # Max staged events one relay tick drains, OLDEST FIRST (docs/adr/0004-p1-2-bounded-oldest-first-outbox-drain.md P1.2 (bounded drain)).
     # The drain used to materialise the ENTIRE prefix in memory, so a backlog — precisely the situation the

@@ -231,7 +231,9 @@ refused to plan is picked up by its table's next scheduled pass.
 ## Outbox not draining
 
 **Symptom.** `outbox_depth` sustained > 0 and `outbox_oldest_age_seconds` climbing (the "alertable pair" panel), under
-`lance_outbox_lane="lineage"`: the lineage outbox, which lineage's relay drains.
+`lance_outbox_lane="lineage"`: the lineage outbox, where maintenance stages its lineage events and lineage's relay
+drains them. The catalog stages nothing there: its announcements are rows it owes the bus
+([Events owed not sent](#events-owed-not-sent)).
 
 **Cause.** An outbox stages each event durably before publishing; its relay drains it. A sustained
 non-zero depth means the relay isn't draining — usually the lineage service or NATS is unhealthy. A relay tick that
@@ -251,8 +253,9 @@ the outbox prefix is mended.
 or `CatalogEventsIntendedPastLease` (warning): `catalog_events_owed_oldest_intended_age_seconds` past 1800 s; or
 `CatalogEventsFilingDeletedUnread` (warning): the relay deleted a filing it could not read.
 
-**Cause.** Every control event is a row the catalog owes the bus (ADR 0230 §7), written with the change it announces and
-published by its door once that commits; the catalog's relay (`catalog-events-relay`, one replica a window) publishes
+**Cause.** Every control event, lineage marker and write's announcement is a row the catalog owes the bus (ADR 0230 §7),
+written with the change it announces (a write's right after its Lance commit) and published by its door once that
+commits; the catalog's relay (`catalog-events-relay`, one replica a window) publishes
 what the bus did not take, in the order written, under each event's id. A row owed for minutes is a bus that takes
 nothing, a relay that does not run, or keys the relay cannot verify a row with. A refused row is one the bus can never
 take: too large for it (`oversize`), no control or lineage event (`invalid`), not signed by the catalog's own key (`signature`), or holding an event under another id than its row's (`identity`).
@@ -293,8 +296,12 @@ door's commit names its operation, and the catalog's reconcile timer (`catalog-c
 `catalog.commitReconcile.graceSeconds` that lineage's feed holds no row for, on each table a door filed a commit for
 (`_commit_pending/` on the control root); the walk (`catalog-commit-walk`, every `catalog.commitReconcile.walkPeriodSeconds`)
 does the same over every claimed table, and is the one that finds a version committed past every door. A re-announced version is a write whose own
-announcement was lost between its commit and its staging: a catalog restart mid-write, or a lineage emit failing before
-the outbox staged it (`CatalogLineageEmitFailing` beside it). An unauthored one is a version the catalog recorded no
+announcement the feed lacked past the grace: lost between its commit and its row of events owed (a catalog restart
+mid-write, or a row the database refused while the bus took nothing either, `CatalogLineageEmitFailing` beside it), or
+sent and never recorded (a stream purged or recreated, its limits hit, a delivery parked), in which case the reconcile
+publishes the row's stored body again. A version whose row is still owed is the relay's (`CatalogEventsOwedAging`), and
+the reconcile does not count it; one whose row was refused is counted on `catalog_commit_reconcile_refused_total` and
+waits at the refused events door. An unauthored one is a version the catalog recorded no
 author for at that version, whatever `rask.author` or transaction uuid it carries: a manifest finalized past every catalog
 door, which only a credential that can write a final manifest can do, or a write Lance committed whose author record
 failed just after it landed (a `commit_author_unrecorded` ERROR log names that version, counted on
@@ -638,7 +645,12 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `OutboxPoisonDropped` (warning): a relay discarded a staged object it can never deliver. First check: the
   `lineage_outbox_poison_dropped` log for the object and who wrote it.
 - `CatalogEventsOwedAging` (critical), `CatalogEventsRefused` (warning): the catalog has owed an event to the bus for
-  five minutes, or holds events the bus refused. See [Events owed not sent](#events-owed-not-sent).
+  five minutes, a control event or a write's announcement, or holds events the bus refused. See
+  [Events owed not sent](#events-owed-not-sent).
+- `CatalogLineageEmitFailing` (warning): a write's announcement did not reach the bus when it was announced
+  (`lance.catalog.reason`: `publish`, `unsigned` or `derive`; `lance.catalog.staged`: whether a row of events owed holds
+  it for the relay). First check: the bus, then the catalog's `lineage_publish_failed` and
+  `lineage_emit_withheld_unsigned` logs; one no row holds is found by the commit reconcile.
 - `ControlEventsLost` (critical): a service could not publish control events that nothing holds (it could not sign
   them, or the bus refused them and no row of events owed holds them). First check: the service's readiness (its
   signing key), the bus, and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.

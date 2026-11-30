@@ -1,8 +1,8 @@
 """Phase 1's soak: a day after the acceptance, the estate still reads its drive as the criteria did (XC-090).
 
 The acceptance holds one drive of the bring-your-own scenario to the criteria the moment it ends. An estate left running
-goes on acting on what that drive made: maintenance runs its tables' passes, the outbox relays deliver what the catalog
-staged, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with `--keep-drive PATH`
+goes on acting on what that drive made: maintenance runs its tables' passes, the relays deliver what the catalog owes
+the bus and what maintenance staged, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with `--keep-drive PATH`
 (`kept_drive`), and a day later this module reads that drive again and holds the estate to three claims, reported
 together:
 
@@ -10,8 +10,8 @@ together:
    list exactly one edge for each input those commits name (criterion 1);
 2. lineage's feed names every version on every ref of the drive's tables, and holds exactly the rows it held when the
    drive was kept (criterion 4): no version below the tip is unannounced, and nothing was recorded again;
-3. estate-wide, nothing parked by lineage's ingest lane from the tenant's creation on, and both of the catalog's
-   outboxes are drained.
+3. estate-wide, nothing parked by lineage's ingest lane from the tenant's creation on, and the lineage outbox is
+   drained.
 
 These are the readings XC-090's closes-when names versions_below_tip, unknown_to_graph, the dead-lettered delta and the
 outbox depth, taken where provenance and events are kept (ADR 0158): the commits' `rask.*` properties, the Lance-stored

@@ -94,7 +94,10 @@ spec:
 
             {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}
             {{- with .Values.postgres.catalog.pool }}
-            - { name: RASK_DATABASE_POOL_SIZE, value: {{ required "postgres.catalog.pool.size is required" .size | quote }} }
+            {{- /* Each admitted write holds at most one connection at a time (its transactions run one after another and none
+            is held across a call), so the derived default is a connection for each of catalog.maxConcurrentWrites and
+            four for the doors that only read and the catalog's timers. */}}
+            - { name: RASK_DATABASE_POOL_SIZE, value: {{ .size | default (add $root.Values.catalog.maxConcurrentWrites 4) | quote }} }
             - { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }
             - { name: RASK_DATABASE_RECYCLE_SECONDS, value: {{ required "postgres.catalog.pool.recycleSeconds is required" .recycleSeconds | quote }} }
             - { name: RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.idleInTransactionTimeoutSeconds is required" .idleInTransactionTimeoutSeconds | quote }} }
@@ -129,9 +132,6 @@ spec:
             - { name: LANCE_LINEAGE_EMIT_ENABLED, value: "true" }
             - { name: LANCE_LINEAGE_DATASET_NAMESPACE, value: {{ include "rask.lineageDatasetNamespace" $ | quote }} }
             - { name: RASK_LINEAGE_TOPIC, value: {{ .Values.pubsub.topic | quote }} }
-            {{- if .Values.services.lineage.outbox.enabled }}
-            - { name: LANCE_LINEAGE_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_lineage_outbox" }
-            {{- end }}
             - { name: LANCE_PROVENANCE_NAMESPACE, value: {{ include "lance.provenanceNamespace" $root | quote }} }
             {{- with .Values.services.lineage.provenanceRetainVersions }}
             - { name: LANCE_PROVENANCE_RETAIN_VERSIONS, value: {{ . | quote }} }
