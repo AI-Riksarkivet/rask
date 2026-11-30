@@ -54,13 +54,15 @@ class Sent(BaseModel):
 
 class BusDouble(Bus):
     """Stands where `lakehouse.events.bus.Bus` does, connected and taking every publish; ``failing`` is raised for each one
-    instead, as a bus that does not answer or refuses would, and ``down`` is a connection that is away."""
+    instead, as a bus that does not answer or refuses would (only for the publishes on ``failing_on``, where a test names
+    one topic's stream as the one away), and ``down`` is a connection that is away."""
 
     def __init__(self, *, failing: Exception | None = None) -> None:
         # The double never connects, so nothing runs on its thread set, which starts no thread until a call does.
         super().__init__(BusSettings.model_construct(url="nats://bus.test:4222", user="test"), ThreadSet("bus-double"))
         self.sent: list[Sent] = []
         self.failing = failing
+        self.failing_on: str | None = None
         self.down = False
         # The double stands for a process that holds its connection, so a readiness read judges it at once.
         self._held.set()
@@ -76,7 +78,7 @@ class BusDouble(Bus):
 
     @override
     async def send(self, topic: str, body: bytes, *, message_id: str, timeout: float) -> None:
-        if self.failing is not None:
+        if self.failing is not None and self.failing_on in (None, topic):
             raise self.failing
         self.sent.append(Sent(topic=topic, message_id=message_id, envelope=json.loads(body)))
 

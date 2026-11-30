@@ -411,6 +411,37 @@ def test_a_filed_marker_the_bus_did_not_take_is_held_and_counted_as_one_a_row_ho
     assert (dropped.status_code, held, counts) == (200, [("owed",)], _NOTHING | {("publish", "true"): 1}), dropped.text
 
 
+def test_one_lanes_outage_holds_back_nothing_of_the_others(  # noqa: PLR0913 — the root conftest's fixtures
+    openfga_store: Any,  # noqa: ANN401
+    dex_issuer: Any,  # noqa: ANN401
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+) -> None:
+    """With the lineage topic's stream away and the control topic's taking publishes, a relay pass sends every control
+    event owed, though lineage rows written before them stay owed; once the lineage stream is back they go out too."""
+    lineage_topic = "lineage.events.v1"
+    with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, LANCE_LINEAGE_EMIT_ENABLED="true") as estate:
+        catalog, bus = estate.catalog, estate.bus
+        bus.failing = TimeoutError("the bus did not answer")
+        assert catalog.create_in_the_estate("root", "db").status_code == 200
+        catalog.create_table("root", "lance_catalog$db$t")
+        assert catalog.create_in_the_estate("root", "later").status_code == 200
+
+        bus.failing_on = lineage_topic
+        while_lineage_is_away = estate.relay()
+        control_sent = [sent.message_id for sent in bus.sent if sent.topic == CONTROL_TOPIC]
+        lineage_sent = [sent for sent in bus.sent if sent.topic == lineage_topic]
+        bus.failing = None
+        estate.relay()
+
+    assert (while_lineage_is_away.stopped, lineage_sent) == (True, [])
+    assert len(control_sent) >= 3
+    assert [sent.message_id for sent in bus.sent if sent.topic == CONTROL_TOPIC] == control_sent
+    assert [sent for sent in bus.sent if sent.topic == lineage_topic] != []
+
+
 @pytest.mark.usefixtures("relay_on_its_timer")
 def test_the_catalogs_timer_runs_the_relay_with_no_call_from_outside(  # noqa: PLR0913 — the root conftest's fixtures
     openfga_store: Any,  # noqa: ANN401

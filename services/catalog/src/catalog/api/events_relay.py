@@ -338,17 +338,22 @@ async def _relay_one(relay: _Relay, owed: OwedEvent) -> _Outcome:
 
 
 async def _relay_batch(relay: _Relay, judged: list[OwedEvent]) -> _Outcome:
-    """Relay what judging marked owed this tick, then one batch of what is owed, oldest written first, until the batch
-    ends or the pass stops."""
+    """Relay what judging marked owed this tick, then one batch of what is owed, oldest written first.
+
+    A lane stops where its own publish or check cannot be answered now (its stream away, the keys its rows verify against
+    unreadable), and the rows of the other lane behind it go on: one lane's outage holds back nothing of the other's."""
     async with relay.database.reading() as session:
         owed = await events_owed.owed_batch(session, older_than_seconds=relay.settings.events_relay_grace_seconds, limit=BATCH_LIMIT)
     batch = [*judged, *(event for event in owed if event.event_id not in {j.event_id for j in judged})]
     total = _Outcome()
+    stopped: set[EventTopic] = set()
     for owed in batch:
+        if owed.topic in stopped:
+            continue
         outcome = await _relay_one(relay, owed)
-        total = _Outcome(sent=total.sent + outcome.sent, refused=total.refused + outcome.refused, stop=outcome.stop)
         if outcome.stop:
-            break
+            stopped.add(owed.topic)
+        total = _Outcome(sent=total.sent + outcome.sent, refused=total.refused + outcome.refused, stop=bool(stopped))
     return total
 
 
