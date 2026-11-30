@@ -159,6 +159,8 @@ undelivered event.
 ## Gaps
 
 - **Head-of-line block across lanes in the relay** (point 8, inferred). In `services/catalog/src/catalog/api/events_relay.py:331-334`, any `TimeoutError` or `BusUnavailableError` on one row stops the whole pass, so a refusing lineage stream holds back owed control rows too. Fix: stop only the topic that failed and go on with the other lane's rows.
+  Closed in `d778bff6a`: a lane stops alone and the other lane's rows go on in the same pass
+  (`test_one_lanes_outage_holds_back_nothing_of_the_others`).
 
 ## Notes (no gap)
 

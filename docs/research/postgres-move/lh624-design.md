@@ -65,6 +65,9 @@ one on `seq` where `state = 'refused'` (the refused events door pages by it); on
 - **The relay claims no row.** It reads rows by state and marks each after its publish, and holds no row lock while it
   publishes, because no transaction is held across a bus call (ADR 0230 §10). One replica runs the relay a window, a
   door has usually sent its own row first, and a publish repeated under a row's id is one message to the stream.
+- **A lane stops alone.** Where a row's publish or check cannot be answered now (its topic's stream away, the keys its
+  rows verify against unreadable), the relay leaves that lane's rows owed for the next pass and goes on with the other
+  lane's: a lineage stream that refuses publishes holds back no control event.
 - **Twice is harmless.** The publish carries the row's `event_id` as its message id, and the stream stores one message
   an id within its duplicate window (120 s). The relay runs every few seconds, so a resend falls inside it while the
   database answers. A sent row whose mark the database did not take, while the database stays away longer than the
