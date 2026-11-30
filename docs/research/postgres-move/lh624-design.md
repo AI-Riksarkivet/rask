@@ -62,6 +62,9 @@ one on `seq` where `state = 'refused'` (the refused events door pages by it); on
   the last one it read, so a filing it leaves holds back none behind it; then it publishes what that marked owed and the
   `owed` rows older than a few seconds in `seq` order, and marks each. It logs a tick only when the tick did something. It holds no transaction across a bus call. A row is never chosen by a cursor, so a row that commits late is
   not skipped: the relay reads by state.
+- **The relay claims no row.** It reads rows by state and marks each after its publish, and holds no row lock while it
+  publishes, because no transaction is held across a bus call (ADR 0230 §10). One replica runs the relay a window, a
+  door has usually sent its own row first, and a publish repeated under a row's id is one message to the stream.
 - **Twice is harmless.** The publish carries the row's `event_id` as its message id, and the stream stores one message
   an id within its duplicate window (120 s). The relay runs every few seconds, so a resend falls inside it while the
   database answers. A sent row whose mark the database did not take, while the database stays away longer than the

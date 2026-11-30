@@ -13,6 +13,8 @@ tickets #860-#875). Each ticket's "Reference answers" section cites these files.
 | `gap-measurements.md` | Measurements: the name registry's cost to 30,000 tables, concurrent creates, the store requests one commit makes, a Postgres for the tests without docker, short-lived database credentials. |
 | `lh613-built-vs-references.md` | The built principals tracer (#862, commit `48bd35aa0`) read point by point against Lakekeeper main `fee1729b` and Polaris main `396dd238` on 2026-11-28: one gap (a commit whose outcome is unknown answered as a retryable outage, fixed since) and the notes later rows take up. |
 | `lh614-built-vs-references.md` | The expiring database credential (#863: issue, delivery, renewal, revocation, the migration's own credential, server bounds, alerts, roles) read point by point against Lakekeeper main `b31a79c4` and Polaris main `a0a1f138` on 2026-11-29: one gap, TLS to the platform's Postgres that nothing verified, fixed in change 4. |
+| `lh624-design.md` | The design of events owed (#873): the table `rask.events_owed`, the three kinds of change, sending and the relay, what changes 2 and 3 built, the measured cost and pool sizing |
+| `lh624-built-vs-references.md` | Events owed as built (#873: where an event is recorded, delivery, the relay, late commits, duplicates, ordering, judging a change after a crash, undeliverable events, signing, retention, signals, a cancelled request) read point by point against Lakekeeper main `0b7ab284` and Polaris main `e71bde14`, 2026-11-30: two the same, ten different on purpose, no gap |
 
 These are research notes: they compare rask with other catalogs and name them, which code never does (CLAUDE.md). A
 design is justified from `lance_docs/`, never from what another catalog chose.

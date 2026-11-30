@@ -108,6 +108,19 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
 7. **An event owed is a row written in the transaction of the change it announces**, relayed to the bus and marked
    sent. Events are not sent best effort after the commit: provenance is built from them, maintenance is driven by
    them, and Phase 1's fourth criterion is that they are correct.
+   *Amended 2026-11-30 ([[LH-624]], `docs/research/postgres-move/lh624-design.md`):* the table is `rask.events_owed`,
+   and which of three kinds a change is decides how its event gets there. A change that is itself a row writes its
+   event in the same transaction. A change made in OpenFGA or the object store by a door that can be judged writes its
+   events `intended`, with the evidence a judge reads, before the change, and marks them owed after; the catalog's relay
+   judges what a stopped door left past its lease (ADR 0205's rule, kept as amended there). Any other change, a data
+   commit among them, writes its event right after it, and a Lance commit's event stays covered by the commit
+   reconciler, since the manifest's put-if-absent is the commit point (§3). The door publishes its row and the relay
+   timer sends what stays owed; a row carries the envelope as the catalog signed it, and the relay publishes only a row
+   that verifies as the catalog's own. An event the bus can never take is kept, listed and retried or ended at
+   `/management/v1/events-owed`. The catalog's pool is sized for the writes it admits at once
+   (`catalog.maxConcurrentWrites` + 4), since each commit now uses it. Measured 2026-11-30 on the suite's Postgres and
+   moto, 16 writers, 200 commits: a commit's request took a median of 533 to 858 ms through the object-store outbox and
+   225 to 441 ms through rows.
 8. **The database is the platform's** (ADR 0228 stands): one cluster may serve OpenFGA's database and the catalog's,
    each with a role of its own. The chart renders none and names it by host; development gets it from the `postgres`
    fixture. Each service's credential comes from the secret store, is short-lived, and reaches the process as a file,
