@@ -21,7 +21,8 @@ from typing import Final
 from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
-from catalog.services import events_owed
+from catalog.core.provenance_commits import Commit
+from catalog.services import events_owed, provenance
 from catalog.services.events_owed import OwedEvent
 from lakehouse.database import Database
 from lakehouse.events.bus import Bus, publish_event  # noqa: TID251 — the publish of an owed event is a registered publish site
@@ -175,9 +176,10 @@ class OwedPublisher:
                 log.warning("event_owed_publish_failed", extra={"event_id": bounded(event.event_id), "error": said(failure)}, exc_info=failure)
         await self.mark_sent(published)
 
-    async def owe(self, owed: OwedEvent) -> Delivery:
-        """Write ``owed`` in a transaction of its own, right after the change it announces, then publish what its row holds
-        and mark it sent; where no row can be written, publish ``owed`` once and hold no copy. Never raises: the change is
+    async def owe(self, owed: OwedEvent, commit: Commit | None = None) -> Delivery:
+        """Write ``owed`` in a transaction of its own, right after the change it announces, with the provenance of the
+        ``commit`` it announces, then publish what its row holds and mark it sent; where no row can be written, publish
+        ``owed`` once and hold no copy, and no provenance either: a commit has both or neither. Never raises: the change is
         made, and a publish the bus did not take leaves the row owed for the relay.
 
         A row of the id that stands already is the event: one owed is published as it holds it, and one sent or refused is
@@ -186,6 +188,8 @@ class OwedPublisher:
         try:
             async with self._database.writing() as session:
                 held = await events_owed.owe(session, [owed])
+                if commit is not None:
+                    await provenance.record(session, commit)
         except Exception as exc:  # noqa: BLE001 — after the change: whatever kept the row from being written is never the request's
             # No row holds it, so the publish below is the only delivery it gets. An outage is expected and logged as one;
             # anything else (a refused statement, a fault) is the catalog's own and logged as an error.
@@ -195,8 +199,7 @@ class OwedPublisher:
                 extra={"event_id": bounded(owed.event_id), "topic": owed.topic, "error": said(exc)},
                 exc_info=exc,
             )
-            sent = await self.direct(owed)
-            return sent.model_copy(update={"no_row": True})
+            return Delivery(owing=False, no_row=True, failure=await self.publish(owed))
         if not held:
             return Delivery(owing=True)
         if (failure := await self.publish(held[0])) is not None:
@@ -204,15 +207,29 @@ class OwedPublisher:
         await self.mark_sent([held[0].event_id])
         return Delivery(owing=True)
 
-    async def direct(self, owed: OwedEvent) -> Delivery:
-        """Publish ``owed`` once with no row behind it: an event no row could be written for, or one the relay could never
-        prove the catalog's (an event the catalog sends unsigned while it signs). Never raises."""
+    async def direct(self, owed: OwedEvent, commit: Commit | None = None) -> Delivery:
+        """Publish ``owed`` once with no row behind it, an event the relay could never prove the catalog's (one the catalog
+        sends unsigned while it signs), and record the provenance of the ``commit`` it announces in a transaction of its
+        own. Never raises: provenance the database did not take is logged."""
+        if commit is not None:
+            try:
+                async with self._database.writing() as session:
+                    await provenance.record(session, commit)
+            except Exception as exc:  # noqa: BLE001 — after the change: provenance the database did not take is never the request's failure
+                log.log(
+                    logging.WARNING if isinstance(exc, _OUTAGES) else logging.ERROR,
+                    "provenance_not_recorded",
+                    extra={"event_id": bounded(owed.event_id), "error": said(exc)},
+                    exc_info=exc,
+                )
         return Delivery(owing=False, failure=await self.publish(owed))
 
-    async def reannounce(self, owed: OwedEvent) -> Reannouncement:
+    async def reannounce(self, owed: OwedEvent, commit: Commit | None = None) -> Reannouncement:
         """Announce ``owed`` again for the commit reconcile, by the state of the row of its id: no row, written owed and
         published as a door would; a row owed, left to the relay; a row sent, its stored body published again, which the
-        stream stores again outside its duplicate window and a reader records once by its key; a row refused, nothing.
+        stream stores again outside its duplicate window and a reader records once by its key; a row refused, nothing. The
+        provenance of the ``commit`` it announces is recorded in the same transaction whatever the row's state: every
+        statement of it is idempotent.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer; nothing was announced.
@@ -220,6 +237,8 @@ class OwedPublisher:
         """
         async with self._database.writing() as session:
             held = await events_owed.hold(session, owed)
+            if commit is not None:
+                await provenance.record(session, commit)
         match held.state:
             case "owed" if held.written:
                 if (failure := await self.publish(held.event)) is not None:

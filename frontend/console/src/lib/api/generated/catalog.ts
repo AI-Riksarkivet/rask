@@ -2005,6 +2005,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/table/{id}/downstream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Table Downstream
+         * @description What was written from the table: every table a confirmed link leads to it from within ``depth`` links, and the
+         *     links among them, as ``upstream`` answers them. The describer's ``can_get_metadata`` on the table.
+         */
+        get: operations["table_downstream_management_v1_table__id__downstream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/table/{id}/erasure": {
         parameters: {
             query?: never;
@@ -2399,6 +2420,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/table/{id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Version Provenance
+         * @description The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table
+         *     it declared it read, those the caller may not see left out (``complete`` false then). A branch created again under its
+         *     name answers its newest incarnation. The describer's ``can_get_metadata`` on the table.
+         *
+         *     Raises:
+         *         TableVersionNotFoundError: The catalog recorded no commit of that version.
+         */
+        get: operations["version_provenance_management_v1_table__id__provenance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/table/{id}/tasks": {
         parameters: {
             query?: never;
@@ -2455,6 +2501,29 @@ export interface paths {
          *     the location back, so a door failing after the re-registration still announces it ([[LH-576]]).
          */
         post: operations["undrop_table_management_v1_table__id__undrop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/table/{id}/upstream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Table Upstream
+         * @description What the table was written from: every table a confirmed link leads to from it within ``depth`` links, and the
+         *     links among them with the newest commit that declared each, the tables the caller may not see left out
+         *     (``complete`` false then, and when more lies beyond ``depth`` or past 500 tables). The describer's
+         *     ``can_get_metadata`` on the table.
+         */
+        get: operations["table_upstream_management_v1_table__id__upstream_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7156,6 +7225,12 @@ export interface components {
             status: string;
         };
         /**
+         * Direction
+         * @description Which way a lineage answer walks from its table.
+         * @enum {string}
+         */
+        Direction: "upstream" | "downstream";
+        /**
          * DropNamespaceRequest
          * @description DropNamespaceRequest
          */
@@ -8122,6 +8197,68 @@ export interface components {
             project: string;
         };
         /**
+         * LineageLink
+         * @description That ``output`` was written from ``input``, first declared at ``first_declared_at``; ``commit`` is ``None`` for a
+         *     clone's link, which its registration confirmed and no version commit declares.
+         */
+        LineageLink: {
+            commit?: components["schemas"]["LinkCommit"] | null;
+            /**
+             * First Declared At
+             * Format: date-time
+             */
+            first_declared_at: string;
+            /** Input */
+            input: string;
+            /** Output */
+            output: string;
+        };
+        /**
+         * LineageTable
+         * @description A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),
+         *     and how many links from the named table it lies, at the fewest.
+         */
+        LineageTable: {
+            /** Depth */
+            depth: number;
+            /** Name */
+            name: string;
+            /** Standing */
+            standing: boolean;
+            /** Uuid */
+            uuid: string;
+        };
+        /**
+         * LinkCommit
+         * @description The newest commit that declared a link: the ref and version it wrote, what it did, who made it and under which
+         *     run, and the version and branch of the input it named.
+         */
+        LinkCommit: {
+            /** Author */
+            author?: string | null;
+            /**
+             * Committed At
+             * Format: date-time
+             */
+            committed_at: string;
+            /** Input Branch */
+            input_branch?: string | null;
+            /** Input Version */
+            input_version?: number | null;
+            /** Job */
+            job?: string | null;
+            /** Job Namespace */
+            job_namespace?: string | null;
+            /** Operation */
+            operation?: string | null;
+            /** Ref */
+            ref?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Version */
+            version: number;
+        };
+        /**
          * ListDeletedTableBranchesResponse
          * @description The table's deleted branches that can still be restored, by name.
          */
@@ -8991,6 +9128,22 @@ export interface components {
             set_by?: string | null;
         };
         /**
+         * ProvenanceInput
+         * @description A table a commit declared it read, at the version and on the branch it read.
+         */
+        ProvenanceInput: {
+            /** Branch */
+            branch?: string | null;
+            /** Name */
+            name: string;
+            /** Standing */
+            standing: boolean;
+            /** Uuid */
+            uuid: string;
+            /** Version */
+            version: number;
+        };
+        /**
          * QueryTableRequest
          * @description QueryTableRequest
          */
@@ -9709,6 +9862,25 @@ export interface components {
             versions: components["schemas"]["HistoryRow"][];
         };
         /**
+         * TableLineage
+         * @description What a table was written from, or what was written from it, within ``depth`` links.
+         */
+        TableLineage: {
+            /** Complete */
+            complete: boolean;
+            /** Depth */
+            depth: number;
+            direction: components["schemas"]["Direction"];
+            /** Links */
+            links: components["schemas"]["LineageLink"][];
+            /** Table */
+            table: string;
+            /** Tables */
+            tables: components["schemas"]["LineageTable"][];
+            /** Uuid */
+            uuid: string;
+        };
+        /**
          * TableVersion
          * @description TableVersion
          */
@@ -10094,6 +10266,39 @@ export interface components {
             storage_options: {
                 [key: string]: string;
             };
+        };
+        /**
+         * VersionProvenance
+         * @description The commit behind one version of a table: what it did, who made it, under which run, and what it read.
+         */
+        VersionProvenance: {
+            /** Author */
+            author?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /**
+             * Committed At
+             * Format: date-time
+             */
+            committed_at: string;
+            /** Complete */
+            complete: boolean;
+            /** Inputs */
+            inputs: components["schemas"]["ProvenanceInput"][];
+            /** Job */
+            job?: string | null;
+            /** Job Namespace */
+            job_namespace?: string | null;
+            /** Operation */
+            operation: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Table */
+            table: string;
+            /** Uuid */
+            uuid: string;
+            /** Version */
+            version: number;
         };
         /**
          * VersionRange
@@ -15206,6 +15411,62 @@ export interface operations {
             };
         };
     };
+    table_downstream_management_v1_table__id__downstream_get: {
+        parameters: {
+            query?: {
+                /** @description How many links to walk from the table, at most 20. */
+                depth?: number;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TableLineage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     erase_subject_management_v1_table__id__erasure_post: {
         parameters: {
             query?: {
@@ -16062,6 +16323,64 @@ export interface operations {
             };
         };
     };
+    version_provenance_management_v1_table__id__provenance_get: {
+        parameters: {
+            query: {
+                /** @description The version whose commit to answer. */
+                version: number;
+                /** @description The ref the version is on. Omit for main. */
+                branch?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionProvenance"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     table_tasks_management_v1_table__id__tasks_get: {
         parameters: {
             query?: {
@@ -16144,6 +16463,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegisterTableResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    table_upstream_management_v1_table__id__upstream_get: {
+        parameters: {
+            query?: {
+                /** @description How many links to walk from the table, at most 20. */
+                depth?: number;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TableLineage"];
                 };
             };
             /** @description Validation Error */

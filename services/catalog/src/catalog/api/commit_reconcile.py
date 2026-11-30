@@ -61,7 +61,7 @@ from catalog.core import native
 from catalog.core.config import CatalogLineageSettings, Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
-from catalog.services import commit_reconcile, erasure_derived, table_claims
+from catalog.services import commit_reconcile, erasure_derived, provenance, table_claims
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, owed_body, said
 from catalog.services.tables import versions
@@ -277,12 +277,14 @@ async def _announce(
     )
     with continuing(commit.traceparent):
         try:
-            envelope = await seal_write_event(emitter, written, uuids=ObjectUuids(request, settings, resolver=Resolver(request, settings)))
+            sealed = await seal_write_event(emitter, written, uuids=ObjectUuids(request, settings, resolver=Resolver(request, settings)))
         except UnsignedMarkerError:
-            envelope = None
-        if envelope is None or publisher is None:
+            sealed = None
+        if sealed is None or publisher is None:
             return Reannouncement(outcome=Reannounced.PENDING)
-        return await publisher.reannounce(OwedEvent(event_id=envelope.id, topic="lineage", body=owed_body(envelope)))
+        # The commit's provenance, its inputs read off the version's own transaction properties, is recorded with its row.
+        owed = OwedEvent(event_id=sealed.envelope.id, topic="lineage", body=owed_body(sealed.envelope))
+        return await publisher.reannounce(owed, sealed.commit)
 
 
 async def tick(ctx: Tick) -> CommitReconcileTick:
@@ -290,16 +292,40 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
 
     A table's lapsed entries are removed only by a pass that read every ref of it, or once no claim records the table: one
     this pass did not read (its store did not answer, its warehouse is deactivated, it is in the trash, a rename is in
-    flight) keeps them, so the tick after it is readable again looks for what it holds.
+    flight) keeps them, so the tick after it is readable again looks for what it holds. The provenance declared for a
+    commit of each such table longer than the same lapse ago is deleted with them.
     """
     store = table_claims.claim_store(ctx.settings)
-    lapse = location_claims.LEASE + timedelta(seconds=ctx.settings.commit_reconcile_grace_seconds)
+    lapse = _lapse(ctx.settings)
     pending = await run_in_threadpool(partial(commit_records.pending_tables, store.control_root, store.storage_options, lapse=lapse))
     filed = [await run_in_threadpool(_filed, store, table) for table in pending]
     done = await _reconcile(ctx, [table.claim for table in filed if table.claim is not None], event="commit_reconcile_tick")
-    lapsed = [path for table in filed if table.gone or table.pending.table_uuid in done.read for path in table.pending.lapsed]
+    settled = [table for table in filed if table.gone or table.pending.table_uuid in done.read]
+    lapsed = [path for table in settled for path in table.pending.lapsed]
     await run_in_threadpool(commit_records.settle_pending, store.control_root, store.storage_options, lapsed)
+    await _drop_lapsed_declarations(ctx.request, [table.pending.table_uuid for table in settled], lapse=lapse)
     return done.tick
+
+
+def _lapse(settings: Settings) -> timedelta:
+    """How long a pending entry, and the declaration filed just before it, stands before a pass that read its table
+    removes it: a door's lease and the grace."""
+    return location_claims.LEASE + timedelta(seconds=settings.commit_reconcile_grace_seconds)
+
+
+async def _drop_lapsed_declarations(request: Request, table_uuids: list[str], *, lapse: timedelta) -> None:
+    """Delete the provenance declared for a commit of each of ``table_uuids`` longer than ``lapse`` ago on the database's
+    clock (ADR 0231); a database that does not answer leaves them for the next pass."""
+    if not table_uuids:
+        return
+    try:
+        async with app_wire(request, "database", Database).writing() as session:
+            dropped = await provenance.drop_lapsed(session, table_uuids, older_than=lapse)
+    except Exception as exc:  # noqa: BLE001 — a declaration left now is deleted by a later pass
+        log.warning("provenance_declarations_left", extra={"tables": len(table_uuids), "error": str(exc)[:300]})
+        return
+    if dropped:
+        log.info("provenance_declarations_lapsed", extra={"tables": len(table_uuids), "declarations": dropped})
 
 
 async def walk(ctx: Tick) -> CommitReconcileTick:
@@ -307,10 +333,12 @@ async def walk(ctx: Tick) -> CommitReconcileTick:
     count each version no door made.
 
     A table the walk could not read is filed (:func:`commit_records.file_pending`), so the tick reads it again within its
-    own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try.
+    own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try. The
+    provenance declared for a commit of each table it read longer than a door's lease and the grace ago is deleted.
     """
     store = table_claims.claim_store(ctx.settings)
     done = await _reconcile(ctx, await run_in_threadpool(location_claims.held_claims, store), event="commit_walk")
+    await _drop_lapsed_declarations(ctx.request, sorted(done.read), lapse=_lapse(ctx.settings))
     for claim in done.unread:
         # Only where the tick runs to read the entry and remove it.
         if claim.uuid is not None and ctx.settings.commit_reconcile_period_seconds:

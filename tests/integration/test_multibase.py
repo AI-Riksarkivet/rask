@@ -34,12 +34,12 @@ def _stub_create(calls: list[dict[str, Any]]) -> Any:
     seeds the table's grants on the uuid that claim records (ADR 0173 §6).
     """
 
-    def fake(*_a: Any, **k: Any) -> CreateTableResponse:
+    def fake(*_a: Any, **k: Any) -> creation.CreatedTable:
         calls.append(k)
         location_claims.take(
             table_claims.claim_store(_settings()), "s3://x", "lance_catalog$db$t", segments=["db", "t"], is_gone=lambda _claim: False, uuid=str(uuid4())
         )
-        return CreateTableResponse(location="s3://x", version=1)
+        return creation.CreatedTable(response=CreateTableResponse(location="s3://x", version=1), committed=True)
 
     return fake
 

@@ -16,6 +16,9 @@ Ops that emit a versionless marker with no read-back (drop/deregister/declare/re
 ``emit_write_event`` directly.
 """
 
+from collections.abc import Mapping
+from uuid import UUID
+
 from fastapi.concurrency import run_in_threadpool
 
 from catalog.api.authz import write_doors
@@ -25,10 +28,11 @@ from catalog.core import run_context, version_retention
 from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event, run_inputs
-from catalog.core.run_context import RunContext
-from catalog.services import table_inputs
-from catalog.services.table_claims import ResolvedTable
+from catalog.core.run_context import RunContext, RunInput
+from catalog.services import provenance, table_inputs
+from catalog.services.table_claims import DoorTable
 from catalog.services.tables import versions
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.storage.options import StorageOptions
 
@@ -39,9 +43,24 @@ def door_stamp(token: Caller | None, operation: str, run: RunContext | None = No
     return run_context.commit_properties(run, author=token.subject if token is not None else None, operation=operation)
 
 
-async def record_declared_inputs(settings: CatalogStore, resolver: Resolver, run: RunContext | None, *, table: ResolvedTable, segments: list[str]) -> None:
-    """Record, before a door commits to ``table``, each input ``run`` declares, by the uuid the write judge authorized it as
-    (:mod:`catalog.services.table_inputs`, [[LH-541]]); nothing for a run declaring none.
+async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> list[provenance.SeenTable]:
+    """The inputs ``declared`` (uuid to input, :func:`write_doors.declared_inputs`) as provenance names them: the uuid the
+    write judge authorized each as, the name it was declared by, and where it lives, from the request's one resolution."""
+    seen: list[provenance.SeenTable] = []
+    for input_uuid, entry in declared.items():
+        resolved = await resolver.table(list(entry.table))
+        location = resolved.claim.claim.location if resolved.claim is not None else resolved.location
+        seen.append(provenance.SeenTable(uuid=UUID(input_uuid), name=fga_ids.canonical_object_id(entry.table), location=location))
+    return seen
+
+
+async def declare_inputs(
+    settings: CatalogStore, *, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable, segments: list[str]
+) -> None:
+    """Record, before a door commits to ``table``, each input ``run`` declares, by the uuid the write judge authorized it
+    as, in the catalog's input record (:mod:`catalog.services.table_inputs`, [[LH-541]]), and have the door's pending entry
+    declare them as provenance just before it is filed (:meth:`DoorTable.declares`, ADR 0231); nothing for a run declaring
+    none.
 
     Raises:
         InvalidInputError: A declared input names no table.
@@ -49,14 +68,12 @@ async def record_declared_inputs(settings: CatalogStore, resolver: Resolver, run
         InternalError: The table's input record does not read as one, or kept changing under every write.
         OSError: The store refused the record's read or write.
     """
-    hook = table_inputs.recorder(
-        settings.registry_root,
-        settings.storage_options(),
-        name=fga_ids.canonical_object_id(segments),
-        declared=await write_doors.declared_inputs(resolver, run),
-    )
-    if hook is not None:
-        await run_in_threadpool(hook, table.require_uuid())
+    declared = await write_doors.declared_inputs(resolver, run)
+    hook = table_inputs.recorder(settings.registry_root, settings.storage_options(), name=fga_ids.canonical_object_id(segments), declared=declared)
+    if hook is None:
+        return
+    await run_in_threadpool(hook, table.resolved.require_uuid())
+    table.declares(provenance.Declaration(database, inputs=await seen_inputs(resolver, declared)))
 
 
 async def emit_measured_write(

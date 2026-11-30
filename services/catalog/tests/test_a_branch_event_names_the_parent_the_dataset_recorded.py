@@ -74,7 +74,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, a runtime-only type
     # A SECOND VERSION, so "the parent is main's current version" is a number the request could not
     # have guessed and a null could not stand in for. With one version, 1 and "unset" are too close
     # to tell apart in a failure message.
-    lance.write_dataset(pa.table({"id": pa.array([4, 5, 6], pa.int64())}), str(created.location), mode="append")
+    lance.write_dataset(pa.table({"id": pa.array([4, 5, 6], pa.int64())}), str(created.response.location), mode="append")
     return namespace
 
 

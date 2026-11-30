@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core.commit_ids import CommitIds
 from catalog.core.lineage_emit import BaseLineageEmitter, LineageEmitter, NoopEmitter, ProjectResolver, UnsignedMarkerError
+from catalog.core.provenance_commits import Commit
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_publisher import Delivery, OwedPublisher, owed_body, said
 from lakehouse.events.cloud_events import CloudEvent, lineage_envelope
@@ -134,7 +135,7 @@ class BusEmitter(BaseLineageEmitter):
             raise UnsignedMarkerError("the catalog signs, and an event naming no author goes out unsigned, so it is not sealed for a row")
         return lineage_envelope(self._signed(event)).under_current_trace()
 
-    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
+    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:
         # EVERYTHING BUILT INSIDE THE TRY: this runs AFTER the Lance write committed, so an event that cannot be signed or
         # enveloped is a lost announcement, counted and logged, and never a failed request.
         try:
@@ -149,7 +150,9 @@ class BusEmitter(BaseLineageEmitter):
             self._undelivered.withheld("unbuilt")
             log.error("lineage_emit_unbuilt", extra={"operation": operation, "table": table_id, "error": said(exc)}, exc_info=exc)
             return
-        delivery = await (self._publisher.direct(owed) if self._unsigned_by_design(event) else self._publisher.owe(owed))
+        # The commit's provenance is written with its event, under the event's id (ADR 0231).
+        recorded = commit.model_copy(update={"event_id": envelope.id}) if commit is not None else None
+        delivery = await (self._publisher.direct(owed, recorded) if self._unsigned_by_design(event) else self._publisher.owe(owed, recorded))
         self._count(delivery, operation=operation, table_id=table_id)
 
     def _count(self, delivery: Delivery, *, operation: str, table_id: str) -> None:

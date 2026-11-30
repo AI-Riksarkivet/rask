@@ -33,6 +33,7 @@ from catalog.api import lineage_deps
 from catalog.api.authz import decisions, door_gates, write_doors
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import (
+    DatabaseDep,
     DoorTableDep,
     FgaClientDep,
     LineageEmitterDep,
@@ -47,7 +48,7 @@ from catalog.api.security import CurrentToken
 from catalog.core import run_context, version_retention
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import maintenance, managed_versions, table_inputs
+from catalog.services import maintenance, managed_versions, provenance, table_inputs
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import versions
 from lakehouse.governed import fga_ids
@@ -241,6 +242,7 @@ async def create_table_version(
     emitter: LineageEmitterDep,
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     turn_reads: TurnReadsDep,
 ) -> CreateTableVersionResponse:
     """Finalize a client-staged manifest as the next version of the table or of one of its branches, after judging it
@@ -270,6 +272,9 @@ async def create_table_version(
         raise
     commit = _StagedCommit(staged=staged, table=table, so=so, segments=segments, location=location, ref=ref, canonical=canonical, caller=caller)
     judged = await _judge_the_staged_version(commit, context=context, resolver=resolver)
+    if judged.declared:
+        # The finalize's pending entry declares the inputs just before it is filed (ADR 0231).
+        table.declares(provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, judged.declared)))
     response = await _finalize_the_judged_version(commit, judged, body=body, settings=context.settings, turn_reads=turn_reads)
     audit(
         AuditAction.COMMIT_VERSION,
@@ -395,10 +400,15 @@ class _JudgedVersion(BaseModel):
 
 
 async def _finalize_the_judged_version(
-    commit: _StagedCommit, judged: _JudgedVersion, *, body: CreateTableVersionRequest, settings: Settings, turn_reads: ThreadSet
+    commit: _StagedCommit,
+    judged: _JudgedVersion,
+    *,
+    body: CreateTableVersionRequest,
+    settings: Settings,
+    turn_reads: ThreadSet,
 ) -> CreateTableVersionResponse:
     """Record what the judged version adds and declares, wait for its writer's turn (its record read on ``turn_reads``),
-    and finalize it."""
+    and finalize it; the finalize's pending entry declares the version's inputs as provenance just before it is filed."""
     try:
         # BEFORE THE FINALIZE: each file the version adds is checked again from the moment it lands ([[LH-419]]).
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)

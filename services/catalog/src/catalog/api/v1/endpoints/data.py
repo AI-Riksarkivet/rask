@@ -230,6 +230,7 @@ async def insert_into_table(
     uuids: ObjectUuidsDep,
     run: RunDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     turn_reads: TurnReadsDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     mode: str | None = None,
@@ -266,7 +267,7 @@ async def insert_into_table(
     )
     if answered is not None:
         return answered
-    await lineage_deps.record_declared_inputs(settings, resolver, run, table=table.resolved, segments=segments)
+    await lineage_deps.declare_inputs(settings, database=database, resolver=resolver, run=run, table=table, segments=segments)
     # A held commit turn is waited out here, in the event loop, so a writer waiting on it holds no request thread
     # ([[LH-259]]); the insert asks again right before Lance commits it.
     await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch), reads=turn_reads)
@@ -372,6 +373,7 @@ async def merge_insert_into_table(
     uuids: ObjectUuidsDep,
     run: RunDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     on: MergeKeyQuery,
     when_matched_update_all: bool | None = None,
@@ -414,7 +416,7 @@ async def merge_insert_into_table(
     converge, answered = await _keyed_table_write(keyed, table=table, so=so, segments=segments, branch=branch, answer=MergeInsertIntoTableResponse)
     if answered is not None:
         return answered
-    await lineage_deps.record_declared_inputs(settings, resolver, run, table=table.resolved, segments=segments)
+    await lineage_deps.declare_inputs(settings, database=database, resolver=resolver, run=run, table=table, segments=segments)
     response: MergeInsertIntoTableResponse = await run_in_threadpool(
         partial(
             writes.merge_insert_into_table,

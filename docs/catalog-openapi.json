@@ -6324,6 +6324,15 @@
         "title": "DescribeTransactionResponse",
         "type": "object"
       },
+      "Direction": {
+        "description": "Which way a lineage answer walks from its table.",
+        "enum": [
+          "upstream",
+          "downstream"
+        ],
+        "title": "Direction",
+        "type": "string"
+      },
       "DropNamespaceRequest": {
         "description": "DropNamespaceRequest",
         "properties": {
@@ -8472,6 +8481,178 @@
         "title": "LabelledObjectsResponse",
         "type": "object"
       },
+      "LineageLink": {
+        "description": "That ``output`` was written from ``input``, first declared at ``first_declared_at``; ``commit`` is ``None`` for a\nclone's link, which its registration confirmed and no version commit declares.",
+        "properties": {
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_declared_at": {
+            "format": "date-time",
+            "title": "First Declared At",
+            "type": "string"
+          },
+          "input": {
+            "title": "Input",
+            "type": "string"
+          },
+          "output": {
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "output",
+          "input",
+          "first_declared_at"
+        ],
+        "title": "LineageLink",
+        "type": "object"
+      },
+      "LineageTable": {
+        "description": "A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),\nand how many links from the named table it lies, at the fewest.",
+        "properties": {
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "standing": {
+            "title": "Standing",
+            "type": "boolean"
+          },
+          "uuid": {
+            "title": "Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uuid",
+          "name",
+          "standing",
+          "depth"
+        ],
+        "title": "LineageTable",
+        "type": "object"
+      },
+      "LinkCommit": {
+        "description": "The newest commit that declared a link: the ref and version it wrote, what it did, who made it and under which\nrun, and the version and branch of the input it named.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "committed_at": {
+            "format": "date-time",
+            "title": "Committed At",
+            "type": "string"
+          },
+          "input_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Branch"
+          },
+          "input_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Version"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "job_namespace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Namespace"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "committed_at"
+        ],
+        "title": "LinkCommit",
+        "type": "object"
+      },
       "ListDeletedTableBranchesResponse": {
         "description": "The table's deleted branches that can still be restored, by name.",
         "properties": {
@@ -10431,6 +10612,46 @@
         "title": "ProtectionResponse",
         "type": "object"
       },
+      "ProvenanceInput": {
+        "description": "A table a commit declared it read, at the version and on the branch it read.",
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "standing": {
+            "title": "Standing",
+            "type": "boolean"
+          },
+          "uuid": {
+            "title": "Uuid",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "uuid",
+          "name",
+          "standing",
+          "version"
+        ],
+        "title": "ProvenanceInput",
+        "type": "object"
+      },
       "QueryTableRequest": {
         "description": "QueryTableRequest",
         "properties": {
@@ -12090,6 +12311,55 @@
         "title": "TableHistory",
         "type": "object"
       },
+      "TableLineage": {
+        "description": "What a table was written from, or what was written from it, within ``depth`` links.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/Direction"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/LineageLink"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/LineageTable"
+            },
+            "title": "Tables",
+            "type": "array"
+          },
+          "uuid": {
+            "title": "Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "uuid",
+          "direction",
+          "depth",
+          "tables",
+          "links",
+          "complete"
+        ],
+        "title": "TableLineage",
+        "type": "object"
+      },
       "TableVersion": {
         "description": "TableVersion",
         "properties": {
@@ -12892,6 +13162,109 @@
           "storage_options"
         ],
         "title": "VendedCredentials",
+        "type": "object"
+      },
+      "VersionProvenance": {
+        "description": "The commit behind one version of a table: what it did, who made it, under which run, and what it read.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "committed_at": {
+            "format": "date-time",
+            "title": "Committed At",
+            "type": "string"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceInput"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "job_namespace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Namespace"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "uuid": {
+            "title": "Uuid",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "uuid",
+          "version",
+          "operation",
+          "committed_at",
+          "inputs",
+          "complete"
+        ],
+        "title": "VersionProvenance",
         "type": "object"
       },
       "VersionRange": {
@@ -22223,6 +22596,114 @@
         ]
       }
     },
+    "/management/v1/table/{id}/downstream": {
+      "get": {
+        "description": "What was written from the table: every table a confirmed link leads to it from within ``depth`` links, and the\nlinks among them, as ``upstream`` answers them. The describer's ``can_get_metadata`` on the table.",
+        "operationId": "table_downstream_management_v1_table__id__downstream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many links to walk from the table, at most 20.",
+            "in": "query",
+            "name": "depth",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many links to walk from the table, at most 20.",
+              "maximum": 20,
+              "minimum": 1,
+              "title": "Depth",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableLineage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Table Downstream",
+        "tags": [
+          "lineage"
+        ]
+      }
+    },
     "/management/v1/table/{id}/erasure": {
       "post": {
         "description": "Record an erasure obligation for every row matching the predicate on every ref; 202 with the obligation.\n\nOwner-gated (``can_drop``): the erasure it starts destroys history, which is a stronger claim than the drop rung\nguards, and there is no rung above it.\n\nIt commits no data. The predicate is planned on main first, so one Lance refuses answers 400 and one the store\ncannot plan answers 503, with nothing recorded. Every ref is disarmed ([[LH-245]]): `version/create` refuses a\ncommit whose manifest config arms Lance's auto-cleanup, so the job's commits on an armed ref would all be refused.\nThe obligation keeps the predicate's digest, never the predicate, and is due the chart's\n`erasure.deadlineDays` from now; it is listed on `GET /management/v1/erasures` and released by\n`POST /management/v1/table/{id}/erasure/{obligation_id}/verify`.\n\n``follows`` names the obligation, on a table this one was derived from, that this one follows ([[LH-332]]), which its\nverification holds open until every table derived from its table holds one; one naming no recorded obligation answers\n400 with nothing recorded.\n\n``branch`` is accepted and IGNORED rather than refused, and the description says so on the wire. Refusing would\nsuggest a per-ref erasure exists; honouring it would let a caller believe they had erased a subject when they had\nnarrowed the obligation to one ref.",
@@ -23822,6 +24303,130 @@
         ]
       }
     },
+    "/management/v1/table/{id}/provenance": {
+      "get": {
+        "description": "The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table\nit declared it read, those the caller may not see left out (``complete`` false then). A branch created again under its\nname answers its newest incarnation. The describer's ``can_get_metadata`` on the table.\n\nRaises:\n    TableVersionNotFoundError: The catalog recorded no commit of that version.",
+        "operationId": "version_provenance_management_v1_table__id__provenance_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The version whose commit to answer.",
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "The version whose commit to answer.",
+              "minimum": 0,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The ref the version is on. Omit for main.",
+            "in": "query",
+            "name": "branch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The ref the version is on. Omit for main.",
+              "title": "Branch"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionProvenance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Version Provenance",
+        "tags": [
+          "lineage"
+        ]
+      }
+    },
     "/management/v1/table/{id}/tasks": {
       "get": {
         "description": "What is queued for THIS table (#75 brings \u00a72.4). Today that is exactly one thing: a pending\ntrash expiry. It exists the moment expiry does, because an undrop deadline the owner cannot see\nis not a safety feature \u2014 the estate's task surfaces are otherwise all estate-global, so \"what is\nscheduled against my table\" was unanswerable. Reader-gated by the router alongside describe.\n\n`expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes\nthe table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.\n\nOne entry per dropped table that held the name and that the caller may see, each with its uuid, which an undrop\nnames when there are several ([[LH-525]]).",
@@ -24066,6 +24671,114 @@
         "summary": "Undrop Table",
         "tags": [
           "table-management"
+        ]
+      }
+    },
+    "/management/v1/table/{id}/upstream": {
+      "get": {
+        "description": "What the table was written from: every table a confirmed link leads to from it within ``depth`` links, and the\nlinks among them with the newest commit that declared each, the tables the caller may not see left out\n(``complete`` false then, and when more lies beyond ``depth`` or past 500 tables). The describer's\n``can_get_metadata`` on the table.",
+        "operationId": "table_upstream_management_v1_table__id__upstream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many links to walk from the table, at most 20.",
+            "in": "query",
+            "name": "depth",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many links to walk from the table, at most 20.",
+              "maximum": 20,
+              "minimum": 1,
+              "title": "Depth",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableLineage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Table Upstream",
+        "tags": [
+          "lineage"
         ]
       }
     },

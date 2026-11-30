@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf, SkipValidation
 
 from catalog.core.commit_ids import CommitIds, UnkeyedCommitIds, commit_run_id, lifecycle_run_id
 from catalog.core.identifiers import warehouse_of
+from catalog.core.provenance_commits import Commit, CommitInput
 from catalog.core.run_context import RunContext
 from catalog.core.schema_facet import SchemaFields
 from lakehouse.events.cloud_events import CloudEvent
@@ -539,10 +540,46 @@ class EmitFields(BaseModel):
     uuids: InstanceOf[DatasetUuids] | None = None
     #: The canonical id a rename moved the table from, the lifecycle facet's ``previousIdentifier``.
     renamed_from: str | None = None
+    #: Whether this request committed the version the event names. One that did not (an ExistOk create that kept a
+    #: standing table) records no provenance: the version's own commit holds its row.
+    committed: bool = True
 
 
 #: An emit that carries none of the optional metadata.
 NO_FIELDS: Final = EmitFields()
+
+
+def provenance_commit(*, table_id: str, author: str | None, version: int | None, operation: str, fields: EmitFields) -> Commit | None:
+    """The commit an announcement of a write names, as the catalog keeps its provenance (ADR 0231), from the fields its
+    event is built from; ``None`` where the event names no version or no table uuid, which no commit is keyed by, or a
+    version this request did not commit.
+
+    An input whose table records no uuid is left out: provenance names tables by what a rename keeps.
+    """
+    table_uuid = fields.uuids.table_uuid if fields.uuids is not None else None
+    if version is None or not table_uuid or not fields.committed:
+        return None
+    run = fields.run
+    inputs = [
+        CommitInput(uuid=uuid.UUID(ref.uuids.table_uuid), name=ref.name, version=ref.version, branch=ref.branch)
+        for ref in fields.inputs or []
+        if ref.uuids.table_uuid is not None
+    ]
+    return Commit(
+        table_uuid=uuid.UUID(table_uuid),
+        name=table_id,
+        location=fields.source_uri,
+        ref=fields.branch,
+        incarnation=fields.branch_identifier,
+        version=version,
+        operation=operation,
+        author=author,
+        run_id=run.run_id if run is not None else None,
+        job_namespace=run.job_namespace if run is not None else None,
+        job=run.job if run is not None else None,
+        committed_at=datetime.fromisoformat(fields.event_time) if fields.event_time else datetime.now(UTC),
+        inputs=inputs,
+    )
 
 
 class UnsignedMarkerError(Exception):
@@ -794,7 +831,8 @@ class BaseLineageEmitter:
             log.warning("lineage_emit_withheld_underived", extra={"operation": operation, "table": table_id, "error": str(exc)})
             return
         if event is not None:
-            await self._send(event, operation=operation, table_id=table_id)
+            commit = provenance_commit(table_id=table_id, author=author, version=version, operation=operation, fields=fields)
+            await self._send(event, operation=operation, table_id=table_id, commit=commit)
 
     async def seal_write(
         self,
@@ -875,7 +913,7 @@ class BaseLineageEmitter:
         key = (self._commit_ids or UnkeyedCommitIds()).key()
         return commit_run_id(key, table_uuid=table_uuid, branch=fields.branch, branch_identifier=fields.branch_identifier, version=version)
 
-    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:  # pragma: no cover — abstract
+    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:  # pragma: no cover — abstract
         raise NotImplementedError
 
     def _sealed(self, event: dict[str, Any]) -> CloudEvent:  # pragma: no cover — abstract
@@ -991,9 +1029,20 @@ async def _write_call(written: WrittenCommit, *, uuids: UuidReader) -> _WriteCal
     )
 
 
-async def seal_write_event(emitter: LineageEmitter, written: WrittenCommit, *, uuids: UuidReader) -> CloudEvent | None:
+class SealedWrite(BaseModel):
+    """A write's announcement as the bus carries it, and the commit it names as the catalog keeps its provenance, under
+    the announcement's id; ``commit`` is ``None`` where the announcement names no version or no table uuid."""
+
+    model_config = ConfigDict(frozen=True)
+
+    envelope: InstanceOf[CloudEvent]
+    commit: Commit | None = None
+
+
+async def seal_write_event(emitter: LineageEmitter, written: WrittenCommit, *, uuids: UuidReader) -> SealedWrite | None:
     """The event :func:`emit_write_event` would announce for ``written``, signed and enveloped as the bus carries it and
-    published nowhere; ``None`` where it goes unannounced. What the commit reconcile announces again by its row.
+    published nowhere, with the commit it names; ``None`` where it goes unannounced. What the commit reconcile announces
+    again by its row, and records the provenance of with it.
 
     Raises:
         UnsignedMarkerError: The catalog signs and would leave the event unsigned (it names no author).
@@ -1001,6 +1050,10 @@ async def seal_write_event(emitter: LineageEmitter, written: WrittenCommit, *, u
         CanonError: The event has no canonical form.
     """
     call = await _write_call(written, uuids=uuids)
-    return await emitter.seal_write(
+    envelope = await emitter.seal_write(
         table_id=call.table_id, namespace=call.namespace, author=written.author, version=written.version, operation=written.operation, fields=call.fields
     )
+    if envelope is None:
+        return None
+    commit = provenance_commit(table_id=call.table_id, author=written.author, version=written.version, operation=written.operation, fields=call.fields)
+    return SealedWrite(envelope=envelope, commit=commit.model_copy(update={"event_id": envelope.id}) if commit is not None else None)

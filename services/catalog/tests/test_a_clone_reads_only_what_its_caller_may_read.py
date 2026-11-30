@@ -93,6 +93,9 @@ def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_s
     only the clone between them is refused on the first source, by the root their own manifest names."""
     alice = cloned.bearer("alice")
     assert cloned.client.post("/v1/table/lance_catalog$db2$clone/register", json={"location": "clone"}, headers=alice).status_code == 200
+    # The registration confirmed the clone's link to the table it reads through (ADR 0231).
+    upstream = cloned.client.get("/management/v1/table/lance_catalog$db2$clone/upstream", headers=alice).json()
+    assert ([table["name"] for table in upstream["tables"]], [link["commit"] for link in upstream["links"]]) == (["lance_catalog$db$src"], [None])
     granted = cloned.client.post("/management/v1/namespace/lance_catalog$db2/access/grant", json={"user": "dex~carol", "relation": "owner"}, headers=alice)
     assert granted.status_code == 200, granted.text
     between = lance.dataset(str(tmp_path / "clone"))

@@ -57,7 +57,7 @@ before-the-commit record of ADR 0183, as rows.
 | Column | Type | Note |
 | --- | --- | --- |
 | `filing` | uuid | key `(filing, in_table)`; one filing per commit attempt |
-| `out_table`, `in_table` | uuid | indexes on each |
+| `out_table`, `in_table` | uuid | index on `out_table`; the index on `in_table` comes with its reader, erasure's walk, in change 2 |
 | `declared_at` | timestamptz | default `now()` |
 
 Grant: `SELECT, INSERT, DELETE`.
@@ -70,17 +70,21 @@ the location's claim answers its current name at a read. Grant: `SELECT, INSERT,
 
 One seam, `catalog.services.provenance`, holds every statement. No door writes SQL.
 
-**Before the commit (declare).** Where a door today calls `table_inputs.record` or `recorder` (insert, merge_insert,
-create, `version/create`), it declares instead, in a transaction of its own (`Database.filing()`), before the commit can
-land:
+**Before the commit (declare).** A door that declared inputs declares them as rows at the moment it files its pending
+commit entry (`DoorTable.file_pending_commit`), immediately before that entry and before the commit can land, in a
+transaction of its own (`Database.filing()`):
 
 - upsert `provenance_tables` for the output and each input (the request's `Resolver` already holds each uuid and location);
 - insert one `provenance_declared` row per input whose link is not yet in `provenance_links`.
 
 A pipeline that runs again declares nothing new, so the steady state is one read. A database that does not answer
-refuses the commit 503 code 17, as a failed `file_pending_commit` does. The door holds the filing id. When the door
-knows its commit did not land (a refusal, a lost race it gives up on, any exception before the commit returned), it
-deletes its own filing's rows. The declare is offered as an async context manager so each door's undo is one place.
+refuses the commit 503 code 17, as a failed pending entry does. A refusal before the door reaches its commit (the
+judge, authorization, a malformed body) therefore declares nothing.
+
+No door withdraws a declaration. A door cannot tell a commit that failed from one that landed with its answer lost (a
+conditional put that timed out, a cancelled request whose thread goes on), and a declaration deleted for a commit that
+landed is the one outcome the record exists to prevent. A declaration has one end: the commit's own write confirms its
+link, or the reconciler drops it (below).
 
 **With the owed event (commit).** `BaseLineageEmitter` builds a `provenance.Commit` beside the event it builds, from
 the same `EmitFields` (table uuid, ref, branch identifier, version, operation, author, run, `InputRef`s, event time),
@@ -103,11 +107,14 @@ to uuids by the `ObjectUuids` it already builds for the event.
 **A clone's sources** (`table_bases`, today `table_inputs.record` with no run): the registration upserts the links
 directly, confirmed, with null `last_*`.
 
-**A declaration a dead door left.** The reconcile tick already removes a table's lapsed pending entries once a pass has
-read every ref of it (`commit_reconcile.tick`, `done.read`), or once no claim records the table. In the same place it
-deletes that table's `provenance_declared` rows older than the same lapse (the claim's lease plus the grace), on the
-database's clock. By then a commit that landed was announced, by its door or by the pass, which wrote its links; what is
-left declared no commit made.
+**A declaration no commit confirmed.** A declaration is filed just before its door's pending entry, so it is at least
+as old as that entry and shares its life. The reconcile tick removes a table's lapsed entries once a pass has read every
+ref of it, or once no claim records the table (`commit_reconcile.tick`, `done.read`); in the same place it deletes that
+table's `provenance_declared` rows older than the same lapse (the claim's lease plus the grace), on the database's
+clock. The lapse is what makes this safe: a commit lands within the lease of its filing, so by the lapse it is older
+than the grace, the pass that read the table has announced it, and that announcement wrote its links. The walk over
+every claimed table does the same for each table it read, which ends a declaration whose door died between declaring
+and filing its entry.
 
 Known gap until #880: a commit whose event was published with no row (`no_row`: the database answered before the commit
 and failed right after) is on lineage's feed, so today's reconciler does not announce it again and writes no row for it;
@@ -116,23 +123,15 @@ reconciler judge by the catalog's own rows, which closes it.
 
 ## Reads
 
-**Upstream and downstream.** One recursive query over `provenance_links`, by `out_table` for upstream and by `in_table`
-for downstream:
+**Upstream and downstream.** A breadth-first walk over `provenance_links`, one query per level: the distinct tables one
+step from the current frontier (`out_table = ANY(:frontier)` for upstream, `in_table = ANY(:frontier)` for downstream)
+that the walk has not met, limited to what the answer still has room for. It stops at the depth asked, or at 500
+tables, and looks one step further only to learn whether more lies beyond. The start table is never in its own answer.
+A last query reads the links among the answered tables, each with its newest commit joined by key.
 
-```sql
-WITH RECURSIVE walk(tbl, depth) AS (
-    SELECT :start, 0
-  UNION
-    SELECT l.in_table, w.depth + 1
-    FROM walk w JOIN rask.provenance_links l ON l.out_table = w.tbl
-    WHERE w.depth < :cap
-)
-SELECT tbl, min(depth) FROM walk GROUP BY tbl
-```
-
-`UNION` removes a repeated `(tbl, depth)`, so a cycle costs at most one row per table and depth and the cap ends it. The
-query walks one level past the depth asked to learn whether more lies beyond. The start table is never in its own
-answer. A second query reads the links among the answered tables with each link's last commit joined by key.
+A single recursive query was measured and rejected (2026-11-30, PostgreSQL 16.13, 8,000 tables in 40 layers each reading
+50 tables below): its work grows with every reachable table at every depth it is reached at, whatever the answer's
+limit: 879.7 ms and 51,406 rows walked to return 501. The level-by-level walk stops when the answer is full.
 
 **Erasure's walk** reads `provenance_links UNION ALL provenance_declared`, downstream, with no depth cap and `UNION` on
 the table alone. A superset is the safe direction. The late-derived watch takes a derived table's first declaration
@@ -156,7 +155,8 @@ Under `/management/v1/table/{id}/`, all `GET`, all asking `can_get_metadata` on 
   newest incarnation.
 
 Every table in an answer other than the named one is judged on its own uuid in one batch (`Authorization.batch_check`,
-`can_get_metadata`), as `erasure._hidden_derived` does. A table the caller may not see is left out with every link that
+`can_get_metadata`), as `erasure._hidden_derived` does, before any name is resolved: names are read only for the tables
+the caller is shown, a bounded number at a time. A table the caller may not see is left out with every link that
 touches it, and `complete` is false. `complete` is also false when the walk stopped at the depth asked with more beyond,
 or at 500 tables. With authorization off every table is shown.
 
@@ -193,7 +193,7 @@ rows. One test per acceptance clause, replacing the test of the same seam:
 | rename keeps the chain | rename an input, read both doors |
 | depth cap | a chain longer than the depth asked |
 | branch commits | a declared commit on a branch |
-| a commit that did not land leaves no row | a refused commit, then the doors and an erasure's walk |
+| a commit that did not land leaves no row | a refused commit confirms no link (change 1); its declaration is dropped at the lapse, seen through an erasure's walk (change 2) |
 | erasure held until followed; found at once; late derived | `test_an_erasure_finds_every_table_derived_from_a_source.py`, rewritten on the catalog alone |
 | a door that died after its commit | the commit lands, the announcement is stopped, an erasure still names the table |
 

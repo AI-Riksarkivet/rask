@@ -18,8 +18,9 @@ DATA_READ_ACTIONS: Final = frozenset({"query", "count_rows", "credentials", "blo
 
 #: The actions that read METADATA: what an object is, never its rows. ``version`` is a tag's version
 #: (``tags/version``); ``tasks`` is what is scheduled against an object; ``history`` is the commit log, what changed
-#: and when.
-META_READ_ACTIONS: Final = frozenset({"describe", "exists", "list", "stats", "version", "tasks", "history"})
+#: and when; ``upstream``, ``downstream`` and ``provenance`` are a table's lineage, each other table in the answer judged
+#: at the door on its own uuid.
+META_READ_ACTIONS: Final = frozenset({"describe", "exists", "list", "stats", "version", "tasks", "history", "upstream", "downstream", "provenance"})
 
 #: rask's management reads, served as POST in the same grammar, which take a rung of their own at their doors: the
 #: estate FGA workbench's derivations, a caller's own permissions, a decision, a maintenance preview, and the two

@@ -25,6 +25,7 @@ from catalog.core.lineage_emit import (
     build_write_event,
     emit_write_event,
 )
+from catalog.core.provenance_commits import Commit
 from catalog.core.run_context import RunContext
 from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids
 from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
@@ -175,7 +176,7 @@ class _Recording(BaseLineageEmitter):
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
+    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:
         self.events.append(event)
 
 

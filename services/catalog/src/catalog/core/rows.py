@@ -12,7 +12,20 @@ from sqlmodel import Field, SQLModel
 from lakehouse.database import SCHEMA
 
 
-__all__ = ["ROLE_NAME_IN_PROJECT", "ContractRow", "DeclaredGrantRow", "EventOwedRow", "EventState", "EventTopic", "PrincipalRow", "RoleRow"]
+__all__ = [
+    "ROLE_NAME_IN_PROJECT",
+    "ContractRow",
+    "DeclaredGrantRow",
+    "EventOwedRow",
+    "EventState",
+    "EventTopic",
+    "PrincipalRow",
+    "ProvenanceDeclaredRow",
+    "ProvenanceLinkRow",
+    "ProvenanceRow",
+    "ProvenanceTableRow",
+    "RoleRow",
+]
 #: The constraint holding a role's name unique in its project.
 ROLE_NAME_IN_PROJECT: Final = "roles_project_name"
 
@@ -105,3 +118,72 @@ class EventOwedRow(SQLModel, table=True):
     owed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     settled_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     refusal: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+
+
+class ProvenanceRow(SQLModel, table=True):
+    """One commit a catalog door or the commit reconcile announced (ADR 0231): the run, job and author behind it, the
+    table, ref and version it wrote, and each input table at its version. Written once, with the event the commit owes,
+    and never changed (`catalog.services.provenance`)."""
+
+    __tablename__ = "provenance"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    #: ``''`` is main, else the branch's name.
+    ref: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: ``''`` on main, else the branch's identifier: a branch created again under its name numbers its versions again.
+    incarnation: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    version: int = Field(sa_column=Column(BigInteger, primary_key=True))
+    operation: str = Field(sa_column=Column(Text, nullable=False))
+    author: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    run_id: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
+    job_namespace: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    job: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    committed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    event_id: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    #: ``[{uuid, version, branch?}]``, at most `catalog.core.run_context.MAX_INPUTS`.
+    inputs: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
+    recorded_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+
+
+class ProvenanceLinkRow(SQLModel, table=True):
+    """That one table was written from another, confirmed by a commit or a clone's registration and never deleted: what a
+    walk upstream or downstream reads. ``last_*`` name the newest commit that declared it, the key of its
+    :class:`ProvenanceRow`; all four are ``None`` for a clone's link."""
+
+    __tablename__ = "provenance_links"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    out_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    in_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    first_declared_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    last_ref: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    last_incarnation: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    last_version: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    last_committed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class ProvenanceDeclaredRow(SQLModel, table=True):
+    """An input a door declared just before it filed its pending commit entry (ADR 0183's record before the commit):
+    deleted by the commit's confirmation of the link, or by the commit reconcile once it lapsed; no door deletes one."""
+
+    __tablename__ = "provenance_declared"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    filing: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    in_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    out_table: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
+    declared_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+
+
+class ProvenanceTableRow(SQLModel, table=True):
+    """Where a table named in provenance was last seen: its location, whose claim answers its name now, and the name it
+    was last recorded under, which a table that no longer stands is answered by."""
+
+    __tablename__ = "provenance_tables"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    location: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    name: str = Field(sa_column=Column(Text, nullable=False))
+    seen_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))

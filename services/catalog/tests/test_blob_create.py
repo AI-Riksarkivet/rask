@@ -80,7 +80,7 @@ def test_create_table_writes_blob_at_2_2_and_roundtrips(tmp_path: Path) -> None:
     _declare_namespace(ns, "db")
     resp = create_table(ns, StorageOptions(), ["db", "clips"], table=_blob_table(), root=str(tmp_path), mode="create", registry=None)
 
-    assert resp.location
+    assert resp.response.location
     dataset = _open(ns, ["db", "clips"])
     assert dataset.data_storage_version == "2.2"
     # #5a: the catalog's own blob create path stamps durable row identity (create-time-only), as every
@@ -123,7 +123,7 @@ def test_overwrite_replaces_existing_blob_table(tmp_path: Path) -> None:
     dataset = _open(ns, ["db", "o1"])
     assert dataset.count_rows() == 1  # replaced 3 rows with 1
     assert dataset.read_blobs("payload", indices=[0])[0][1] == b"z"
-    assert resp.version is not None and resp.version > 1  # overwrite committed a new version
+    assert resp.response.version is not None and resp.response.version > 1  # overwrite committed a new version
 
 
 def test_exist_ok_keeps_existing_blob_table(tmp_path: Path) -> None:
@@ -133,7 +133,7 @@ def test_exist_ok_keeps_existing_blob_table(tmp_path: Path) -> None:
     second = create_table(ns, StorageOptions(), ["db", "e1"], table=_blob_table([b"z"]), root=str(tmp_path), mode="exist_ok", registry=None)
 
     # ExistOk keeps the existing table untouched — the 1-row payload is NOT written over the original 2.
-    assert second.location
+    assert second.response.location
     dataset = _open(ns, ["db", "e1"])
     assert dataset.count_rows() == 2
     assert dataset.read_blobs("payload", indices=[0])[0][1] == b"a"
@@ -151,7 +151,7 @@ def test_exist_ok_on_declared_only_table_writes_instead_of_500(tmp_path: Path) -
 
     resp = create_table(ns, StorageOptions(), ["db", "d1"], table=_blob_table([b"first"]), root=str(tmp_path), mode="exist_ok", registry=None)
 
-    assert resp.location
+    assert resp.response.location
     dataset = _open(ns, ["db", "d1"])
     assert dataset.data_storage_version == "2.2"
     assert dataset.count_rows() == 1

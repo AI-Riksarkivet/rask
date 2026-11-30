@@ -24,7 +24,7 @@ from lance_namespace import (
     TableAlreadyExistsError,
     TableNotFoundError,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from catalog.core import encoding, native, primary_keys, provenance_guard
 from catalog.core.config import shared_lance_session
@@ -46,6 +46,7 @@ from lakehouse.storage.uri import s3_object
 
 
 __all__ = [
+    "CreatedTable",
     "DataBase",
     "create_table",
     "declare_table",
@@ -366,6 +367,17 @@ def _described_location(ns: LanceNamespace, segments: list[str], *, fallback: st
     return str(described.location or fallback)
 
 
+class CreatedTable(BaseModel):
+    """What a create did: its answer, and whether this call committed the version it answers. An ExistOk that found a
+    written table under the name kept it and committed nothing; a write into a table only declared commits its first
+    version in every mode."""
+
+    model_config = ConfigDict(frozen=True)
+
+    response: CreateTableResponse
+    committed: bool
+
+
 def create_table(
     ns: LanceNamespace,
     so: StorageOptions,
@@ -382,11 +394,11 @@ def create_table(
     transaction_properties: dict[str, str] | None = None,
     recorded_author: str | None = None,
     overwriting: table_claims.DoorTable | None = None,
-    before_commit: Callable[[str], None] | None = None,
+    before_commit: Callable[[str, str], None] | None = None,
     file_commit: table_claims.CommitFiler | None = None,
     before_register: Callable[[str, str], None] | None = None,
     after_register: Callable[[], None] | None = None,
-) -> CreateTableResponse:
+) -> CreatedTable:
     """Create a table at file format 2.2 with stable row ids — the ONLY create path (audit 2026-07-14).
 
     Serves EVERY create, and IS the door: this used to sit behind a same-named 36-line wrapper that
@@ -434,7 +446,7 @@ def create_table(
     ``overwriting`` is the table an ``Overwrite`` asked ``can_drop`` on, as its door resolved it ([[LH-530]]): the write
     lands at that location once the name still resolves there.
 
-    ``before_commit`` is handed the uuid of the table about to be written, once its location's claim holds it and before
+    ``before_commit`` is handed the uuid and location of the table about to be written, once its location's claim holds it and before
     the data's commit: a governed create records there what the commit declares it read ([[LH-541]]). A failure in it
     fails the create as a failed write does.
 
@@ -483,9 +495,9 @@ def create_table(
                 transaction_properties=transaction_properties,
             )
             _record_written(registry, existing, so, written=dataset, author=recorded_author)
-            return CreateTableResponse(location=existing, version=dataset.version)
+            return CreatedTable(response=CreateTableResponse(location=existing, version=dataset.version), committed=True)
         if normalized is CreateMode.EXIST_OK:  # keep it untouched, just report its current version
-            return _kept_at(existing, so)
+            return CreatedTable(response=_kept_at(existing, so), committed=False)
         # A written table under `Create` is the create's conflict, whatever the payload holds: the spec's 409 comes
         # before a judgement of rows that will never be written ([[LH-424]]).
         raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}")
@@ -497,21 +509,24 @@ def create_table(
             overwriting.require_held()
         if registry is not None:
             table_claims.take(ns, _claim_store(registry), existing, table=holder, segments=segments)
-        return _write_blob_into(
-            ns,
-            _named_by_its_uuid(table, existing, registry),
-            location=existing,
-            so=so,
-            segments=segments,
-            properties=properties,
-            external_blob_bases=external_blob_bases,
-            data_bases=data_bases,
-            registry=registry,
-            holder=holder,
-            transaction_properties=transaction_properties,
-            recorded_author=recorded_author,
-            before_commit=before_commit,
-            file_commit=file_commit,
+        return CreatedTable(
+            response=_write_blob_into(
+                ns,
+                _named_by_its_uuid(table, existing, registry),
+                location=existing,
+                so=so,
+                segments=segments,
+                properties=properties,
+                external_blob_bases=external_blob_bases,
+                data_bases=data_bases,
+                registry=registry,
+                holder=holder,
+                transaction_properties=transaction_properties,
+                recorded_author=recorded_author,
+                before_commit=before_commit,
+                file_commit=file_commit,
+            ),
+            committed=True,
         )
 
     location = declare_table(
@@ -524,30 +539,33 @@ def create_table(
         before_register=before_register,
         after_register=after_register,
     )
-    return _write_blob_into(
-        ns,
-        _named_by_its_uuid(table, location, registry),
-        location=location,
-        so=so,
-        segments=segments,
-        properties=properties,
-        external_blob_bases=external_blob_bases,
-        data_bases=data_bases,
-        registry=registry,
-        holder=holder,
-        transaction_properties=transaction_properties,
-        recorded_author=recorded_author,
-        before_commit=before_commit,
-        file_commit=file_commit,
+    return CreatedTable(
+        response=_write_blob_into(
+            ns,
+            _named_by_its_uuid(table, location, registry),
+            location=location,
+            so=so,
+            segments=segments,
+            properties=properties,
+            external_blob_bases=external_blob_bases,
+            data_bases=data_bases,
+            registry=registry,
+            holder=holder,
+            transaction_properties=transaction_properties,
+            recorded_author=recorded_author,
+            before_commit=before_commit,
+            file_commit=file_commit,
+        ),
+        committed=True,
     )
 
 
 def _before_commit(
-    hook: Callable[[str], None] | None, location: str, registry: base_registry.BaseRegistry | None, *, file_commit: table_claims.CommitFiler | None
+    hook: Callable[[str, str], None] | None, location: str, registry: base_registry.BaseRegistry | None, *, file_commit: table_claims.CommitFiler | None
 ) -> None:
-    """File, through ``file_commit`` when the create was given one, that a commit is about to be made at ``location``
-    (:func:`table_claims.commit_filer`, [[XC-204]]), and hand ``hook`` the uuid its claim records; nothing for a caller
-    outside governance, whose table holds no claim.
+    """Hand ``hook`` the uuid the claim at ``location`` records and the location, then file, through ``file_commit`` when
+    the create was given one, that a commit is about to be made there (:func:`table_claims.commit_filer`, [[XC-204]]);
+    nothing for a caller outside governance, whose table holds no claim.
 
     Raises:
         ServiceUnavailableError: The store refused the entry, so the write is not made.
@@ -555,10 +573,11 @@ def _before_commit(
     if registry is None or (hook is None and file_commit is None):
         return
     table_uuid = _claimed_uuid(registry, location)
+    # The hook first: what it declares is at least as old as the entry filed after it.
+    if hook is not None:
+        hook(table_uuid, location)
     if file_commit is not None:
         file_commit(table_uuid, location=location)
-    if hook is not None:
-        hook(table_uuid)
 
 
 def _claimed_uuid(registry: base_registry.BaseRegistry, location: str) -> str:
@@ -643,7 +662,7 @@ def _write_blob_into(
     holder: str = "",
     transaction_properties: dict[str, str] | None = None,
     recorded_author: str | None = None,
-    before_commit: Callable[[str], None] | None = None,
+    before_commit: Callable[[str, str], None] | None = None,
     file_commit: table_claims.CommitFiler | None = None,
 ) -> CreateTableResponse:
     """Write the blob table's first data version into an already-declared ``location``, rolling the declare

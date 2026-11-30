@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter, emit_write_event
+from catalog.core.provenance_commits import Commit
 from catalog.core.run_context import RunContext
 from lakehouse.events.lineage_events import DatasetUuids
 from tests.lineage_emitter_double import LineageEmitterDouble
@@ -88,7 +89,7 @@ class _RecordingEmitter(BaseLineageEmitter):
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str) -> None:
+    async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:
         self.events.append(event)
 
 

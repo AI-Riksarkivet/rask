@@ -67,11 +67,11 @@ def test_a_property_set_at_create_is_readable_off_the_table(real_ns: LanceNamesp
         transaction_properties=run,
     )
 
-    stored = schema.user_schema_metadata(lance.dataset(str(created.location)).schema)
+    stored = schema.user_schema_metadata(lance.dataset(str(created.response.location)).schema)
 
     assert stored.get("owner") == "team-a", f"the property never reached the dataset: {stored}"
     assert stored.get("tier") == "served", f"the property never reached the dataset: {stored}"
-    dataset = lance.dataset(str(created.location))
+    dataset = lance.dataset(str(created.response.location))
     carried = [
         (version, dict(transaction.transaction_properties or {}) if (transaction := dataset.read_transaction(version)) else {})
         for version in range(1, dataset.version + 1)
@@ -84,4 +84,4 @@ def test_creating_without_properties_writes_no_metadata(real_ns: LanceNamespace,
     """A create that names nothing must not invent a key — the boundary the merge could get wrong."""
     created = creation.create_table(real_ns, StorageOptions(), ["db", "no_props"], table=_table(), root=str(tmp_path), registry=None)
 
-    assert schema.user_schema_metadata(lance.dataset(str(created.location)).schema) == {}
+    assert schema.user_schema_metadata(lance.dataset(str(created.response.location)).schema) == {}

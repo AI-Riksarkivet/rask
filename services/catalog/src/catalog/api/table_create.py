@@ -38,6 +38,7 @@ import json
 import logging
 from collections.abc import Callable
 from functools import partial
+from uuid import UUID
 
 import pyarrow as pa
 from fastapi.concurrency import run_in_threadpool
@@ -52,20 +53,21 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
+from catalog.api import lineage_deps
 from catalog.api.authz import door_gates, hierarchy, object_grants, write_doors
 from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import Resolver, declared_base_judge, door_commit_filer, governed_storage
 from catalog.api.security import Caller, actor_of
 from catalog.core import encoding, native, provenance_guard, run_context
 from catalog.core.base_judge import BaseJudge
-from catalog.core.config import Settings
+from catalog.core.config import CatalogStore, Settings
 from catalog.core.formats import reject_unsupported_properties
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import CREATE_TABLE, OVERWRITE_TABLE, EmitFields, LineageEmitter, UuidReader, input_refs, run_inputs
 from catalog.core.lineage_metadata import build_lineage_metadata, stamp_lineage_metadata
 from catalog.core.modes import CreateMode
 from catalog.core.run_context import RunContext
-from catalog.services import provenance_namespace, table_bases, table_claims, table_inputs
+from catalog.services import provenance, provenance_namespace, table_bases, table_claims, table_inputs
 from catalog.services.tables import creation, versions
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
@@ -213,20 +215,14 @@ async def create_governed_table(
     # enabled: when off we don't stamp coordinates the graph never receives.
     if context.settings.lineage_emit_enabled:
         table = stamp_lineage_metadata(table, build_lineage_metadata(namespace=context.settings.lineage_dataset_namespace))
-    # Pre-existence, computed BEFORE the write (declared-only counts — it already holds an owner grant).
-    # Overwrite and ExistOk always probe, because what each did decides its lineage record, which does not
-    # depend on FGA: an Overwrite of a table is not its create, and an ExistOk that kept one committed no rows
-    # ([[LH-492]]). The probe's FGA questions:
-    #   · Overwrite of an EXISTING table replaces the tip's schema and rows, the spec's "dropped" — so it
-    #     clears the owner-tier can_drop a real drop needs, not only the writer-tier can_create_table the
-    #     router applied on the parent.
-    #   · ExistOk that KEPT an existing table wrote NOTHING — so seeding the caller `owner` would let ANY
-    #     authenticated user (or namespace-writer) SEIZE ownership of an already-owned table via a no-op
-    #     create (audit: CRITICAL). We must never grant owner on a table this request did not create.
-    probe = mode in (CreateMode.OVERWRITE, CreateMode.EXIST_OK)
-    pre_existed = probe and await run_in_threadpool(table_exists, ns, segments)
-    overwrote_existing = pre_existed and mode is CreateMode.OVERWRITE
-    existok_kept_existing = pre_existed and mode is CreateMode.EXIST_OK
+    # Pre-existence, computed BEFORE the write (declared-only counts — it already holds an owner grant), for an
+    # Overwrite alone: an Overwrite of an EXISTING table replaces the tip's schema and rows, the spec's "dropped", so it
+    # clears the owner-tier can_drop a real drop needs, not only the writer-tier can_create_table the router applied on
+    # the parent, and it is announced as that table's overwrite, not its create. Whether an ExistOk kept a table is what
+    # its write answers (`creation.CreatedTable.committed`), never this probe: a table only declared is written by every
+    # mode, and a table another create wrote after the probe is kept ([[LH-492]]). A kept table's grants are its own:
+    # the create takes back what it granted a uuid it did not keep (`take_back_unless_kept`).
+    overwrote_existing = mode is CreateMode.OVERWRITE and await run_in_threadpool(table_exists, ns, segments)
     overwriting: table_claims.DoorTable | None = None
     if overwrote_existing:
         overwritten = await resolver.table(segments, ns=ns)
@@ -247,6 +243,7 @@ async def create_governed_table(
     # [[LH-279]] Where the create records the bases it registers — the catalog's control root, written
     # with the catalog's own credential and never through a vend.
     registry = base_registry.BaseRegistry(control_root=context.settings.registry_root, storage_options=context.settings.storage_options())
+    before_commit = await _recording_inputs(context.settings, database=database, resolver=resolver, run=run, table_id=table_id)
     # ``tables.creation.create_table`` picks the write path by schema off the event loop: a blob-v2 column needs
     # file format 2.2 (native create pins 2.1 and rejects it) → a direct 2.2 write; else → native create. (§9)
     create = partial(
@@ -269,16 +266,13 @@ async def create_governed_table(
         # never announces, which keeps no record.
         recorded_author=None if provenance_namespace.is_unannounced(namespace, operation, context.settings) else created_by,
         overwriting=overwriting,
-        before_commit=table_inputs.recorder(
-            context.settings.registry_root, context.settings.storage_options(), name=table_id, declared=await write_doors.declared_inputs(resolver, run)
-        ),
+        before_commit=before_commit,
         file_commit=door_commit_filer(context.settings),
         before_register=grants,
         after_register=partial(grants.parent_as_authorized, ns),
     )
-    kept = partial(creation.kept_table, ns, so, segments)
-    response, kept_the_winner = await _write_the_table(create, kept=kept, ns=ns, mode=mode, grants=grants)
-    existok_kept_existing = existok_kept_existing or kept_the_winner
+    written = await _write_the_table(create, kept=partial(creation.kept_table, ns, so, segments), ns=ns, mode=mode, grants=grants)
+    response = written.response
 
     # The table's grants are held by the uuid its location's claim records: the one this create minted, or the kept
     # table's own under ExistOk or an Overwrite (ADR 0173 §2, [[LH-524]]). Only a table this request brought into being
@@ -311,26 +305,50 @@ async def create_governed_table(
         mode=mode,
         run=run,
         overwrote_existing=overwrote_existing,
-        existok_kept_existing=existok_kept_existing,
+        committed=written.committed,
     )
     await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings, database))
     await _announce_the_create_on_the_control_lane(created, control=control, token=context.token, table_uuid=table_uuid)
     return response
 
 
+async def _recording_inputs(
+    settings: CatalogStore, *, database: Database, resolver: Resolver, run: RunContext | None, table_id: str
+) -> Callable[[str, str], None] | None:
+    """What a create hands its write to record each input its run declares, once the table it writes holds its uuid and
+    just before its pending entry is filed: in the catalog's input record ([[LH-541]]) and as provenance it declares (ADR
+    0231), from the write's thread; ``None`` when the commit declares no input.
+
+    Raises:
+        InvalidInputError: A declared input names no table, or one no uuid identifies.
+    """
+    declared = await write_doors.declared_inputs(resolver, run)
+    declaration = provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, declared))
+    record = table_inputs.recorder(settings.registry_root, settings.storage_options(), name=table_id, declared=declared)
+    if record is None:
+        return None
+
+    def before_commit(table_uuid: str, location: str) -> None:
+        record(table_uuid)
+        declaration.declare_from_thread(provenance.SeenTable(uuid=UUID(table_uuid), name=table_id, location=location))
+
+    return before_commit
+
+
 async def _write_the_table(
-    create: Callable[[], CreateTableResponse],
+    create: Callable[[], creation.CreatedTable],
     *,
     kept: Callable[[], CreateTableResponse | None],
     ns: LanceNamespace,
     mode: CreateMode,
     grants: object_grants.GrantsBeforeWrite,
-) -> tuple[CreateTableResponse, bool]:
-    """Write the table ``create`` makes: its answer, and whether an ExistOk that lost the race kept the winner's table."""
+) -> creation.CreatedTable:
+    """Write the table ``create`` makes: its answer, and whether this request committed the version it answers, which an
+    ExistOk that lost the race to the winner's table did not."""
     # A failed write takes back the grants written for it.
     try:
         try:
-            response: CreateTableResponse = await run_in_threadpool(create)
+            written = await run_in_threadpool(create)
         except object_grants.ParentChangedError:
             # Not a race lost to another create of the name: the table an ExistOk would keep is in a namespace this
             # caller was not judged on ([[LH-585]]).
@@ -343,13 +361,13 @@ async def _write_the_table(
             # retry finds the table written.
             if mode is not CreateMode.EXIST_OK or (winner := await run_in_threadpool(kept)) is None:
                 raise
-            return winner, True
+            return creation.CreatedTable(response=winner, committed=False)
     except Exception:
         # A failed write is rolled back with its declaration, and so are its grants; a declaration whose rollback failed
         # stands, and keeps them.
         await grants.take_back_unless_standing(ns)
         raise
-    return response, False
+    return written
 
 
 class _Created(BaseModel):
@@ -367,7 +385,8 @@ class _Created(BaseModel):
     mode: CreateMode
     run: RunContext | None
     overwrote_existing: bool
-    existok_kept_existing: bool
+    #: Whether this request committed the version it answers: not where an ExistOk kept a written table.
+    committed: bool
 
 
 async def _announce_the_create_on_lineage(created: _Created, *, emitter: LineageEmitter, uuids: UuidReader, so: StorageOptions, judge: BaseJudge) -> None:
@@ -375,12 +394,13 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
     whose bases ``judge`` judges."""
     response, table, segments, mode, run = created.response, created.table, created.segments, created.mode, created.run
     table_id, namespace, created_by = created.table_id, created.namespace, created.created_by
-    overwrote_existing, existok_kept_existing = created.overwrote_existing, created.existok_kept_existing
+    overwrote_existing, committed = created.overwrote_existing, created.committed
     readback = await run_in_threadpool(
         versions.read_version_and_schema, str(response.location), so, segments, judge=judge, pin_version=response.version, branch=None
     )
     schema_fields = readback.schema_fields if mode is CreateMode.EXIST_OK or overwrote_existing else versions.payload_schema_fields(table.schema, segments)
-    inputs = await input_refs(run_inputs(run), uuids=uuids)
+    # A table an ExistOk kept was written by no commit of this request, so it is derived from nothing this run read.
+    inputs = await input_refs(run_inputs(run), uuids=uuids) if committed else None
     # Read through the location the write landed in, so a rename since cannot lend the event another table's uuid.
     table_uuids = await uuids.table(segments, location=response.location)
     if overwrote_existing:
@@ -412,9 +432,10 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
                 inputs=inputs,
                 run=run,
                 # The payload's rows landed at v1 only when this request wrote the table.
-                commits_rows=table.num_rows > 0 and not existok_kept_existing,
+                commits_rows=table.num_rows > 0 and committed,
                 uuids=table_uuids,
                 event_time=readback.committed_at,
+                committed=committed,
             ),
         )
 
@@ -422,13 +443,13 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
 async def _announce_the_create_on_the_control_lane(created: _Created, *, control: ControlEmitter, token: Caller | None, table_uuid: str) -> None:
     """Announce on the control lane a table the create brought into being."""
     response, mode, table_id, namespace = created.response, created.mode, created.table_id, created.namespace
-    existok_kept_existing, overwrote_existing = created.existok_kept_existing, created.overwrote_existing
+    committed, overwrote_existing = created.committed, created.overwrote_existing
     # Only a table this request brought into being is announced on the control lane. An ExistOk request that
     # KEPT a pre-existing table created nothing, and an Overwrite of an existing table kept its uuid, grants and
     # protection: it committed a new version of the same dataset (lance_docs transaction.md § Overwrite), so its
     # announcement is the `overwrite_table` lineage event above, as `insert?mode=overwrite` and a staged Overwrite
     # at `version/create` announce theirs (ADR 0099, [[LH-415]]).
-    if not existok_kept_existing and not overwrote_existing:
+    if committed and not overwrote_existing:
         await emit_control(
             control,
             action="table_created",

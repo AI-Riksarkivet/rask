@@ -18,7 +18,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import lance
 from lance_namespace import (
@@ -41,7 +41,7 @@ from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
-from catalog.services import contracts
+from catalog.services import contracts, provenance
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
@@ -162,6 +162,8 @@ class DoorTable:
         self._announces = announces
         self._file_commit = file_commit
         self._database = database
+        #: The inputs the door's commit declares, written just before each pending entry it files (ADR 0231).
+        self._declaration: provenance.Declaration | None = None
 
     @property
     def segments(self) -> list[str]:
@@ -511,14 +513,25 @@ class DoorTable:
         author record (ADR 0187)."""
         return self._announces(operation)
 
+    def declares(self, declaration: provenance.Declaration) -> None:
+        """Have every pending entry this door files declare ``declaration``'s inputs first (:meth:`file_pending_commit`)."""
+        self._declaration = declaration
+
     def file_pending_commit(self) -> None:
         """File that this door is about to commit to the table, before a commit it announces can land, through the filer
         the door was built with (:func:`commit_filer`); nothing where it was built with none, as where no reconciler runs.
+        The inputs the door's commit declares (:meth:`declares`) are declared immediately before, from the commit's thread,
+        so a declaration is at least as old as its entry; an attempt filed again declares again under the same filing.
 
         Raises:
             UnidentifiedObjectError: The table's location carries no claim recording a uuid.
-            ServiceUnavailableError: The store refused, or could not be reached for, the entry.
+            ServiceUnavailableError: The database or the store did not answer, and the commit is not made.
         """
+        if self._declaration is not None and self._declaration.inputs:
+            output = provenance.SeenTable(
+                uuid=UUID(self._resolved.require_uuid()), name=fga_ids.canonical_object_id(self._resolved.segments), location=self.location
+            )
+            self._declaration.declare_from_thread(output)
         if self._file_commit is not None:
             self._file_commit(self._resolved.require_uuid(), location=self.location)
 
