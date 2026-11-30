@@ -1108,6 +1108,24 @@ class EventsResponse(BaseModel):
     reset: bool
 
 
+class CommitEvent(BaseModel):
+    """One announcement the commit topic holds: its sequence on the stream, and the CloudEvents envelope as it was published,
+    the OpenLineage event its producer signed as its ``data``."""
+
+    seq: int
+    event: dict[str, Any]
+
+
+class CommitEvents(BaseModel):
+    """A page of the commit feed: the announcements after the caller's cursor that it may see, the cursor after the last
+    message read (served or not, so a page that served nothing still moves it), and a reset flag (``True`` when the stream
+    no longer holds what came after the caller's cursor: retention removed it, or the stream was made again)."""
+
+    events: list[CommitEvent]
+    cursor: int
+    reset: bool
+
+
 # --------------------------------------------------------------------------- #
 # Warehouse registry reads + deletion (`/management/v1/warehouses`)
 # --------------------------------------------------------------------------- #

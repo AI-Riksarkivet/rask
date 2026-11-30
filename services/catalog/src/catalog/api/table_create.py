@@ -36,7 +36,7 @@ implementation, and re-deriving them here would be the weakened duplicate the au
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from uuid import UUID
 
@@ -66,7 +66,7 @@ from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import CREATE_TABLE, OVERWRITE_TABLE, EmitFields, LineageEmitter, UuidReader, input_refs, run_inputs
 from catalog.core.lineage_metadata import build_lineage_metadata, stamp_lineage_metadata
 from catalog.core.modes import CreateMode
-from catalog.core.run_context import RunContext
+from catalog.core.run_context import RunContext, RunInput
 from catalog.services import provenance, provenance_namespace, table_bases, table_claims
 from catalog.services.tables import creation, versions
 from lakehouse.database import Database
@@ -243,7 +243,10 @@ async def create_governed_table(
     # [[LH-279]] Where the create records the bases it registers — the catalog's control root, written
     # with the catalog's own credential and never through a vend.
     registry = base_registry.BaseRegistry(control_root=context.settings.registry_root, storage_options=context.settings.storage_options())
-    before_commit = await _declaring_inputs(database=database, resolver=resolver, run=run, table_id=table_id)
+    # The inputs the run declares, by the uuid the write judge authorized each as: declared before the commit, and named by
+    # the commit's announcement whatever their names hold by then.
+    declared = await write_doors.declared_inputs(resolver, run)
+    before_commit = await _declaring_inputs(database=database, resolver=resolver, declared=declared, table_id=table_id)
     # ``tables.creation.create_table`` picks the write path by schema off the event loop: a blob-v2 column needs
     # file format 2.2 (native create pins 2.1 and rejects it) → a direct 2.2 write; else → native create. (§9)
     create = partial(
@@ -304,6 +307,7 @@ async def create_governed_table(
         created_by=created_by,
         mode=mode,
         run=run,
+        declared=declared,
         overwrote_existing=overwrote_existing,
         committed=written.committed,
     )
@@ -312,15 +316,10 @@ async def create_governed_table(
     return response
 
 
-async def _declaring_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table_id: str) -> Callable[[str, str], None] | None:
-    """What a create hands its write to declare, as provenance (ADR 0231), each input its run names, once the table it
-    writes holds its uuid and just before its pending entry is filed, from the write's thread; ``None`` when the commit
-    declares no input.
-
-    Raises:
-        InvalidInputError: A declared input names no table, or one no uuid identifies.
-    """
-    declared = await write_doors.declared_inputs(resolver, run)
+async def _declaring_inputs(*, database: Database, resolver: Resolver, declared: Mapping[str, RunInput], table_id: str) -> Callable[[str, str], None] | None:
+    """What a create hands its write to declare, as provenance (ADR 0231), each input its run names (``declared``, by the
+    uuid the write judge authorized it as), once the table it writes holds its uuid and just before its pending entry is
+    filed, from the write's thread; ``None`` when the commit declares no input."""
     if not declared:
         return None
     declaration = provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, declared))
@@ -380,6 +379,8 @@ class _Created(BaseModel):
     created_by: str | None
     mode: CreateMode
     run: RunContext | None
+    #: The inputs the run declares, by the uuid the write judge authorized each as.
+    declared: dict[str, RunInput]
     overwrote_existing: bool
     #: Whether this request committed the version it answers: not where an ExistOk kept a written table.
     committed: bool
@@ -396,7 +397,7 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
     )
     schema_fields = readback.schema_fields if mode is CreateMode.EXIST_OK or overwrote_existing else versions.payload_schema_fields(table.schema, segments)
     # A table an ExistOk kept was written by no commit of this request, so it is derived from nothing this run read.
-    inputs = await input_refs(run_inputs(run), uuids=uuids) if committed else None
+    inputs = await input_refs(run_inputs(run, judged=created.declared), uuids=uuids) if committed else None
     # Read through the location the write landed in, so a rename since cannot lend the event another table's uuid.
     table_uuids = await uuids.table(segments, location=response.location)
     if overwrote_existing:

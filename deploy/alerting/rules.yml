@@ -366,8 +366,9 @@ groups:
             Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
 
       # LH-497: the commit is the outbox. A find is a write whose own announcement was lost between its commit and its
-      # row of events owed, or whose sent row the feed still lacks, which the catalog's commit reconcile has just announced from the version log: the feed now holds it, and a
-      # pipeline following `/events` was late to hear of it. Any find pages, as the closes-when of the row asks.
+      # row of events owed (the row and the commit's provenance are one transaction), or one published with no row, which
+      # the catalog's commit reconcile has just announced from the version log: a pipeline following the commit feed was
+      # late to hear of it. Any find pages, as the closes-when of the row asks.
       # THE SECOND ARM IS A POD'S FIRST FIND. This counter is labelled by operation, an open set, so a series is born at
       # its first find: its first sample is already 1 and `increase()` reads 0 across it; a series present now and absent
       # a window ago is that find. Measured against GreptimeDB 2026-10-25 on the first live re-announcement: the
@@ -380,12 +381,12 @@ groups:
           severity: warning
           service: catalog
         annotations:
-          summary: "Committed versions reached lineage's feed only through the reconciler"
+          summary: "Committed versions were announced only by the reconciler"
           description: >-
-            The catalog's commit reconciler found committed versions whose own announcement lineage's feed lacked
-            past the grace, and announced them from the version log. Each is an announcement lost between a commit
-            and its row of events owed, or one whose row was sent and the feed still lacks, so a pipeline following `/events` started its next hop late. Read the
-            `lance.catalog.operation` label and the catalog's `commit_reannounced` logs for the tables.
+            The catalog's commit reconciler found committed versions past the grace whose announcement the catalog holds
+            no record of, and announced them from the version log. Each is an announcement lost between a commit and its
+            row of events owed, or one published with no row, so a pipeline following the commit feed started its next
+            hop late. Read the `lance.catalog.operation` label and the catalog's `commit_reannounced` logs for the tables.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
       # A version of an announced operation the catalog recorded no author for, whatever rask.author it carries, was
@@ -413,16 +414,35 @@ groups:
           severity: warning
           service: catalog
         annotations:
-          summary: "The commit reconciler cannot read a table's version log, the table, or lineage's feed, or cannot re-announce a version"
+          summary: "The commit reconciler cannot read a table's version log, the table or its recorded commits, or cannot re-announce a version"
           description: >-
             The catalog's commit reconciler could not read a retained version, or its commit time, on a table's ref, so
             it kept that ref's mark and announces nothing after it until it can; or it could not describe a table it
-            claims, or lineage's feed, so it announced nothing for that table, or nothing at all on that tick; or it could
-            not open or send the re-announcement of a missing version (the store or the bus did not answer), so that
-            version stays missing until a later tick announces it. Read the catalog's `commit_reconcile_ref_unreadable`,
-            `commit_reconcile_table_unreadable`, `commit_reconcile_feed_unreadable`, `commit_reconcile_table_failed` and
+            claims, or read the commits the catalog's database recorded for it, so it announced nothing for that table on
+            that tick; or it could not open or send the re-announcement of a missing version (the store or the bus did not
+            answer), so that version stays missing until a later tick announces it. Read the catalog's
+            `commit_reconcile_ref_unreadable`, `commit_reconcile_table_unreadable`, `commit_reconcile_table_failed` and
             `commit_reannounce_failed` logs for the table and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
+
+      # The commit feed (`GET /management/v1/commit-events`) answers 503 while the bus does not answer its read of the
+      # commit topic's stream. One failed page is a blip a follower's next poll repairs; fifteen minutes of them is a feed
+      # no pipeline can follow. The counter exists at 0 from the catalog's start (`commit_events.create_series`), so the
+      # rule reads the increase alone.
+      - alert: CatalogCommitFeedUnreadable
+        expr: sum(increase(catalog_commit_feed_unreadable_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "The catalog cannot read the commit topic's stream for its commit feed"
+          description: >-
+            Pages of the commit feed (`GET /management/v1/commit-events`) were answered 503 for fifteen minutes because
+            the bus did not answer the catalog's read of the commit topic's stream. A follower waits and loses nothing
+            the stream keeps; one that falls behind past the stream's retention is told to reset. Read the catalog's
+            `commit_feed_unreadable` logs for the error, then the bus.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-commit-feed-cannot-be-read
 
       # A root whose __manifest history the catalog cannot reclaim keeps a version per namespace operation again, and keeps
       # every id dropped there readable in that history (LH-251, ADR 0185). One tick's failure is a blip the next tick

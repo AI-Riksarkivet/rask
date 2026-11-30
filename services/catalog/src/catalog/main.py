@@ -33,6 +33,7 @@ from catalog.api.refusal_gate import RefusalGate
 from catalog.api.security import authenticate, judge
 from catalog.api.signing_gate import commit_ids_ready_check, unsigned_refusal
 from catalog.api.timers import start_timers
+from catalog.api.v1.endpoints import commit_events
 from catalog.api.v1.router import api_router
 from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIdKeyHolder, CommitIds, make_commit_ids
@@ -41,7 +42,7 @@ from catalog.core.control_signing import control_sign
 from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
-from catalog.services import provenance_namespace, warehouses
+from catalog.services import owed_publisher, provenance_namespace, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
@@ -434,6 +435,9 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     # `control_emitter`. `None` when the chart names this process no bus.
     app.state.bus = bus
     app.state.owed_publisher = publisher
+    # The commit feed's and the provenance write's paging series, at 0 before their first count.
+    commit_events.create_series()
+    owed_publisher.create_series()
     app.state.control_emitter = make_catalog_control(
         enabled=settings.control_emit_enabled,
         publisher=publisher,

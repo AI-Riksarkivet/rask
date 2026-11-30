@@ -9,7 +9,7 @@ rename keeps its chain. A commit whose door stopped before announcing it is reco
 it; one that failed after declaring confirms no link (`test_an_erasure_finds_every_table_derived_from_a_source.py`).
 
 Driven through the catalog's doors over HTTP on a real Postgres, a real OpenFGA and the catalog's real emitter on a bus
-double; the reconcile's case over live sockets beside lineage's app, which keeps the feed the reconcile reads.
+double; the reconcile's case over a live socket, the reconcile judging by the catalog's own rows alone.
 """
 
 import json
@@ -21,6 +21,7 @@ from typing import Any, Final
 import httpx
 import pyarrow as pa
 import pytest
+from fastapi.concurrency import run_in_threadpool
 
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import Delivery, OwedPublisher
@@ -28,7 +29,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.governed_catalog import GovernedCatalog
-from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog, live_lineage
+from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog
 
 
 _ARROW: Final = {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
@@ -203,23 +204,63 @@ def test_a_walk_stops_at_the_depth_asked_and_says_more_lies_beyond(catalog: Gove
     assert out_of_range == [422, 422]
 
 
-def test_a_commit_on_a_branch_is_answered_on_that_branch(catalog: GovernedCatalog) -> None:
+def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnation(catalog: GovernedCatalog) -> None:
+    """A branch created again under its name numbers its versions again: a version is answered from the branch's newest
+    incarnation, and one only an earlier incarnation reached is not answered at all."""
     _create(catalog, _RAW)
     _create(catalog, _REF)
     _create(catalog, _DERIVED, _run("clean", _RAW))
+    on_dev = {"params": {"branch": "dev"}, "content": _rows(3)}
     catalog.ok(f"/v1/table/{_DERIVED}/branches/create", "alice", json={"name": "dev"})
-    sent = catalog.client.post(
-        f"/v1/table/{_DERIVED}/insert", params={"branch": "dev"}, content=_rows(3), headers={**catalog.bearer("alice"), **_run("patch", _REF)}
-    )
-    assert sent.status_code == 200, sent.text
-    inserted = sent.json()
+    for label in ("patch", "patch-again"):
+        catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", **on_dev, headers=_run(label, _REF))
+    catalog.ok(f"/v1/table/{_DERIVED}/branches/delete", "alice", json={"name": "dev"})
+    catalog.ok(f"/v1/table/{_DERIVED}/branches/create", "alice", json={"name": "dev"})
 
-    on_dev = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version={inserted['version']}&branch=dev")
+    def provenance_of(version: int, branch: str) -> tuple[int, int | None]:
+        answer = catalog.client.get(f"/management/v1/table/{_DERIVED}/provenance?version={version}&branch={branch}", headers=catalog.bearer("alice"))
+        return answer.status_code, answer.json().get("code")
+
+    # Created again and committed to nothing yet: no version of the dead incarnation is answered, and a branch the table
+    # does not list is the spec's branch-not-found.
+    recut_with_no_commit = [provenance_of(2, "dev"), provenance_of(1, "nowhere")]
+    inserted = catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", **on_dev, headers=_run("recut", _RAW))
+
+    newest = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version={inserted['version']}&branch=dev")
+    earlier = provenance_of(3, "dev")
     upstream = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream")
     [via_dev] = [link for link in upstream["links"] if link["input"] == catalog.uuid("table", _REF, "alice")]
 
-    assert ([entry["name"] for entry in on_dev["inputs"]], on_dev["branch"], on_dev["operation"]) == ([_REF], "dev", "insert")
-    assert (via_dev["commit"]["ref"], via_dev["commit"]["version"]) == ("dev", inserted["version"])
+    assert recut_with_no_commit == [(404, 11), (404, 22)]
+    assert (inserted["version"], newest["job"], [entry["name"] for entry in newest["inputs"]], newest["branch"]) == (2, "recut", [_RAW], "dev")
+    assert earlier == (404, 11)
+    assert (via_dev["commit"]["ref"], via_dev["commit"]["version"], via_dev["commit"]["job"]) == ("dev", 3, "patch-again")
+
+
+def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit_names(
+    catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The insert's door judges its run's input, and the input is renamed before the door announces the commit: the
+    commit's link and its announcement name the table the door judged, under its name now."""
+    from catalog.api import lineage_deps
+
+    _create(catalog, _RAW)
+    _create(catalog, _DERIVED)
+    raw = catalog.uuid("table", _RAW, "alice")
+    announce = lineage_deps.emit_measured_write
+
+    async def renamed_first(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the trailer's own arguments
+        await run_in_threadpool(catalog.ok, f"/v1/table/{_RAW}/rename", "alice", json={"new_table_name": "renamed"})
+        await announce(*args, **kwargs)
+
+    monkeypatch.setattr(lineage_deps, "emit_measured_write", renamed_first)
+    inserted = catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", content=_rows(3), headers=_run("append", _RAW))
+
+    version = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version={inserted['version']}")
+    [announced] = [event for event in bus.events if "run" in event and event["run"]["facets"]["rask_lance"]["operation"] == "insert"]
+
+    assert [(entry["uuid"], entry["name"]) for entry in version["inputs"]] == [(raw, "lance_catalog$db$renamed")]
+    assert [dataset["facets"]["rask_lance"]["tableUuid"] for dataset in announced["inputs"]] == [raw]
 
 
 def test_a_commit_whose_door_stopped_before_announcing_it_is_recorded_by_the_reconcile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,8 +279,7 @@ def test_a_commit_whose_door_stopped_before_announcing_it_is_recorded_by_the_rec
             stopped.setattr(OwedPublisher, "owe", _stopped)
             assert catalog.post(f"/v1/table/{_DERIVED}/create", content=_rows(1, 2), headers=_run("clean", _RAW)).status_code == 200
         before = catalog.get(f"/management/v1/table/{_DERIVED}/upstream").json()
-        with live_lineage(catalog_url, monkeypatch):
-            catalog_tick(catalog_url, commit_reconcile.tick)
-            after = catalog.get(f"/management/v1/table/{_DERIVED}/upstream").json()
+        catalog_tick(catalog_url, commit_reconcile.tick)
+        after = catalog.get(f"/management/v1/table/{_DERIVED}/upstream").json()
 
     assert (before["tables"], _tables(after)) == ([], [(_RAW, True, 1)])

@@ -53,18 +53,18 @@ async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> l
     return seen
 
 
-async def declare_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable) -> None:
+async def declare_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable) -> dict[str, RunInput]:
     """Have the door's pending entry declare, as provenance, each input ``run`` names, by the uuid the write judge
     authorized it as, just before the entry is filed (:meth:`DoorTable.declares`, ADR 0231); nothing for a run declaring
-    none.
+    none. Answers the inputs by those uuids, which the door hands its announcement (:func:`emit_measured_write`).
 
     Raises:
         InvalidInputError: A declared input names no table.
     """
     declared = await write_doors.declared_inputs(resolver, run)
-    if not declared:
-        return
-    table.declares(provenance.Declaration(database, inputs=await seen_inputs(resolver, declared)))
+    if declared:
+        table.declares(provenance.Declaration(database, inputs=await seen_inputs(resolver, declared)))
+    return declared
 
 
 async def emit_measured_write(
@@ -80,6 +80,7 @@ async def emit_measured_write(
     branch: str | None,
     uuids: UuidReader,
     run: RunContext | None = None,
+    declared: Mapping[str, RunInput] | None = None,
     commits_rows: bool = False,
 ) -> None:
     """Read back ``(version, schema)`` in one pinned open, whose bases ``judge`` judges (the door's table's), then emit the
@@ -98,7 +99,9 @@ async def emit_measured_write(
 
     ``run`` is the run the writer named (:mod:`catalog.core.run_context`): its inputs become the event's
     version-pinned inputs, the derivation edge the catalog records for the write, and its id and job ride the
-    event.
+    event. ``declared`` is each of its inputs by the uuid the door's write judge authorized it as
+    (:func:`write_doors.declared_inputs`): the commit's link names that table, so an input renamed or dropped between the
+    judgement and this announcement is still the table the commit read.
 
     ``commits_rows`` says the commit added rows, which makes a table's first version a write rather than a
     dataset change ([[LH-492]]).
@@ -130,7 +133,7 @@ async def emit_measured_write(
         # gives branch v3, a later main write gives main v3, different contents.
         branch=ref,
         branch_identifier=identifier,
-        inputs=run_inputs(run),
+        inputs=run_inputs(run, judged=declared),
         run=run,
         commits_rows=commits_rows,
         # The commit's own time, so a re-announcement of this commit is the same event ([[LH-497]]).

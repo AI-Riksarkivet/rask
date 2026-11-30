@@ -6,7 +6,7 @@ from typing import Any, Final, cast
 
 import lance
 import pyarrow as pa
-from lance_namespace import DescribeTransactionRequest, ServiceUnavailableError
+from lance_namespace import DescribeTransactionRequest, ServiceUnavailableError, TableBranchNotFoundError
 from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
@@ -17,6 +17,7 @@ from catalog.core.version_retention import recorded_branch
 from catalog.services import table_claims
 from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.lancekit.versions import committed_at
+from lakehouse.problems.outage import store_refusal
 from lakehouse.process.supervision import is_fault
 from lakehouse.records import commit_records
 from lakehouse.storage.options import StorageOptions
@@ -199,6 +200,24 @@ def branch_identifier(location: str, so: StorageOptions, table_id: list[str], *,
         log.warning("branch_identifier_unreadable", extra={"table": table_id, "branch": name, "error": str(exc)}, exc_info=exc)
         return None
     return identifier_of(entry)
+
+
+def live_incarnation(location: str, so: StorageOptions, table_id: list[str], *, branch: str) -> str:
+    """The incarnation ``branch`` of the table at ``location`` has now, as :func:`branch_identifier` reads it, or ``""``
+    where its listing records none, as a commit's provenance keys it then. BLOCKING.
+
+    Raises:
+        TableBranchNotFoundError: The table lists no branch of that name.
+        ServiceUnavailableError: The store did not answer the listing.
+        InternalError: The listing could not be read for any other reason.
+    """
+    try:
+        listed = open_resolved_dataset_unchecked(location, so, table_id).branches.list() or {}
+    except (OSError, ValueError) as exc:
+        raise store_refusal(exc, reading=f"listing the branches of {location!r}", so="no commit of a branch was answered") from exc
+    if branch not in listed:
+        raise TableBranchNotFoundError(f"branch {branch!r} not found")
+    return identifier_of(listed[branch]) or ""
 
 
 #: The key a branch's identifier is published under: in ``list_branches``' per-branch ``metadata`` and in

@@ -555,7 +555,7 @@ other grant is made by the revision that creates the table, so least privilege i
 the rows it owes the bus, which it writes, marks sent or refused and prunes; from revision `0008` it holds `SELECT,
 INSERT` on `rask.provenance` (one row an announced commit, never changed), `SELECT, INSERT, UPDATE` on
 `rask.provenance_links` (never deleted) and `rask.provenance_tables` (ADR 0231); from revision `0009` it holds `SELECT,
-INSERT` on `rask.provenance_declared`, one row a pair of tables a door declared before a commit, never deleted. Maintenance's role holds `USAGE`, `SELECT`
+INSERT` on `rask.provenance_declared`, one row a pair of tables a door declared before a commit, never deleted. Revision `0010` adds no grant: it indexes `rask.provenance` by table and the time each row was recorded, which the commit reconcile reads a table's recent commits by. Maintenance's role holds `USAGE`, `SELECT`
 on `rask.alembic_version` and `SELECT` on `rask.maintenance_policies`, and changes nothing; it holds no grant on
 `rask.events_owed`. A door that announces a change made in OpenFGA or the object store writes its events
 `intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
@@ -677,7 +677,7 @@ written its role, and the store issues it no credential while its engine cannot 
 development, until the fixture's provisioning Job has run): that run fails and the Job runs it again within its
 deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
-- `the catalog's database schema is at revision 0009`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision 0010`: done; a run that found the schema there applied nothing.
 - the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
 - `the migration was issued no database credential: ...`: the store did not admit the Job's login (its role
   `<release>-database-migrator`, bound to `<release>-sa-catalog-migrate` for `openbao.identity.audience`, or the network
@@ -698,10 +698,10 @@ refusing to start, as below, until a release at least as new is applied.
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
 to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0009: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs 0010: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0009): a newer
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0010): a newer
   release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
   a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
 

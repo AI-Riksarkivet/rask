@@ -370,10 +370,10 @@ class CatalogMaintenanceSettings(BaseSettings):
     #: Seconds between two ticks of the timer that releases what is due (`catalog/api/erasure_release.py`). 0 = no
     #: timer, so a deployment schedules releases that nothing performs: the chart sets it.
     erasure_release_period_seconds: float = Field(default=0, ge=0, alias="LANCE_ERASURE_RELEASE_PERIOD_SECONDS")
-    #: Seconds between two ticks of the timer that announces every committed version lineage's feed lacks, on each table a
-    #: door filed a commit for (`catalog/api/commit_reconcile.py`, [[LH-497]]). 0 = no timer, so an announcement lost
-    #: between a commit and its staging is never made and the entries doors file are never removed: the chart requires
-    #: a period.
+    #: Seconds between two ticks of the timer that announces every committed version the catalog holds no record of
+    #: announcing, on each table a door filed a commit for (`catalog/api/commit_reconcile.py`, [[LH-497]]). 0 = no timer,
+    #: so an announcement lost between a commit and its row is never made and the entries doors file are never removed:
+    #: the chart requires a period.
     commit_reconcile_period_seconds: float = Field(default=0, ge=0, alias="LANCE_COMMIT_RECONCILE_PERIOD_SECONDS")
     #: Whether a branch delete hides the branch where its table's warehouse keeps drops ([[LH-429]], ADR 0229). The hiding
     #: stands on Lance behaviour its format does not describe, so it has a switch of its own ([[LH-604]]): off, every
@@ -382,15 +382,16 @@ class CatalogMaintenanceSettings(BaseSettings):
     #: Seconds between two ticks of the timer that deletes for good each hidden branch past its deadline
     #: (`catalog/api/branch_trash.py`, [[LH-429]]). 0 = no timer, so a branch a recoverable delete hid keeps its bytes.
     branch_trash_period_seconds: float = Field(default=0, ge=0, alias="LANCE_BRANCH_TRASH_PERIOD_SECONDS")
-    #: Seconds between two walks of every claimed table for a committed version the feed lacks ([[XC-204]]): what counts a
-    #: version committed past every door, which files no entry for the timer above to read. 0 = no timer.
+    #: Seconds between two walks of every claimed table for a committed version the catalog holds no record of announcing
+    #: ([[XC-204]]): what counts a version committed past every door, which files no entry for the timer above to read.
+    #: 0 = no timer.
     commit_walk_period_seconds: float = Field(default=0, ge=0, alias="LANCE_COMMIT_WALK_PERIOD_SECONDS")
     #: How old a version is before the reconciler looks for its announcement: the inline publish and the relay of events
     #: owed deliver a commit's own announcement within it, so a younger one is still in flight, not lost.
     commit_reconcile_grace_seconds: int = Field(default=600, ge=0, alias="LANCE_COMMIT_RECONCILE_GRACE_SECONDS")
-    #: How old a version may be and still be looked for: the feed keeps rows for its retention only, so a version older
-    #: than that may have had its row pruned, and announcing it again would put a write back on the feed it left. Kept
-    #: inside lineage's `eventsRetentionDays` by the chart.
+    #: How old a version may be and still be looked for, which also bounds the read of each table's recorded commits: a
+    #: follower reads an announcement only while the commit topic's stream keeps it, so a version older than that is not
+    #: announced again. Kept inside `nats.streamMaxAgeSeconds` by the chart.
     commit_reconcile_horizon_seconds: int = Field(default=86400, ge=1, alias="LANCE_COMMIT_RECONCILE_HORIZON_SECONDS")
     #: Seconds between two ticks of the timer that reclaims each root's ``__manifest`` history
     #: (`catalog/api/manifest_reclaim.py`, [[LH-251]]). 0 = no timer, so every namespace operation's version of the

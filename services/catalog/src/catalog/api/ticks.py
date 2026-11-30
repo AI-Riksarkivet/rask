@@ -1,7 +1,7 @@
 """What one tick of a catalog timer works with (`catalog.api.timers` runs each on its period).
 
 A tick is the catalog acting on its own, with no caller: it converges records the control root holds (a due erasure
-release, a hold past its deadline, a staged event, a version lineage's feed lacks, a namespace index's history, the
+release, a hold past its deadline, a staged event, a version whose announcement the catalog holds no record of, a namespace index's history, the
 declaration git renders). Its work reaches the catalog's state the way a door's does, through the helpers a request
 resolves its namespaces, uuids and emitters with, so a :class:`Tick` carries a request scope of its own: the app, and a
 cache that lives for this tick alone, as a request's does for the request.

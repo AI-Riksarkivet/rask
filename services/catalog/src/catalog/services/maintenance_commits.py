@@ -10,7 +10,7 @@ A DISARM IS THE CATALOG'S OWN SHAPE. Every door's commit disarms its ref first, 
 (:mod:`catalog.services.commit_reconcile`); the door's authorization is what records who asked.
 
 A RAISE IS A STAMPED COMMIT (:func:`tables.commits.commit_stamped`), so the catalog records its caller as the author of the
-version (ADR 0187), as for any door's commit. The feed announces none, since it changes no row, so the reconciler asks
+version (ADR 0187), as for any door's commit. Nothing announces it, since it changes no row, so the reconciler asks
 only that its author was recorded, and counts a raise that carries none.
 
 Every function is BLOCKING IO; callers threadpool it.
@@ -29,8 +29,8 @@ from lakehouse.storage.options import StorageOptions
 
 log = logging.getLogger(__name__)
 
-#: The ``rask.operation`` a floor raise is stamped with: a door's commit whose author is recorded and which the feed
-#: announces nothing for.
+#: The ``rask.operation`` a floor raise is stamped with: a door's commit whose author is recorded and which nothing
+#: announces.
 RAISE_LISTING_FLOOR: Final = "raise_listing_floor"
 
 

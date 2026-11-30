@@ -32,6 +32,7 @@ from catalog.core.provenance_commits import Commit
 from catalog.core.rows import ProvenanceRow, ProvenanceTableRow
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
+from lakehouse.records import commit_records
 
 
 __all__ = [
@@ -50,6 +51,7 @@ __all__ = [
     "link_clone_from_thread",
     "links_among",
     "record",
+    "recorded_since",
     "seen",
     "walk",
 ]
@@ -408,13 +410,33 @@ async def seen(session: AsyncSession, tables: Sequence[UUID]) -> dict[UUID, Seen
     return {row.table_uuid: SeenTable(uuid=row.table_uuid, name=row.name, location=row.location) for row in rows}
 
 
-async def commit_at(session: AsyncSession, table: UUID, *, ref: str | None, version: int) -> ProvenanceRow | None:
-    """The commit of ``version`` on ``ref`` (``None``: main) of ``table``: on a branch created again under its name, its
-    newest incarnation's; ``None`` where none is recorded."""
+async def commit_at(session: AsyncSession, table: UUID, *, ref: str | None, incarnation: str, version: int) -> ProvenanceRow | None:
+    """The commit of ``version`` on ``ref`` (``None``: main) of ``table`` in ``incarnation`` (``""`` on main), one lookup
+    by the row's key: a branch created again under its name numbers its versions again, so the caller names the
+    incarnation it means. ``None`` where none is recorded."""
     rows = await session.exec(
-        select(ProvenanceRow)
-        .where(col(ProvenanceRow.table_uuid) == table, col(ProvenanceRow.ref) == (ref or ""), col(ProvenanceRow.version) == version)
-        .order_by(col(ProvenanceRow.committed_at).desc(), col(ProvenanceRow.recorded_at).desc())
-        .limit(1)
+        select(ProvenanceRow).where(
+            col(ProvenanceRow.table_uuid) == table,
+            col(ProvenanceRow.ref) == (ref or ""),
+            col(ProvenanceRow.incarnation) == (incarnation if ref else ""),
+            col(ProvenanceRow.version) == version,
+        )
     )
     return rows.first()
+
+
+#: The commits of one table recorded since a time: one range of the index on ``(table_uuid, recorded_at)`` (revision
+#: 0010), which carries the three columns answered, so neither the key's other columns nor the heap are read for them.
+_RECORDED_SINCE: Final = text("SELECT ref, incarnation, version FROM rask.provenance WHERE table_uuid = :table AND recorded_at >= :since")
+
+
+async def recorded_since(session: AsyncSession, table: UUID, *, since: datetime) -> frozenset[tuple[str, int]]:
+    """Each commit of ``table`` the catalog recorded at or after ``since``, as the ref's key a commit's mark is kept under
+    (`lakehouse.records.commit_records.ref_key`) and its version.
+
+    ``since`` is judged against ``recorded_at``, the database's own clock when the row was written, never the commit's
+    time, which its writer stamped on its own clock: a row is recorded after its commit lands, so a commit the store
+    stamped inside a window has its row recorded inside it, whatever the writer's clock said.
+    """
+    rows = await _execute(session, _RECORDED_SINCE, {"table": table, "since": since})
+    return frozenset((commit_records.ref_key(row.ref or None, row.incarnation or None), int(row.version)) for row in rows)

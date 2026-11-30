@@ -267,7 +267,7 @@ async def insert_into_table(
     )
     if answered is not None:
         return answered
-    await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
+    declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
     # A held commit turn is waited out here, in the event loop, so a writer waiting on it holds no request thread
     # ([[LH-259]]); the insert asks again right before Lance commits it.
     await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch), reads=turn_reads)
@@ -303,6 +303,7 @@ async def insert_into_table(
         # version that never carried it.
         branch=branch,
         run=run,
+        declared=declared,
     )
     return response
 
@@ -416,7 +417,7 @@ async def merge_insert_into_table(
     converge, answered = await _keyed_table_write(keyed, table=table, so=so, segments=segments, branch=branch, answer=MergeInsertIntoTableResponse)
     if answered is not None:
         return answered
-    await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
+    declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
     response: MergeInsertIntoTableResponse = await run_in_threadpool(
         partial(
             writes.merge_insert_into_table,
@@ -445,6 +446,7 @@ async def merge_insert_into_table(
         # trailer that does not is measuring a different dataset than the one just written.
         branch=branch,
         run=run,
+        declared=declared,
     )
     return response
 

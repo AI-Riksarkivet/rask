@@ -21,7 +21,7 @@ from typing import Any, Final, override
 
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.events.bus import MAX_PAYLOAD_BYTES, Bus, BusSettings, Follow, StreamPage
+from lakehouse.events.bus import MAX_PAYLOAD_BYTES, Bus, BusSettings, BusUnavailableError, Follow, StreamPage
 from lakehouse.events.bus_delivery import Delivery, Handle, Lane, Park, Settlement, judged
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import Supervisor
@@ -93,7 +93,13 @@ class BusDouble(Bus):
     @override
     async def read(self, stream: str, subject: str, *, after: int, limit: int) -> StreamPage:
         """What the stream of what was taken holds on ``subject`` after ``after``, paged by `lakehouse.events.bus.StreamPage`'s
-        own rules: the subject's end is its last message the stream still holds, as the bus answers it."""
+        own rules: the subject's end is its last message the stream still holds, as the bus answers it.
+
+        Raises:
+            BusUnavailableError: The connection is ``down``, as the real read raises with no connection up.
+        """
+        if self.down:
+            raise BusUnavailableError(f"this process is not connected to the bus: {subject} was not read")
         held = [(n, sent) for n, sent in enumerate(self.sent, start=1) if sent.topic == subject and n > self._expired_through]
         end = held[-1][0] if held else 0
         place = StreamPage.first_place(after, end, limit)

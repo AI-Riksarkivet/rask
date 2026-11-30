@@ -296,6 +296,7 @@ async def create_table_version(
         pin_version=staged.version,
         branch=staged.branch,
         run=judged.run,
+        declared=judged.declared,
         commits_rows=staged.creates and judged.verdict.adds_data,
     )
     return response

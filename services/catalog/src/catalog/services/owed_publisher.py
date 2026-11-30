@@ -19,6 +19,7 @@ from enum import StrEnum
 from typing import Final
 
 from lance_namespace import ServiceUnavailableError
+from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from catalog.core.provenance_commits import Commit
@@ -33,7 +34,7 @@ from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 from lakehouse.process.request_commits import LateCommitRefusedError
 
 
-__all__ = ["Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "owed_body", "publish_owed"]
+__all__ = ["Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "create_series", "owed_body", "publish_owed"]
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,21 @@ _LINEAGE_UNDELIVERED: Final = (
     "the event for the catalog's relay. A write's announcement no row holds reaches the bus, if its publish failed, only "
     "when the commit reconcile announces that version from the table's log; one a row holds waits for the relay."
 )
+
+_meter = metrics.get_meter("lance.catalog")
+_provenance_unrecorded = _meter.create_counter(
+    "catalog.provenance.unrecorded",
+    unit="{commit}",
+    description="Commits whose announcement the catalog published with no row behind it by design (an event it sends "
+    "unsigned while it signs) and whose provenance the database did not take (ADR 0231): the lineage doors name no link "
+    "of it, and the commit reconcile announces it again, recording its provenance then.",
+)
+
+
+def create_series() -> None:
+    """Create ``catalog.provenance.unrecorded`` at 0 when the catalog starts, so its first count is an increase."""
+    _provenance_unrecorded.add(0)
+
 
 #: What keeps a row from being written that is an outage of the database or of the request, not a fault of the catalog:
 #: the database not answering (503), a commit whose outcome it did not answer, and a request past its deadline.
@@ -216,6 +232,7 @@ class OwedPublisher:
                 async with self._database.writing() as session:
                     await provenance.record(session, commit)
             except Exception as exc:  # noqa: BLE001 — after the change: provenance the database did not take is never the request's failure
+                _provenance_unrecorded.add(1)
                 log.log(
                     logging.WARNING if isinstance(exc, _OUTAGES) else logging.ERROR,
                     "provenance_not_recorded",

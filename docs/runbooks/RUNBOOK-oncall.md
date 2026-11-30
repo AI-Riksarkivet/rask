@@ -45,6 +45,7 @@ fixture's) or a user report — not a page.
 | `LineageSignatureRefusedForAListedSigner` firing, `lineage_signature_refused` WARN logs | [Lineage refusing a signer's events](#lineage-refusing-a-signers-events) |
 | `outbox_depth` sustained > 0, `outbox_oldest_age_seconds` climbing | [Outbox not draining](#outbox-not-draining) |
 | `CatalogCommitsReannounced`, `CatalogCommitsUnauthored` or `CatalogCommitReconcileBlocked` firing | [Committed versions re-announced](#committed-versions-re-announced) |
+| `CatalogCommitFeedUnreadable` firing, `commit_feed_unreadable` WARN logs, followers of `/management/v1/commit-events` answered 503 | [The commit feed cannot be read](#the-commit-feed-cannot-be-read) |
 | `CatalogManifestReclaimFailing` firing, `manifest_reclaim_failed` WARN logs | [A root's namespace index is not reclaimed](#a-roots-namespace-index-is-not-reclaimed) |
 | `CatalogDeclarationNotConverging` firing, `declaration_converge_failed` WARN or `declaration_unreadable` ERROR logs | [The estate is not what git declares](#the-estate-is-not-what-git-declares) |
 | `LakehouseTimerStopped` firing, `timer_claim_unread` WARN or `timer_work_failed` ERROR logs | [A timer has stopped](#a-timer-has-stopped) |
@@ -293,15 +294,15 @@ versions.
 
 **Cause.** The commit is the outbox (LH-497). The catalog records the caller it authorized every commit for, a catalog
 door's commit names its operation, and the catalog's reconcile timer (`catalog-commit-reconcile`) announces every version older than
-`catalog.commitReconcile.graceSeconds` that lineage's feed holds no row for, on each table a door filed a commit for
+`catalog.commitReconcile.graceSeconds` that the catalog's database holds no provenance row of (`rask.provenance`, written
+in one transaction with the commit's row of events owed), on each table a door filed a commit for
 (`_commit_pending/` on the control root); the walk (`catalog-commit-walk`, every `catalog.commitReconcile.walkPeriodSeconds`)
 does the same over every claimed table, and is the one that finds a version committed past every door. A re-announced version is a write whose own
-announcement the feed lacked past the grace: lost between its commit and its row of events owed (a catalog restart
-mid-write, or a row the database refused while the bus took nothing either, `CatalogLineageEmitFailing` beside it), or
-sent and never recorded (a stream purged or recreated, its limits hit, a delivery parked), in which case the reconcile
-publishes the row's stored body again. A version whose row is still owed is the relay's (`CatalogEventsOwedAging`), and
-the reconcile does not count it; one whose row was refused is counted on `catalog_commit_reconcile_refused_total` and
-waits at the refused events door. An unauthored one is a version the catalog recorded no
+announcement the catalog holds no record of past the grace: lost between its commit and its row of events owed (a
+catalog restart mid-write), or published with no row because the database refused the row (`CatalogLineageEmitFailing`
+beside it), in which case the stream may hold the event twice under one id and a follower reads it once by that id. A
+version whose row is still owed is the relay's (`CatalogEventsOwedAging`), and one whose row was refused waits at the
+refused events door; the reconcile counts neither, since the catalog recorded both. An unauthored one is a version the catalog recorded no
 author for at that version, whatever `rask.author` or transaction uuid it carries: a manifest finalized past every catalog
 door, which only a credential that can write a final manifest can do, or a write Lance committed whose author record
 failed just after it landed (a `commit_author_unrecorded` ERROR log names that version, counted on
@@ -320,8 +321,8 @@ the catalog's own identity.
 A blocked reconciler (`CatalogCommitReconcileBlocked`, `commit_reconcile_ref_unreadable` ERROR logs) could not read a
 retained version or its commit time; it keeps that ref's mark until the read succeeds, so it skips nothing. A
 `commit_reconcile_table_unreadable` ERROR log names a table it claims but could not describe, and a
-`commit_reconcile_feed_unreadable` one says lineage's feed could not be described, so that tick announced nothing; both
-are retried on the next tick (a table only the walk read is filed for it), and a table gone from the catalog is not one
+`commit_reconcile_table_failed` one a table whose recorded commits the catalog's database did not answer, so that tick
+announced nothing for it; both are retried on the next tick (a table only the walk read is filed for it), and a table gone from the catalog is not one
 of them. A `commit_reannounce_failed` ERROR log names a missing version the tick could not open or announce (the store or
 the bus did not answer): the alert counts it too, the version stays missing, and the next tick announces it; the tick
 goes on with every other version and table. A `commit_pending_unreadable` ERROR log names a table whose filed entries (`_commit_pending/<table uuid>/` on the
@@ -331,6 +332,20 @@ filing the commit about to be made" means the store refused such an entry, and t
 **Act.** A re-announcement needs nothing further once its cause is understood. An unauthored version is unjudged:
 treat it as an incident on the credential that wrote it, and restore the table to the last authored version if its
 content is not trusted.
+
+## The commit feed cannot be read
+
+**Symptom.** `CatalogCommitFeedUnreadable` (warning): followers of `GET /management/v1/commit-events` are answered 503
+code 17 with `Retry-After`, and the catalog logs `commit_feed_unreadable` WARN lines with the bus's error.
+
+**Cause.** The commit feed reads the commit topic's stream (`LINEAGE`) by sequence on the catalog's own connection to the
+bus, one read a page, and the bus did not answer that read: the bus is down, the catalog's connection is away, or the
+stream itself is missing.
+
+**Diagnose.** Read the error on the `commit_feed_unreadable` lines; check the catalog's `/readyz` (`"bus"` in
+`components`), the bus, and that the stream Job declared `LINEAGE`. A follower loses nothing while the stream keeps its
+messages (`nats.streamMaxAgeSeconds`): it polls again from its cursor once the bus answers, and is told to reset only if it
+fell behind past the stream's retention.
 
 ## The estate is not what git declares
 

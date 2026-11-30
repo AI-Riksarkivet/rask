@@ -1,0 +1,313 @@
+"""A pipeline or the console follows new commits at the catalog's commit feed (ADR 0231, [[LH-629]]).
+
+`GET /management/v1/commit-events` reads the commit topic's durable stream by sequence, as the control poll reads the
+control topic's (ADR 0216): the cursor it answers is the stream's sequence, the same on every replica, so any replica
+answers any cursor, and ``reset`` says the stream no longer holds what followed it. An event is served as it was
+published, the envelope with the OpenLineage event its producer signed inside, unchanged; only to a caller who may see
+every table it names, judged at each read, so a revoked grant takes effect at the next read; and only where it matches
+the ``table`` and ``namespace`` filters, a page that served nothing still moving the cursor. An account holding the
+estate's event-feed relation reads every event. A forged event is passed over, and one whose signers' keys cannot be
+read yet ends the page before it.
+
+Driven through the catalog's doors over HTTP: the governed catalog as deployed (a loopback Dex, a real OpenFGA, its
+database, moto) announcing every write through its real emitter on a bus double whose stream the door reads
+(`tests.bus_double.BusDouble`); and, for the cursor and the signatures, the real catalog app built twice, each under its
+own lifespan, on one bus, standing for two replicas, the keys read from the suite's secret store double.
+"""
+
+import copy
+import importlib
+import json
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+import pyarrow as pa
+import pytest
+from fastapi.testclient import TestClient
+
+from catalog.core.config import get_settings
+from catalog.services.owed_lineage import LineageWiring, make_emitter
+from catalog.services.owed_publisher import OwedPublisher
+from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
+from lakehouse.governed.signing_key import signing_public_secret
+from tests.app_state import app_of
+from tests.bus_double import BusDouble, session_holding
+from tests.exported_points import Exported
+from tests.governed_catalog import GovernedCatalog
+from tests.secret_store_double import SecretStoreDouble
+
+
+_FEED: Final = "/management/v1/commit-events"
+_TOPIC: Final = "lineage.events.v1"
+_ARROW: Final = {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
+_RAW, _DERIVED = "lance_catalog$db$raw", "lance_catalog$db$derived"
+
+
+def _rows(*ids: int) -> bytes:
+    return encode_arrow_stream(pa.table({"id": pa.array(ids, pa.int64())}))
+
+
+def _run(label: str, *inputs: str) -> dict[str, str]:
+    """The Context a pipeline's write names its run in, each input read at version 1."""
+    named = [{"table": name.split("$"), "version": 1} for name in inputs]
+    return {**_ARROW, "x-rask-run-id": "4c1e3c6a-6d0b-4e0f-9a51-3b7e0f0d2a11", "x-rask-job-namespace": "pipelines", "x-rask-job": label} | (
+        {"x-rask-inputs": json.dumps(named)} if named else {}
+    )
+
+
+@pytest.fixture
+def bus() -> BusDouble:
+    """The bus the catalog announces on, whose stream the feed reads."""
+    return BusDouble()
+
+
+@pytest.fixture
+def catalog(governed_catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> GovernedCatalog:
+    """The governed catalog announcing every write through its real emitter on ``bus``, and reading the feed off it;
+    alice holds namespaces ``lance_catalog$db`` and ``lance_catalog$other``."""
+    state = app_of(governed_catalog.client).state
+    publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic=_TOPIC)
+    wiring = LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog")
+    monkeypatch.setattr(state, "lineage_emitter", make_emitter(enabled=True, publisher=publisher, wiring=wiring), raising=False)
+    monkeypatch.setattr(state, "owed_publisher", publisher, raising=False)
+    monkeypatch.setattr(state, "bus", bus, raising=False)
+    for namespace in ("db", "other"):
+        assert governed_catalog.create_in_the_estate("alice", namespace).status_code == 200
+    return governed_catalog
+
+
+def _read(catalog: GovernedCatalog, user_id: str, **params: Any) -> dict[str, Any]:  # noqa: ANN401 — the door's query
+    answer = catalog.client.get(_FEED, params=params, headers=catalog.bearer(user_id))
+    assert answer.status_code == 200, answer.text
+    return dict(answer.json())
+
+
+def _written(page: dict[str, Any]) -> list[tuple[str, str]]:
+    """Each served event as the table it wrote and its operation."""
+    found = []
+    for served in page["events"]:
+        event = served["event"]["data"]
+        dataset = event["outputs"][0] if "outputs" in event else event["dataset"]
+        lance = (event.get("run") or {}).get("facets", {}).get("rask_lance") or dataset["facets"]["rask_lance"]
+        found.append((dataset["name"], lance["operation"]))
+    return found
+
+
+def _grant(catalog: GovernedCatalog, table: str, user_id: str, *, door: str = "grant") -> None:
+    catalog.ok(f"/management/v1/table/{table}/access/{door}", "alice", json={"user": f"dex~{user_id}", "relation": "reader"})
+
+
+def test_a_commit_is_served_to_a_reader_of_its_tables_as_the_bus_took_it(catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> None:
+    """And a page the bus does not answer is the spec's 503 code 17, told when to try again, and counted."""
+    from catalog.api.v1.endpoints import commit_events
+
+    exported = Exported()
+    monkeypatch.setattr(commit_events, "_unreadable", exported.meter.create_counter("catalog.commit_feed.unreadable"))
+    catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1, 2), headers=_ARROW)
+    catalog.ok(f"/v1/table/{_DERIVED}/create", "alice", content=_rows(1), headers=_run("clean", _RAW))
+    for table in (_RAW, _DERIVED):
+        _grant(catalog, table, "bob")
+
+    page = _read(catalog, "bob")
+    bus.down = True
+    away = catalog.client.get(_FEED, headers=catalog.bearer("bob"))
+
+    taken = [sent.envelope for sent in bus.sent if sent.topic == _TOPIC]
+    derived = taken[-1]["data"]
+    assert ([served["event"] for served in page["events"]], page["cursor"], page["reset"]) == (taken, 2, False)
+    assert (derived["run"]["facets"]["parent"]["job"]["name"], [dataset["name"] for dataset in derived["inputs"]]) == ("clean", [_RAW])
+    assert (away.status_code, away.headers.get("content-type"), away.json().get("code"), away.headers.get("Retry-After")) == (
+        503,
+        "application/problem+json",
+        17,
+        "5",
+    )
+    assert exported.points("catalog.commit_feed.unreadable") == [({}, 1)]
+
+
+def test_a_reader_is_served_only_while_it_holds_a_grant_on_every_table_an_event_names(catalog: GovernedCatalog, bus: BusDouble) -> None:
+    """An event naming a dataset no table uuid identifies, here an input whose name resolved to nothing when it was
+    announced, is served to no per-table reader, whatever it holds on the rest."""
+    catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1), headers=_ARROW)
+    announced = copy.deepcopy(bus.sent[-1].envelope)
+    announced["id"] = "with-an-unidentified-input"
+    announced["data"]["inputs"] = [{"namespace": "lance-namespace://localhost/api/catalog", "name": "lance_catalog$other$secret_input", "facets": {}}]
+    bus.take(_TOPIC, announced)
+    _grant(catalog, _RAW, "bob")
+    granted = (_read(catalog, "bob"), _written(_read(catalog, "carol")))
+    _grant(catalog, _RAW, "bob", door="revoke")
+
+    revoked = _read(catalog, "bob")
+
+    assert ([served["seq"] for served in granted[0]["events"]], granted[1]) == ([1], [])
+    assert (_written(revoked), revoked["cursor"]) == ([], 2)
+
+
+def test_the_filters_keep_a_tables_or_a_namespaces_events_and_a_page_that_served_none_moves_the_cursor(
+    catalog: GovernedCatalog, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A page that served events is audited under the door's name; a page that served none and reset nothing is not, so
+    a polling follower does not flood the trail."""
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    other = "lance_catalog$other$t"
+    catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1), headers=_ARROW)
+    catalog.ok(f"/v1/table/{other}/create", "alice", content=_rows(1), headers=_ARROW)
+    catalog.ok(f"/v1/table/{other}/insert", "alice", content=_rows(2), headers=_ARROW)
+    catalog.ok(f"/v1/table/{_RAW}/insert", "alice", content=_rows(2), headers=_ARROW)
+
+    of_raw = _read(catalog, "alice", table=_RAW)
+    of_other = _read(catalog, "alice", namespace="lance_catalog$other")
+    quiet = _read(catalog, "alice", table=_RAW, since=1, limit=2)
+    absent = catalog.client.get(_FEED, params={"table": "lance_catalog$db$nothing"}, headers=catalog.bearer("alice"))
+    unseen = catalog.client.get(_FEED, params={"table": _RAW}, headers=catalog.bearer("carol"))
+
+    assert _written(of_raw) == [(_RAW, "create_table"), (_RAW, "insert")]
+    assert _written(of_other) == [(other, "create_table"), (other, "insert")]
+    audited = [
+        (record.__dict__["audit.door"], record.__dict__["audit.delivered"], record.__dict__["audit.reset"])
+        for record in caplog.records
+        if record.name == AUDIT_LOGGER and record.__dict__.get("audit.action") == AuditAction.EVENT_STREAM_OPENED
+    ]
+    assert (quiet["events"], quiet["cursor"]) == ([], 3)
+    assert [(answer.status_code, answer.json()["code"]) for answer in (absent, unseen)] == [(404, 4), (404, 4)]
+    assert audited == [("commit-events", 2, False), ("commit-events", 2, False)]
+
+
+def test_the_event_feed_account_reads_every_event_and_one_naming_no_table(catalog: GovernedCatalog, bus: BusDouble) -> None:
+    catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1), headers=_ARROW)
+    tableless = {"eventType": "COMPLETE", "eventTime": "2026-11-30T12:00:00+00:00", "run": {"runId": "r-1", "facets": {}}, "job": {}, "outputs": []}
+    bus.take(_TOPIC, {"specversion": "1.0", "id": "r-1@COMPLETE", "source": "rask/elsewhere", "type": "rask.lineage.run.complete.v1", "data": tableless})
+    catalog.store.write((catalog.person("erin"), "event_reader", "estate:rask"))
+
+    every = _read(catalog, "erin")
+    owner = _read(catalog, "alice")
+
+    assert ([served["seq"] for served in every["events"]], [served["seq"] for served in owner["events"]]) == ([1, 2], [1])
+
+
+# --- Two replicas on one bus, verifying what they serve ---------------------------------------------------------------
+
+CATALOG = "kubernetes~system:serviceaccount:default:rask-sa-catalog"
+MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
+_TABLE_UUID = "0b7f6a0e-6a52-4c7a-9a64-3f2d6a1c9e10"
+
+
+def _announcement(n: int, author: str) -> dict[str, Any]:
+    """An OpenLineage run announcing version ``n`` of one table, authored by ``author``."""
+    output = {"namespace": "lance-namespace://catalog", "name": "lance_catalog$db$t", "facets": {"rask_lance": {"tableUuid": _TABLE_UUID}}}
+    facets = {"rask_author": {"name": author, "sub": author}, "rask_lance": {"operation": "insert", "version": n}}
+    return {"eventType": "COMPLETE", "eventTime": "2026-11-30T12:00:00+00:00", "run": {"runId": f"run-{n}", "facets": facets}, "outputs": [output]}
+
+
+class _Replicas:
+    """Two catalog replicas on one bus, and the signers the estate lists."""
+
+    def __init__(self, bus: BusDouble, replicas: tuple[TestClient, TestClient], signers: dict[str, Any]) -> None:
+        self.bus = bus
+        self.replicas = replicas
+        self.signers = signers
+
+    def publish(self, *events: dict[str, Any]) -> None:
+        """Put ``events`` on the commit topic's stream, each in an envelope as its producer publishes it."""
+        for event in events:
+            self.bus.take(_TOPIC, {"specversion": "1.0", "id": f"{event['run']['runId']}@COMPLETE", "source": "rask", "type": "rask.lineage", "data": event})
+
+    def signed(self, n: int, by: str) -> dict[str, Any]:
+        return self.signers[by].sign(_announcement(n, by))
+
+    def read(self, replica: int, since: int) -> tuple[list[int], int, bool]:
+        answer = self.replicas[replica].get(_FEED, params={"since": since})
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        return [served["seq"] for served in body["events"]], body["cursor"], body["reset"]
+
+
+@pytest.fixture
+def replicas(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    two_stores: Any,  # noqa: ANN401 — the catalog suite's TwoStores
+    event_signer: Any,  # noqa: ANN401 — the root conftest's EventSigner factory
+    secret_store: SecretStoreDouble,
+    respx_allows_unused_routes: None,
+) -> Iterator[_Replicas]:
+    """The catalog app built twice from its module, as two pods build it, each started by its own lifespan on the one
+    bus; the doors verify every event under an enforcing rule, each start reading the signers' keys from the store. A
+    service with a secret store signs its store requests with its ServiceAccount token alone, exchanged on the module's
+    moto STS, as the deployed catalog's is."""
+    import catalog.main
+
+    signers = {identity: event_signer(identity) for identity in (CATALOG, MAINTENANCE)}
+    projected = tmp_path / "projected-rask-object-store-token"
+    projected.write_text("projected-for-rask-object-store")
+    monkeypatch.delenv("LANCE_S3_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("LANCE_S3_SECRET_ACCESS_KEY", raising=False)
+    env = {
+        "LANCE_REST_IMPL": "dir",
+        "LANCE_REST_ROOT": str(tmp_path / "warehouse"),
+        "LANCE_S3_WEB_IDENTITY_TOKEN_FILE": str(projected),
+        "LANCE_S3_STS_ENDPOINT": two_stores.url,
+        "LANCE_S3_ASSUME_ROLE_ARN": two_stores.role_on(two_stores.estate_bucket),
+        "RASK_BUS_URL": "nats://bus.test:4222",
+        "RASK_BUS_USER": "catalog",
+        "RASK_SIGNATURE_DOORS": "enforce",
+        "RASK_EVENT_SIGNERS": json.dumps([CATALOG, MAINTENANCE]),
+        "RASK_EVENT_DELEGATORS": json.dumps([CATALOG]),
+    }
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    for signer in signers.values():
+        secret_store.hold(signing_public_secret(signer.identity), {"keys": signer.public})
+    # The key every announcement's run id is derived under, which each start reads from the store.
+    secret_store.hold("commit-id-key", {"key": "ab" * 32})
+    bus = BusDouble()
+    apps = []
+    for _ in range(2):
+        get_settings.cache_clear()
+        importlib.reload(catalog.main)
+        apps.append(catalog.main.app)
+    # A reload rebinds the module's names, which both apps' lifespans read, so the bus is named once both are built.
+    monkeypatch.setattr(catalog.main, "bus_session", session_holding(bus))
+    try:
+        with TestClient(apps[0]) as first, TestClient(apps[1]) as second:
+            yield _Replicas(bus, (first, second), signers)
+    finally:
+        # The module is built again without this test's settings, for the tests after it.
+        for name in env:
+            monkeypatch.delenv(name)
+        get_settings.cache_clear()
+        importlib.reload(catalog.main)
+        get_settings.cache_clear()
+
+
+def test_a_follower_handed_to_another_replica_misses_nothing_and_resets_only_when_the_stream_moved_on(replicas: _Replicas) -> None:
+    replicas.publish(*(replicas.signed(n, CATALOG) for n in (1, 2, 3)))
+    seen, cursor, reset = replicas.read(0, 0)
+    replicas.publish(replicas.signed(4, MAINTENANCE), replicas.signed(5, CATALOG))
+
+    handed_on = replicas.read(1, cursor)
+    replicas.bus.expire_through(4)
+    after_expiry = replicas.read(0, cursor)
+
+    assert (seen, reset) == ([1, 2, 3], False)
+    assert handed_on == ([4, 5], 5, False)
+    assert after_expiry == ([5], 5, True)
+
+
+def test_a_forged_event_is_passed_over_and_one_whose_keys_cannot_be_read_yet_is_served_once_they_are(
+    replicas: _Replicas, secret_store: SecretStoreDouble
+) -> None:
+    forged = {**replicas.signed(2, CATALOG), "eventTime": "2026-11-30T13:00:00+00:00"}
+    replicas.publish(replicas.signed(1, CATALOG), forged, replicas.signed(3, MAINTENANCE))
+    keys = secret_store.hold(signing_public_secret(CATALOG), httpx.Response(503))
+    keys.side_effect = [httpx.Response(503), SecretStoreDouble.held({"keys": replicas.signers[CATALOG].public})]
+    held = replicas.read(1, 0)
+
+    served = replicas.read(1, held[1])
+
+    assert held == ([], 0, False)
+    assert served == ([1, 3], 3, False)

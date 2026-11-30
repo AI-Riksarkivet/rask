@@ -1,17 +1,24 @@
-"""Find every committed version whose announcement is not on lineage's feed: the commit is the outbox ([[LH-497]]).
+"""Find every committed version the catalog has no record of announcing: the commit is the outbox ([[LH-497]]).
 
 The catalog announces a write after its commit, by writing the event as a row it owes the bus and publishing it (ADR
 0230 §7), and a crash between the commit and the row loses the announcement. The version itself is not lost: the catalog recorded the
 caller it authorized every commit for (:mod:`lakehouse.records.commit_records`, ADR 0187), a catalog door's commit
 names its lineage operation (``rask.operation``), and an announcement's run id is derived from the commit itself
 (:mod:`catalog.core.commit_ids`). So each table's own version log is the outbox: a pass reads each ref's versions after
-its mark, looks for each on the feed, and hands the caller every version the feed lacks, rebuilt from the version log and
+its mark, looks for each among the commits the catalog recorded announcing, and hands the caller every version it holds
+no record of, rebuilt from the version log and
 signed for the author recorded, never for the ``rask.author`` a version carries, which any writer that can put a final
 manifest can stamp. A version the catalog recorded no author for was committed past every door, and is counted.
 
-ON THE FEED means a row naming the table's uuid, the ref and its incarnation, and the version: name-independent, so a
-table renamed since its write is not announced again under its new name. The rows are read off ``provenance$events``
-in-process, as the catalog reads any table it governs, bounded below by the oldest commit the pass looks for.
+ANNOUNCED means a row of ``rask.provenance`` keyed by the table's uuid, the ref and its incarnation, and the version
+(ADR 0231): name-independent, so a table renamed since its write is not announced again under its new name. The catalog
+writes that row in the transaction that owes the commit's event (`catalog.services.owed_publisher.OwedPublisher`), so a
+commit has both or neither; the path that publishes an event with no row by design writes it too, and so does this
+pass's own re-announcement. One query a table reads the rows recorded inside the pass's window
+(:class:`RecordedCommits`), so the pass reads no Lance table but the one it judges, and needs no service but the
+catalog's own database. A commit whose event went out with no row (the database failed right after the commit) has no
+provenance row either, so it is announced again; the stream then holds its event twice under one id where the first
+publish is outside the duplicate window, which a follower that already sees at-least-once delivery identifies by its id.
 
 A version is looked for only once it is older than the grace (``LANCE_COMMIT_RECONCILE_GRACE_SECONDS``): the inline
 publish and the relay of events owed deliver a commit's own announcement well within it, and an announcement of one
@@ -25,30 +32,27 @@ past every door, so the catalog announced none of them and vouches for no ``rask
 Every function is BLOCKING IO; callers threadpool it.
 """
 
-import json
 import logging
-from collections import defaultdict
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, Final
+from typing import Final
+from uuid import UUID
 
 import lance
 from lance_namespace import InvalidInputError
 from pydantic import BaseModel, ConfigDict
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import lineage_emit, run_context, table_objects
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import maintenance_commits, managed_versions, provenance_namespace
+from catalog.services import maintenance_commits, managed_versions, provenance, provenance_namespace
 from catalog.services.tables import commits, versions
-from lakehouse.events.lineage_events import LANCE_FACET, dataset_uuids
-from lakehouse.events.openlineage import BRANCH_IDENTIFIER
-from lakehouse.events.signing import SIGNATURE_FACET
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit import auto_cleanup
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.features import flags_from_open_error
-from lakehouse.lancekit.filters import lance_filter
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.lancekit.transactions import read_transaction
@@ -63,13 +67,13 @@ log = logging.getLogger(__name__)
 #: Lance operations a version can carry that no door announces: a branch's first version (Lance's own ``create_branch``
 #: commits a ``Clone``). A disarm of commit-path cleanup is the other version no door announces (:func:`_only_disarms`).
 _UNANNOUNCED: Final = frozenset({"Clone"})
-#: The operations a door stamps on a commit the feed announces nothing for: the pass asks for its recorded author, as for
+#: The operations a door stamps on a commit nothing announces: the pass asks for its recorded author, as for
 #: any door's commit (ADR 0187), and announces none ([[LH-575]]).
 _AUTHORED_UNANNOUNCED: Final = frozenset({maintenance_commits.RAISE_LISTING_FLOOR})
 
 
 class Commit(BaseModel):
-    """One committed version whose announcement the feed lacks, as its version log records it."""
+    """One committed version the catalog holds no record of announcing, as its version log records it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -103,118 +107,48 @@ class RefScan(BaseModel):
     #: Versions of an operation a door commits for which the catalog recorded no author: committed past every door, so
     #: unannounceable.
     unauthored: tuple[int, ...] = ()
-    #: The commits whose recorded author is no longer needed: their versions are on the feed, past the horizon, or counted
+    #: The commits whose recorded author is no longer needed: their versions are announced, past the horizon, or counted
     #: unauthored.
     forget: tuple[Commit, ...] = ()
-    #: The highest version up to which every version is on the feed, unannounced by design, or unauthored.
+    #: The highest version up to which every version is announced, unannounced by design, or unauthored.
     mark: int | None = None
 
 
-class FeedReading:
-    """What the feed holds of every table inside one tick's window: read on the first ask and kept for the tick.
+class RecordedCommits:
+    """The commits of one table the catalog recorded inside a pass's window (`catalog.services.provenance.recorded_since`):
+    read on the first ask and kept for the pass, so a table with no version to look for costs no read of the database.
 
-    A tick reconciles its tables one after another, so one read serves them all, and a tick in which no table holds a
-    version to look for never opens the feed. Measured 2026-11-23 ([[XC-204]]): read once per table, the feed cost one
-    request per fragment per table on every tick.
-
-    A row naming a table among its outputs (a run) or as its dataset (a static change) at a version counts, whatever
-    the name it used, once ``signer`` signed it: lineage records a signature only from its bus and outbox doors, after
-    verifying it, and drops it from every event its HTTP door records ([[LH-576]]). A writer of the table may post an
-    event naming any of its versions over HTTP, which would otherwise read as the catalog's announcement and keep a lost
-    one from ever being announced. ``signer`` is ``None`` for a catalog that signs nothing, whose announcements carry no
-    signature to tell from a posted one's.
+    A row of ``rask.provenance`` is written only by the catalog, in the transaction that owes a commit's event (a door's,
+    or the reconcile's own re-announcement), and by the path that publishes an event with no row by design. A version
+    with a row was announced, whatever the bus did with it since: a row whose event was refused is the refused events
+    door's and its alert's, never a version to announce again every pass.
 
     Args:
-        location: Where ``provenance$events`` lives.
-        so: The store options the feed is opened with.
-        since: The oldest ``received_at`` read.
-        signer: The identity whose signature makes a row the catalog's announcement; none for a catalog that signs nothing.
+        database: The catalog's database, read from the pass's own thread (`lakehouse.database.Database.read_blocking`).
+        table_uuid: The table whose commits are read.
+        since: The oldest ``recorded_at`` read.
     """
 
-    def __init__(self, location: str, so: StorageOptions, *, since: datetime, signer: str | None) -> None:
-        self._location = location
-        self._so = so
+    def __init__(self, database: Database, table_uuid: str, *, since: datetime) -> None:
+        self._database = database
+        self._table = UUID(table_uuid)
         self._since = since
-        self._signer = signer
-        self._every_table: dict[str, frozenset[tuple[str, int]]] | None = None
-        self._read_again: dict[str, frozenset[tuple[str, int]]] = {}
+        self._recorded: frozenset[tuple[str, int]] | None = None
 
-    def holds(self, table_uuid: str, ref: str, version: int) -> bool:
-        """Whether the feed holds the catalog's announcement of ``version`` on ``ref`` (:func:`commit_records.ref_key`'s
-        key) of ``table_uuid``.
+    def holds(self, ref: str, version: int) -> bool:
+        """Whether the catalog recorded the commit of ``version`` on ``ref`` (:func:`commit_records.ref_key`'s key).
 
-        The tick's one reading answers a commit it holds. A commit it lacks is looked for again in the table's own rows
-        before it is called missing, once a table: a tick reads its tables one after another, so a row that reached the
-        feed after the tick's reading, inside the grace its table is judged by, is still found, and only a commit the
-        feed lacks at that moment is announced again.
+        Raises:
+            ServiceUnavailableError: The database did not answer: the pass decides nothing for this table.
+            InternalError: The database refused the read.
         """
-        if self._every_table is None:
-            self._every_table = self._read(None)
-        if (ref, version) in self._every_table.get(table_uuid, frozenset()):
-            return True
-        if table_uuid not in self._read_again:
-            self._read_again[table_uuid] = self._read(table_uuid).get(table_uuid, frozenset())
-        return (ref, version) in self._read_again[table_uuid]
-
-    def _read(self, table_uuid: str | None) -> dict[str, frozenset[tuple[str, int]]]:
-        """The commits the feed's rows inside the window announce, by table: of every table, or of ``table_uuid`` alone."""
-        feed = open_dataset(self._location, storage_options=self._so.in_clear() or None, session=fresh_session())
-        since = self._since.strftime("%Y-%m-%d %H:%M:%S")
-        received = t"received_at >= TIMESTAMP {since}"
-        rows = lance_filter(received if table_uuid is None else t"array_has(table_uuids, {table_uuid}) AND " + received)
-        commits: defaultdict[str, set[tuple[str, int]]] = defaultdict(set)
-        for batch in feed.to_batches(columns=["event", "table_uuids"], filter=rows):
-            for text, named_tables in zip(batch.column("event").to_pylist(), batch.column("table_uuids").to_pylist(), strict=True):
-                try:
-                    event = json.loads(text)
-                except TypeError, ValueError:
-                    continue
-                if self._signer is not None and _signed_by(event) != self._signer:
-                    continue
-                for named in named_tables or []:
-                    commits[named].update(_commits_named(event, named))
-        return {named: frozenset(found) for named, found in commits.items()}
+        if self._recorded is None:
+            self._recorded = self._database.read_blocking(partial(_recorded, table=self._table, since=self._since))
+        return (ref, version) in self._recorded
 
 
-def feed_reading(settings: Settings, so: StorageOptions, *, feed: str, now: datetime) -> FeedReading:
-    """The reading of the feed at ``feed`` one tick at ``now`` reconciles every table against: back to the horizon
-    (``LANCE_COMMIT_RECONCILE_HORIZON_SECONDS``) and a slack before it."""
-    since = now - timedelta(seconds=settings.commit_reconcile_horizon_seconds) - _FEED_SLACK
-    return FeedReading(feed, so, since=since, signer=settings.signing_identity or None)
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _signed_by(event: dict[str, Any]) -> str | None:
-    """The identity whose signature an event recorded on the feed carries, on its run or, for a static change, its dataset."""
-    for holder in ("run", "dataset"):
-        signature = _mapping(_mapping(_mapping(event.get(holder)).get("facets")).get(SIGNATURE_FACET))
-        if isinstance(identity := signature.get("identity"), str):
-            return identity
-    return None
-
-
-def _commits_named(event: dict[str, Any], table_uuid: str) -> Iterator[tuple[str, int]]:
-    run_lance = _mapping(_mapping(_mapping(event.get("run")).get("facets")).get(LANCE_FACET))
-    outputs = event.get("outputs")
-    datasets: list[object] = [*outputs] if isinstance(outputs, list) else []
-    if isinstance(event.get("dataset"), dict):
-        datasets.append(event["dataset"])
-    for dataset in datasets:
-        if not isinstance(dataset, dict) or dataset_uuids(dataset).table_uuid != table_uuid:
-            continue
-        facets = _mapping(dataset.get("facets"))
-        named = {**run_lance, **_mapping(facets.get(LANCE_FACET))}
-        raw = _mapping(facets.get("version")).get("datasetVersion", named.get("version"))
-        try:
-            version = int(str(raw))
-        except ValueError:
-            continue
-        ref = named.get("ref") if isinstance(named.get("ref"), str) else None
-        identifier = named.get(BRANCH_IDENTIFIER) if isinstance(named.get(BRANCH_IDENTIFIER), str) else None
-        yield commit_records.ref_key(ref, identifier), version
+async def _recorded(session: AsyncSession, *, table: UUID, since: datetime) -> frozenset[tuple[str, int]]:
+    return await provenance.recorded_since(session, table, since=since)
 
 
 def _listed_refs(dataset: lance.LanceDataset) -> list[tuple[str | None, str | None]]:
@@ -285,9 +219,10 @@ def scan_ref(
     authenticates: bool,
     unannounced: Callable[[str], bool],
 ) -> RefScan:
-    """Every version of ``branch`` after ``mark``, older than ``grace`` and younger than ``horizon``, that the feed
-    (``announced``, asked a ref's key and a version) lacks. ``root`` is the table at ``location``, opened; ``announced``
-    is asked only once a version has to be looked for, so a ref with nothing after its mark costs no read of the feed.
+    """Every version of ``branch`` after ``mark``, older than ``grace`` and younger than ``horizon``, that the catalog
+    holds no record of announcing (``announced``, asked a ref's key and a version). ``root`` is the table at ``location``,
+    opened; ``announced`` is asked only once a version has to be looked for, so a ref with nothing after its mark costs no
+    read of the records.
 
     A VERSION'S AGE IS THE STORE'S (ADR 0179): the time the store stamped on its ``_versions/`` manifest
     (``LastModified``) against the store's own clock at one listing of the ref's ``_versions/``, the listing
@@ -295,8 +230,8 @@ def scan_ref(
     ListTableVersions). Never the manifest's own ``timestamp``, which its writer wrote on its own clock: a writer whose
     clock ran a day behind made each of its versions read as past the horizon, confirmed unread and never announced.
 
-    A version on the feed is confirmed, whoever made it. The horizon is the feed's retention: a version older is past it,
-    so the feed may hold no row for it and the pass confirms it unread. ``record_of`` answers,
+    A version announced is confirmed, whoever made it. The horizon lies inside the commit topic's retention: a version
+    older is past it, so no follower could read its announcement now, and the pass confirms it unread. ``record_of`` answers,
     for a transaction's uuid, the version it holds and the ref's key, the record of the author the catalog authorized that
     commit there for, the only author a re-announcement is signed for (ADR 0187), and only when the version holds the
     manifest the record names, if it names one: a version's own ``rask.author`` is whatever its writer stamped, and its
@@ -305,8 +240,8 @@ def scan_ref(
     past every door, and is counted rather than announced, since an announcement must name who made it; so is a version
     whose transaction cannot be read, or whose operation no door commits. ``unannounced`` answers, for an operation,
     whether the emitter leaves it unannounced on this table (a row write in the provenance namespace,
-    `catalog.services.provenance_namespace`), which the feed then holds no row for and the catalog keeps no author for.
-    A version of an operation a door stamps and the feed announces nothing for (:data:`_AUTHORED_UNANNOUNCED`, a floor
+    `catalog.services.provenance_namespace`), which the catalog then records no announcement of and keeps no author for.
+    A version of an operation a door stamps and nothing announces (:data:`_AUTHORED_UNANNOUNCED`, a floor
     raise) is confirmed once its author is recorded, and counted otherwise, never announced.
 
     Raises:
@@ -378,8 +313,8 @@ class _RefReading(BaseModel):
     key: str
     ref_location: str
     after: datetime
-    # Whether the feed holds the ref's commit at a version: asked only for a version being judged, so a ref with
-    # nothing to look for reads no feed.
+    # Whether the catalog recorded the ref's commit at a version: asked only for a version being judged, so a ref with
+    # nothing to look for reads no record.
     announced: Callable[[str, int], bool]
     record_of: Callable[[str, int, str], commit_records.CommitAuthor | None]
     authenticates: bool
@@ -398,11 +333,11 @@ class _VersionFinding(BaseModel):
 
 def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: int, *, when: datetime) -> _VersionFinding:
     """What :func:`scan_ref` makes of ``version``, read through ``handle`` and stamped ``when``, by the rules it states."""
-    on_feed = when < reading.after or reading.announced(reading.key, version)
+    announced = when < reading.after or reading.announced(reading.key, version)
     try:
         commit = _commit_at(handle, version, branch=reading.branch, branch_identifier=reading.branch_identifier)
     except UnidentifiedCommitError as exc:
-        if not on_feed and reading.authenticates:
+        if not announced and reading.authenticates:
             log.warning("commit_reconcile_unidentified", extra={"location": reading.location, "branch": reading.branch, "version": version, "error": str(exc)})
             return _VersionFinding(unauthored=True)
         commit = None
@@ -412,7 +347,7 @@ def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: in
         record = reading.record_of(commit.transaction_uuid, version, reading.key)
         counted = _signed_for(record, reading.ref_location, reading.so, version=version) is None and reading.authenticates
         return _VersionFinding(unauthored=counted, forget=commit if record is not None else None)
-    if on_feed:
+    if announced:
         return _VersionFinding(forget=commit)
     record = reading.record_of(commit.transaction_uuid, version, reading.key)
     author = _signed_for(record, reading.ref_location, reading.so, version=version)
@@ -529,7 +464,7 @@ def _operation_of(name: str, *, version: int, branch: str | None) -> str | None:
 def _only_disarms(operation: object) -> bool:
     """Whether a version disarms commit-path cleanup and does nothing else: an ``UpdateConfig`` removing
     ``lance.auto_cleanup.*`` keys alone (:func:`lakehouse.lancekit.auto_cleanup.disarm`), which every door commits before its own
-    and no feed announces ([[LH-245]]). It deletes nothing and reaches no row, so it needs no author. Any other config
+    and nothing announces ([[LH-245]]). It deletes nothing and reaches no row, so it needs no author. Any other config
     commit is a door's, its author recorded, or was made past every door ([[LH-575]]). Measured on pylance 13.0.0:
     ``delete_config_keys`` records each key in ``config_updates`` mapped to ``None``, ``replace`` false, and the other three
     maps empty."""
@@ -553,9 +488,16 @@ class TableReconcile(BaseModel):
     unreadable: tuple[str, ...] = ()
 
 
-#: How much earlier than the horizon the feed is read: a row is received after its commit, never before, but the store's
-#: clock and the catalog's may disagree.
-_FEED_SLACK: Final = timedelta(minutes=10)
+#: How much earlier than the horizon the recorded commits are read: a row is recorded after its commit, never before, but
+#: the database's clock, the store's and the catalog's may disagree.
+_CLOCK_SLACK: Final = timedelta(minutes=10)
+
+
+def recorded_commits(settings: Settings, database: Database, *, table_uuid: str, now: datetime) -> RecordedCommits:
+    """What a pass at ``now`` judges ``table_uuid``'s versions announced by: its commits the catalog recorded back to the
+    horizon (``LANCE_COMMIT_RECONCILE_HORIZON_SECONDS``) and a slack before it."""
+    since = now - timedelta(seconds=settings.commit_reconcile_horizon_seconds) - _CLOCK_SLACK
+    return RecordedCommits(database, table_uuid, since=since)
 
 
 def reconcile_table(
@@ -565,13 +507,13 @@ def reconcile_table(
     segments: list[str],
     location: str,
     table_uuid: str,
-    on_feed: FeedReading,
+    recorded: RecordedCommits,
 ) -> TableReconcile:
-    """Scan every ref of the table at ``location`` against the tick's reading of the feed, forget the recorded author of every commit
-    the scan confirmed, and keep each mark it confirmed.
+    """Scan every ref of the table at ``location`` against the commits the catalog ``recorded`` announcing, forget the
+    recorded author of every commit the scan confirmed, and keep each mark it confirmed.
 
     The window is the grace (``LANCE_COMMIT_RECONCILE_GRACE_SECONDS``) at the young end and the horizon
-    (``LANCE_COMMIT_RECONCILE_HORIZON_SECONDS``, inside the feed's retention) at the old end. A ref whose log cannot be
+    (``LANCE_COMMIT_RECONCILE_HORIZON_SECONDS``, inside the commit topic's retention) at the old end. A ref whose log cannot be
     read keeps the mark it had and is named in ``unreadable``. A table only declared has no ref to read.
     """
     if not table_objects.holds_a_version(location, so):
@@ -593,7 +535,7 @@ def reconcile_table(
                     branch=branch,
                     branch_identifier=identifier,
                     mark=marks.refs.get(commit_records.ref_key(branch, identifier)),
-                    announced=partial(on_feed.holds, table_uuid),
+                    announced=recorded.holds,
                     horizon=timedelta(seconds=settings.commit_reconcile_horizon_seconds),
                     grace=timedelta(seconds=settings.commit_reconcile_grace_seconds),
                     record_of=lambda transaction_uuid, version, ref: commit_records.recorded(
@@ -617,7 +559,7 @@ def reconcile_table(
 
 
 def _forgotten_up_to(scan: RefScan, control: str, control_so: StorageOptions, *, table_uuid: str) -> int | None:
-    """Forget the recorded author of each commit ``scan`` confirmed on the feed; answer the ref's mark, held below the
+    """Forget the recorded author of each commit ``scan`` confirmed announced; answer the ref's mark, held below the
     first version whose record the store refused to delete, so the next pass reads that version and forgets it then."""
     mark = scan.mark
     for commit in scan.forget:

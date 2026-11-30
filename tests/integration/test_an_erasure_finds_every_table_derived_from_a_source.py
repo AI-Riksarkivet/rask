@@ -15,7 +15,7 @@ counted, never named (`services/catalog/tests/test_an_erasure_is_an_obligation_t
 Driven through the catalog's doors over HTTP on a real Postgres and the catalog's real emitter on a bus double: with
 authorization on (a real OpenFGA) where the claim is what one door did, and over a live socket with authorization off
 where every outcome must be named (a table no grant shows any more), a stock client commits, or the reconcile reads a
-table, which it does beside lineage's app, whose feed it reads first.
+table, judged by the catalog's own rows alone.
 """
 
 import json
@@ -43,7 +43,7 @@ from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.governed_catalog import GovernedCatalog
-from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog, live_lineage
+from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog
 from tests.postgres_server import PostgresDatabase
 
 
@@ -372,7 +372,6 @@ def test_a_commit_that_failed_after_declaring_confirms_no_link_and_holds_the_era
     with (
         live_catalog(tmp_path / "catalog", monkeypatch, **env) as catalog_url,
         httpx.Client(base_url=catalog_url, timeout=60) as catalog,
-        live_lineage(catalog_url, monkeypatch),
     ):
         assert catalog.post("/v1/namespace/lance_catalog$acme/create", json={}).status_code == 200
         for table in ("raw", "cleaned"):

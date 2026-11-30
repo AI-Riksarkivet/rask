@@ -389,6 +389,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/commit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Follow Commit Events
+         * @description The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no
+         *     longer holds what came after ``since``.
+         *
+         *     Raises:
+         *         ServiceUnavailableError: The bus did not answer the read, or authorization is on and unwired.
+         *         UnauthenticatedError: Authorization is on and nobody is signed in.
+         *         TableNotFoundError: The ``table`` filter names no table the caller may see.
+         *         NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.
+         *         InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.
+         */
+        get: operations["follow_commit_events_management_v1_commit_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/decisions/check": {
         parameters: {
             query?: never;
@@ -2430,11 +2458,15 @@ export interface paths {
         /**
          * Version Provenance
          * @description The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table
-         *     it declared it read, those the caller may not see left out (``complete`` false then). A branch created again under its
-         *     name answers its newest incarnation. The describer's ``can_get_metadata`` on the table.
+         *     it declared it read, those the caller may not see left out (``complete`` false then). A branch is answered in the
+         *     incarnation it has now, read off the table's own branch listing: one created again under its name numbers its
+         *     versions again, so a version only an earlier incarnation reached is not answered. The describer's
+         *     ``can_get_metadata`` on the table.
          *
          *     Raises:
          *         TableVersionNotFoundError: The catalog recorded no commit of that version.
+         *         TableBranchNotFoundError: The table lists no such branch.
+         *         ServiceUnavailableError: The store did not answer the branch listing.
          */
         get: operations["version_provenance_management_v1_table__id__provenance_get"];
         put?: never;
@@ -5826,6 +5858,33 @@ export interface components {
         CloneEndingsResponse: {
             /** Endings */
             endings: components["schemas"]["CloneEndingEntry"][];
+        };
+        /**
+         * CommitEvent
+         * @description One announcement the commit topic holds: its sequence on the stream, and the CloudEvents envelope as it was published,
+         *     the OpenLineage event its producer signed as its ``data``.
+         */
+        CommitEvent: {
+            /** Event */
+            event: {
+                [key: string]: unknown;
+            };
+            /** Seq */
+            seq: number;
+        };
+        /**
+         * CommitEvents
+         * @description A page of the commit feed: the announcements after the caller's cursor that it may see, the cursor after the last
+         *     message read (served or not, so a page that served nothing still moves it), and a reset flag (``True`` when the stream
+         *     no longer holds what came after the caller's cursor: retention removed it, or the stream was made again).
+         */
+        CommitEvents: {
+            /** Cursor */
+            cursor: number;
+            /** Events */
+            events: components["schemas"]["CommitEvent"][];
+            /** Reset */
+            reset: boolean;
         };
         /**
          * CommitTableOperation
@@ -11272,6 +11331,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloneEndingFinishResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    follow_commit_events_management_v1_commit_events_get: {
+        parameters: {
+            query?: {
+                /** @description The last cursor the caller stored; omitted, the page is the newest `limit` messages. */
+                since?: number;
+                /** @description The most stream messages one call reads. */
+                limit?: number;
+                /** @description A table id: only events naming that table. */
+                table?: string | null;
+                /** @description A namespace id: only events naming a table in that namespace. */
+                namespace?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitEvents"];
                 };
             };
             /** @description Validation Error */

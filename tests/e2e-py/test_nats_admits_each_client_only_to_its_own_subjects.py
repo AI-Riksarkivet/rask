@@ -129,6 +129,8 @@ OWN_CONNECTION_TOPICS = ("lineage.events.v1", "catalog.control.v1")
 LINEAGE_TOPIC, CONTROL_TOPIC = OWN_CONNECTION_TOPICS
 #: The stream the catalog's control events are kept on, which each catalog replica follows (`catalog.api.control_lane`).
 CONTROL_STREAM = "CATALOG_CONTROL"
+#: The stream the commit topic is kept on, which the catalog's commit feed reads by sequence (`catalog.api.v1.endpoints.commit_events`).
+LINEAGE_STREAM = "LINEAGE"
 #: A session user of the rig's own, of a ServiceAccount of its own, whose scoped key first grants it only the shared
 #: inbox, as a key scoped before its row gave it an inbox of its own would: the bus grants the session and would hand it
 #: no acknowledgement. Minted beside the table and not a row of it: it may publish lineage and read a stored message back.
@@ -1363,6 +1365,25 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
     return findings
 
 
+async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig) -> list[str]:
+    """Two catalog replicas read the commit topic's stream by sequence as the catalog's commit feed reads it (`Bus.read`,
+    `GET /management/v1/commit-events`, ADR 0231), under the catalog's own grant: a new reader is answered the last
+    messages, and another replica reads on from the place the first gave, the same messages under the same sequences."""
+    published = []
+    for n in range(5):
+        event = _lane_event(committed=str(n))
+        await publish_event(publisher, event, topic=LINEAGE_TOPIC, timeout_seconds=10)
+        published.append(event.id)
+    async with _connected_as(bus, "catalog") as first, _connected_as(bus, "catalog") as second:
+        recent = await first.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=0, limit=5)
+        onward = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=recent.messages[1].sequence, limit=5) if len(recent.messages) > 1 else None
+    if [_id_of(m) for m in recent.messages] != published or recent.gap or recent.end != recent.messages[-1].sequence:
+        return [f"commit feed, a read: a new reader was answered {[_id_of(m) for m in recent.messages]} (gap {recent.gap}), not the last five published"]
+    if onward is None or [_id_of(m) for m in onward.messages] != published[2:] or onward.gap or onward.end != recent.end:
+        return [f"commit feed, a read: another replica read on from the first's place as {onward}, not the last three"]
+    return []
+
+
 # --- an outage past nats-py's own reconnects ---------------------------------------------------------------------------
 
 
@@ -1712,6 +1733,7 @@ async def test_nats_admits_each_client_only_to_its_own_subjects(tmp_path: Path, 
         async with _connected_as(bus, "catalog") as publisher:
             findings += await _lineages_ingest_lane(bus, publisher, exporter, rig)
             findings += await _the_catalogs_control_lane(bus, publisher, rig, caplog)
+            findings += await _the_catalogs_commit_feed(publisher, bus)
             findings += await _a_pulling_and_a_following_lane_deliver_again_after_an_outage(bus, publisher, rig, caplog)
         findings += await asyncio.to_thread(_monitor_reads, bus, tmp_path)
         findings += await _services_publish_as_themselves(bus, services, rig, probes)

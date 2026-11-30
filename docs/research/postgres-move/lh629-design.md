@@ -44,7 +44,9 @@ same as any other. A caller at the head costs one request. The catalog's bus use
 3. The caller may see it. The tables an event names are every `rask_lance.tableUuid` on its outputs, its inputs and its
    `dataset` (`lakehouse.events.lineage_events.dataset_uuids`). The caller is served the event when it holds
    `can_get_metadata` on every one of them, asked in one batch a page over the page's distinct uuids. An event naming
-   no table is served to nobody but the event-feed account. This is the rule lineage's feed applies today.
+   no table is served to nobody but the event-feed account. This is the rule lineage's feed applies today. An event in
+   which any dataset (an output, an input, `dataset`) carries no table uuid is served only to the event-feed account,
+   since no grant can be asked about that dataset, and is counted under its own outcome (`unidentified`).
 4. It matches the filters. `table` and `namespace` are resolved once a request to a uuid through the request's
    `Resolver` (a name the caller may not see is refused as any absent name is); an event matches when a table it names
    has that table uuid, or that `namespaceUuid`.
@@ -90,8 +92,10 @@ What this changes:
    (`write_doors.declared_inputs`) to the announcement, and `provenance_commit` builds the commit's inputs from them, so
    an input renamed or dropped between the judgement and the read after the commit is still linked. The reconciler,
    which has only names from the version's transaction properties, keeps resolving by name.
-2. **The version-provenance lookup** reads the newest incarnation of the ref with one index range: the key's order is
-   `(table_uuid, ref, incarnation, version)`, so the lookup first takes the ref's newest incarnation, then the row.
+2. **The version-provenance lookup** answers a branch in the incarnation it has now: the door reads the branch's live
+   identifier off the table's own branch listing (`''` on main), off the event loop, and the lookup is one read by the
+   full key `(table_uuid, ref, incarnation, version)`. A branch created again with no commit yet answers no version of
+   the dead incarnation, and a branch the table does not list is the spec's typed branch-not-found.
 3. **A provenance write that fails where an event is published with no row** is counted
    (`catalog.provenance.unrecorded`), not only logged.
 

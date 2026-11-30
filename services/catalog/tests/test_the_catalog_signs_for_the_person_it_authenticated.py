@@ -62,6 +62,7 @@ from lakehouse.governed.signing_key import signing_key_name
 from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests.bus_double import BusDouble, session_holding
+from tests.exported_points import Exported
 from tests.postgres_server import PostgresDatabase
 from tests.secret_store_double import SecretStoreDouble
 from tests.traces import trace_id_of
@@ -225,12 +226,19 @@ def test_every_event_a_write_causes_is_signed_as_the_catalog_for_the_subject_it_
 
 
 def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_events_signed_as_the_catalog(
-    boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase
+    boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A drop is announced too, its marker sent unsigned as the write's are and filed as no row of events owed, which the
-    relay could never verify as the catalog's own."""
+    relay could never verify as the catalog's own. Each commit's provenance is written beside its unsigned announcement;
+    one the database does not take is counted, not only logged."""
+    from catalog.services import owed_publisher
+
+    exported = Exported()
+    monkeypatch.setattr(owed_publisher, "_provenance_unrecorded", exported.meter.create_counter("catalog.provenance.unrecorded"))
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), None)
+    with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+        superuser.execute("REVOKE INSERT ON rask.provenance FROM rask_catalog")
 
     _write_a_table_and_a_row(client)
     assert client.post("/v1/table/lance_catalog$db$t/drop", json={}).status_code == 200
@@ -243,6 +251,8 @@ def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_even
     with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
         filed = superuser.execute("SELECT count(*) FROM rask.events_owed WHERE topic = 'lineage'").fetchone()
     assert filed == (0,), "an unsigned marker was filed as a row the relay could never verify"
+    # The create's and the insert's provenance, which the database refused; the drop names no version.
+    assert exported.points("catalog.provenance.unrecorded") == [({}, 2)]
     assert {event["action"]: _control_verdict(event, pair.public) for event in _on(bus, CONTROL_TOPIC)} == {
         "namespace_created": (CATALOG, None),
         "table_created": (CATALOG, None),

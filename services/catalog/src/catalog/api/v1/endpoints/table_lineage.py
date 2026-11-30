@@ -26,6 +26,7 @@ from catalog.api.dependencies import DatabaseDep, ResolvedTableDep
 from catalog.core import version_retention
 from catalog.core.config import CatalogStore
 from catalog.services import provenance, table_claims
+from catalog.services.tables import versions
 from lakehouse.governed import fga_ids
 
 
@@ -229,16 +230,24 @@ async def version_provenance(
     branch: Annotated[str | None, Query(description="The ref the version is on. Omit for main.")] = None,
 ) -> VersionProvenance:
     """The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table
-    it declared it read, those the caller may not see left out (``complete`` false then). A branch created again under its
-    name answers its newest incarnation. The describer's ``can_get_metadata`` on the table.
+    it declared it read, those the caller may not see left out (``complete`` false then). A branch is answered in the
+    incarnation it has now, read off the table's own branch listing: one created again under its name numbers its
+    versions again, so a version only an earlier incarnation reached is not answered. The describer's
+    ``can_get_metadata`` on the table.
 
     Raises:
         TableVersionNotFoundError: The catalog recorded no commit of that version.
+        TableBranchNotFoundError: The table lists no such branch.
+        ServiceUnavailableError: The store did not answer the branch listing.
     """
     table_uuid = UUID(table.require_uuid())
     ref = version_retention.recorded_branch(branch)
+    incarnation = ""
+    if ref is not None:
+        location = table.location or ""
+        incarnation = await run_in_threadpool(versions.live_incarnation, location, context.settings.storage_options(plane="data"), table.segments, branch=ref)
     async with database.reading() as session:
-        commit = await provenance.commit_at(session, table_uuid, ref=ref, version=version)
+        commit = await provenance.commit_at(session, table_uuid, ref=ref, incarnation=incarnation, version=version)
     if commit is None:
         raise TableVersionNotFoundError(f"no commit of version {version}{f' on branch {ref}' if ref else ''} of {id} is recorded")
     read = [UUID(str(entry["uuid"])) for entry in commit.inputs]

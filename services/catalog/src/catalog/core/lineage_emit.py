@@ -20,7 +20,7 @@ the commit's own time, so the original and a re-announcement of one commit are o
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf, SkipValidation
 from catalog.core.commit_ids import CommitIds, UnkeyedCommitIds, commit_run_id, lifecycle_run_id
 from catalog.core.identifiers import warehouse_of
 from catalog.core.provenance_commits import Commit, CommitInput
-from catalog.core.run_context import RunContext
+from catalog.core.run_context import RunContext, RunInput
 from catalog.core.schema_facet import SchemaFields
 from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
@@ -156,6 +156,10 @@ class InputPin(BaseModel):
     version: int
     #: The branch the version is on, ``None`` for main: a branch numbers its versions apart from main.
     branch: str | None = None
+    #: The uuid of the table the write's door judged this input as (`catalog.api.authz.write_doors.declared_inputs`), the
+    #: table the commit read: ``None`` where no door judged it (the commit reconcile, which has only the names the
+    #: version's transaction recorded), and the name is resolved when the event is built.
+    uuid: str | None = None
 
 
 class InputRef(BaseModel):
@@ -175,13 +179,14 @@ class InputRef(BaseModel):
 
 
 async def input_refs(pins: list[InputPin] | None, *, uuids: UuidReader) -> list[InputRef] | None:
-    """``pins`` resolved to the canonical ids FGA keys on and the uuids the edge list keys on, so an edge names the real table."""
+    """``pins`` resolved to the canonical ids FGA keys on and the uuids the edge list keys on, so an edge names the real table:
+    the uuid a door judged an input as where it judged one, so an input renamed or dropped since is still the table read."""
     refs = [
         InputRef(
             name=fga_ids.canonical_object_id(pin.segments),
             version=pin.version,
             branch=pin.branch,
-            uuids=await uuids.table(pin.segments),
+            uuids=await uuids.table(pin.segments, uuid=pin.uuid),
             branch_identifier=await uuids.branch_identifier(pin.segments, pin.branch) if pin.branch is not None else None,
         )
         for pin in pins or []
@@ -189,11 +194,14 @@ async def input_refs(pins: list[InputPin] | None, *, uuids: UuidReader) -> list[
     return refs or None
 
 
-def run_inputs(run: RunContext | None) -> list[InputPin] | None:
-    """The inputs a run names, as the pins a write's event derives from."""
+def run_inputs(run: RunContext | None, *, judged: Mapping[str, RunInput] | None) -> list[InputPin] | None:
+    """The inputs a run names, as the pins a write's event derives from, each by the uuid ``judged`` (uuid to the input
+    its door judged as that table, `catalog.api.authz.write_doors.declared_inputs`) names for its table; ``judged`` is
+    ``None`` where no door judged the run, and each input's name is resolved when the event is built."""
     if run is None or not run.inputs:
         return None
-    return [InputPin(segments=list(entry.table), version=entry.version, branch=entry.branch) for entry in run.inputs]
+    by_name = {tuple(entry.table): table_uuid for table_uuid, entry in (judged or {}).items()}
+    return [InputPin(segments=list(entry.table), version=entry.version, branch=entry.branch, uuid=by_name.get(tuple(entry.table))) for entry in run.inputs]
 
 
 def _input_dataset(ref: InputRef, *, namespace: str) -> dict[str, Any]:

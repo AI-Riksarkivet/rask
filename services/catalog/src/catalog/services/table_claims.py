@@ -509,7 +509,7 @@ class DoorTable:
 
     def announces(self, operation: str) -> bool:
         """Whether the emitter announces a write of ``operation`` on this table: every one but a row write in the provenance
-        namespace (`catalog.services.provenance_namespace`), which the feed holds no row for by design and so keeps no
+        namespace (`catalog.services.provenance_namespace`), which is announced to nobody by design and so keeps no
         author record (ADR 0187)."""
         return self._announces(operation)
 

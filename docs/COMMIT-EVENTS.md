@@ -165,18 +165,19 @@ named the table by its id.
 - A Lance commit is the object store's and shares no transaction with the database, so a crash between the commit and
   its row loses that announcement, not the write: the catalog recorded the
   caller it authorized the commit for and the commit names its operation, and the catalog's reconcile timer (`catalog.commitReconcile`, every 10 minutes by default) announces
-  every committed version older than `catalog.commitReconcile.graceSeconds` that the feed holds no row for, from the
-  table's version log (LH-497). It reads the tables a door committed to lately; a walk of every table
+  every committed version older than `catalog.commitReconcile.graceSeconds` that the catalog's database holds no
+  provenance row of, from the table's version log (LH-497). That row is written in one transaction with the commit's row
+  of events owed, so the reconcile reads no other service's table and runs whether or not lineage runs. It reads the tables a door committed to lately; a walk of every table
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
   version, keyed by a secret only the catalog holds), so the write's own announcement and a re-announcement are one
   run and land one row, whichever arrives first. The reconcile announces such a version by the state of the row of its
   id: where no row stands it writes one owed and publishes it, as a door does (a row the bus then does not take is
   the relay's, and not counted as re-announced); where a row stands owed it does nothing,
-  since the relay sends it, and does not count it as re-announced; where the row was sent and the feed still lacks the
-  commit (the stream purged or recreated, a delivery parked) it publishes the row's stored body again, counted and
-  audited as re-announced only once the bus took it; where the row was refused it publishes nothing and counts it apart,
-  for the estate admin at the refused events door. A versioned dataset change carries its commit's time as `eventTime`
+  since the relay sends it, and does not count it as re-announced; a commit whose row was sent or refused has its
+  provenance recorded and is not announced again, a refused one waiting for the estate admin at the refused events door.
+  An event published with no row (the database refused the row after the commit) has no provenance either, so it is
+  announced again: the stream then may hold it twice under one id, which a follower identifies once by that id. A versioned dataset change carries its commit's time as `eventTime`
   for the same reason. A re-announcement names the same commit, at the same version and for the same author, as the
   write's own announcement would: the catalog signs it only for the caller it recorded authorizing that commit, at that
   version and for the manifest it judged. Where the catalog authenticates its callers, a version it recorded no author

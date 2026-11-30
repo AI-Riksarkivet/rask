@@ -251,6 +251,8 @@ _DOORS: list[_Door] = [
     _Listing(method="GET", route="/v1/table", shown={"tables": []}),
     _Listing(method="GET", route="/management/v1/erasures", shown={"obligations": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/maintenance/due", shown={"tables": [], "page_token": None}),
+    # The commit feed, whose every event is judged on the tables it names; this catalog is named no bus.
+    _Listing(method="GET", route="/management/v1/commit-events", shown={"events": [], "cursor": 0, "reset": False}),
 ]
 
 #: The route that answers its caller about themself, which no grant decides.

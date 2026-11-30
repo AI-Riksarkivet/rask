@@ -2973,6 +2973,53 @@
         "title": "CloneEndingsResponse",
         "type": "object"
       },
+      "CommitEvent": {
+        "description": "One announcement the commit topic holds: its sequence on the stream, and the CloudEvents envelope as it was published,\nthe OpenLineage event its producer signed as its ``data``.",
+        "properties": {
+          "event": {
+            "additionalProperties": true,
+            "title": "Event",
+            "type": "object"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "event"
+        ],
+        "title": "CommitEvent",
+        "type": "object"
+      },
+      "CommitEvents": {
+        "description": "A page of the commit feed: the announcements after the caller's cursor that it may see, the cursor after the last\nmessage read (served or not, so a page that served nothing still moves it), and a reset flag (``True`` when the stream\nno longer holds what came after the caller's cursor: retention removed it, or the stream was made again).",
+        "properties": {
+          "cursor": {
+            "title": "Cursor",
+            "type": "integer"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CommitEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "reset": {
+            "title": "Reset",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "cursor",
+          "reset"
+        ],
+        "title": "CommitEvents",
+        "type": "object"
+      },
       "CommitTableOperation": {
         "description": "A single operation within a batch commit. Provide exactly one of the operation fields to specify the operation kind. ",
         "properties": {
@@ -15085,6 +15132,154 @@
         ]
       }
     },
+    "/management/v1/commit-events": {
+      "get": {
+        "description": "The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no\nlonger holds what came after ``since``.\n\nRaises:\n    ServiceUnavailableError: The bus did not answer the read, or authorization is on and unwired.\n    UnauthenticatedError: Authorization is on and nobody is signed in.\n    TableNotFoundError: The ``table`` filter names no table the caller may see.\n    NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.\n    InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.",
+        "operationId": "follow_commit_events_management_v1_commit_events_get",
+        "parameters": [
+          {
+            "description": "The last cursor the caller stored; omitted, the page is the newest `limit` messages.",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "The last cursor the caller stored; omitted, the page is the newest `limit` messages.",
+              "minimum": 0,
+              "title": "Since",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The most stream messages one call reads.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "The most stream messages one call reads.",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A table id: only events naming that table.",
+            "in": "query",
+            "name": "table",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A table id: only events naming that table.",
+              "title": "Table"
+            }
+          },
+          {
+            "description": "A namespace id: only events naming a table in that namespace.",
+            "in": "query",
+            "name": "namespace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A namespace id: only events naming a table in that namespace.",
+              "title": "Namespace"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitEvents"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Follow Commit Events",
+        "tags": [
+          "events"
+        ]
+      }
+    },
     "/management/v1/decisions/check": {
       "post": {
         "description": "Whether ``user`` holds ``relation`` on each object, and on the table each name names now, inside the caller's scope.\n\nAn object outside the caller's scope is answered False unasked, as is one that is no object id, which no tuple can\nname. A table asked about by name is decided on the uuid the name resolves to now, and answered with that uuid and\nits namespace's when allowed; a name naming no table a grant is held on, or one outside the scope, is answered\nrefused. The scope is asked, then the question, each as one round trip.",
@@ -24305,7 +24500,7 @@
     },
     "/management/v1/table/{id}/provenance": {
       "get": {
-        "description": "The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table\nit declared it read, those the caller may not see left out (``complete`` false then). A branch created again under its\nname answers its newest incarnation. The describer's ``can_get_metadata`` on the table.\n\nRaises:\n    TableVersionNotFoundError: The catalog recorded no commit of that version.",
+        "description": "The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table\nit declared it read, those the caller may not see left out (``complete`` false then). A branch is answered in the\nincarnation it has now, read off the table's own branch listing: one created again under its name numbers its\nversions again, so a version only an earlier incarnation reached is not answered. The describer's\n``can_get_metadata`` on the table.\n\nRaises:\n    TableVersionNotFoundError: The catalog recorded no commit of that version.\n    TableBranchNotFoundError: The table lists no such branch.\n    ServiceUnavailableError: The store did not answer the branch listing.",
         "operationId": "version_provenance_management_v1_table__id__provenance_get",
         "parameters": [
           {
