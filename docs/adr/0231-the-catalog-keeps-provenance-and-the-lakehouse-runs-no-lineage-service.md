@@ -66,6 +66,11 @@ and rask's erasure needs the record.
 - The catalog serves the feed and the lineage reads as well as the write path, so those reads must scale apart from it.
 - Clients that read the feed (the workbench, any pipeline) move to the catalog's door in the same change that removes
   lineage's.
+- A lineage read asks the rung a describe asks, `can_get_metadata`, and no rung of its own (owner, 2026-11-30): a table's
+  history door already shows each commit's author to the same readers, so a second rung would hide nothing they cannot
+  see, and every table in an answer is still judged on its own.
+- A declared input is kept for good (owner, 2026-11-30; `docs/research/postgres-move/lh628-design.md`): no commit,
+  door or reconcile pass deletes one, as nothing ended the record of ADR 0183.
 
 **The four facts.** GitOps: one release object fewer and no state outside the catalog's database and the bus. Cloud
 native: the lineage tool is a named outside service, never bundled. Lance-namespace/table-idiomatic: the run and inputs
