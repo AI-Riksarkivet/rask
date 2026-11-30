@@ -19,8 +19,7 @@ How each ref's history and the edge list are read, branches included, is `correc
 and the soak read the same way.
 
 WHAT IS NOT CLAIMED, and why. That each commit is announced once, by its author, is criterion 4's
-(`test_events_are_correct.py`). Lineage's one door over the edge list, `/tables/{t}/derived`, answers a
-set of tables, so a duplicated or a missing edge is invisible there.
+(`test_events_are_correct.py`).
 
 Run with `bash scripts/e2e_live.sh -m phase1 --require-live` against the deployed estate, `make e2e-phase1` with the
 addresses set, or the e2e-stack lane, which runs it on every push.

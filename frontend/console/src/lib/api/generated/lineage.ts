@@ -289,68 +289,10 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/tables/{name}/derived": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Derived
-         * @description Every table derived from ``name`` the caller may see, nearest first, to ``depth`` hops.
-         *
-         *     ``name`` resolves to the uuid of the table it names now, and the walk starts there, so it follows what the table
-         *     fed under every name it has had ([[LH-522]]). It starts from the name too, which an outside producer's event keys
-         *     the table by when its credential could not resolve it: an erasure that reaches further than the table's own
-         *     history is the safe direction. ``complete`` is false when the walk stopped short or a derived table is hidden from
-         *     the caller.
-         */
-        get: operations["get_derived_tables__name__derived_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /**
-         * Derived
-         * @description Every table derived from ``table`` that the caller may see, nearest first.
-         *
-         *     ``complete`` is false when the walk stopped at its depth with tables still to follow, or when a derived table is
-         *     hidden from the caller, so an answer that is not everything says so.
-         */
-        Derived: {
-            /** Complete */
-            complete: boolean;
-            /** Derived */
-            derived: components["schemas"]["DerivedTable"][];
-            /** Table */
-            table: string;
-            /** Uuid */
-            uuid?: string | null;
-        };
-        /**
-         * DerivedTable
-         * @description A table derived from the source, and how many derivation hops from it: 1 for a table a run wrote from the source.
-         *
-         *     ``table`` is the name the table's newest edge was recorded under, and ``uuid`` the uuid the catalog keys it by, or
-         *     ``None`` for a table whose events named none.
-         */
-        DerivedTable: {
-            /** Depth */
-            depth: number;
-            /** Table */
-            table: string;
-            /** Uuid */
-            uuid?: string | null;
-        };
         /**
          * DlqBacklog
          * @description The outbox saturation snapshot + the visible at-risk events (#83).
@@ -1092,59 +1034,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Readiness"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    get_derived_tables__name__derived_get: {
-        parameters: {
-            query?: {
-                depth?: number;
-            };
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Derived"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Error */

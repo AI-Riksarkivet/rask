@@ -421,16 +421,17 @@ connection that holds a version it removes answers `InternalError` until it is b
 and table uuids, and `GET /management/v1/erasures` lists them in that obligation's `late_derived`.
 
 **Cause.** A verification names every table whose commits declared the erased table, or a table derived from it, among
-their inputs, from the catalog's own input record and lineage's edge list (ADR 0183). A table reached only after the
-release, from a run before it, is late: in practice an outside producer's lineage event recorded after the release. A
-release is final, so the subject may stand in that table.
+their inputs, from the catalog's provenance rows and every input a door declared before a commit
+(ADR 0183, ADR 0231). A table reached only after the release, first declared before it, is late: in practice a
+declaration whose transaction was still open when the verification read. A release is final, so the subject may stand
+in that table.
 
 **Act.** Whoever may erase the listed table records an erasure obligation on it with `follows` naming the released
 obligation, and the bring-your-own job erases the subject there.
 
 `ErasureLateDerivedUnwatched` (warning): `erasure_late_derived_unread` ERROR logs name what the watch could not read, a
-malformed `_table_inputs/` record or claim, or the store or the edge list unreachable. Until it reads, no late derived
-table is found; fix the record or the store and the next tick finds what it missed.
+malformed claim, the store unreachable, or the catalog's database not answering. Until it reads, no late derived
+table is found; fix the claim, the store or the database and the next tick finds what it missed.
 
 ## Object store down → data plane
 

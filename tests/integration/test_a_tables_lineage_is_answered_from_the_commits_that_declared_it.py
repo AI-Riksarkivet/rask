@@ -5,8 +5,8 @@ commit owes: its run, job and author, the table, ref and version it wrote, and e
 doors answer from them: ``upstream`` and ``downstream`` walk the links a commit confirmed, and ``provenance`` names the run
 behind one version. Every table in an answer other than the named one is judged on its own uuid, and one the reader may
 not see is left out with the answer saying it is incomplete. A table is named as its location's claim names it now, so a
-rename keeps its chain. A commit that did not land confirms no link, and a commit whose door stopped before announcing it
-is recorded when the commit reconcile announces it.
+rename keeps its chain. A commit whose door stopped before announcing it is recorded when the commit reconcile announces
+it; one that failed after declaring confirms no link (`test_an_erasure_finds_every_table_derived_from_a_source.py`).
 
 Driven through the catalog's doors over HTTP on a real Postgres, a real OpenFGA and the catalog's real emitter on a bus
 double; the reconcile's case over live sockets beside lineage's app, which keeps the feed the reconcile reads.
@@ -19,10 +19,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import httpx
-import lance
 import pyarrow as pa
 import pytest
-from lance_namespace import ServiceUnavailableError
 
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import Delivery, OwedPublisher
@@ -222,26 +220,6 @@ def test_a_commit_on_a_branch_is_answered_on_that_branch(catalog: GovernedCatalo
 
     assert ([entry["name"] for entry in on_dev["inputs"]], on_dev["branch"], on_dev["operation"]) == ([_REF], "dev", "insert")
     assert (via_dev["commit"]["ref"], via_dev["commit"]["version"]) == ("dev", inserted["version"])
-
-
-def test_a_commit_that_did_not_land_confirms_no_link(catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The insert declares its input and files its pending entry, and Lance's commit then fails: the declaration is no
-    link, so neither door names the input."""
-    _create(catalog, _RAW)
-    _create(catalog, _DERIVED)
-
-    def _failed(*args: object, **kwargs: object) -> None:
-        raise ServiceUnavailableError("the store did not answer the commit")
-
-    with monkeypatch.context() as failing:
-        failing.setattr(lance.LanceDataset, "insert", _failed)
-        failed = catalog.client.post(f"/v1/table/{_DERIVED}/insert", content=_rows(5), headers={**catalog.bearer("alice"), **_run("append", _RAW)})
-
-    upstream = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream")
-    downstream = _get(catalog, f"/management/v1/table/{_RAW}/downstream")
-
-    assert failed.status_code == 503, failed.text
-    assert (upstream["tables"], upstream["links"], downstream["tables"]) == ([], [], [])
 
 
 def test_a_commit_whose_door_stopped_before_announcing_it_is_recorded_by_the_reconcile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

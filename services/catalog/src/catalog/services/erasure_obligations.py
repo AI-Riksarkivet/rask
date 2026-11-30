@@ -11,7 +11,7 @@ changed only through an ETag-guarded replace (`lakehouse.storage.conditional_rec
 obligation cannot lose each other's write, and a released obligation never goes back to open.
 
 **AN OBLIGATION ON A DERIVED TABLE NAMES THE ONE IT FOLLOWS** ([[LH-332]], ADR 0178). A verification holds its obligation
-open until every table the edge list records as derived from its table holds an obligation following it, open or
+open until every table the catalog's provenance records as derived from its table holds an obligation following it, open or
 released, directly or through a chain (:func:`followed_tables`). The link is the obligation's own ``follows``, never an
 obligation recorded on the derived table later, because one recorded there for another subject would release this one with
 its subject forgotten in that table.

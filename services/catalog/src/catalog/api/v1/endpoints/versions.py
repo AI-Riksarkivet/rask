@@ -46,9 +46,8 @@ from catalog.api.dependencies import (
 from catalog.api.pagination import ListLimit, paginate_versions
 from catalog.api.security import CurrentToken
 from catalog.core import run_context, version_retention
-from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import maintenance, managed_versions, provenance, table_inputs
+from catalog.services import maintenance, managed_versions, provenance
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import versions
 from lakehouse.governed import fga_ids
@@ -275,7 +274,7 @@ async def create_table_version(
     if judged.declared:
         # The finalize's pending entry declares the inputs just before it is filed (ADR 0231).
         table.declares(provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, judged.declared)))
-    response = await _finalize_the_judged_version(commit, judged, body=body, settings=context.settings, turn_reads=turn_reads)
+    response = await _finalize_the_judged_version(commit, judged, body=body, turn_reads=turn_reads)
     audit(
         AuditAction.COMMIT_VERSION,
         AuditOutcome.SUCCESS,
@@ -404,26 +403,13 @@ async def _finalize_the_judged_version(
     judged: _JudgedVersion,
     *,
     body: CreateTableVersionRequest,
-    settings: Settings,
     turn_reads: ThreadSet,
 ) -> CreateTableVersionResponse:
-    """Record what the judged version adds and declares, wait for its writer's turn (its record read on ``turn_reads``),
+    """Record what the judged version adds, wait for its writer's turn (its record read on ``turn_reads``),
     and finalize it; the finalize's pending entry declares the version's inputs as provenance just before it is filed."""
     try:
         # BEFORE THE FINALIZE: each file the version adds is checked again from the moment it lands ([[LH-419]]).
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)
-        if judged.declared:
-            # BEFORE THE FINALIZE: an erasure names this table from the moment the version lands ([[LH-541]]).
-            await run_in_threadpool(
-                partial(
-                    table_inputs.record,
-                    settings.registry_root,
-                    settings.storage_options(),
-                    commit.table.resolved.require_uuid(),
-                    name=commit.canonical,
-                    declared=judged.declared,
-                )
-            )
         writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction_uuid, commit.staged.operation)
         # Waited out here, in the event loop, so a stock writer waiting holds no request thread; a turn handed to another stock
         # writer is not waited out, since this writer races it as Lance's own backoff spreads them ([[LH-259]]).

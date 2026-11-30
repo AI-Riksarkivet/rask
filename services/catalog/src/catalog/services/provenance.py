@@ -3,32 +3,33 @@
 Four tables hold it. ``provenance`` is one row a commit the catalog announced, written with the event the commit owes, so
 a commit has both or neither (:func:`record`). ``provenance_links`` is one row a pair of tables one was written from,
 confirmed by a commit or a clone's registration and never deleted: what a walk reads (:func:`walk`). ``provenance_declared``
-is what a door declared just before it filed its pending commit entry (:func:`declare`), ADR 0183's record written
-before the commit, so a commit that landed while the catalog died before announcing it is still found. No door deletes
-a declaration, since no door can tell a commit that failed from one that landed with its answer lost: the commit's own
-write deletes the declarations of the links it confirms, and the commit reconcile deletes what lapsed
-(:func:`drop_lapsed`). ``provenance_tables`` is where each table named in them was last seen, its location's claim naming
-it now.
+is one row a pair of tables a door declared just before it filed its pending commit entry (:func:`declare`), ADR
+0183's record written before the commit, so an erasure's walk (:func:`derived_to_the_last`), which reads both, finds a
+commit that landed while the catalog died before announcing it. Nothing deletes a declaration: no door, commit or
+reconcile pass can tell every commit that failed from one that landed with its answer lost, and a declaration deleted
+for a landed commit would release an erasure wrongly. A commit that failed after declaring leaves its pair declared,
+which an erasure of the input then names, the safe direction; the lineage doors read only links. ``provenance_tables``
+is where each table named in them was last seen, its location's claim naming it now.
 
 Every function runs in the session its caller's one transaction holds, and none calls the bus. A commit's links are
 upserted in the order of their input's uuid, so two commits never lock links in opposite orders.
 """
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import partial
 from typing import Any, Final, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import anyio.from_thread
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Interval, delete, func, literal, or_, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.provenance_commits import Commit
-from catalog.core.rows import ProvenanceDeclaredRow, ProvenanceRow, ProvenanceTableRow
+from catalog.core.rows import ProvenanceRow, ProvenanceTableRow
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
 
@@ -43,8 +44,10 @@ __all__ = [
     "WalkedTable",
     "commit_at",
     "declare",
-    "drop_lapsed",
+    "derived_to_the_last",
+    "first_declared",
     "link_clone",
+    "link_clone_from_thread",
     "links_among",
     "record",
     "seen",
@@ -95,36 +98,20 @@ async def _see(session: AsyncSession, tables: Sequence[SeenTable]) -> None:
 
 
 _DECLARE: Final = text(
-    "INSERT INTO rask.provenance_declared (filing, out_table, in_table) "
-    "SELECT :filing, :out_table, given.in_table FROM unnest(CAST(:inputs AS uuid[])) AS given(in_table) "
+    "INSERT INTO rask.provenance_declared (out_table, in_table) "
+    "SELECT :out_table, given.in_table FROM unnest(CAST(:inputs AS uuid[])) AS given(in_table) "
     "WHERE NOT EXISTS (SELECT 1 FROM rask.provenance_links l WHERE l.out_table = :out_table AND l.in_table = given.in_table) "
     "ON CONFLICT DO NOTHING"
 )
 
 
-async def declare(session: AsyncSession, filing: UUID, *, output: SeenTable, inputs: Sequence[SeenTable]) -> None:
-    """Record, under ``filing``, that a commit of ``output`` about to be made declares it read ``inputs``: each input whose
-    link is not yet confirmed, and where each table was seen. A pipeline that runs again declares nothing new."""
+async def declare(session: AsyncSession, *, output: SeenTable, inputs: Sequence[SeenTable]) -> None:
+    """Record that a commit of ``output`` about to be made declares it read ``inputs``: each pair neither declared nor
+    confirmed yet, and where each table was seen. A pipeline that runs again declares nothing new."""
     await _see(session, [output, *inputs])
     if not inputs:
         return
-    await _execute(session, _DECLARE, {"filing": filing, "out_table": output.uuid, "inputs": sorted({table.uuid for table in inputs})})
-
-
-async def drop_lapsed(session: AsyncSession, out_tables: Sequence[str], *, older_than: timedelta) -> int:
-    """Delete what was declared for a commit of any of ``out_tables`` longer than ``older_than`` ago on the database's
-    clock; how many rows."""
-    if not out_tables:
-        return 0
-    deleted = await session.exec(
-        delete(ProvenanceDeclaredRow)
-        .where(
-            col(ProvenanceDeclaredRow.out_table).in_([UUID(table) for table in out_tables]),
-            col(ProvenanceDeclaredRow.declared_at) < func.now() - literal(older_than, Interval()),
-        )
-        .returning(col(ProvenanceDeclaredRow.in_table))
-    )
-    return len(deleted.all())
+    await _execute(session, _DECLARE, {"out_table": output.uuid, "inputs": sorted({table.uuid for table in inputs})})
 
 
 _LINK: Final = text(
@@ -144,8 +131,8 @@ _CLONE_LINK: Final = text(
 
 
 async def record(session: AsyncSession, commit: Commit) -> None:
-    """Record ``commit`` in ``session``'s transaction, the one that owes its event: its row, each link it confirms, the end
-    of every declaration of those links, and where each table was seen. Every statement is idempotent, so the commit
+    """Record ``commit`` in ``session``'s transaction, the one that owes its event: its row, each link it confirms, and
+    where each table was seen. Every statement is idempotent, so the commit
     reconcile records a commit its door recorded already, and changes nothing."""
     ref, incarnation = commit.ref or "", (commit.incarnation or "") if commit.ref else ""
     inputs = sorted({entry.uuid: entry for entry in commit.inputs}.values(), key=lambda entry: entry.uuid)
@@ -181,13 +168,6 @@ async def record(session: AsyncSession, commit: Commit) -> None:
                 "version": commit.version,
             },
         )
-    if inputs:
-        # A confirmed link is never deleted, so any declaration of it, this door's or another's, is redundant from here on.
-        await session.exec(
-            delete(ProvenanceDeclaredRow).where(
-                col(ProvenanceDeclaredRow.out_table) == commit.table_uuid, col(ProvenanceDeclaredRow.in_table).in_([entry.uuid for entry in inputs])
-            )
-        )
     await _see(
         session,
         [SeenTable(uuid=commit.table_uuid, name=commit.name, location=commit.location), *(SeenTable(uuid=entry.uuid, name=entry.name) for entry in inputs)],
@@ -203,9 +183,24 @@ async def link_clone(session: AsyncSession, *, clone: SeenTable, sources: Sequen
     await _see(session, [clone, *sources])
 
 
+def link_clone_from_thread(database: Database, *, clone: SeenTable, sources: Sequence[SeenTable]) -> None:
+    """:func:`link_clone` in a transaction of its own, from a worker thread, on the loop of the request that started it.
+
+    Raises:
+        ServiceUnavailableError: The database did not answer.
+        InternalError: The database refused a statement.
+    """
+
+    async def linked() -> None:
+        async with database.writing() as session:
+            await link_clone(session, clone=clone, sources=sources)
+
+    anyio.from_thread.run(linked)
+
+
 class Declaration:
-    """What one door declares of the commit it is about to make: the inputs its run names, under one filing for every
-    attempt of that commit, written just before each attempt files its pending entry.
+    """What one door declares of the commit it is about to make: the inputs its run names, written just before each
+    attempt of that commit files its pending entry.
 
     Args:
         database: The catalog's database.
@@ -215,7 +210,6 @@ class Declaration:
     def __init__(self, database: Database, *, inputs: Sequence[SeenTable]) -> None:
         self._database = database
         self._inputs = list(inputs)
-        self.filing = uuid4()
 
     @property
     def inputs(self) -> list[SeenTable]:
@@ -224,7 +218,7 @@ class Declaration:
 
     async def declare(self, output: SeenTable) -> None:
         """Declare the inputs for a commit of ``output``, in a transaction of its own, before the commit can land. An
-        attempt that declares again under the filing writes nothing new.
+        attempt that declares again writes nothing new.
 
         Raises:
             ServiceUnavailableError: The database did not answer: the commit is refused.
@@ -233,7 +227,7 @@ class Declaration:
         if not self._inputs:
             return
         async with self._database.filing() as session:
-            await declare(session, self.filing, output=output, inputs=self._inputs)
+            await declare(session, output=output, inputs=self._inputs)
 
     def declare_from_thread(self, output: SeenTable) -> None:
         """:meth:`declare`, from the worker thread a commit is made on, on the request's event loop."""
@@ -274,6 +268,53 @@ async def _step(session: AsyncSession, direction: Direction, *, frontier: Sequen
     statement = _UPSTREAM_STEP if direction == "upstream" else _DOWNSTREAM_STEP
     rows = await _execute(session, statement, {"frontier": list(frontier), "met": list(met), "limit": limit})
     return [row.tbl for row in rows]
+
+
+#: One step of an erasure's walk: the tables a commit confirmed, or a door declared, written from the frontier. A
+#: declaration counts before its commit settles, since a table it names may hold the subject already. Only the frontier
+#: is sent: each level reads the links out of it through the indexes on the input, whatever the walk has met.
+_DERIVED_STEP: Final = text(
+    "SELECT out_table AS tbl FROM rask.provenance_links WHERE in_table = ANY(CAST(:frontier AS uuid[])) "
+    "UNION SELECT out_table FROM rask.provenance_declared WHERE in_table = ANY(CAST(:frontier AS uuid[]))"
+)
+
+
+async def derived_to_the_last(session: AsyncSession, start: UUID) -> list[WalkedTable]:
+    """Every table written from ``start``, or from a table written from it, to the last one, nearest first, each once; the
+    start is never in its own answer.
+
+    A link a commit confirmed and an input a door declared before a commit are both followed: a superset is the
+    direction an erasure needs. Breadth first, one query a level over the frontier alone, the tables already met
+    left out here, so a level's work is the links out of its frontier.
+    """
+    met, frontier, tables = {start}, [start], list[WalkedTable]()
+    depth = 0
+    while frontier:
+        depth += 1
+        rows = await _execute(session, _DERIVED_STEP, {"frontier": frontier})
+        frontier = sorted({row.tbl for row in rows} - met)
+        tables += [WalkedTable(uuid=table, depth=depth) for table in frontier]
+        met.update(frontier)
+    return tables
+
+
+_FIRST_DECLARED: Final = text(
+    "SELECT declared.out_table, min(declared.at) AS at FROM ("
+    "SELECT out_table, first_declared_at AS at FROM rask.provenance_links "
+    "WHERE out_table = ANY(CAST(:tables AS uuid[])) AND in_table = ANY(CAST(:inputs AS uuid[])) "
+    "UNION ALL SELECT out_table, declared_at FROM rask.provenance_declared "
+    "WHERE out_table = ANY(CAST(:tables AS uuid[])) AND in_table = ANY(CAST(:inputs AS uuid[]))"
+    ") AS declared GROUP BY declared.out_table"
+)
+
+
+async def first_declared(session: AsyncSession, tables: Sequence[UUID], *, inputs: Sequence[UUID]) -> dict[UUID, datetime]:
+    """When each of ``tables`` was first declared written from one of ``inputs``: the earliest of a confirmed link's first
+    declaration and a standing declaration's time, for those any names."""
+    if not tables or not inputs:
+        return {}
+    rows = await _execute(session, _FIRST_DECLARED, {"tables": sorted(set(tables)), "inputs": sorted(set(inputs))})
+    return {row.out_table: row.at for row in rows}
 
 
 async def walk(session: AsyncSession, start: UUID, *, direction: Direction, depth: int) -> Walk:

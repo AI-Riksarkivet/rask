@@ -15,7 +15,7 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 | Artifact | What | Where | Template |
 |---|---|---|---|
 | **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data, and lineage's provenance tables) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
-| **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_trash/`, `_branch_trash/`, `_protection/`, `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_table_inputs/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
+| **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_trash/`, `_branch_trash/`, `_protection/`, `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
 | **the catalog's database** | principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration: the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
@@ -97,8 +97,8 @@ Three things that exercise taught, each of which had already produced a wrong an
 ## After restore
 
 - Watch `/readyz` on catalog + lineage flip to 200 (lineage's gates on its feed table answering through the catalog).
-- Drive one read (`GET /api/lineage/events`, and `GET /api/lineage/tables/<name>/derived` for a table you know has
-  derived tables) to confirm provenance resolves against the restored data.
+- Drive one read (`GET /api/lineage/events`, and `GET /api/catalog/management/v1/table/<name>/downstream` for a table you
+  know has derived tables) to confirm provenance resolves against the restored data.
 - A forwarder cursor in `lance_catalog$provenance$cursors` restored behind the graph backend's state re-sends events the backend
   already took: the forwarder promises at least once, never exactly once.
 - A forwarder's cursor is kept under the uuid of the feed table it was taken on (`rask.uuid` of

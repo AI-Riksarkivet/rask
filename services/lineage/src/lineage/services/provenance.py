@@ -53,9 +53,7 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanContext
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from lakehouse import derived_tables
 from lakehouse.arrow_ipc import encode_arrow_stream
-from lakehouse.derived_tables import EDGES
 from lakehouse.events.lineage_events import LANCE_FACET, dataset_uuids
 from lakehouse.events.openlineage import BRANCH_IDENTIFIER, TERMINAL_STATES, ParentRunFacet
 from lakehouse.events.signing import SIGNATURE_FACET
@@ -67,7 +65,7 @@ from lineage.core.config import LineageSettings
 from lineage.core.refusals import ForeignRunError
 from lineage.core.sources import is_external_source
 from lineage.models import Dataset, DatasetEvent, RunEvent, author_sub_from_payload, parse_event
-from lineage.schemas import DerivedTable, EventRecord, ParkedDelivery
+from lineage.schemas import EventRecord, ParkedDelivery
 from lineage.services.catalog_client import CatalogClients, request_headers
 from lineage.services.catalog_reader import CatalogAnsweredError, CatalogTableReader, RestCatalogTransport, translate_catalog_errors
 from lineage.services.catalog_writer import RestCatalogWriteTransport
@@ -111,6 +109,7 @@ FEED_SCHEMA: Final = pa.schema(
     ]
 )
 
+EDGES: Final = "edges"
 #: One row per (run, input, output) a successful run asserts. `in_table` and `out_table` are the dataset's key under
 #: :func:`edge_identity`: a governed table's uuid, so a rename keeps its edges ([[LH-522]]); an external source's
 #: namespace-qualified name, so an external input can never name a governed table's edges ([[LIN-3]]). `in_name` and
@@ -176,9 +175,6 @@ RUN_SCHEMA: Final = pa.schema(
 
 _TABLES: Final = ((FEED, FEED_SCHEMA), (EDGES, EDGE_SCHEMA), (REFUSALS, REFUSAL_SCHEMA), (CURSORS, CURSOR_SCHEMA), (RUNS, RUN_SCHEMA))
 
-#: How many derivation hops `derived` follows. A longer chain is a cycle the walk's
-#: visited set already stops or an estate whose answer says it stopped short (`complete`).
-MAX_DERIVED_DEPTH: Final = 20
 #: The most bytes of rows one group commit takes, a sixteenth of the catalog's default body cap (`LANCE_MAX_BODY_BYTES`,
 #: 256 MiB), and always at least one event. A catalog configured below it refuses a larger write, which then lands in
 #: parts (`ProvenanceStore._land`).
@@ -822,32 +818,6 @@ class ProvenanceStore:
         first = next(iter(rows.column("event").to_pylist()), None)
         stored = json.loads(first) if first else None
         return stored if isinstance(stored, dict) else None
-
-    async def derived(self, sources: set[str], *, max_depth: int = MAX_DERIVED_DEPTH) -> tuple[list[DerivedTable], bool]:
-        """Every table derived from the table keyed by ``sources``, nearest first, and whether the walk reached the end of it.
-
-        ``sources`` are edge keys (:func:`edge_identity`): a governed table's uuid, so the walk follows the edges the table
-        left under every name it has had, and the name an outside producer's unresolved event keyed it by. The tables written by the runs that read it, then by the runs that read those,
-        to ``max_depth`` hops, read off the edge list at one version. An edge is kept whatever version of its input the
-        run named, so a table derived from any version of ``table`` is in the answer: the direction an erasure needs,
-        since it must reach every table that may hold what it erases. The walk is ``False``-complete when it stopped at
-        ``max_depth`` with tables left to follow. Each derived table is answered by the name its newest edge used.
-        """
-        return await self._run(lambda: self._derived(sources, max_depth))
-
-    def _derived(self, sources: set[str], max_depth: int) -> tuple[list[DerivedTable], bool]:
-        reader = self._reader(EDGES)
-        version = reader.table_version()
-        walked = derived_tables.walk(
-            derived_tables.filtered(lambda where: reader.to_table(columns=list(derived_tables.COLUMNS), filter=where, version=version).to_pylist()),
-            sources,
-            max_depth=max_depth,
-        )
-        found = [
-            DerivedTable(table=walked.names.get(key, key), uuid=key if derived_tables.is_table_uuid(key) else None, depth=depth)
-            for key, depth in sorted(walked.depths.items(), key=lambda item: (item[1], walked.names.get(item[0], item[0])))
-        ]
-        return found, walked.complete
 
     async def cursor(self, follower: str) -> int:
         """The seq of the last feed row ``follower`` handled; 0 before its first."""

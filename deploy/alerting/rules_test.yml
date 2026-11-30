@@ -1373,7 +1373,7 @@ tests:
               service: "catalog"
             exp_annotations:
               summary: "The catalog cannot watch released erasures for late derived tables"
-              description: "The catalog's commit reconciler could not read the erasure obligations, the input record, the edge list or a location claim, so it found no late derived table this half hour. Read the catalog's `erasure_late_derived_unread` logs for the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-table-derived-from-an-erased-table-found-after-the-release"
+              description: "The catalog's commit reconciler could not read the erasure obligations, the provenance rows or a location claim, so it found no late derived table this half hour. Read the catalog's `erasure_late_derived_unread` logs for the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-table-derived-from-an-erased-table-found-after-the-release"
 
   # A watch that finds nothing must NOT page.
   - interval: 1m

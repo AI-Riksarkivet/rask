@@ -50,7 +50,7 @@ reclaim here has been checked against is not cleaned.
        removed is listed in `untagged`, which the door announces on the control lane ([[LH-332]])
     3. reclaim every clean ref — now that nothing the erasure controls pins it
     4. verify every ref   — the evidence `complete` and `settled` are computed from
-    5. every table derived from this one — named by what its commits declared they read and by the edge list, each
+    5. every table derived from this one — named by what its commits declared they read (the catalog's provenance), each
        holding the obligation until an obligation of its own follows this one (:mod:`catalog.services.erasure_derived`,
        [[LH-332]], ADR 0183)
 
@@ -142,8 +142,7 @@ OPEN_OUTCOMES: Final = frozenset({"failed", "skipped", "held"})
 #: read, or the reader may not see them (:func:`shown`).
 DERIVED: Final = "derived"
 
-#: The prefix of one derived table's surface, ``derived:<key>``: a governed table's uuid, or the name an outside producer's
-#: event keyed it by on the edge list.
+#: The prefix of one derived table's surface, ``derived:<uuid>``.
 _DERIVED_PREFIX: Final = f"{DERIVED}:"
 #: What keeps a version a registered clone's tag pins (ADR 0198 §1).
 _HELD_BY_A_CLONE: Final = (
@@ -338,12 +337,12 @@ def ref_heads(dataset: _Dataset) -> dict[str, int]:
 
 
 def derived_surface(key: str) -> str:
-    """The surface of the derived table ``key`` names: its uuid, or the name an edge keyed it by."""
+    """The surface of the derived table whose uuid is ``key``."""
     return f"{_DERIVED_PREFIX}{key}"
 
 
 def derived_key(surface: str) -> str | None:
-    """The edge-list key ``surface`` names a derived table by, or ``None`` when it names none."""
+    """The uuid ``surface`` names a derived table by, or ``None`` when it names none."""
     return surface.removeprefix(_DERIVED_PREFIX) if surface.startswith(_DERIVED_PREFIX) else None
 
 
@@ -351,7 +350,7 @@ def shown(surfaces: Sequence[SurfaceResult], *, hidden: Collection[str]) -> list
     """``surfaces`` as a reader sees them who may not see the derived tables ``hidden`` keys ([[LH-332]]).
 
     Each such table's surface is left out, its uuid with it, and those holding the obligation open are counted in one
-    ``derived`` surface where the first stood: as lineage's derived door answers a table its caller may not see, the reader
+    ``derived`` surface where the first stood: as the downstream door answers a table its caller may not see, the reader
     learns that tables they may not see keep the obligation open and nothing about which tables they are.
     """
     owed = sum(1 for surface in surfaces if derived_key(surface.surface) in hidden and surface.outcome in OPEN_OUTCOMES)

@@ -96,6 +96,15 @@ def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_s
     # The registration confirmed the clone's link to the table it reads through (ADR 0231).
     upstream = cloned.client.get("/management/v1/table/lance_catalog$db2$clone/upstream", headers=alice).json()
     assert ([table["name"] for table in upstream["tables"]], [link["commit"] for link in upstream["links"]]) == (["lance_catalog$db$src"], [None])
+    # That link, which no declaration stands beside, is what holds an erasure of the source until the clone follows it.
+    clone_uuid = cloned.client.post("/v1/table/lance_catalog$db2$clone/describe", json={}, headers=alice).json()["properties"][UUID_PROPERTY]
+    recorded = cloned.client.post("/management/v1/table/lance_catalog$db$src/erasure", json={"predicate": "id = 99"}, headers=alice)
+    assert recorded.status_code == 202, recorded.text
+    verified = cloned.client.post(
+        f"/management/v1/table/lance_catalog$db$src/erasure/{recorded.json()['obligation_id']}/verify", json={"predicate": "id = 99"}, headers=alice
+    ).json()
+    derived = [(surface["surface"], surface["outcome"]) for surface in verified["report"]["surfaces"] if surface["surface"].startswith("derived")]
+    assert (derived, verified["obligation"]["state"]) == ([(f"derived:{clone_uuid}", "failed")], "open"), verified
     granted = cloned.client.post("/management/v1/namespace/lance_catalog$db2/access/grant", json={"user": "dex~carol", "relation": "owner"}, headers=alice)
     assert granted.status_code == 200, granted.text
     between = lance.dataset(str(tmp_path / "clone"))

@@ -62,33 +62,6 @@ class FeedProjection(BaseModel):
     oldest_seq: int | None = None
 
 
-class DerivedTable(BaseModel):
-    """A table derived from the source, and how many derivation hops from it: 1 for a table a run wrote from the source.
-
-    ``table`` is the name the table's newest edge was recorded under, and ``uuid`` the uuid the catalog keys it by, or
-    ``None`` for a table whose events named none.
-    """
-
-    table: str
-    uuid: str | None = None
-    depth: int
-
-
-class Derived(BaseModel):
-    """Every table derived from ``table`` that the caller may see, nearest first.
-
-    ``complete`` is false when the walk stopped at its depth with tables still to follow, or when a derived table is
-    hidden from the caller, so an answer that is not everything says so.
-    """
-
-    table: str
-    #: The uuid ``table`` resolved to, which the walk started from; ``None`` when the name names no table the caller may
-    #: see, and the walk started from the edges recorded under the name.
-    uuid: str | None = None
-    derived: list[DerivedTable]
-    complete: bool
-
-
 class DlqEvent(BaseModel):
     """One staged-but-not-yet-drained lineage event in the transactional outbox (#83 ops view).
 

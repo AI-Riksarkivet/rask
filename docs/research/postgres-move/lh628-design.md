@@ -11,10 +11,12 @@ It follows the rules of #859 and the seam #873 built (`lh624-design.md`).
 3. An erasure finds derived tables from these rows alone, including a table whose commit landed while the catalog died
    before announcing it. That is what the object-store input record (`_table_inputs/`, ADR 0183) guarantees today, by
    being written before the commit. The rows must not weaken it.
-4. A commit that did not land leaves nothing behind once it is settled.
-
-Points 3 and 4 pull against each other: a record written before the commit covers the crash, and a record written
-after it is never wrong. The design keeps both by giving each its own table.
+4. A declared input is kept for good (owner, 2026-11-30). The spec asked that a commit that did not land leave no
+   row; three review rounds each found a way that deleting the record of a commit judged failed also deleted it for a
+   commit that had landed (a pass that judged a version it could not record, a pass overlapping another, a commit whose
+   inputs were read again by name after a rename), and an erasure was released wrongly each time. The record this
+   replaces is never ended either (ADR 0183). So nothing deletes a declaration, and the lineage doors stay exact by
+   reading only links a landed commit confirmed.
 
 ## Tables (revision 0008)
 
@@ -51,16 +53,15 @@ link is a fact about history once a commit confirmed it.
 
 Grant: `SELECT, INSERT, UPDATE`.
 
-**`provenance_declared`**, the inputs a door declared before a commit that is not yet settled. This is the
-before-the-commit record of ADR 0183, as rows.
+**`provenance_declared`**, each pair of tables a door declared before a commit: the before-the-commit record of ADR
+0183, as rows. Written once a pair, never changed, never deleted (revision 0009 gives it this shape).
 
 | Column | Type | Note |
 | --- | --- | --- |
-| `filing` | uuid | key `(filing, in_table)`; one filing per commit attempt |
-| `out_table`, `in_table` | uuid | index on `out_table`; the index on `in_table` comes with its reader, erasure's walk, in change 2 |
-| `declared_at` | timestamptz | default `now()` |
+| `out_table`, `in_table` | uuid | key `(out_table, in_table)`; index `provenance_declared_by_input (in_table, out_table)`, which erasure's walk reads |
+| `declared_at` | timestamptz | default `now()`: the first declaration of the pair |
 
-Grant: `SELECT, INSERT, DELETE`.
+Grant: `SELECT, INSERT`.
 
 **`provenance_tables`**, where a table named in provenance was last seen: `table_uuid` (key), `location` (null when
 unknown), `name` (the canonical id it was last recorded under), `seen_at`. A rename never moves a table's location, so
@@ -75,16 +76,15 @@ commit entry (`DoorTable.file_pending_commit`), immediately before that entry an
 transaction of its own (`Database.filing()`):
 
 - upsert `provenance_tables` for the output and each input (the request's `Resolver` already holds each uuid and location);
-- insert one `provenance_declared` row per input whose link is not yet in `provenance_links`.
+- insert one `provenance_declared` row per input whose link is not yet in `provenance_links`, `ON CONFLICT DO NOTHING`.
 
 A pipeline that runs again declares nothing new, so the steady state is one read. A database that does not answer
 refuses the commit 503 code 17, as a failed pending entry does. A refusal before the door reaches its commit (the
 judge, authorization, a malformed body) therefore declares nothing.
 
-No door withdraws a declaration. A door cannot tell a commit that failed from one that landed with its answer lost (a
-conditional put that timed out, a cancelled request whose thread goes on), and a declaration deleted for a commit that
-landed is the one outcome the record exists to prevent. A declaration has one end: the commit's own write confirms its
-link, or the reconciler drops it (below).
+Nothing deletes a declaration: no door, no commit, no reconcile pass. A commit that fails after declaring leaves its
+pair declared, as it leaves an input in the record this replaces; an erasure of that input then names the table as
+derived, which is the safe direction. The table holds at most one row a pair of tables.
 
 **With the owed event (commit).** `BaseLineageEmitter` builds a `provenance.Commit` beside the event it builds, from
 the same `EmitFields` (table uuid, ref, branch identifier, version, operation, author, run, `InputRef`s, event time),
@@ -95,31 +95,28 @@ transaction that writes the event's row, so a commit has both or neither:
 2. upsert each link, inputs sorted by uuid so two commits never lock links in opposite orders: a new link takes
    `first_declared_at` from the earliest `provenance_declared` row for it, else the commit time; an existing link moves
    its `last_*` only to a newer `last_committed_at`;
-3. delete every `provenance_declared` row of those links. A confirmed link is never deleted, so any declaration of it,
-   this door's or another's, is redundant from here on;
-4. upsert `provenance_tables`.
+3. upsert `provenance_tables`.
 
 `OwedPublisher.direct` (an event sent with no row by design) writes the same in a transaction of its own and logs a
 failure. `OwedPublisher.reannounce` (the reconciler) writes it in its `hold` transaction, whatever state the event's row
 is in: every statement is idempotent. The reconciler's inputs come from the version's transaction properties, resolved
 to uuids by the `ObjectUuids` it already builds for the event.
 
-**A clone's sources** (`table_bases`, today `table_inputs.record` with no run): the registration upserts the links
-directly, confirmed, with null `last_*`.
+**A clone's sources** (`table_bases`): the registration's admission upserts the links directly, confirmed, with null
+`last_*`, before the clone is admitted, so a registration that dies part-way leaves a link and never an admitted clone
+without one.
 
-**A declaration no commit confirmed.** A declaration is filed just before its door's pending entry, so it is at least
-as old as that entry and shares its life. The reconcile tick removes a table's lapsed entries once a pass has read every
-ref of it, or once no claim records the table (`commit_reconcile.tick`, `done.read`); in the same place it deletes that
-table's `provenance_declared` rows older than the same lapse (the claim's lease plus the grace), on the database's
-clock. The lapse is what makes this safe: a commit lands within the lease of its filing, so by the lapse it is older
-than the grace, the pass that read the table has announced it, and that announcement wrote its links. The walk over
-every claimed table does the same for each table it read, which ends a declaration whose door died between declaring
-and filing its entry.
+**The reconciler** writes a commit's provenance when it announces a version its door did not (above), and does nothing
+else with these tables.
 
-Known gap until #880: a commit whose event was published with no row (`no_row`: the database answered before the commit
-and failed right after) is on lineage's feed, so today's reconciler does not announce it again and writes no row for it;
-its declaration is deleted at the lapse. `CatalogEventsSentWithoutRow` already pages for that case. #880 makes the
-reconciler judge by the catalog's own rows, which closes it.
+A commit's link is built from its inputs as its announcement names them, read again by name after the commit. An input
+renamed or dropped between the door's judgement and that read is left out of the link, so the lineage doors do not
+show it; its declaration, keyed by the uuid the door judged, still names it to an erasure.
+
+Known gap until #880, for the lineage doors only: a commit whose event was published with no row (`no_row`: the
+database answered before the commit and failed right after) is on lineage's feed, so today's reconciler does not
+announce it again and writes no `provenance` row or link for it. Its declaration stands, so an erasure still finds the
+table. `CatalogEventsSentWithoutRow` pages for that case, and #880 makes the reconciler judge by the catalog's own rows.
 
 ## Reads
 
@@ -175,9 +172,10 @@ or at 500 tables. With authorization off every table is shown.
 Each is built with failing tests first, reviewed, deployed and read back before the next starts.
 
 1. **Rows and doors.** Revision 0008, the seam, the declare at each door, the write with the owed event, the reconciler's
-   write and its clean-up of lapsed declarations, the clone's links, the three doors, the OpenAPI document and the
+   write, the clone's links, the three doors, the OpenAPI document and the
    console's generated types. The input record is still written and still what erasure reads.
-2. **Erasure reads the rows; the old record goes.** `erasure_derived` reads the seam; everything under "What goes" is
+2. **Erasure reads the rows; the old record goes.** Revision 0009 gives `provenance_declared` its lasting shape;
+   `erasure_derived` reads the seam; everything under "What goes" is
    deleted; the skill, `CONTEXT.md` and the operator documents are made true.
 
 ## Tests
@@ -193,7 +191,7 @@ rows. One test per acceptance clause, replacing the test of the same seam:
 | rename keeps the chain | rename an input, read both doors |
 | depth cap | a chain longer than the depth asked |
 | branch commits | a declared commit on a branch |
-| a commit that did not land leaves no row | a refused commit confirms no link (change 1); its declaration is dropped at the lapse, seen through an erasure's walk (change 2) |
+| a commit that failed after declaring | it confirms no link, so no lineage door names it (change 1), and its declaration still holds an erasure of the input (change 2) |
 | erasure held until followed; found at once; late derived | `test_an_erasure_finds_every_table_derived_from_a_source.py`, rewritten on the catalog alone |
 | a door that died after its commit | the commit lands, the announcement is stopped, an erasure still names the table |
 

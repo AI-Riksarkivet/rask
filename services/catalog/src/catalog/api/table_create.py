@@ -60,14 +60,14 @@ from catalog.api.dependencies import Resolver, declared_base_judge, door_commit_
 from catalog.api.security import Caller, actor_of
 from catalog.core import encoding, native, provenance_guard, run_context
 from catalog.core.base_judge import BaseJudge
-from catalog.core.config import CatalogStore, Settings
+from catalog.core.config import Settings
 from catalog.core.formats import reject_unsupported_properties
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import CREATE_TABLE, OVERWRITE_TABLE, EmitFields, LineageEmitter, UuidReader, input_refs, run_inputs
 from catalog.core.lineage_metadata import build_lineage_metadata, stamp_lineage_metadata
 from catalog.core.modes import CreateMode
 from catalog.core.run_context import RunContext
-from catalog.services import provenance, provenance_namespace, table_bases, table_claims, table_inputs
+from catalog.services import provenance, provenance_namespace, table_bases, table_claims
 from catalog.services.tables import creation, versions
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
@@ -243,7 +243,7 @@ async def create_governed_table(
     # [[LH-279]] Where the create records the bases it registers — the catalog's control root, written
     # with the catalog's own credential and never through a vend.
     registry = base_registry.BaseRegistry(control_root=context.settings.registry_root, storage_options=context.settings.storage_options())
-    before_commit = await _recording_inputs(context.settings, database=database, resolver=resolver, run=run, table_id=table_id)
+    before_commit = await _declaring_inputs(database=database, resolver=resolver, run=run, table_id=table_id)
     # ``tables.creation.create_table`` picks the write path by schema off the event loop: a blob-v2 column needs
     # file format 2.2 (native create pins 2.1 and rejects it) → a direct 2.2 write; else → native create. (§9)
     create = partial(
@@ -312,24 +312,20 @@ async def create_governed_table(
     return response
 
 
-async def _recording_inputs(
-    settings: CatalogStore, *, database: Database, resolver: Resolver, run: RunContext | None, table_id: str
-) -> Callable[[str, str], None] | None:
-    """What a create hands its write to record each input its run declares, once the table it writes holds its uuid and
-    just before its pending entry is filed: in the catalog's input record ([[LH-541]]) and as provenance it declares (ADR
-    0231), from the write's thread; ``None`` when the commit declares no input.
+async def _declaring_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table_id: str) -> Callable[[str, str], None] | None:
+    """What a create hands its write to declare, as provenance (ADR 0231), each input its run names, once the table it
+    writes holds its uuid and just before its pending entry is filed, from the write's thread; ``None`` when the commit
+    declares no input.
 
     Raises:
         InvalidInputError: A declared input names no table, or one no uuid identifies.
     """
     declared = await write_doors.declared_inputs(resolver, run)
-    declaration = provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, declared))
-    record = table_inputs.recorder(settings.registry_root, settings.storage_options(), name=table_id, declared=declared)
-    if record is None:
+    if not declared:
         return None
+    declaration = provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, declared))
 
     def before_commit(table_uuid: str, location: str) -> None:
-        record(table_uuid)
         declaration.declare_from_thread(provenance.SeenTable(uuid=UUID(table_uuid), name=table_id, location=location))
 
     return before_commit

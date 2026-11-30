@@ -8,11 +8,11 @@ compute, each commit judged at `version/create` (ADR 0162). The verification doo
 releases the obligation only when every head is clean and nothing but a scheduled pin release keeps a residual
 (ADR 0138). The release waits on the catalog's own reading of storage, never on the job's word.
 
-**AND ON EVERY TABLE DERIVED FROM IT** ([[LH-332]], ADR 0178). The verification names each table lineage's edge list records
-as derived from the erased one, by uuid, and holds the obligation open until each holds an obligation following it,
+**AND ON EVERY TABLE DERIVED FROM IT** ([[LH-332]], ADR 0178). The verification names each table the catalog's provenance
+records as derived from the erased one, by uuid, and holds the obligation open until each holds an obligation following it,
 recorded on that table's own erasure door with ``follows`` and a predicate of its own
-(:mod:`catalog.services.erasure_derived`). A reader is shown the uuid only of a derived table they may see, as lineage's
-derived door shows them one; the rest are counted.
+(:mod:`catalog.services.erasure_derived`). A reader is shown the uuid only of a derived table they may see, as the
+downstream door shows them one; the rest are counted.
 
 **THE DOORS MOUNT UNDER `/management/v1`, not `/v1`** ([[LH-021]], ADR 0156): an erasure is rask's operation, not a Lance
 namespace one, and `tests/integration/test_spec_conformance.py` fails on a rask route on a spec prefix.
@@ -36,7 +36,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.dependencies import ClockDep, ControlEmitterDep, DoorTableDep, FgaClientDep, ProvenanceNamespaceDep, SettingsDep, StorageOptionsDep
+from catalog.api.dependencies import ClockDep, ControlEmitterDep, DatabaseDep, DoorTableDep, FgaClientDep, SettingsDep, StorageOptionsDep
 from catalog.api.security import CurrentToken, actor_of
 from catalog.core.config import CatalogMaintenanceSettings, Settings
 from catalog.core.identifiers import parse_identifier
@@ -46,7 +46,6 @@ from catalog.services import erasure, erasure_derived, erasure_obligations, eras
 from catalog.services.erasure import ErasureReport, PinRelease, SurfaceResult
 from catalog.services.erasure_obligations import ErasureObligation, ErasureObligations, ErasureObligationView, ErasureVerification
 from catalog.services.tables import hidden_branches, versions
-from lakehouse import derived_tables
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -193,7 +192,7 @@ async def verify_erasure(
     so: StorageOptionsDep,
     control: ControlEmitterDep,
     owners: TableOwnersDep,
-    provenance: ProvenanceNamespaceDep,
+    database: DatabaseDep,
     clock: ClockDep,
 ) -> ErasureVerification:
     """Verify what the bring-your-own job left, and release the obligation when nothing but a scheduled release remains.
@@ -214,7 +213,7 @@ async def verify_erasure(
     Each tag it drops is announced as the tag door announces a deletion, a `table_tag_deleted` control event naming the
     tag, the ref it pinned and this obligation, and `report.untagged` lists them.
 
-    Every table lineage's edge list records as derived from this one is a `derived:<uuid>` surface, open until an
+    Every table the catalog's provenance records as derived from this one is a `derived:<uuid>` surface, open until an
     obligation recorded on it follows this one ([[LH-332]]): this predicate cannot judge another table's columns. A derived
     table the caller may not see (``can_get_metadata``) is left out of both the report and the obligation they are shown,
     and those of them holding it open are counted in one `derived` surface.
@@ -243,7 +242,7 @@ async def verify_erasure(
         retention=timedelta(days=obligation.retain_days),
         trusted=obligation.refs,
         history=TableHistory(control_root=control_root, storage_options=control_options, table_uuid=table_uuid),
-        derived=partial(erasure_derived.judge, context.settings, provenance, so, obligation=obligation, table=canonical),
+        derived=partial(erasure_derived.judge, context.settings, database, so, obligation=obligation),
     )
     # Each tag the verification dropped is announced as the tag door announces a deletion ([[LH-332]]): untargeted, naming
     # the tag and the ref it pinned, beside the obligation whose verification dropped it. AFTER the drops, so a tag still
@@ -316,16 +315,15 @@ async def list_erasure_obligations(
 
 async def _hidden_derived(surfaces: Sequence[SurfaceResult], *, late: Sequence[str], context: AuthzContext) -> frozenset[str]:
     """The derived tables ``surfaces`` and the ``late`` derived tables name that the caller may not see: none with
-    authorization off, else every one the caller holds no ``can_get_metadata`` on, the rung lineage's derived door asks to
-    show one, and every one keyed by a name, which no grant can reach."""
+    authorization off, else every one the caller holds no ``can_get_metadata`` on, the rung the downstream door asks to
+    show one."""
     keys = {key for surface in surfaces if (key := erasure.derived_key(surface.surface)) is not None} | set(late)
     if not keys:
         return frozenset()
     if (authz := decisions.authorization(context)) is None:
         return frozenset()
-    objects = sorted(fga_ids.table_object(key) for key in keys if derived_tables.is_table_uuid(key))
-    allowed = await authz.batch_check("can_get_metadata", objects) if objects else {}
-    return frozenset(key for key in keys if not (derived_tables.is_table_uuid(key) and allowed.get(fga_ids.table_object(key))))
+    allowed = await authz.batch_check("can_get_metadata", sorted(fga_ids.table_object(key) for key in keys))
+    return frozenset(key for key in keys if not allowed.get(fga_ids.table_object(key)))
 
 
 async def _schedule_release(

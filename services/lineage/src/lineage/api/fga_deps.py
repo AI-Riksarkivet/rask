@@ -43,7 +43,7 @@ from lakehouse.governed.door_caller import NamedCaller
 from lakehouse.governed.principal import is_principal
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.naming import identifier_location
-from lineage.api.dependencies import BearerDep, NamesDep, SettingsDep, app_wire
+from lineage.api.dependencies import SettingsDep, app_wire
 from lineage.api.security import CurrentToken
 from lineage.core.config import LineageSettings
 from lineage.core.refusals import ForeignRunError, UnauthoredRunError, UngovernedOutputError
@@ -229,19 +229,6 @@ async def require_caller(request: Request, settings: SettingsDep, token: Current
     _asking(settings, request.app, token)
 
 
-async def _require_relation(relation: str, obj: str | None, *, label: str, request: Request, settings: FgaSettings, token: NamedCaller | None) -> None:
-    """The gate every per-``{name}`` read shares: the ladder (:func:`_asking`), then deny → 403, also for a name that
-    resolved to no object (``obj`` is ``None``), named by ``label`` either way; an unanswerable decision → 503, never
-    allow."""
-    asking = _asking(settings, request.app, token)
-    if asking is None:
-        return
-    decider, subject = asking
-    if obj is None or not await decider.check(user=subject, relation=relation, obj=obj):
-        _denied("access_denied", subject=subject, relation=relation, resources=[obj or label])
-        raise PermissionDeniedError(f"{relation} required on {label}")
-
-
 #: The estate rung that opens the unfiltered run feed (`model.fga`, `type estate`).
 _EVENT_FEED_RELATION: Final = "can_read_event_feed"
 
@@ -253,9 +240,8 @@ _REPLAY_PARKS_RELATION: Final = "can_replay_parked_events"
 async def require_event_feed_reader(request: Request, settings: SettingsDep, token: CurrentToken) -> None:
     """Gate the unfiltered run feed on ``can_read_event_feed`` at the configured root object ([[CTL-021]]).
 
-    The sibling of :func:`_require_relation` and deliberately not a call into it: that helper asks about one
-    table, and an estate privilege is not a relation of any one table. It is checked on `settings.fga_root_object` verbatim, the object
-    every estate privilege is checked on.
+    An estate privilege is not a relation of any one table, so it is checked on `settings.fga_root_object` verbatim, the
+    object every estate privilege is checked on.
 
     ITS OWN RUNG rather than an estate-admin verb: the reconciler that reads this feed holds `event_reader` and
     nothing that mints a tenant or edits the authorization graph (`model.fga.yaml` pins both halves).
@@ -294,23 +280,6 @@ async def _require_estate_rung(relation: str, request: Request, settings: FgaSet
     if not await decider.check(user=subject, relation=relation, obj=obj):
         _denied("access_denied", subject=subject, relation=relation, resources=[obj])
         raise PermissionDeniedError(f"{relation} required on {obj}")
-
-
-async def require_metadata_access(name: str, *, request: Request, settings: SettingsDep, token: CurrentToken, names: NamesDep, bearer: BearerDep) -> None:
-    """Gate a dataset read on OpenFGA ``can_get_metadata`` on the table ``name`` names now — the same metadata-read
-    permission the catalog requires to describe that table, asked about the uuid the catalog resolves the name to as
-    the caller ([[LH-524]]). A name the caller may not see resolves to nothing and is refused alike."""
-    if not settings.fga_enabled:
-        return
-    uuid = (await names.table(name, bearer=bearer)).table_uuid
-    await _require_relation(
-        "can_get_metadata",
-        fga_ids.table_object(uuid) if uuid else None,
-        label=fga_ids.addressed_object("table", name),
-        request=request,
-        settings=settings,
-        token=token,
-    )
 
 
 def enforce_author(event: RunEvent | DatasetEvent, token: NamedCaller | None) -> RunEvent | DatasetEvent:

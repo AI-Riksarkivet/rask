@@ -45,7 +45,6 @@ __all__ = [
     "QUEUE_PREFIXES",
     "RECORD_PREFIXES",
     "STAGING",
-    "TABLE_INPUTS",
     "TIMERS",
     "TRASH",
 ]
@@ -71,7 +70,6 @@ ERASURE_RELEASES: Final = "_erasure_releases"
 #: A project's label definitions, and the labels attached to each table or namespace (ADR 0211).
 LABEL_DEFINITIONS: Final = "_label_definitions"
 LABELS: Final = "_labels"
-TABLE_INPUTS: Final = "_table_inputs"
 
 # The queues: events staged before they are published.
 LINEAGE_OUTBOX: Final = "_lineage_outbox"
@@ -109,7 +107,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         CLONE_ENDINGS,
         ERASURE_OBLIGATIONS,
         ERASURE_RELEASES,
-        TABLE_INPUTS,
         LABEL_DEFINITIONS,
         LABELS,
     }

@@ -36,7 +36,6 @@ _PRODUCT_ROUTES = {
     "/api/lineage/events": ("rask-lineage", 8000, "/events"),
     "/api/lineage/api/v1/lineage": ("rask-lineage", 8000, "/api/v1/lineage"),
     "/api/lineage/admin/dlq": ("rask-lineage", 8000, "/admin/dlq"),
-    "/api/lineage/tables": ("rask-lineage", 8000, "/tables"),
     "/dex": ("rask-dex", 5556, None),
     "/": ("rask-console", 3100, None),
 }

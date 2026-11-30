@@ -20,7 +20,7 @@ from lance_namespace import (
     RegisterTableRequest,
     UnsupportedOperationError,
 )
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import native, provenance_guard
 from catalog.core.config import Settings
@@ -30,7 +30,7 @@ from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
 from catalog.services import clone_endings, commit_reconcile, object_endings, table_bases, table_claims
 from lakehouse.database import Database
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, clone_sources, location_claims, trash
+from lakehouse.records import base_registry, location_claims, trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -113,8 +113,6 @@ class Admission(BaseModel):
     claimed_location: str
     location: str
     admitted: table_bases.Admitted
-    #: The tables a registered shallow clone reads through, each confirmed as a link it was written from (ADR 0231).
-    sources: list[clone_sources.CloneSource] = Field(default_factory=list)
 
 
 def refuse_an_unservable_registration(body: RegisterTableRequest) -> None:
@@ -306,6 +304,7 @@ async def admit_the_registration(registration: Registration, claimed_location: s
             verdict=verdict,
             clone_uuid=registration.table_uuid,
             context=registration.context,
+            database=registration.database,
         )
     )
     return _AdmittedDataset(verdict=verdict, admitted=admitted)

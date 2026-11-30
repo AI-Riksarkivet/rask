@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from typing import Annotated, Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import lance
 from fastapi import APIRouter, Query, Request, Response
@@ -97,7 +97,7 @@ from catalog.core.vending import (
     vend_or_refuse,
 )
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
-from catalog.services import object_endings, protections, provenance, table_bases, table_claims, trash_doors, warehouses
+from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
@@ -1116,7 +1116,7 @@ async def register_table(
         announcements=announcements,
         undo=partial(_take_back_the_registration, registration, admission, context=context, reason="not_announced"),
     ) as filing:
-        await _own_and_settle_the_registration(registration, admission, context=context, resolver=resolver, database=database)
+        await _own_and_settle_the_registration(registration, admission, context=context, resolver=resolver)
         for announcement in announcements:
             await filing.send(announcement)
     await converge.remember(200, response)
@@ -1245,7 +1245,7 @@ async def _admit_or_detach(registration: registering.Registration, claimed_locat
             reason="refused",
         )
         raise
-    return registering.Admission(claimed_location=claimed_location, location=judged.verdict.location, admitted=judged.admitted, sources=judged.verdict.sources)
+    return registering.Admission(claimed_location=claimed_location, location=judged.verdict.location, admitted=judged.admitted)
 
 
 async def _take_back_the_registration(registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext, reason: str) -> None:
@@ -1284,10 +1284,9 @@ async def _registration_announcements(
 
 
 async def _own_and_settle_the_registration(
-    registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext, resolver: Resolver, database: Database
+    registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext, resolver: Resolver
 ) -> None:
-    """Seed the registered table's ownership again, record a clone's links to the tables it reads through, and settle
-    what its admission took."""
+    """Seed the registered table's ownership again, and settle what its admission took."""
     # The grants written before the backend call, written again now that the location's claim records their uuid: the
     # drift repair revokes grants no claim records, and the claim is taken only after the backend resolved the
     # location, so a repair landing between the two would have left the table without them.
@@ -1302,17 +1301,6 @@ async def _own_and_settle_the_registration(
     except Exception:
         await _take_back_the_registration(registration, admission, context=context, reason="grant_failed")
         raise
-    if admission.sources:
-        # A clone holds its sources' rows, so each source is a table it was written from, confirmed by the registration
-        # (ADR 0231); a registration whose links the database does not take is undone, as one whose record failed is.
-        clone = provenance.SeenTable(uuid=UUID(registration.table_uuid), name=registration.canonical, location=admission.location)
-        sources = [provenance.SeenTable(uuid=UUID(source.table_uuid), name=source.table, location=source.location) for source in admission.sources]
-        try:
-            async with database.writing() as session:
-                await provenance.link_clone(session, clone=clone, sources=sources)
-        except Exception:
-            await _take_back_the_registration(registration, admission, context=context, reason="not_linked")
-            raise
     # Admitted and owned: a clone's ending filed for the registration goes, its own end filing one from its record.
     await run_in_threadpool(partial(table_bases.settle_admitted, admission.admitted, context=registration.context))
 

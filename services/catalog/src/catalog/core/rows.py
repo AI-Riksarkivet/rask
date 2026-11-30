@@ -20,7 +20,6 @@ __all__ = [
     "EventState",
     "EventTopic",
     "PrincipalRow",
-    "ProvenanceDeclaredRow",
     "ProvenanceLinkRow",
     "ProvenanceRow",
     "ProvenanceTableRow",
@@ -161,19 +160,6 @@ class ProvenanceLinkRow(SQLModel, table=True):
     last_incarnation: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
     last_version: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
     last_committed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
-
-
-class ProvenanceDeclaredRow(SQLModel, table=True):
-    """An input a door declared just before it filed its pending commit entry (ADR 0183's record before the commit):
-    deleted by the commit's confirmation of the link, or by the commit reconcile once it lapsed; no door deletes one."""
-
-    __tablename__ = "provenance_declared"
-    __table_args__ = ({"schema": SCHEMA},)
-
-    filing: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    in_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    out_table: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
-    declared_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class ProvenanceTableRow(SQLModel, table=True):

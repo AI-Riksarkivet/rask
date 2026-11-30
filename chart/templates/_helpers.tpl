@@ -850,7 +850,7 @@ buckets as the estate's reads already are. */ -}}
 
 {{- define "lance.objectStorePolicy.backup-control-root" -}}
 {{- $control := .Values.objectStore.bucket -}}
-{{- $records := list "_trash" "_branch_trash" "_protection" "_policies" "_bases" "_locations" "_maintenance_due" "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" "_clone_endings" "_erasure_obligations" "_erasure_releases" "_table_inputs" "_label_definitions" "_labels" -}}
+{{- $records := list "_trash" "_branch_trash" "_protection" "_policies" "_bases" "_locations" "_maintenance_due" "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" "_clone_endings" "_erasure_obligations" "_erasure_releases" "_label_definitions" "_labels" -}}
 {{- $dest := splitList "/" (trimSuffix "/" (trimPrefix "s3://" (.Values.backups.controlRoot.dest | default (printf "s3://%s/_backups/control" $control)))) | compact -}}
 {{- $destBucket := first $dest -}}{{- $destPrefix := join "/" (rest $dest) -}}
 {{- $listed := list -}}{{- $read := list -}}
@@ -1475,6 +1475,6 @@ keys_shaped() { case "$1" in *,) return 1 ;; *,*) pub_shaped "${1%%,*}" && pub_s
 {{- $rows := list -}}
 {{- $docs := ternary (list "/docs" "/redoc" "/openapi.json") (list) .Values.docs.enabled -}}
 {{- $rows = append $rows (dict "prefix" (include "rask.catalogPublicPrefix" $root) "component" "catalog" "service" (printf "%s-catalog" (include "lance.fullname" $root)) "port" .Values.services.catalog.port "rewrite" false "paths" (concat (list "/v1" "/management/v1") $docs)) -}}
-{{- $rows = append $rows (dict "prefix" "/api/lineage" "component" "lineage" "service" (printf "%s-lineage" (include "lance.fullname" $root)) "port" .Values.services.lineage.port "rewrite" true "paths" (concat (list "/events" "/api/v1/lineage" "/admin/dlq" "/tables") $docs)) -}}
+{{- $rows = append $rows (dict "prefix" "/api/lineage" "component" "lineage" "service" (printf "%s-lineage" (include "lance.fullname" $root)) "port" .Values.services.lineage.port "rewrite" true "paths" (concat (list "/events" "/api/v1/lineage" "/admin/dlq") $docs)) -}}
 {{- toJson $rows -}}
 {{- end -}}

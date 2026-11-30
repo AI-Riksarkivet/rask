@@ -10,7 +10,7 @@ catalog control plane, and it keeps no database.
 catalog, maintenance ─lineage.events.v1─▶ lineage ──merge_insert / query──▶ catalog ──▶ lance_catalog$provenance$events
 a user's pipeline ──POST /api/v1/lineage─▶   │                                         lance_catalog$provenance$edges
 pipelines, notifiers ◀── GET /events ────────┤                                         lance_catalog$provenance$refusals
-erasure ◀── GET /tables/{name}/derived ──────┤                                         lance_catalog$provenance$cursors
+                                             │                                         lance_catalog$provenance$cursors
                                              └─ relay tick ─ OpenLineage HTTP ─▶ graph backend (Marquez, DataHub, …)
 ```
 
@@ -98,7 +98,6 @@ An in-place refinement (a run that reads and writes one table) bumps that table'
 | `POST /api/v1/lineage` | Authenticated OpenLineage intake (the HTTP transport's default path): a `RunEvent`, or a `DatasetEvent` for a change no job performed |
 | `GET /events` | The durable commit feed, governed per dataset: newest first by `after`, or forward from `since` with `next_cursor`; filterable by `table` or `namespace`; reports `oldest_seq` |
 | `GET /events/projection` | The same feed without the per-dataset filter, cut to the fields that decide whom to notify, with the `rask_signature` lineage verified when it recorded each event, which tells the catalog's change from one a writer posted under the same identity; gated on `can_read_event_feed`, for a notifier holding `event_reader` (granted at the estate admin's tuple door) |
-| `GET /tables/{name}/derived?depth=` | Every table derived from `name`, nearest first |
 | `GET /admin/dlq`, `POST /admin/dlq/{run_id}/replay` | The outbox's at-risk events: list them, replay one. The list is paged: a request covers the next `limit` staged events after `after`, shows those the caller may see, and answers `next_cursor`, the opaque `after` of the next page, until nothing is staged past it. The outbox is read oldest first, events staged at one time in the order of a digest of their ids, and a page resumes strictly after the cursor's time and digest, so a caller following the cursor is shown each event it may see that stayed staged throughout the walk exactly once, whatever is delivered or staged meanwhile. The cursor holds that time and digest and no event's id |
 | `GET /admin/dlq/parked`, `POST /admin/dlq/parked/{run_id}/replay` | The events parked in the refusals table, a bus delivery by the ingest lane or a staged event by the outbox drain: list them by run, re-present a run's (the estate admin's) |
 | `GET /livez` | Liveness |
@@ -125,14 +124,11 @@ one decision question as the caller, so a caller who may see none of them costs 
 describe per name. This door records and triggers nothing: it publishes nothing on `lineage.events.v1`, so a write that should be
 announced goes through the catalog's data-plane doors, whose emitter announces it.
 
-**Derived tables.** `GET /tables/{name}/derived` resolves `name` to the uuid of the table it names now and walks the
-edge list transitively from that uuid, and from the name for an outside producer's event that carried none (a table
-derived from any version of it, under any name it has had, counts), at most `depth` hops (default and cap 20). It is gated on `can_get_metadata` on the source;
-a derived table the caller cannot see is dropped from the answer while the walk still passes through it, and
-`complete` is `false` when the walk stopped at the depth cap with tables left to follow. This is how an erasure's
-requester finds every table built from a subject's source. The catalog's erasure verification walks the same edge list
-in-process with the same walk (`lakehouse.derived_tables`), to its last table, and holds the obligation open
-until each derived table holds an obligation following it (ADR 0178).
+**Derived tables.** Lineage serves no walk. A table's upstream, its downstream and the run behind one version are the
+catalog's doors (`GET /management/v1/table/{id}/upstream`, `/downstream`, `/provenance`), answered from the provenance
+the catalog keeps as rows with each commit it announces (ADR 0231). The catalog's erasure verification walks the same
+rows, with every input a door declared before a commit, to the last table, and holds the obligation open
+until each derived table holds an obligation following it (ADR 0178, ADR 0183).
 
 **Authz.** Two layers, the same the catalog applies to `describe table`: OIDC (a valid bearer verified against Dex,
 else 401) and OpenFGA (`can_get_metadata` on `table:<uuid>`, else 403; feed rows naming a dataset the caller cannot see

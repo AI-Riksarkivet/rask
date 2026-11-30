@@ -444,15 +444,17 @@ the rule:
 - **Under the rule a write names its run** ([[LH-225]], ADR 0156 C2). A write adding data to a table under the rule
   names its run and inputs, and every named input, under the rule or not, must resolve to a table the committer may read (`can_read_data`),
   or the commit is refused 400 code 13 with one sentence for an absent name and an unreadable table
-  (`write_doors.require_declared_inputs`, ADR 0183 §2); before the commit is finalized the catalog records each input's uuid
-  for the writing table's uuid (`catalog.services.table_inputs`, `_table_inputs/` on the control root, never ended), and
-  declares them as rows of `rask.provenance_declared` immediately before each pending commit entry it files
-  (`DoorTable.declares`, `file_pending_commit`; a create through its `before_commit` hook), one filing a commit for every
-  attempt (503 code 17 when the database does not answer, nothing committed). No door deletes a declaration: it cannot
-  tell a failed commit from one whose answer was lost. The commit's own announcement writes its `rask.provenance` row and
-  confirms its `rask.provenance_links` in the transaction that owes its event (`OwedPublisher.owe`; the commit
-  reconcile's `reannounce` the same), deleting those links' declarations, and the reconcile tick and walk delete a read
-  table's declarations older than the lease and the grace (ADR 0231). Three doors answer from them, each asking
+  (`write_doors.require_declared_inputs`, ADR 0183 §2); the catalog declares each input's uuid for the writing table's
+  uuid as rows of `rask.provenance_declared` immediately before each pending commit entry it files
+  (`DoorTable.declares`, `file_pending_commit`; a create through its `before_commit` hook), one row a pair of tables,
+  `ON CONFLICT DO NOTHING`, a pair already linked skipped (503 code 17 when the database does not answer, nothing
+  committed). A declared input is kept for good: nothing deletes a declaration, since no door, commit or reconcile pass
+  can tell every commit that failed from one that landed with its answer lost (owner, 2026-11-30). The commit's own
+  announcement writes its `rask.provenance` row and confirms its `rask.provenance_links` in the transaction that owes its
+  event (`OwedPublisher.owe`; the commit reconcile's `reannounce` the same), the reconciler's only provenance write. A
+  clone's links are written by its admission before it is admitted (`table_bases.admit_registered_table`,
+  `provenance.link_clone_from_thread`).
+  Three doors answer from them, each asking
   `can_get_metadata` on the named table and judging every other table on its uuid (left out, `complete` false):
   `GET /management/v1/table/{id}/upstream`, `.../downstream` (`?depth=` 1 to 20, at most 500 tables) and
   `.../provenance?version=&branch=` (`catalog/api/v1/endpoints/table_lineage.py`). The
@@ -668,7 +670,7 @@ estate's admin and roles) and, live,
 | principals' offboarding records | rows of `rask.principals` in the catalog's database (`catalog.core.rows.PrincipalRow`): written once, never updated or deleted; the catalog's role holds `SELECT, INSERT` on the table and nothing more |
 | roles, data contracts, maintenance policies | rows of `rask.roles`, `rask.contracts` and `rask.maintenance_policies` in the catalog's database (`catalog.core.rows.RoleRow` and `ContractRow`; `lakehouse.records.maintenance_policies.PolicyRow`, the library's since maintenance reads it): each written only by the catalog's role, through its doors, which validate what they write, so no row is unreadable; maintenance's role holds `SELECT` on the policies and nothing else. A table's contract and policy and a namespace's policy are keyed by the object's uuid and ended with it, beside its records on the control root (`catalog.services.object_endings`); a role delete revokes its grants before it removes its row, so a failure leaves a grant missing, never one too many |
 | the events the catalog owes the bus | rows of `rask.events_owed` in the catalog's database (`catalog.core.rows.EventOwedRow`, revision 0007; the one seam `catalog.services.events_owed`), one a control event, a lineage marker or a write's announcement (owed right after its Lance commit, `catalog.services.owed_lineage`), its `body` the signed envelope as published (text: a signature covers bytes). A door whose change is a row owes the event in that change's transaction (`catalog.services.owed_control`: `control.owe(session, event)`, then `control.send(owed)` once committed); every other door's `emit_control` owes it in a transaction of its own right after the change. The door publishes it once and marks it sent; the relay (`catalog.api.events_relay`, timer `catalog-events-relay`, `catalog.eventsRelay`) reads `owed` rows by state in `seq` order past a grace, publishes each under its `event_id`, marks it sent, refuses with its reason one the bus can never take or that does not verify as the catalog's own, and prunes sent rows after `sentRetentionDays`. An event owed with its change that cannot be signed (`ControlEventUnsignedError`, 503 code 17) or that its model refuses fails that change's transaction. One event id is one row, and a door or the relay publishes only the row's own body (`owed_publisher.publish_owed`; a door's lineage rows through `owed_publisher.OwedPublisher`, `app.state.owed_publisher`); the relay verifies a lineage row as the catalog's own signed event as it does a control row; a publish the stream refuses because it holds another event under the id (`MessageIdTakenError`) refuses that row and the pass goes on. The refused doors are `GET /management/v1/events-owed/refused`, `POST /management/v1/events-owed/{event_id}/retry` and `DELETE /management/v1/events-owed/{event_id}` (`can_read_parked_events`, `can_replay_parked_events` on the estate root). Signals: `catalog.events_owed.owed`, `.oldest_age`, `.refused`, `.oldest_intended_age`; alerts `CatalogEventsOwedAging`, `CatalogEventsRefused`, `CatalogEventsIntendedPastLease`, `CatalogEventsFilingDeletedUnread`. The relay's period is positive (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`, 0 refused at start). A door settles the filings past their lease on its object before it files; on an id a row still `intended` holds, its write takes the row over (its filing, a lease of its own); its exit deletes only rows of its own filing whose send it never tried. A marker the catalog would send unsigned while it signs is sent directly and never filed (`UnsignedMarkerError`). The relay logs `events_relay_tick` only for a tick that acted. Only the catalog's role holds a grant on the table |
-| provenance | rows of `rask.provenance` (one an announced commit: run, job, author, table, ref, incarnation, version, inputs as JSONB; `SELECT, INSERT`), `rask.provenance_links` (one a pair of tables, confirmed by a commit or a clone's registration, never deleted; `SELECT, INSERT, UPDATE`), `rask.provenance_declared` (what a door declared before a commit not yet settled; `SELECT, INSERT, DELETE`) and `rask.provenance_tables` (where each named table was last seen; `SELECT, INSERT, UPDATE`) in the catalog's database, revision 0008, the one seam `catalog.services.provenance` (ADR 0231). A commit's row and links are written with the event it owes, a commit having both or neither; a clone's links by its registration. The input record on the control root is still written and still what erasure reads |
+| provenance | rows of `rask.provenance` (one an announced commit: run, job, author, table, ref, incarnation, version, inputs as JSONB; `SELECT, INSERT`), `rask.provenance_links` (one a pair of tables, confirmed by a commit or a clone's registration, never deleted; `SELECT, INSERT, UPDATE`), `rask.provenance_declared` (one row a pair of tables a door declared before a commit, never deleted; `SELECT, INSERT`) and `rask.provenance_tables` (where each named table was last seen; `SELECT, INSERT, UPDATE`) in the catalog's database, revision 0008 (0009 makes the declarations one row a pair, indexed by input for erasure's walk), the one seam `catalog.services.provenance` (ADR 0231). A commit's row and links are written with the event it owes, a commit having both or neither; a clone's links by its admission. An erasure's walk reads the links and the declarations together |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
 | lineage | Lance tables in the catalog's provenance namespace (`services.lineage.provenanceNamespace`, default `lance_catalog$provenance`, a namespace of the estate's own warehouse, which the render and the catalog's settings both require): the commit feed `events`, the table-level edge list `edges`, outbox `refusals` and forwarder `cursors`. The catalog creates the namespace at boot (`catalog/services/provenance_namespace.py`), in a background task that retries every failed try with backoff, logs it (`provenance_namespace_error`) and counts it by kind (`catalog.estate_namespaces.failed`, `outage` or `fault`) and never ends the replica (ADR 0203, 2026-11-22); a replica that loses the create race to another keeps the winner's namespace. It protects it, grants each `LANCE_PROVENANCE_WRITERS` subject `writer`, revokes a `writer` the settings no longer name from one of the release's own accounts (`LANCE_OWN_ACCOUNTS`, the chart's `lance.ownAccounts`, the list the declaration converge holds the estate's machine roles to), and leaves every other grant there to the doors: a bring-your-own compaction job's account is granted `reader` and `maintainer` at the namespace's access door, and no boot revokes it, nor a `writer` granted there to an account outside the release ([[LH-563]]). It writes its keep-last-N maintenance policy (`LANCE_PROVENANCE_RETAIN_VERSIONS`) and removes the one it wrote, while it stands as written, once none is declared, and announces no write under it but a compaction's, after which maintenance's write-event lane holds the table's pass, which expires it (ADR 0174, [[LH-529]]). Lineage writes through `merge_insert` and reads through `query` as its own principal; the graph is bring-your-own, fed by lineage's forwarder (ADR 0158) |
 
@@ -1365,25 +1367,26 @@ governing their data. The project-scoped surface is the console's project page, 
   The job rewrites a branch head through branch commits (ADR 0164) exactly as it rewrites main. Pinned by `services/catalog/tests/test_an_erasure_is_an_obligation_the_catalog_verifies.py` and the
   stock job in `test_a_stock_client_commits_every_operation_through_version_create.py`.
 - **An erasure is held until every table derived from its table holds an obligation following it** ([[LH-332]],
-  ADR 0178, ADR 0183). A table is derived when a run writing it declared the source, or a table derived from it. The
-  verification's step 5 (`catalog.services.erasure_derived`) walks the catalog's input record (`table_inputs`, written
-  before each declaring commit, so a write is named while lineage is down) together with `lance_catalog$provenance$edges`, located
-  through DescribeTable on the provenance namespace and read in-process, to the last table with lineage's own walk
-  (`lakehouse.derived_tables`, which `GET /tables/{name}/derived` shares). A release stays final: the commit
-  reconciler's tick lists a late derived table (found after the release, its write declared before it) in the
+  ADR 0178, ADR 0183, ADR 0231). A table is derived when a commit writing it declared the source, or a table derived
+  from it. The verification's step 5 (`catalog.services.erasure_derived`) walks the provenance rows downstream from the
+  source's uuid, `rask.provenance_links` and `rask.provenance_declared` together (`provenance.derived_to_the_last`: one
+  query a level, to the last table, each table once), so a table is named the moment its door declared it, whether its
+  commit was announced or not, through `Database.read_blocking` from the verification's thread. A declaration whose commit
+  did not land holds the erasure too, the safe direction. A release stays final: the commit
+  reconciler's tick lists a late derived table (found after the release, first declared before it) in the
   obligation's `late_derived` and counts `catalog.erasure.late_derived`, which pages (`ErasureDerivedAfterRelease`). Each derived table is a
   `derived:<uuid>` surface: `followed` while an obligation recorded on it names this one in `follows`, directly or through
   a chain (`erasure_obligations.followed_tables`); `failed` while a claim is held for it (live or in the trash) and none
-  does, which keeps the obligation open, as an unreadable edge list or claim does; `held` once deregistered with a dataset
+  does, which keeps the obligation open, as an unreadable walk or claim does; `held` once deregistered with a dataset
   still at its released claim's location (`objectfs.is_lance_dataset_root`, at `base_refs.key_uri`), open until those
   bytes are deleted; `gone` once dropped with its bytes, or named by no claim at all (`location_claims.every_claim`, read
-  whole). The source's predicate never judges a derived table. A reader is shown a derived table (its uuid, and its edge
-  name in the detail) only while holding `can_get_metadata` on it; the rest are counted in one `derived` surface, in the
+  whole). The source's predicate never judges a derived table. A reader is shown a derived table (its uuid, and its
+  recorded name in the detail) only while holding `can_get_metadata` on it; the rest are counted in one `derived` surface, in the
   report and the obligation views alike (`erasure.shown`). Each tag the verification drops is announced as an untargeted
   `table_tag_deleted` control event naming the tag, the ref it pinned (`tables.versions.tag_event_ref`, the tag door's own) and
-  the obligation, and listed in `report.untagged`. A `follows` naming no recorded obligation is refused 400. A catalog
-  keeping no provenance namespace walks the input record alone. Pinned by
-  `tests/integration/test_an_erasure_finds_every_table_derived_from_a_source.py` (live catalog and lineage) and
+  the obligation, and listed in `report.untagged`. A `follows` naming no recorded obligation is refused 400. Pinned by
+  `tests/integration/test_an_erasure_finds_every_table_derived_from_a_source.py` (the catalog's doors; lineage only for
+  the reconcile's feed) and
   `services/catalog/tests/test_an_erasure_is_an_obligation_the_catalog_verifies.py` (the refusal, and the governed
   reader matrix).
 - **An erasure's pins are released on a schedule, not on request** ([[LH-178]], ADR 0138). When a verification

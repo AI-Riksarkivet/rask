@@ -61,7 +61,7 @@ from catalog.core import native
 from catalog.core.config import CatalogLineageSettings, Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
-from catalog.services import commit_reconcile, erasure_derived, provenance, table_claims
+from catalog.services import commit_reconcile, erasure_derived, table_claims
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, owed_body, said
 from catalog.services.tables import versions
@@ -104,7 +104,7 @@ _late_derived = _meter.create_counter(
 _late_derived_unwatched = _meter.create_counter(
     "catalog.erasure.late_derived_unwatched",
     unit="{tick}",
-    description="Ticks whose watch for late derived tables could not read the obligations, the input record, the edge list "
+    description="Ticks whose watch for late derived tables could not read the obligations, the provenance rows "
     "or a claim (ADR 0183): until it can, no late derived table is found.",
 )
 _refused = _meter.create_counter(
@@ -292,8 +292,7 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
 
     A table's lapsed entries are removed only by a pass that read every ref of it, or once no claim records the table: one
     this pass did not read (its store did not answer, its warehouse is deactivated, it is in the trash, a rename is in
-    flight) keeps them, so the tick after it is readable again looks for what it holds. The provenance declared for a
-    commit of each such table longer than the same lapse ago is deleted with them.
+    flight) keeps them, so the tick after it is readable again looks for what it holds.
     """
     store = table_claims.claim_store(ctx.settings)
     lapse = _lapse(ctx.settings)
@@ -303,29 +302,12 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
     settled = [table for table in filed if table.gone or table.pending.table_uuid in done.read]
     lapsed = [path for table in settled for path in table.pending.lapsed]
     await run_in_threadpool(commit_records.settle_pending, store.control_root, store.storage_options, lapsed)
-    await _drop_lapsed_declarations(ctx.request, [table.pending.table_uuid for table in settled], lapse=lapse)
     return done.tick
 
 
 def _lapse(settings: Settings) -> timedelta:
-    """How long a pending entry, and the declaration filed just before it, stands before a pass that read its table
-    removes it: a door's lease and the grace."""
+    """How long a pending entry stands before a pass that read its table removes it: a door's lease and the grace."""
     return location_claims.LEASE + timedelta(seconds=settings.commit_reconcile_grace_seconds)
-
-
-async def _drop_lapsed_declarations(request: Request, table_uuids: list[str], *, lapse: timedelta) -> None:
-    """Delete the provenance declared for a commit of each of ``table_uuids`` longer than ``lapse`` ago on the database's
-    clock (ADR 0231); a database that does not answer leaves them for the next pass."""
-    if not table_uuids:
-        return
-    try:
-        async with app_wire(request, "database", Database).writing() as session:
-            dropped = await provenance.drop_lapsed(session, table_uuids, older_than=lapse)
-    except Exception as exc:  # noqa: BLE001 — a declaration left now is deleted by a later pass
-        log.warning("provenance_declarations_left", extra={"tables": len(table_uuids), "error": str(exc)[:300]})
-        return
-    if dropped:
-        log.info("provenance_declarations_lapsed", extra={"tables": len(table_uuids), "declarations": dropped})
 
 
 async def walk(ctx: Tick) -> CommitReconcileTick:
@@ -333,12 +315,10 @@ async def walk(ctx: Tick) -> CommitReconcileTick:
     count each version no door made.
 
     A table the walk could not read is filed (:func:`commit_records.file_pending`), so the tick reads it again within its
-    own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try. The
-    provenance declared for a commit of each table it read longer than a door's lease and the grace ago is deleted.
+    own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try.
     """
     store = table_claims.claim_store(ctx.settings)
     done = await _reconcile(ctx, await run_in_threadpool(location_claims.held_claims, store), event="commit_walk")
-    await _drop_lapsed_declarations(ctx.request, sorted(done.read), lapse=_lapse(ctx.settings))
     for claim in done.unread:
         # Only where the tick runs to read the entry and remove it.
         if claim.uuid is not None and ctx.settings.commit_reconcile_period_seconds:
@@ -364,7 +344,7 @@ async def _reconcile(ctx: Tick, claims: list[LocationClaim], *, event: str) -> _
         return _Done(tick=CommitReconcileTick(skipped=True))
     emitter = app_wire(request, "lineage_emitter", LineageEmitter)
     estate = await estate_namespace(request, settings)
-    late_derived = await _watch_released(settings, estate, so)
+    late_derived = await _watch_released(request, settings, so)
     try:
         feed = await run_in_threadpool(_feed_location, settings, estate)
     except Exception as exc:  # noqa: BLE001 — a feed this tick cannot read is read by the next; nothing is announced without it
@@ -515,11 +495,10 @@ async def _reannounce(commit: commit_reconcile.Commit, *, table: _LiveTable, tic
             return "reannounced"
 
 
-async def _watch_released(settings: Settings, estate: LanceNamespace, so: StorageOptions) -> int:
+async def _watch_released(request: Request, settings: Settings, so: StorageOptions) -> int:
     """List and count every late derived table of a released erasure obligation; how many were new this tick."""
-    provenance = estate if settings.provenance_namespace else None
     try:
-        found = await run_in_threadpool(erasure_derived.watch_released, settings, provenance, so)
+        found = await run_in_threadpool(erasure_derived.watch_released, settings, app_wire(request, "database", Database), so)
     except Exception as exc:  # noqa: BLE001 — a watch this tick cannot read is read by the next; the announcing goes on
         log.error("erasure_late_derived_unread", extra={"error": str(exc)[:300]})
         _late_derived_unwatched.add(1)

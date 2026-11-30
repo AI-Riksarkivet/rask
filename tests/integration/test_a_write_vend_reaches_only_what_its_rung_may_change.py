@@ -349,7 +349,7 @@ def test_a_trash_door_answers_a_record_it_cannot_read_as_a_fault_and_never_as_ab
 def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """[[XC-084]] A released record is vended a session that deletes its table's bytes, and reaches nothing on
     the control root (neither its own record, which the catalog alone writes and judges on, nor a record kept under its
-    uuid, such as the inputs an erasure walks to the tables derived from it), no put over its own table's bytes and no
+    uuid, such as the marks its commits are reconciled by), no put over its own table's bytes and no
     other table's: maintenance holds no other write."""
     uuid, location = _released(estate, monkeypatch)
 
@@ -362,7 +362,7 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
         "deletes-its-bytes": ("s3:DeleteObject", f"{_within(location, estate.bucket)}/data/f.lance"),
         "puts-none-of-its-bytes": ("s3:PutObject", f"{_within(location, estate.bucket)}/data/f.lance"),
         "writes-no-trash-record": ("s3:PutObject", trash.key(uuid)),
-        "ends-no-erasure-input": ("s3:DeleteObject", record_key("_table_inputs", "table", uuid)),
+        "deletes-no-record-kept-under-its-uuid": ("s3:DeleteObject", record_key("_commit_marks", "table", uuid)),
         "deletes-no-other-table": ("s3:DeleteObject", f"{_within(estate.location, estate.bucket)}/data/f.lance"),
     }
     granted = {name: permits(policy, action, estate.bucket, key) for name, (action, key) in asked.items()}
@@ -370,7 +370,7 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
         "deletes-its-bytes": True,
         "puts-none-of-its-bytes": False,
         "writes-no-trash-record": False,
-        "ends-no-erasure-input": False,
+        "deletes-no-record-kept-under-its-uuid": False,
         "deletes-no-other-table": False,
     }, policy
 

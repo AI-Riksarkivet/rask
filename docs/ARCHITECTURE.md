@@ -314,8 +314,8 @@ commit  ──▶  OpenFGA check (may you?)        ← access control      [done
 database. It ingests OpenLineage events at the standard `POST /api/v1/lineage` path (and from the bus and the outbox),
 and records each as a row of `lance_catalog$provenance$events` and its table-level edges in `lance_catalog$provenance$edges`: Lance tables in the
 catalog's provenance namespace, written through the catalog's `merge_insert` door as lineage's own principal, so every
-write is authorized, judged and audited like any writer's. `GET /tables/{name}/derived` walks the edge list (how an
-erasure finds every derived table), and a relay tick forwards every recorded event as standard OpenLineage to the
+write is authorized, judged and audited like any writer's. A table's upstream and downstream are the catalog's doors,
+answered from the provenance it keeps with each commit (ADR 0231), and a relay tick forwards every recorded event as standard OpenLineage to the
 configured graph backend (Marquez in development). The lakehouse's own emitters build the standard wire form without
 the official `openlineage-python` client, which the image's import gate refuses; `tests/unit/test_openlineage_spec_conformance.py`
 holds what they emit to the vendored 2-0-2 schema and to the client's facet versions. A client's producer uses any OpenLineage client.

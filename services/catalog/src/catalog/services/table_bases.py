@@ -36,9 +36,9 @@ from catalog.core.base_judge import BaseJudge, GovernedStorage
 from catalog.core.config import shared_lance_session
 from catalog.core.identifiers import is_spelled_as_a_uuid
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
-from catalog.core.run_context import RunInput
 from catalog.core.vending import IAM_POLICY_SYNTAX
-from catalog.services import clone_ending_records, table_inputs
+from catalog.services import clone_ending_records, provenance
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.base_refs import decoded_segments, location_in_store, location_within, names_a_location, normalise, store_of
 from lakehouse.lancekit.features import FLAG_MIXED_DATA_FILE_VERSIONS, BasePathRef
@@ -690,8 +690,11 @@ def _refuse_an_unservable_dataset(facts: RegisteredDataset, *, table: str, locat
         raise InvalidInputError(f"the dataset at {location!r} cannot be registered: {facts.index_overlap.describe()}")
 
 
-def admit_registered_table(so: StorageOptions, *, segments: list[str], verdict: RegistrationVerdict, clone_uuid: str, context: RegistrationContext) -> Admitted:
-    """Write what a judged registration is admitted with: each clone source's tag, the data directories, the record.
+def admit_registered_table(
+    so: StorageOptions, *, segments: list[str], verdict: RegistrationVerdict, clone_uuid: str, context: RegistrationContext, database: Database
+) -> Admitted:
+    """Write what a judged registration is admitted with: each clone source's tag, the data directories, the record, and
+    a clone's links to the tables it reads through.
 
     The tags first, so the record never names a source whose version nothing keeps; the record last, since it is
     what names the directories. A clone's ending is filed before the first tag (ADR 0198 §1), naming the sources, so a
@@ -699,6 +702,11 @@ def admit_registered_table(so: StorageOptions, *, segments: list[str], verdict: 
     for; the door removes it once the registration is admitted (:func:`settle_admitted`) or undone. Whatever this wrote
     is undone when a later step fails, and :func:`release_admitted` undoes it for the door's own undo; an undo that
     cannot release everything leaves the ending standing and answers the failure that stopped the registration.
+
+    A clone holds its sources' rows, so each source is a table it was written from, confirmed as a link on ``database``
+    (ADR 0231) before the clone is admitted: a registration whose process dies part-way leaves a link and never an admitted
+    clone without one. A link is never deleted, so one refused after it leaves it, naming a table that may never stand:
+    a superset is the safe direction for an erasure. Called on a worker thread, whose request's loop writes the links.
 
     Raises:
         InvalidInputError: A source no longer holds the version the clone reads, or another table holds one of the
@@ -717,9 +725,9 @@ def admit_registered_table(so: StorageOptions, *, segments: list[str], verdict: 
         admitted.directories = claim_registered_directories(context.registry, verdict.entries, claimant)
         admitted.claim = base_registry.claim_bases(context.registry, verdict.location, verdict.entries) if verdict.holds_dataset else None
         if verdict.sources:
-            # A clone holds its sources' rows, so an erasure on a source is held until the clone follows it (ADR 0178).
-            declared = {source.table_uuid: RunInput(table=source.segments, version=source.version, branch=source.branch) for source in verdict.sources}
-            table_inputs.record(context.registry.control_root, context.registry.storage_options, clone_uuid, name=context.holder, declared=declared)
+            clone = provenance.SeenTable(uuid=UUID(clone_uuid), name=context.holder, location=verdict.location)
+            sources = [provenance.SeenTable(uuid=UUID(source.table_uuid), name=source.table, location=source.location) for source in verdict.sources]
+            provenance.link_clone_from_thread(database, clone=clone, sources=sources)
     except Exception:
         try:
             release_admitted(admitted, clone_location=verdict.location, so=so, context=context)

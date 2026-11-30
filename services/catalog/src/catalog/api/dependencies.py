@@ -299,18 +299,6 @@ async def namespace_for_table(request: Request, settings: Settings, segments: li
 NamespaceDep = Annotated[LanceNamespace, Depends(get_namespace)]
 
 
-async def get_provenance_namespace(request: Request, settings: SettingsDep) -> LanceNamespace | None:
-    """The connection holding the catalog's provenance namespace, lineage's feed and edge list (ADR 0158): the estate's own,
-    since the namespace lies in the estate's warehouse (``lance_catalog$provenance``) and the catalog creates it there at
-    boot, whatever warehouse the request's table lies in. ``None`` when the catalog keeps none, the code default."""
-    if not settings.provenance_namespace:
-        return None
-    return await estate_namespace(request, settings)
-
-
-ProvenanceNamespaceDep = Annotated[LanceNamespace | None, Depends(get_provenance_namespace)]
-
-
 def declared_base_judge(settings: Settings, database: Database) -> BaseJudge:
     """The judge every door and the lifespan judge a declared base with: governed storage is the catalog's roots and the
     buckets the warehouse registry holds."""

@@ -7,7 +7,7 @@ step by step, how the three axes meet on one identity (``table:<id>``):
   who-may   (OpenFGA)      — alice owns what she creates; bob, with no grant, is denied
   what/when (Lance)        — the raw/cleaned tables are real Lance datasets
   how/who   (OpenLineage)  — the catalog records alice as the *verified* creator; a promote
-                             run links cleaned ← raw (derivation lineage)
+                             run's commit links cleaned ← raw (the catalog's provenance)
 
 Run it through the stack that already exists: `dagger call governance-chain --demo`.
 Or, against a stack you stood up yourself:
@@ -24,9 +24,11 @@ Config via env (defaults target the local governance stack):
 Exits non-zero if any governance invariant does not hold.
 """
 
+import json
 import os
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from typing import Final
 
@@ -126,7 +128,7 @@ def main() -> int:
     _alice_creates_raw(ns, raw, ah)
     _only_the_owner_reads_raw(raw, ah, bh)
     _the_create_is_authored_by_alice(raw, ah, alice_sub)
-    _a_job_promotes_raw_to_cleaned(ns, raw, cleaned, ah=ah, alice_sub=alice_sub)
+    _a_job_promotes_raw_to_cleaned(raw, cleaned, ah=ah)
     _cleaned_derives_from_raw(raw, cleaned, ah)
 
     summary = f"{RED}{_failures} check(s) FAILED{RESET}" if _failures else f"{GREEN}ALL GOVERNANCE INVARIANTS HELD{RESET}"
@@ -172,32 +174,25 @@ def _the_create_is_authored_by_alice(raw: str, ah: dict[str, str], alice_sub: st
     check(recorded is True, f"lineage feed authors of {raw} = {raw_authors()} (want {alice_sub} among them)")
 
 
-def _a_job_promotes_raw_to_cleaned(ns: str, raw: str, cleaned: str, *, ah: dict[str, str], alice_sub: str) -> None:
-    """A pipeline job's OpenLineage run, raw in and cleaned out, is accepted 201."""
-    step("a pipeline job promotes raw -> cleaned and emits OpenLineage")
-    promote = {
-        "eventType": "COMPLETE",
-        "eventTime": "2026-06-24T00:00:00+00:00",
-        "run": {
-            "runId": f"promote-{os.getpid()}",
-            "facets": {"rask_author": {"name": alice_sub, "sub": alice_sub}},
-        },
-        "job": {"namespace": "pipeline", "name": "promote_raw_to_cleaned"},
-        "inputs": [{"namespace": ns, "name": raw}],
-        "outputs": [{"namespace": ns, "name": cleaned}],
+def _a_job_promotes_raw_to_cleaned(raw: str, cleaned: str, *, ah: dict[str, str]) -> None:
+    """A pipeline job writes cleaned through the catalog's create door, naming its run and raw as its input."""
+    step("a pipeline job promotes raw -> cleaned, naming its run and the input it read")
+    run = {
+        "x-rask-run-id": str(uuid.uuid4()),
+        "x-rask-job-namespace": "pipeline",
+        "x-rask-job": "promote_raw_to_cleaned",
+        "x-rask-inputs": json.dumps([{"table": raw.split("$"), "version": 1}]),
     }
-    r = requests.post(f"{LINEAGE}/api/v1/lineage", json=promote, headers=ah, timeout=10)
-    check(r.status_code == 201, f"emit promote run -> {r.status_code} (want 201)")
+    rows = pa.table({"id": pa.array([1, 2], pa.int64()), "kind": ["a", "b"]})
+    r = requests.post(f"{CATALOG}/v1/table/{cleaned}/create", headers={**ah, **ARROW, **run}, data=ipc(rows), timeout=30)
+    check(r.status_code == 200, f"promote into {cleaned} -> {r.status_code} (want 200)")
 
 
 def _cleaned_derives_from_raw(raw: str, cleaned: str, ah: dict[str, str]) -> None:
-    """Lineage's edge list names cleaned among raw's derived tables."""
-    step("how: cleaned is derived from raw (derivation lineage, off lineage's edge list)")
-    down = poll(
-        lambda: [d["table"] for d in get_json(f"{LINEAGE}/tables/{raw}/derived", ah).get("derived", [])],
-        [cleaned],
-    )
-    check(isinstance(down, list) and cleaned in down, f"derived({raw}) = {down} (want it to include {cleaned})")
+    """The catalog's downstream door names cleaned among the tables written from raw."""
+    step("how: cleaned is derived from raw (the catalog's provenance, kept with the commit)")
+    down = [table["name"] for table in get_json(f"{CATALOG}/management/v1/table/{raw}/downstream", ah).get("tables", [])]
+    check(down == [cleaned], f"downstream({raw}) = {down} (want [{cleaned}])")
 
 
 if __name__ == "__main__":

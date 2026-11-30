@@ -26,10 +26,9 @@ from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
 from catalog.core import run_context, version_retention
 from catalog.core.base_judge import BaseJudge
-from catalog.core.config import CatalogStore
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event, run_inputs
 from catalog.core.run_context import RunContext, RunInput
-from catalog.services import provenance, table_inputs
+from catalog.services import provenance
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import versions
 from lakehouse.database import Database
@@ -54,25 +53,17 @@ async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> l
     return seen
 
 
-async def declare_inputs(
-    settings: CatalogStore, *, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable, segments: list[str]
-) -> None:
-    """Record, before a door commits to ``table``, each input ``run`` declares, by the uuid the write judge authorized it
-    as, in the catalog's input record (:mod:`catalog.services.table_inputs`, [[LH-541]]), and have the door's pending entry
-    declare them as provenance just before it is filed (:meth:`DoorTable.declares`, ADR 0231); nothing for a run declaring
+async def declare_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable) -> None:
+    """Have the door's pending entry declare, as provenance, each input ``run`` names, by the uuid the write judge
+    authorized it as, just before the entry is filed (:meth:`DoorTable.declares`, ADR 0231); nothing for a run declaring
     none.
 
     Raises:
         InvalidInputError: A declared input names no table.
-        UnidentifiedObjectError: The run declares an input and the table records no uuid to keep it under.
-        InternalError: The table's input record does not read as one, or kept changing under every write.
-        OSError: The store refused the record's read or write.
     """
     declared = await write_doors.declared_inputs(resolver, run)
-    hook = table_inputs.recorder(settings.registry_root, settings.storage_options(), name=fga_ids.canonical_object_id(segments), declared=declared)
-    if hook is None:
+    if not declared:
         return
-    await run_in_threadpool(hook, table.resolved.require_uuid())
     table.declares(provenance.Declaration(database, inputs=await seen_inputs(resolver, declared)))
 
 

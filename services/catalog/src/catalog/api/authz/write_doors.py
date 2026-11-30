@@ -145,7 +145,7 @@ async def require_declared_inputs(run: run_context.RunContext, context: AuthzCon
     The name is resolved through ``resolver``, the request's one resolution of every name, and asked ``can_read_data``
     on that uuid with FGA on. A name holding no table and a table the committer may not read are refused alike, so the
     refusal tells no committer which tables exist. A commit's provenance is then a fact the catalog checked, and an
-    erasure names what it declared by uuid (:mod:`catalog.services.table_inputs`).
+    erasure names what it declared by uuid (:mod:`catalog.services.provenance`).
 
     Raises:
         InvalidInputError: An input names no table, or one the committer may not read.

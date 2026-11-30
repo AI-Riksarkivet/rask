@@ -202,7 +202,9 @@ _Avoid_: erasure job, erasure task, GDPR request
 A table written by a run that declared another table, or a table derived from it, among its inputs. A write that
 declares no inputs derives from nothing, whatever it read: the catalog cannot see what a pipeline read. An erasure
 obligation on the first table is held until each derived table holds one of its own that follows it, recorded with a
-predicate of that table's own, since the first table's predicate cannot judge another table's columns.
+predicate of that table's own, since the first table's predicate cannot judge another table's columns. The catalog
+finds it from provenance and from the inputs a write declared just before its commit, so a commit nobody announced is
+found all the same.
 _Avoid_: downstream tier, child table
 
 **Late derived table**:

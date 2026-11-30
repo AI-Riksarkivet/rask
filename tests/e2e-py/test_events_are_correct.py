@@ -24,9 +24,7 @@ lineage's feed serves it, and holds them to six claims:
 6. nothing the scenario caused, nor the redelivery and forgeries above, was parked by lineage's ingest lane or stayed
    staged in the outbox.
 
-WHAT IS NOT CLAIMED, and why. The edge list's one door,
-`/tables/{t}/derived`, answers a set of tables, so a duplicated edge row is invisible there and (4) reads the feed,
-which shows every row. Refusing a publish from a client the bus does not admit is the bus's own work (operator mode,
+WHAT IS NOT CLAIMED, and why. The edge list has no door of its own, so (4) reads the feed, which shows every row. Refusing a publish from a client the bus does not admit is the bus's own work (operator mode,
 proven by `test_nats_admits_each_client_only_to_its_own_subjects.py`), and both targets run the bus with it off
 (XC-159, #650, parked), so (5) rests on the signature alone. The dead-letter counter counts what the lane keeps in the
 provenance namespace's `refusals` table, in a telemetry store the kind lane does not run, so (6) reads the table

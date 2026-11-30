@@ -28,7 +28,7 @@ For FastAPI app/router/lifespan idioms see `fastapi`. This skill is *only* the t
 | Public prefix | Service | Port | Rewritten to (`URLRewrite` `ReplacePrefixMatch`) | Rendered by |
 |---|---|---|---|---|
 | `/api/catalog/v1`, `/api/catalog/management/v1` | `<release>-catalog` | 2333 | unchanged; the catalog strips `/api/catalog` from the bytes as sent (`LANCE_PUBLIC_PATH_PREFIX`), since a rewrite would turn `%2B` and `%2F` into `+` and `/` ([[LH-526]]) | product chart (`rask.catalogPublicPrefix`) |
-| `/api/lineage/events`, `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq`, `/api/lineage/tables` | `<release>-lineage` | 8000 | `/events`, `/api/v1/lineage`, `/admin/dlq`, `/tables` | product chart |
+| `/api/lineage/events`, `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<release>-lineage` | 8000 | `/events`, `/api/v1/lineage`, `/admin/dlq` | product chart |
 | `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json` | each of the two | | as its row | product chart, `docs.enabled` only |
 | `/dex` | `<release>-dex` | 5556 | unchanged | product chart, dev Dex only |
 | `/` | `<release>-console` (the web pod) | 3000 (`console.port`) | unchanged | product chart (`console.enabled`) |

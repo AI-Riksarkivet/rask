@@ -13,7 +13,8 @@ Asserts the dataops/governance story end to end:
   4. an outsider holding no grant is refused raw's describe and its drop (403, PermissionDenied), each refusal leaving
      the table and its tuples as alice reads them and naming nothing the outsider did not send ([[LH-255]]);
   5. the catalog recorded alice as the **verified** author of raw's create on lineage's ``/events`` feed;
-  6. a promote run (raw → cleaned, as a user's pipeline emits) makes cleaned derived from raw;
+  6. a promote run (raw → cleaned, as a user's pipeline commits it through the catalog) makes cleaned derived from raw at the
+     catalog's downstream door;
   7. every subject the store holds names its identity provider;
   8. a forced rename keeps a direct grant and the protection record and writes no tuple, and a table created again at the
      old name is another uuid the grant does not reach ([[LH-524]]), answered to that grant's holder as an absent table;
@@ -26,10 +27,11 @@ Asserts the dataops/governance story end to end:
 has its own e2e. This test focuses on catalog authz + provenance authorship + table lineage.)
 """
 
+import json
 import os
 import time
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Final
 
 import pyarrow as pa
 import pytest
@@ -43,16 +45,12 @@ from refusals import assert_refused, described, namespace_uuid
 from topology import OUTSIDER, create_namespace, namespace_id
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.events.openlineage import RUN_EVENT_SCHEMA_URL, author_facet, run_id_for
+from lakehouse.events.openlineage import run_id_for
 from lakehouse.governed import fga_ids
 from lakehouse.governed.principal import is_principal
 from lakehouse.naming import UUID_PROPERTY
 from lineage.models import author_sub_from_payload
 
-
-#: OpenLineage ``producer`` URI for the promote event this suite emits — the spec requires one, and a
-#: fixture standing in for a user's pipeline job has to look like one.
-_PRODUCER = "https://github.com/Borg93/lance-ns/tree/main/tests/e2e-py/test_governance_e2e.py"
 
 SERVER = os.environ.get("LANCE_E2E_AUTH_SERVER", "")
 LINEAGE = os.environ.get("LANCE_E2E_LINEAGE_URL", "")
@@ -98,7 +96,7 @@ def _sub(token: str) -> str:
 def _get_json(url: str, headers: dict | None = None) -> dict:
     """GET + parse JSON, degrading to ``{}`` on any transport/non-JSON error (so polls fail cleanly).
 
-    Lineage's reads (``/events``, ``/tables/{name}/derived``) are GOVERNED per table, so a bearer MUST be
+    The catalog's and lineage's reads (``/events``, ``/downstream``) are GOVERNED per table, so a bearer MUST be
     forwarded — an anonymous read 401s and would poll forever on ``None``.
     """
     try:
@@ -179,36 +177,22 @@ def test_governance_flow(stack: tuple[str, str]) -> None:
         authors = _poll(lambda: alice_sub in _raw_authors(), True)
         assert authors is True, f"expected a feed row for {raw} authored by {alice_sub}, got authors {_raw_authors()}"
 
-        # 6. a promote run (raw -> cleaned), as a user's pipeline would emit.
-        # Spec-true on purpose: this fixture is our stand-in for a real producer, so it has to carry what the
-        # spec REQUIRES — a UUID ``runId`` (``format: uuid``; Marquez rejects anything else), ``producer`` and
-        # ``schemaURL`` on the envelope, and ``_producer``/``_schemaURL`` on the custom ``rask_author`` facet. The
-        # first cut had none of those (``runId`` was ``promote-<pid>``) and the ingest accepted it, so what the
-        # test really pinned was our own tolerance, not the contract (found 2026-07-26 — the event was still
-        # sitting in the live /events feed as the one non-conforming non-reconcile event).
-        promote: dict[str, Any] = {
-            "eventType": "COMPLETE",
-            "eventTime": "2026-06-24T00:00:00+00:00",
-            "producer": _PRODUCER,
-            "schemaURL": RUN_EVENT_SCHEMA_URL,
-            "run": {
-                "runId": run_id_for(f"promote-{ns}-{os.getpid()}"),
-                "facets": {"rask_author": author_facet(_PRODUCER, alice_sub)},
-            },
-            "job": {"namespace": "e2e-pipeline", "name": "promote_raw_to_cleaned"},
-            "inputs": [{"namespace": ns, "name": raw}],
-            "outputs": [{"namespace": ns, "name": cleaned}],
+        # 6. a promote run (raw -> cleaned), as a user's pipeline writes it: through the catalog's insert door, naming its
+        # run and the input it read, which the catalog keeps as provenance with the commit (ADR 0231).
+        run = {
+            "x-rask-run-id": run_id_for(f"promote-{ns}-{os.getpid()}"),
+            "x-rask-job-namespace": "e2e-pipeline",
+            "x-rask-job": "promote_raw_to_cleaned",
+            "x-rask-inputs": json.dumps([{"table": raw.split("$"), "version": 1}]),
         }
-        assert requests.post(f"{lineage}/api/v1/lineage", json=promote, headers=ah, timeout=10).status_code == 201
+        promoted = requests.post(f"{server}/v1/table/{cleaned}/insert", headers={**ah, **ARROW, **run}, data=encode_arrow_stream(rows), timeout=30)
+        assert promoted.status_code == 200, promoted.text
 
-        # cleaned is derived from raw (table lineage, off the edge list). Governed read → forward alice's
-        # bearer; alice reads both via her ownership of the parent namespace ``ns`` (create-on-parent cascade).
-        def _raw_derived() -> list[str]:
-            derived = _get_json(f"{lineage}/tables/{raw}/derived", ah).get("derived", [])
-            return [d["table"] for d in derived]
-
-        down = _poll(_raw_derived, [cleaned])
-        assert isinstance(down, list) and cleaned in down, f"expected {cleaned} derived from {raw}, got {down}"
+        # cleaned is derived from raw, answered at the catalog's downstream door, which alice reads through her ownership of
+        # the parent namespace ``ns`` (create-on-parent cascade); the commit's provenance is written with the commit.
+        downstream = _get_json(f"{server}/management/v1/table/{raw}/downstream", ah)
+        down = [table["name"] for table in downstream.get("tables", [])]
+        assert down == [cleaned], f"expected {cleaned} derived from {raw}, got {downstream}"
 
         # 7. Every subject the store holds names its identity provider ([[LH-063]]): each `user` a tuple names decodes to
         # a principal, `<idp-id>~<subject>`, the owner tuples this flow's creates seeded among them.

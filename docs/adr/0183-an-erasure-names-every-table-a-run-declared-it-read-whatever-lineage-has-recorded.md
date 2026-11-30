@@ -3,6 +3,8 @@
 **Status:** accepted. Source: LH-541 (#727), admitted by the owner on 2026-10-28 with its design first, and settled the
 same day through the multi-question tool. Amends ADR 0178 §1 and replaces its consequence that a release cannot see a
 write lineage has not recorded.
+Amended by [ADR 0231](0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md): the record
+written before the commit is the catalog's `rask.provenance_declared` rows, and the object-store input record is gone.
 
 ## Context
 

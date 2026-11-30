@@ -8,7 +8,8 @@ records and verifies. A stock client's commits through ``version/create`` are
 ``test_a_stock_client_commits_every_operation_through_version_create.py``'s claim.
 """
 
-import time
+import json
+import uuid
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ import pyarrow as pa
 import pytest
 from erasure_rig import PREDICATE, SUBJECT, erasure_doors, rows
 from fastapi.testclient import TestClient
-from lance_namespace import DescribeNamespaceRequest, LanceNamespace, NamespaceNotFoundError
+from lance_namespace import LanceNamespace
 from tables_by_name import open_by_name
 
 from catalog.api.dependencies import get_clock, get_control_emitter
@@ -30,7 +31,6 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.services import warehouses
 from catalog.services.tables.creation import create_table
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.derived_tables import EDGES
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
@@ -233,61 +233,25 @@ def test_an_obligation_following_one_the_catalog_never_recorded_is_refused_and_n
     assert (response.status_code, response.json()["code"], listed) == (400, 13, []), response.text
 
 
-_PROVENANCE = "lance_catalog$provenance"
-
-
 @pytest.fixture
-def keeps_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The catalog keeps a provenance namespace, as the chart has it do whenever it deploys lineage; requested before
-    ``governed_catalog`` so the app boots with it."""
-    monkeypatch.setenv("LANCE_PROVENANCE_NAMESPACE", _PROVENANCE)
-
-
-def _record_edge(root: Path, source: str, derived: str) -> None:
-    """Record on the edge list a run writing ``derived`` from ``source``, as lineage records one, once the catalog's boot has
-    made the provenance namespace: lineage writes the edge list, and no door of the catalog's does."""
-    ns = lance_namespace.connect("dir", {"root": str(root)})
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            ns.describe_namespace(DescribeNamespaceRequest(id=_PROVENANCE.split("$")))
-            break
-        except NamespaceNotFoundError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
-    edge = pa.table(
-        {
-            "in_table": [source],
-            "out_table": [derived],
-            "out_name": ["lance_catalog$db$derived"],
-            "received_at": pa.array([datetime.now(UTC)], pa.timestamp("us", tz="UTC")),
-        }
-    )
-    registry = BaseRegistry(control_root=str(root), storage_options={})
-    create_table(
-        ns, StorageOptions(), [*_PROVENANCE.split("$"), EDGES], table=edge, root=str(root), mode="create", registry=registry, holder=f"{_PROVENANCE}${EDGES}"
-    )
-
-
-@pytest.fixture
-def derived_estate(keeps_provenance: None, governed_catalog: Any, tmp_path: Path) -> tuple[Any, str, str]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db$source`` and ``lance_catalog$db$derived``, the second recorded on the edge list as written from the first, and her
-    obligation on the first; bob maintains ``lance_catalog$db$source`` and holds nothing on ``lance_catalog$db$derived``. Answers the catalog, the
-    obligation's id and ``lance_catalog$db$derived``'s uuid."""
+def derived_estate(governed_catalog: Any) -> tuple[Any, str, str]:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """alice's ``lance_catalog$db$source`` and ``lance_catalog$db$derived``, the second written by a run declaring the first among its
+    inputs, and her obligation on the first; bob maintains ``lance_catalog$db$source`` and holds nothing on ``lance_catalog$db$derived``.
+    Answers the catalog, the obligation's id and ``lance_catalog$db$derived``'s uuid."""
     alice, client = governed_catalog.bearer("alice"), governed_catalog.client
     assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
     body = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
-    for table in ("source", "derived"):
-        created = client.post(f"/v1/table/lance_catalog$db${table}/create", content=body, headers={**alice, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    run = {"x-rask-run-id": str(uuid.uuid4()), "x-rask-job-namespace": "pipelines", "x-rask-job": "derive"}
+    declaring = {**run, "x-rask-inputs": json.dumps([{"table": ["lance_catalog", "db", "source"], "version": 1}])}
+    for table, headers in (("source", {}), ("derived", declaring)):
+        created = client.post(f"/v1/table/lance_catalog$db${table}/create", content=body, headers={**alice, "Content-Type": ARROW_STREAM_MEDIA_TYPE, **headers})
         assert created.status_code == 200, created.text
     granted = client.post("/management/v1/table/lance_catalog$db$source/access/grant", json={"user": "dex~bob", "relation": "maintainer"}, headers=alice)
     assert granted.status_code == 200, granted.text
-    uuid_of = {table: governed_catalog.uuid("table", f"lance_catalog$db${table}", "alice") for table in ("source", "derived")}
-    _record_edge(tmp_path, uuid_of["source"], uuid_of["derived"])
+    derived = governed_catalog.uuid("table", "lance_catalog$db$derived", "alice")
     recorded = client.post("/management/v1/table/lance_catalog$db$source/erasure", json={"predicate": "id = 99"}, headers=alice)
     assert recorded.status_code == 202, recorded.text
-    return governed_catalog, recorded.json()["obligation_id"], uuid_of["derived"]
+    return governed_catalog, recorded.json()["obligation_id"], derived
 
 
 def _derived(surfaces: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -326,7 +290,7 @@ def test_a_derived_table_is_named_only_to_a_reader_who_may_see_it(
     named: bool,
 ) -> None:
     """[[LH-332]] A derived table holds the obligation open whoever reads it, and its uuid reaches only a reader holding
-    ``can_get_metadata`` on it, as lineage's derived door shows a table: a maintainer of the source who may not see it
+    ``can_get_metadata`` on it, as the downstream door shows a table: a maintainer of the source who may not see it
     learns that a table they may not see keeps the obligation open, and nothing about which. The listing shows what the
     last verification left open, so its case has alice verify first."""
     catalog, obligation, derived = derived_estate

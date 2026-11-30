@@ -206,11 +206,11 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(recl
     [
         pytest.param("delete_object", "data", "ns/sibling/_versions/1.manifest", id="another-tables-bytes"),
         pytest.param("put_object", "control", "trash", id="the-record-the-catalog-judges-on"),
-        pytest.param("delete_object", "control", "table-inputs", id="a-record-an-erasure-reads"),
+        pytest.param("delete_object", "control", "commit-marks", id="a-record-kept-under-its-uuid"),
     ],
 )
 def test_a_reclaim_session_is_refused_a_write_outside_its_tables_bytes(reclaim: _Reclaim, method: str, place: str, key: str) -> None:
-    named = {"trash": trash.key(reclaim.uuid), "table-inputs": record_key("_table_inputs", "table", reclaim.uuid)}.get(key, key)
+    named = {"trash": trash.key(reclaim.uuid), "commit-marks": record_key("_commit_marks", "table", reclaim.uuid)}.get(key, key)
     body = {"Body": b"{}"} if method == "put_object" else {}
     write = partial(getattr(s3_client(reclaim.store, *reclaim.issued), method), Bucket=reclaim.data if place == "data" else reclaim.control, Key=named, **body)
 

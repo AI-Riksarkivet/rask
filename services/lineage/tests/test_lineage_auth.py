@@ -6,7 +6,6 @@ convention — see ``test_fga_resilience.py``) and fakes the OpenFGA check, the 
 Covers:
 * fail-closed config (a half-configured auth layer is a startup error),
 * authn (off → open; on → token required / verified / fail-closed when unwired),
-* the read authz gate (off → allow; unwired → 503; unauthenticated → 401; deny → 403; allow),
 * author-forgery prevention (the verified subject overrides any body-claimed author),
 * the governed feed (`GET /events`): what a caller may see, and how its cursors move.
 """
@@ -36,7 +35,6 @@ from lineage.api import fga_deps, security
 from lineage.core.config import LineageSettings
 from lineage.models import RunEvent
 from lineage.schemas import EventRecord
-from lineage.services.names import CatalogNames
 from lineage.services.provenance import ProvenanceStore
 from tests.callers import person
 from tests.unit.no_uuids import NO_CATALOG_NAMES
@@ -53,21 +51,6 @@ def _uuid(name: str) -> str:
 def _object(name: str) -> str:
     """The object the table ``name``'s grants are held by, ``table:<uuid>`` ([[LH-524]])."""
     return fga_ids.table_object(_uuid(name))
-
-
-class _Names:
-    """``CatalogNames``' whole signature: every table name resolves to :func:`_uuid` of it, and the bearers asked
-    with are kept."""
-
-    def __init__(self) -> None:
-        self.bearers: list[str | None] = []
-
-    async def table(self, name: str, *, bearer: str | None) -> DatasetUuids:
-        self.bearers.append(bearer)
-        return DatasetUuids(table_uuid=_uuid(name))
-
-    async def namespace(self, name: str, *, bearer: str | None) -> str | None:
-        return None
 
 
 def _settings(**values: Any) -> LineageSettings:
@@ -134,52 +117,6 @@ def test_authenticate_enabled_verifies_token(dex_issuer: Any) -> None:  # noqa: 
     token = security.authenticate(_request(oidc=verifier), settings, _creds(dex_issuer.mint("dee", connector="local", audience="lance")))
     assert token is not None
     assert token.subject == "dex~dee"
-
-
-# --------------------------------------------------------------------------- #
-# require_metadata_access (read authz gate)
-# --------------------------------------------------------------------------- #
-
-
-def test_a_gate_with_no_decider_fails_closed() -> None:
-    # `None` is what the lifespan sets where it built no decider; with authorization on that is an outage, never an allow.
-    request = _request(decider=None)
-    with pytest.raises(ServiceUnavailableError, match="authorization service is not available"):
-        asyncio.run(
-            fga_deps.require_metadata_access("a$b", request=request, settings=_settings(**_FULL_AUTH), token=person(), names=NO_CATALOG_NAMES, bearer=None)
-        )
-
-
-def test_gate_unauthenticated_raises() -> None:
-    with pytest.raises(UnauthenticatedError):
-        asyncio.run(
-            fga_deps.require_metadata_access(
-                "a$b",
-                request=_request(decider=OpenFgaDecider(cast("Any", object()))),
-                settings=_settings(**_FULL_AUTH),
-                token=None,
-                names=NO_CATALOG_NAMES,
-                bearer=None,
-            )
-        )
-
-
-def test_gate_denies_without_permission(openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """alice is refused the table she holds nothing on, named by its name, and admitted once she reads the uuid the name
-    resolved to as her: the decision is on that object, asked of the real model."""
-    names = _Names()
-
-    def gate(decider: OpenFgaDecider) -> Any:  # noqa: ANN401 — the gate's coroutine
-        return fga_deps.require_metadata_access(
-            "a$b", request=_request(decider=decider), settings=_settings(**_FULL_AUTH), token=person(), names=cast(CatalogNames, names), bearer="tok"
-        )
-
-    openfga_store.write((fga_ids.user_object("dex~bob"), "owner", _object("a$b")))
-    with pytest.raises(PermissionDeniedError, match=r"can_get_metadata required on table:a\$b"):
-        decided(openfga_store, gate)
-    openfga_store.write((fga_ids.user_object("dex~alice"), "reader", _object("a$b")))
-    decided(openfga_store, gate)
-    assert names.bearers == ["tok", "tok"]
 
 
 # --------------------------------------------------------------------------- #

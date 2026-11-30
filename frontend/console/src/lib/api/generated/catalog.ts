@@ -2093,7 +2093,7 @@ export interface paths {
          *     Each tag it drops is announced as the tag door announces a deletion, a `table_tag_deleted` control event naming the
          *     tag, the ref it pinned and this obligation, and `report.untagged` lists them.
          *
-         *     Every table lineage's edge list records as derived from this one is a `derived:<uuid>` surface, open until an
+         *     Every table the catalog's provenance records as derived from this one is a `derived:<uuid>` surface, open until an
          *     obligation recorded on it follows this one ([[LH-332]]): this predicate cannot judge another table's columns. A derived
          *     table the caller may not see (``can_get_metadata``) is left out of both the report and the obligation they are shown,
          *     and those of them holding it open are counted in one `derived` surface.
