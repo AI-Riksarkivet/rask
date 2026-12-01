@@ -2,14 +2,17 @@
 
 The **provenance axis** from [`ARCHITECTURE.md`](ARCHITECTURE.md) §9. A separate microservice (`services/lineage/`)
 that takes OpenLineage events from the catalog (every write it commits), from maintenance and from users' pipelines,
-records each one in a durable commit feed and a table-level edge list, and forwards every recorded event to a graph
+records each one in a durable record and a table-level edge list, and forwards every recorded event to a graph
 backend the operator chooses ([ADR 0158](adr/0158-provenance-is-a-service-the-lineage-graph-is-bring-your-own.md)). It is not part of the
-catalog control plane, and it keeps no database.
+catalog control plane, and it keeps no database. It serves no feed: a pipeline or a notifier follows new commits at the
+catalog's commit feed (`GET /api/catalog/management/v1/commit-events`, [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md),
+[ADR 0231](adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md), which retires this
+service).
 
 ```
 catalog, maintenance ─lineage.events.v1─▶ lineage ──merge_insert / query──▶ catalog ──▶ lance_catalog$provenance$events
 a user's pipeline ──POST /api/v1/lineage─▶   │                                         lance_catalog$provenance$edges
-pipelines, notifiers ◀── GET /events ────────┤                                         lance_catalog$provenance$refusals
+                                             │                                         lance_catalog$provenance$refusals
                                              │                                         lance_catalog$provenance$cursors
                                              └─ relay tick ─ OpenLineage HTTP ─▶ graph backend (Marquez, DataHub, …)
 ```
@@ -20,7 +23,7 @@ pipelines, notifiers ◀── GET /events ────────┤          
 |---|---|
 | **who** may read/write/commit | OpenFGA (`can_*` on `table:<uuid>`, the uuid each event's `rask_lance` facet names) |
 | **what / when** changed | Lance versions + tags (immutable, time-travel) |
-| **how / from where / by whom** | this service: the commit feed and the edge list; the full graph in the forwarded backend |
+| **how / from where / by whom** | the catalog's provenance and commit feed; this service's record and edge list; the full graph in the forwarded backend |
 
 A governed table is recorded under the uuid the catalog minted for it, with its bare catalog id (e.g. `acme$bronze$images`)
 beside it as the name its event used, so the same object is governed by OpenFGA (`table:<uuid>`), versioned by Lance and
@@ -28,12 +31,11 @@ traced here, and a rename does not split its lineage (ADR 0173 §10). An externa
 namespace-qualified, `<namespace>/<name>`, so an external input can never resolve onto a governed table's edges
 (`Dataset.lineage_name` in `lineage/models.py`). The catalog names its datasets under its endpoint,
 `lance-namespace://<host>/api/catalog`, with each table's storage location in the `symlinks` facet ([[LH-553]],
-`docs/COMMIT-EVENTS.md` § A feed row). A dataset an outside producer names by a location a governed table holds, or lists
+`docs/COMMIT-EVENTS.md` § A write that committed rows). A dataset an outside producer names by a location a governed table holds, or lists
 in its own `symlinks`, is authorized as that table, because the forwarded graph joins it there
 (`lineage.api.fga_deps.resolve_aliases`), and a dataset named by such a location is recorded under the table's uuid in
-the feed and the edge list too (`lineage.services.names.stamp_resolved_uuids`). Every table those aliases resolved to
-is kept in the feed row's `table_uuids`, which every read of the row is decided on, with its payload or as a summary;
-a staged event at `/admin/dlq`, which no door has scoped yet, has its aliases resolved as the caller when it is listed
+the record and the edge list too (`lineage.services.names.stamp_resolved_uuids`). Every table those aliases resolved to
+is kept in the record row's `table_uuids`; a staged event at `/admin/dlq`, which no door has scoped yet, has its aliases resolved as the caller when it is listed
 or replayed (`DatasetFilter.scope_unrecorded`). A dataset under another catalog's
 `lance-namespace://` host is another estate's table, an outside source here (`LINEAGE_CATALOG_DATASET_NAMESPACE`).
 
@@ -46,7 +48,7 @@ warehouse, which the render and the catalog's boot both require; `LANCE_PROVENAN
 
 | Table | Holds |
 |---|---|
-| `lance_catalog$provenance$events` | the commit feed: one row per admitted event, the full event JSON in `event` |
+| `lance_catalog$provenance$events` | lineage's record: one row per admitted event, the full event JSON in `event` |
 | `lance_catalog$provenance$edges` | one row per (input, output) pair a successful run asserts, with both versions and branches |
 | `lance_catalog$provenance$refusals` | outbox events refused by governance, recorded before the staged object is deleted |
 | `lance_catalog$provenance$cursors` | each forwarder's position in the feed, keyed by the endpoint URL it posts to and the uuid of the feed table the position was taken on, so a feed created again is forwarded from its first row |
@@ -81,9 +83,9 @@ together. An event waiting to be delivered again still counts against that bound
 2026-11-14): one holds no other back, and as many as the bound hold back every event behind them until one is taken or
 parked.
 
-**The feed's sequence is Lance's own.** The tables use stable row ids, which Lance assigns in commit order
-(`lance_docs/lance/format/table/row_id_lineage.md`, "Row ID Assignment"), and `seq` is `_rowid + 1`. A follower reading `seq > since`
-therefore never misses a row that commits after it read. The contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md).
+**The record's sequence is Lance's own.** The tables use stable row ids, which Lance assigns in commit order
+(`lance_docs/lance/format/table/row_id_lineage.md`, "Row ID Assignment"), and `seq` is `_rowid + 1`. The forwarder reading
+`seq > since` therefore never misses a row that commits after it read.
 
 **What an edge asserts.** Only a successful run (`COMPLETE`) asserts edges: every input to every output it wrote, at
 the versions the `version` dataset facet names. A failed run (`FAIL`/`ABORT`) produced no data and asserts none, though
@@ -96,8 +98,6 @@ An in-place refinement (a run that reads and writes one table) bumps that table'
 | Method / path | Purpose |
 |---|---|
 | `POST /api/v1/lineage` | Authenticated OpenLineage intake (the HTTP transport's default path): a `RunEvent`, or a `DatasetEvent` for a change no job performed |
-| `GET /events` | The durable commit feed, governed per dataset: newest first by `after`, or forward from `since` with `next_cursor`; filterable by `table` or `namespace`; reports `oldest_seq` |
-| `GET /events/projection` | The same feed without the per-dataset filter, cut to the fields that decide whom to notify, with the `rask_signature` lineage verified when it recorded each event, which tells the catalog's change from one a writer posted under the same identity; gated on `can_read_event_feed`, for a notifier holding `event_reader` (granted at the estate admin's tuple door) |
 | `GET /admin/dlq`, `POST /admin/dlq/{run_id}/replay` | The outbox's at-risk events: list them, replay one. The list is paged: a request covers the next `limit` staged events after `after`, shows those the caller may see, and answers `next_cursor`, the opaque `after` of the next page, until nothing is staged past it. The outbox is read oldest first, events staged at one time in the order of a digest of their ids, and a page resumes strictly after the cursor's time and digest, so a caller following the cursor is shown each event it may see that stayed staged throughout the walk exactly once, whatever is delivered or staged meanwhile. The cursor holds that time and digest and no event's id |
 | `GET /admin/dlq/parked`, `POST /admin/dlq/parked/{run_id}/replay` | The events parked in the refusals table, a bus delivery by the ingest lane or a staged event by the outbox drain: list them by run, re-present a run's (the estate admin's) |
 | `GET /livez` | Liveness |
@@ -107,8 +107,7 @@ only a run's author may extend an existing run. A producer may record writing a 
 `can_write_data`, and reading a governed input only where it holds `can_read_data`; an external input is exempt,
 since no tuple could ever exist for it. An event that names no governed dataset (a run's START with no inputs or
 outputs, say) names no object a rung could be asked on, so it is recorded for any authenticated caller, bound to that
-caller as its run's author, and its feed row is shown only to a holder of the estate's feed rung
-(`can_read_event_feed`, at `/events/projection`): `/events` hides a row that names no table. On the bus doors an announcement the catalog signed for the caller it
+caller as its run's author; the parked-delivery doors hide a delivery of it, which names no table. On the bus doors an announcement the catalog signed for the caller it
 authenticated is recorded on that signature instead, with neither rung re-derived: the catalog checked both before it
 committed the write, so a grant revoked since takes nothing back (LH-551). The catalog's re-announcement of a commit
 whose own announcement was lost is signed only for the author the catalog recorded authorizing that commit (LH-550),
@@ -131,8 +130,8 @@ rows, with every input a door declared before a commit, to the last table, and h
 until each derived table holds an obligation following it (ADR 0178, ADR 0183).
 
 **Authz.** Two layers, the same the catalog applies to `describe table`: OIDC (a valid bearer verified against Dex,
-else 401) and OpenFGA (`can_get_metadata` on `table:<uuid>`, else 403; feed rows naming a dataset the caller cannot see
-are dropped). Lineage reads the shared OpenFGA store and writes no tuple. Both layers are off in the code defaults and
+else 401) and OpenFGA (`can_get_metadata` on `table:<uuid>`, else 403; staged and parked events naming a dataset the
+caller cannot see are dropped). Lineage reads the shared OpenFGA store and writes no tuple. Both layers are off in the code defaults and
 on in the chart (`RASK_OIDC_ENABLED`, `RASK_FGA_ENABLED`). The relay tick has no route: it runs on a timer inside the
 process. The bus transport has no route either: lineage pulls its consumer on its own
 connection to the bus, as its own bus user.

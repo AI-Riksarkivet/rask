@@ -19,7 +19,7 @@
 	import { Input } from '@riksarkivet/ui/input';
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
-	import { lineageTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { queryTableRows } from './catalog';
 
 	let { table }: { table: string } = $props();
@@ -72,12 +72,12 @@
 		loading = false;
 	}
 
-	// The first read, and a re-read on every advance of the ONE shared `lineageFeed` (#73): a preview read
+	// The first read, and a re-read on every advance of the ONE shared `commitFeed` (#73): a preview read
 	// once would keep showing rows a compaction, a pipeline's write or anyone else's commit has replaced,
 	// silently, because a stale table looks exactly like a fresh one. A cursor tick is not a table change,
 	// so it re-reads at the limit the person typed. The parent keys this component by table, so a
 	// navigation remounts it with the default limit and no rows; `load()` still drops a stale response.
-	liveRead(lineageTick, () => load());
+	liveRead(commitTick, () => load());
 
 	/** Human form of one Arrow cell value. BigInt (int64), Date (timestamps) and typed-array /
 	 * arrow-Vector cells (embeddings, lists) all reach here — a vector prints its first few

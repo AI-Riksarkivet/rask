@@ -160,7 +160,7 @@ def byo_run(request: pytest.FixtureRequest, byo_tenant: Tenant) -> Iterator[Scen
 def _drop_what_this_run_created() -> Iterator[None]:
     """Drop the namespaces this run CREATED, and say plainly what it could not.
 
-    These suites write into the estate's real catalog, and nothing else removes what they leave: lineage's feed
+    These suites write into the estate's real catalog, and nothing else removes what they leave: the commit feed
     converges by retention, a namespace does not. Autouse and session-scoped so a suite cannot forget it, and
     `topology.create_namespace` is the one door they all create through.
 

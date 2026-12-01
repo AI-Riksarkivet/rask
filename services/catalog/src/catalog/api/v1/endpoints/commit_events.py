@@ -2,8 +2,9 @@
 
 Served from the commit topic's durable stream (``LINEAGE``, the topic ``RASK_LINEAGE_TOPIC`` names), as the control poll
 serves the control topic's (``api/v1/endpoints/events.py``, ADR 0216): the caller passes back the cursor it was handed,
-which is the stream's sequence and the same on every replica, so any replica answers any cursor. One page is one read of
-the stream (`lakehouse.events.bus.Bus.read`): at most ``limit`` messages after the cursor, and the cursor moves to the last
+which is the stream's sequence and the same on every replica, so any replica answers any cursor. A caller naming no
+``since`` is answered the newest ``limit`` messages, a new follower's baseline; ``since`` 0 reads from the oldest message
+the stream still holds, which is how a follower reads everything retained. One page is one read of the stream (`lakehouse.events.bus.Bus.read`): at most ``limit`` messages after the cursor, and the cursor moves to the last
 message read, served or not, so a filtered follower of a quiet table costs what any other follower costs. ``reset`` is
 the stream's own gap: retention removed what followed the cursor, or the stream was made again.
 
@@ -15,8 +16,7 @@ caller, who holds ``can_get_metadata`` on every table the event names (`lakehous
 of its outputs, inputs and ``dataset``), asked in one batch a page over the page's distinct tables. An event naming no
 table, or naming any dataset that carries no table uuid (an input whose name resolved to nothing when it was announced,
 a source outside the catalog), is served to nobody but the event-feed account: a dataset no uuid identifies is one no
-grant can be asked about, so a reader of the rest of the event would be shown it unjudged. Lineage's feed hides such a
-row from every reader alike. And matching the filters, an event naming a table of the
+grant can be asked about, so a reader of the rest of the event would be shown it unjudged. And matching the filters, an event naming a table of the
 ``table`` filter's uuid, or a table of the ``namespace`` filter's.
 
 **Who asks.** Any signed-in caller: the per-event rule is the whole decision, and a caller holding nothing is answered
@@ -128,7 +128,14 @@ async def follow_commit_events(
     request: Request,
     context: AuthzContextDep,
     resolver: ResolverDep,
-    since: Annotated[int, Query(ge=0, description="The last cursor the caller stored; omitted, the page is the newest `limit` messages.")] = 0,
+    since: Annotated[
+        int | None,
+        Query(
+            ge=0,
+            description="The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the "
+            "stream still holds.",
+        ),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT, description="The most stream messages one call reads.")] = DEFAULT_LIMIT,
     table: Annotated[str | None, Query(description="A table id: only events naming that table.")] = None,
     namespace: Annotated[str | None, Query(description="A namespace id: only events naming a table in that namespace.")] = None,
@@ -226,20 +233,21 @@ class _Page(BaseModel):
     reset: bool
 
 
-async def _page(request: Request, settings: Settings, bus: Bus, *, since: int, limit: int) -> _Page:
-    """The announcements the stream holds after ``since`` that parse and whose signature the doors' rule admits.
+async def _page(request: Request, settings: Settings, bus: Bus, *, since: int | None, limit: int) -> _Page:
+    """The announcements the stream holds after ``since`` that parse and whose signature the doors' rule admits: after the
+    newest ``limit`` messages for no ``since``, from the oldest the stream holds for 0.
 
     Raises:
         ServiceUnavailableError: The bus did not answer the read.
     """
     try:
-        page = await bus.read(STREAM, settings.lineage_topic, after=since, limit=limit)
+        page = await bus.read(STREAM, settings.lineage_topic, after=since or 0, limit=limit, oldest=since == 0)
     except BusUnavailableError as exc:
         _unreadable.add(1)
         log.warning("commit_feed_unreadable", extra={"error": str(exc)[:300]})
         raise ServiceUnavailableError("the commit topic's stream could not be read") from exc
     reads: list[_Read] = []
-    cursor = min(since, page.end)
+    cursor = min(since or 0, page.end)
     for message in page.messages:
         read = _announcement(message)
         if read is None:

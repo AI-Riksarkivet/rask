@@ -28,7 +28,7 @@ For FastAPI app/router/lifespan idioms see `fastapi`. This skill is *only* the t
 | Public prefix | Service | Port | Rewritten to (`URLRewrite` `ReplacePrefixMatch`) | Rendered by |
 |---|---|---|---|---|
 | `/api/catalog/v1`, `/api/catalog/management/v1` | `<release>-catalog` | 2333 | unchanged; the catalog strips `/api/catalog` from the bytes as sent (`LANCE_PUBLIC_PATH_PREFIX`), since a rewrite would turn `%2B` and `%2F` into `+` and `/` ([[LH-526]]) | product chart (`rask.catalogPublicPrefix`) |
-| `/api/lineage/events`, `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<release>-lineage` | 8000 | `/events`, `/api/v1/lineage`, `/admin/dlq` | product chart |
+| `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<release>-lineage` | 8000 | `/api/v1/lineage`, `/admin/dlq` | product chart |
 | `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json` | each of the two | | as its row | product chart, `docs.enabled` only |
 | `/dex` | `<release>-dex` | 5556 | unchanged | product chart, dev Dex only |
 | `/` | `<release>-console` (the web pod) | 3000 (`console.port`) | unchanged | product chart (`console.enabled`) |
@@ -60,7 +60,7 @@ chart names no client.
 | Service | Port | Public prefix | What it is |
 |---|---|---|---|
 | **catalog** | 2333 | `/api/catalog` (its `/v1` and `/management/v1` doors) | the Lance Namespace REST catalog and the management doors (`rask-lance-catalog`) |
-| **lineage** | 8000 | `/api/lineage` (its feed, intake, parks and derived-table doors) | the OpenLineage intake, the commit feed (`GET /events`) and the forwarder (ADR 0158) |
+| **lineage** | 8000 | `/api/lineage` (its intake and parks doors) | the OpenLineage intake, its record and edge list, and the forwarder (ADR 0158; the commit feed is the catalog's `GET /management/v1/commit-events`, ADR 0231) |
 | **maintenance** | 8001 (probes only) | none | the work-queue worker (each table's pass, the hourly audit, the daily scan, ADR 0198) and the write-event lane, one process (`python -m maintenance.worker`); it pulls its tasks, its fired schedules, the store's events and the commit announcements from NATS, and is reached by nothing but its probes |
 | **console** | 3000 | `/` | the console's static-file server (`serve.ts`), the lakehouse's own UI; calls no door itself (`rask-frontend`) |
 
@@ -84,7 +84,8 @@ There is no local router. The console's `/api` needs an edge on `RASK_EDGE_URL` 
 
 - **`make dev-k3s`** uses :8080 when it already serves the issuer; otherwise it port-forwards k3s Traefik's Service
   (`kube-system/traefik`, the Gateway that serves the release's HTTPRoutes) to :8080, waits until `/dex` answers and
-  lineage's `/api/lineage/events` answers 200 or its own 401, and runs the console with Vite HMR against it. Needs
+  the catalog's `/api/catalog/management/v1/commit-events` answers 200 or its own 401, and runs the console with Vite HMR
+  against it. Needs
   `make k3s-up`.
 - **`make dev`** runs the console against whatever edge `RASK_EDGE_URL` names.
 
@@ -95,7 +96,7 @@ service directly. See `rask-frontend`.
 
 1. **Only the catalog owns relational state.** The chart runs no database server: the platform's Postgres holds the
    catalog's database (ADR 0230, schema `rask`, applied by the release's migration Job) and OpenFGA's (the `postgres`
-   fixture in development, ADR 0228). Lineage keeps no database: its commit feed,
+   fixture in development, ADR 0228). Lineage keeps no database: its record,
    edge list, outbox refusals and forwarder cursors are Lance tables in the catalog's provenance namespace, written and
    read through the catalog's doors (ADR 0158), and the lineage graph is bring-your-own, fed by its forwarder.
 2. **Each service builds only its own `app.state` subset in its own lifespan.** Don't widen a lifespan to grab

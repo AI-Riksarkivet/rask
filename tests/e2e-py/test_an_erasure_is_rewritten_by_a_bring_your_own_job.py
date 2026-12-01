@@ -15,7 +15,6 @@ Run with `bash scripts/e2e_live.sh tests/e2e-py/test_an_erasure_is_rewritten_by_
 discovers every address from the release, or `make e2e-byo-erasure` with the addresses set.
 """
 
-import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -23,7 +22,9 @@ from typing import Any
 import lance
 import pyarrow as pa
 import pytest
-from byo_scenario import CATALOG, DEX, LINEAGE, SETTLE_SECONDS, Identity, feed_start, ok, vended_store
+from byo_scenario import CATALOG, DEX, Identity, ok, vended_store
+from commit_feed import Cursor, follow, lance_facet, lineage_event
+from commit_feed import head as feed_head
 from lance.optimize import Compaction
 from scratch_tenant import Tenant, provisioned
 
@@ -35,7 +36,7 @@ PREDICATE = f"pii = '{SUBJECT}'"
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.byo_erasure,
-    pytest.mark.skipif(not (CATALOG and LINEAGE and DEX), reason="set LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL and LANCE_E2E_DEX (a deployed estate)"),
+    pytest.mark.skipif(not (CATALOG and DEX), reason="set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)"),
 ]
 
 
@@ -52,25 +53,23 @@ def _verify(identity: Identity, table: str, obligation_id: str) -> dict[str, Any
     return ok(identity.http.post(f"{CATALOG}/management/v1/table/{table}/erasure/{obligation_id}/verify", json={"predicate": PREDICATE}, timeout=300))
 
 
-def _authors_of(identity: Identity, *, since: int, table: str, versions: set[int]) -> dict[int, str]:
+def _authored(rows: list[dict[str, Any]]) -> dict[int, str]:
+    """The `rask_author.sub` of each feed row naming a committed version, by that version. A write's facets ride its run;
+    a definition change's, an index built or dropped among them, ride its dataset (`docs/COMMIT-EVENTS.md`)."""
+    authored: dict[int, str] = {}
+    for row in rows:
+        event = lineage_event(row)
+        facets = (event.get("run") or event.get("dataset") or {}).get("facets") or {}
+        version = lance_facet(row).get("version")
+        if version is not None:
+            authored[int(version)] = str((facets.get("rask_author") or {}).get("sub"))
+    return authored
+
+
+def _authors_of(identity: Identity, *, since: Cursor, table: str, versions: set[int]) -> dict[int, str]:
     """The `rask_author.sub` of the feed row that committed each of ``versions`` of ``table``, following the feed forward."""
-    authors: dict[int, str] = {}
-    cursor = since
-    deadline = time.monotonic() + SETTLE_SECONDS
-    while not versions <= set(authors):
-        body = ok(identity.http.get(f"{LINEAGE}/events", params={"since": cursor, "table": table, "limit": 500}, timeout=30))
-        for row in body["events"]:
-            # A write's facets ride its run; a definition change's, an index built or dropped among them, ride its
-            # dataset (`docs/COMMIT-EVENTS.md` § A dataset change).
-            event = row.get("event") or {}
-            facets = (event.get("run") or event.get("dataset") or {}).get("facets") or {}
-            version = (facets.get("rask_lance") or {}).get("version")
-            if version is not None:
-                authors[int(version)] = str((facets.get("rask_author") or {}).get("sub"))
-        cursor = int(body["next_cursor"])
-        assert time.monotonic() < deadline, f"the feed for {table} did not show versions {sorted(versions - set(authors))} within {SETTLE_SECONDS:.0f} s"
-        if not versions <= set(authors):
-            time.sleep(2)
+    rows, _ = follow(identity, since=since, table=table, until=lambda rows: versions <= set(_authored(rows)))
+    authors = _authored(rows)
     return {version: authors[version] for version in sorted(versions)}
 
 
@@ -97,7 +96,7 @@ def test_a_job_rewrites_every_surface_and_the_catalog_releases_what_it_verifies(
     lance.write_dataset(_people(["cat", "dan"]), namespace_client=owner, table_id=table_id, mode="append")
     lance.dataset(namespace_client=owner, table_id=table_id).create_scalar_index("pii", index_type="BTREE", name="pii_idx")
     before = lance.dataset(namespace_client=owner, table_id=table_id).version
-    start = feed_start(job)
+    start = feed_head(job)
 
     # 1. The door records the obligation and commits nothing.
     recorded = admin.http.post(f"{CATALOG}/management/v1/table/{table}/erasure", json={"predicate": PREDICATE}, timeout=120)

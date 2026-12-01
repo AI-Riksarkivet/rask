@@ -147,6 +147,12 @@ Bun.serve({
 		const contract = contractDoor(req, url);
 		if (contract) return contract;
 
+		// The commit feed: a stream holding nothing, so the live commit cursor settles at its head and
+		// stays there. A spec that shows commits answers the door itself (`page.route`).
+		if (url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
+			return json({ events: [], cursor: 0, reset: false });
+		}
+
 		// ── the registry defaults (a spec that cares seeds its own; this keeps an unseeded read sane) ──
 		// The trash door answers a name with no trash record the caller may see as the catalog does: a
 		// 404 problem body, which discloses nothing about whether the name ever existed. A spec that

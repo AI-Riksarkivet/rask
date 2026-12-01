@@ -126,7 +126,7 @@ async def list_dlq(
     on (:func:`require_caller`, else the raw depth would leak to an anonymous one); ``events`` is the per-dataset-governed
     subset of this page the caller may see.
 
-    Paged as the feed is (``/events``): a request covers the next ``limit`` staged events after ``after``, whichever of
+    Paged by a cursor: a request covers the next ``limit`` staged events after ``after``, whichever of
     them the caller may see, and ``next_cursor`` is the ``after`` to pass next, ``null`` once the page reached the end of
     the outbox. A page can therefore be empty, or short, with more to read: a caller whose events sit behind others it
     may not see reaches them by following the cursor, at ``limit`` events' work a request.

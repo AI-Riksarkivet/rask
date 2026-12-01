@@ -1,8 +1,6 @@
-"""A pipeline's run, posted with its own token, reaches an event reader and the configured graph backend (LH-468, ADR 0158).
+"""A pipeline's run, posted with its own token, reaches the configured graph backend (LH-468, ADR 0158).
 
-A client that tells people about runs hears of one posted over HTTP only through the feed's projection, which it follows
-forward (the HTTP door records; it publishes nothing on the bus), so the run must be on `GET /events/projection` with
-the author the token verified. The lineage graph is bring-your-own: the relay tick forwards every event lineage
+The lineage graph is bring-your-own: the relay tick forwards every event lineage
 recorded, as standard OpenLineage, to the backend `LINEAGE_FORWARD_URL` names, over the OpenLineage HTTP transport.
 Delivery is at least once and in feed order: a backend that is down holds the forwarder's cursor where it was, and
 the next tick sends the event once the backend answers. The cursor is kept in the catalog, so a tick after a delivery
@@ -39,8 +37,6 @@ from tests.integration.lineage_app import (
 
 _TABLE = "lance_catalog$acme-cleaned$pages"
 _ALICE = "dex~alice"
-#: A client holding `event_reader`, which reads the event feed under its own service account.
-_READER = "kubernetes~system:serviceaccount:rask:rask-sa-a-notifier"
 
 
 class _EightDaysAgo(datetime):
@@ -65,12 +61,11 @@ def test_a_run_reaches_the_backend_once_across_an_outage_longer_than_the_feeds_r
     monkeypatch.setenv("LINEAGE_FORWARD_URL", url)
     run = run_event("1d3c5a07-0000-4000-8000-000000000592", "COMPLETE", "2026-10-15T10:00:00+00:00", outputs=[_TABLE])
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url:
-        granted = {(_ALICE, "can_write_data", f"table:{declared(catalog_url, _TABLE)[_TABLE]}"), (_READER, "can_read_event_feed", "estate:rask")}
+        granted = {(_ALICE, "can_write_data", f"table:{declared(catalog_url, _TABLE)[_TABLE]}")}
         with governed_lineage(catalog_url, monkeypatch, granted) as lineage:
             with monkeypatch.context() as clock:
                 clock.setattr("lineage.services.provenance.datetime", _EightDaysAgo)
                 posted = lineage.post("/api/v1/lineage", json=run, headers={SUBJECT_HEADER: _ALICE})
-            projected = lineage.get("/events/projection", params={"since": 0}, headers={SUBJECT_HEADER: _READER}).json()
             graph.down = True
             while_down = relay_tick(lineage)
             graph.down = False
@@ -78,9 +73,6 @@ def test_a_run_reaches_the_backend_once_across_an_outage_longer_than_the_feeds_r
             after = relay_tick(lineage)
 
     assert posted.status_code == 201, posted.text
-    assert [(row["event"]["run"]["runId"], row["event"]["run"]["facets"]["rask_author"]["sub"]) for row in projected["events"]] == [
-        (run["run"]["runId"], _ALICE)
-    ]
     assert [(tick.forwarded, tick.forward_stalled, tick.pruned_events) for tick in (while_down, once_up, after)] == [
         (0, "HTTP 503", 0),
         (1, None, 1),

@@ -30,8 +30,8 @@ structured event (who / what / resource / outcome) on the dedicated `lance.audit
 OTLP under that instrumentation scope to the platform's gateway (in development into GreptimeDB) and queryable by `audit.action` / `audit.outcome` / `audit.subject`. Scope: the catalog
 service (the policy-decision point); lineage-read governance is enforced by its own FGA gates and logged
 through the standard service logs, and durable data/model-mutation provenance (who created/wrote/promoted
-what, when) additionally lives in lineage's commit feed, for `services.lineage.eventsRetentionDays`, and in the
-graph backend lineage forwards every event to. Retention: each service exports its audit records as itself to the
+what, when) additionally lives in the catalog's provenance rows, in the commit feed for as long as the commit topic's
+stream keeps it, and in the graph backend lineage forwards every event to. Retention: each service exports its audit records as itself to the
 platform's OTLP gateway (`observability.export.endpoint`, ADR 0215), which routes the `lance.audit` scope to a store of
 its own; the chart sets no retention, so a compliance deploy sets it on that store. In development the observability
 fixture's gateway writes the scope to GreptimeDB's `lance_audit` table.
@@ -48,6 +48,7 @@ fixture's gateway writes the scope to GreptimeDB's `lance_audit` table.
 | **Indexes** | `POST /v1/table/{id}/{create_index,create_scalar_index,index/list,index/{name}/drop,index/{name}/stats}` | `create_index` and `create_scalar_index` answer 406: an index is built on the caller's compute and committed through `version/create` (ADR 0162) |
 | **Blobs** | `GET /management/v1/table/{id}/blobs` | credential-less blob read (data-reader gated) |
 | ★ **Lineage** | `GET /management/v1/table/{id}/{upstream,downstream}?depth=`, `GET /management/v1/table/{id}/provenance?version=&branch=` | what a table was written from and what was written from it, and the run behind one version, from the provenance the catalog keeps with each commit (ADR 0231); every table in an answer is judged on `can_get_metadata`, and one the caller may not see is left out with `complete: false` |
+| ★ **Commit feed** | `GET /management/v1/commit-events?since=&limit=&table=&namespace=` | the announcements of commits a pipeline or a notifier follows, read from the commit topic's stream by sequence: `{events: [{seq, event}], cursor, reset}`, each event served as signed to a caller holding `can_get_metadata` on every table it names, or to the event-feed account (`can_read_event_feed` on the estate root, `event_reader`) whole ([COMMIT-EVENTS.md](COMMIT-EVENTS.md), ADR 0231) |
 | **Batch** | `POST /v1/table/{batch-commit,version/batch-create}` | 406: the catalog judges and finalizes one table version at a time |
 | ★ **Data contract** | `POST /management/v1/table/{id}/contract/{set,describe,delete}` | a table's ODCS v3 contract, set by its owner (`can_set_contract`); a commit that drops, renames, retypes or loosens a contracted column is refused 409 code 19, and a quality or freshness rule is refused 406 ([DATA-CONTRACT.md](DATA-CONTRACT.md)) |
 | ★ **Labels** | `GET /management/v1/projects/{id}/labels`, `POST /management/v1/projects/{id}/labels/define`, `POST /management/v1/projects/{id}/labels/{name}/delete`, `GET /management/v1/projects/{id}/labels/objects?label=`, `POST /management/v1/{table,namespace}/{id}/labels/{describe,set,remove}` | a project's admin defines its labels (a name, a scope of `namespace`/`table`, a kind of `marker`/`free_text`/`enumerated`; scope and allowed values only grow, the kind never changes, and a delete is refused 409 while any object carries the label); an object's owner sets and removes them at `can_label`, `describe` reads them at `can_get_metadata`; each change is announced untargeted. Labels authorize nothing ([ADR 0211](adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)) |
@@ -66,8 +67,7 @@ on `can_get_metadata` for every dataset they name; the HTTP ingest takes the aut
 
 | Capability | Endpoints | Notes |
 |---|---|---|
-| **Ingest** | `POST /api/v1/lineage` | the HTTP transport into the commit feed and the edge list; the bus transport is the durable consumer `lineage-ingest`, which lineage pulls on its own connection to the bus, on no public path |
-| **Commit feed** | `GET /events`, `GET /events/projection` | the durable feed a pipeline polls ([COMMIT-EVENTS.md](COMMIT-EVENTS.md)); the projection is a notifier's, gated on `can_read_event_feed` (`event_reader`, granted at the estate admin's tuple door) |
+| **Ingest** | `POST /api/v1/lineage` | the HTTP transport into lineage's record and the edge list; the bus transport is the durable consumer `lineage-ingest`, which lineage pulls on its own connection to the bus, on no public path |
 | **Dead letters** | `GET /admin/dlq`, `POST /admin/dlq/{run_id}/replay`, `GET /admin/dlq/parked`, `POST /admin/dlq/parked/{run_id}/replay` | the outbox's at-risk events, and the bus deliveries lineage parked in its refusals table (the estate admin's) |
 | **Health** | `GET /livez`, `GET /readyz` | |
 

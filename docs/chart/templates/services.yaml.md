@@ -147,6 +147,12 @@ buffers it for GET /management/v1/events. hasKey+
 ternary (NOT `| default`, which treats false as empty) so a key missing under
 `helm upgrade --reuse-values` renders the default, not "" (pydantic bool_parsing crash).
 
+## `{{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}`
+
+The catalog's verifying doors, rendered whatever `controlEmit` says: the commit feed
+(`GET /management/v1/commit-events`) verifies every announcement it serves against the signers the catalog and
+maintenance sign as, so it serves only what verifies whether or not the catalog follows its control topic.
+
 ## `- { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — ...`
 
 The relay of the events the catalog owes the bus, and how long it keeps what it sent. Every control event, and every
@@ -249,7 +255,8 @@ subject `writer` on the provenance namespace (`LANCE_PROVENANCE_WRITERS`), which
 
 ## `- { name: LINEAGE_EVENTS_RETENTION_DAYS, value: {{ .Values.services.lineage.eventsRetentionDays | quote }} }`
 
-Durable /events feed retention in days of ARRIVAL time (0 = unbounded), pruned on the relay tick.
+Lineage's record retention in days of ARRIVAL time (0 = unbounded), pruned on the relay tick once the graph backend
+took a row. The commit feed a follower reads is the catalog's door, kept as long as the commit topic's stream keeps it.
 
 ## `{{- with .Values.services.lineage.forward }}`
 

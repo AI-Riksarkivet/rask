@@ -307,13 +307,11 @@ def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_rais
 
 def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_client: TestClient, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> None:
     """A write, a rename, a write and a definition change under the new name, and a drop each announce the table and its
-    namespace by their uuids beside their names, on the lineage event and the control event; lineage's projection keeps
-    them, and the file's ``lineage.dataset_id`` is the table's uuid ([[LH-522]], ADR 0173 §10).
+    namespace by their uuids beside their names, on the lineage event and the control event, and the file's
+    ``lineage.dataset_id`` is the table's uuid ([[LH-522]], ADR 0173 §10).
 
     The drop's event is built after the table is gone, so it names what the door resolved before it acted.
     """
-    from lineage.api.v1.endpoints.events import targeting_view
-
     client = real_ns_client
     control = ControlEmitterDouble()
     monkeypatch.setattr(app_of(client).state, "control_emitter", control, raising=False)
@@ -347,8 +345,6 @@ def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_cl
         "lance_catalog$lh522$u",
         {"lifecycleStateChange": "RENAME", "previousIdentifier": {"namespace": renamed["dataset"]["namespace"], "name": "lance_catalog$lh522$t"}},
     ), renamed
-    projected = [_named(_dataset(targeting_view(event))) for event in bus.events]
-    assert projected == [uuids] * len(bus.events), projected
     assert [named for named in [(e.action, e.object_uuid, e.namespace_uuid) for e in control.events] if named[0].startswith("table_")] == [
         ("table_created", table_uuid, namespace_uuid),
         ("table_renamed", table_uuid, namespace_uuid),
@@ -486,8 +482,6 @@ def test_an_edge_names_the_incarnation_of_each_branch_it_joins(real_ns_client: T
     identifiers = [(edge["in_branch"], edge["in_branch_identifier"], edge["out_branch"], edge["out_branch_identifier"]) for edge in edges]
     source, target = _incarnations(str(created.json()["location"])), _incarnations(location)
     assert identifiers == [("feed", source["feed"], BRANCH, target[BRANCH])], identifiers
-    # The writer's run is the commit's parent, on the edge and in the view a notifier reads (ADR 0191).
-    from lineage.api.v1.endpoints.events import targeting_view
-
-    named = (edges[0]["writer_run_id"], targeting_view(written)["run"]["facets"]["parent"]["run"])
+    # The writer's run is the commit's parent, on the edge and in the event a follower of the feed reads (ADR 0191).
+    named = (edges[0]["writer_run_id"], written["run"]["facets"]["parent"]["run"])
     assert named == (run["x-rask-run-id"], {"runId": run["x-rask-run-id"]}), named

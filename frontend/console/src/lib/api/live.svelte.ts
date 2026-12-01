@@ -14,7 +14,7 @@ import { onMount, untrack } from 'svelte';
  * no evidence for it, which is exactly how a hard-won rule gets "simplified" back out.
  *
  * Nothing here touches any feed. It takes a cursor as an argument, so it is a MECHANISM. The cursors
- * themselves (`lineageTick`, `controlFeed`, …) live in the console's own `feeds.api.ts`.
+ * themselves (`commitTick`, `controlFeed`, …) live in the console's own `feeds.api.ts`.
  *
  * Four rules, and the last two are each here because getting them wrong broke a test:
  *

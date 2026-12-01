@@ -15138,16 +15138,22 @@
         "operationId": "follow_commit_events_management_v1_commit_events_get",
         "parameters": [
           {
-            "description": "The last cursor the caller stored; omitted, the page is the newest `limit` messages.",
+            "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds.",
             "in": "query",
             "name": "since",
             "required": false,
             "schema": {
-              "default": 0,
-              "description": "The last cursor the caller stored; omitted, the page is the newest `limit` messages.",
-              "minimum": 0,
-              "title": "Since",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds.",
+              "title": "Since"
             }
           },
           {

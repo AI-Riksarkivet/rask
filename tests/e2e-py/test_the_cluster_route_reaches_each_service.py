@@ -33,7 +33,8 @@ pytestmark = [pytest.mark.e2e, pytest.mark.edge]
 #: reaches it.
 _PROBES = [
     ("GET", "/api/catalog/management/v1/me"),
-    ("GET", "/api/lineage/events?limit=1"),
+    ("GET", "/api/catalog/management/v1/commit-events?limit=1"),
+    ("GET", "/api/lineage/admin/dlq?limit=1"),
 ]
 
 

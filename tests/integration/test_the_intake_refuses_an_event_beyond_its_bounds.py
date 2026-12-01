@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests.integration.lineage_app import live_catalog, live_lineage, run_event
+from tests.integration.lineage_app import live_catalog, live_lineage, recorded_by_lineage, run_event
 
 
 @pytest.mark.parametrize(
@@ -44,6 +44,6 @@ def test_an_event_beyond_the_intakes_bounds_is_refused_and_records_nothing(
         httpx.Client(base_url=lineage_url, timeout=60) as lineage,
     ):
         answer = lineage.post("/api/v1/lineage", json=event)
-        recorded = [row for row in lineage.get("/events", params={"since": 0}).json()["events"] if row["event"]["run"]["runId"] == run]
+        recorded = recorded_by_lineage(catalog_url, where=f"run_id = '{run}'", columns=["run_id"])
 
     assert (answer.status_code, len(recorded)) == (status, 1 if status == 201 else 0), answer.text

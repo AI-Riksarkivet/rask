@@ -139,9 +139,7 @@ spec:
             - { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.catalog.controlEmit false | quote }} }
             - { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.periodSeconds | quote }} }
             - { name: LANCE_EVENTS_SENT_RETENTION_DAYS, value: {{ required "catalog.eventsRelay.sentRetentionDays is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.sentRetentionDays | quote }} }
-            {{- if .Values.catalog.controlEmit }}
             {{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}
-            {{- end }}
             - { name: LANCE_ERASURE_DEADLINE_DAYS, value: {{ required "catalog.erasure.deadlineDays is required" .Values.catalog.erasure.deadlineDays | quote }} }
             - { name: LANCE_ERASURE_RELEASE_GRACE_DAYS, value: {{ required "catalog.erasure.releaseGraceDays is required" .Values.catalog.erasure.releaseGraceDays | quote }} }
             - { name: LANCE_ERASURE_CLEANUP_WINDOW_DAYS, value: {{ required "maintenance.olderThanDays is required" .Values.maintenance.olderThanDays | quote }} }

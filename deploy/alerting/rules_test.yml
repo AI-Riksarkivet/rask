@@ -26,7 +26,7 @@ tests:
               service: lineage
             exp_annotations:
               summary: "Lineage outbox not draining (depth > 0, nothing drained or refused for 15m)"
-              description: "Durable lineage events are staged and the relay is moving none of them — neither ingesting nor being refused. Provenance is not reaching lineage's feed and the relay, lineage, or the NATS bus is unhealthy. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
+              description: "Durable lineage events are staged and the relay is moving none of them — neither ingesting nor being refused. Provenance is not reaching the commit feed and the relay, lineage, or the NATS bus is unhealthy. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
 
   # 1b. THE REGRESSION THIS GUARD EXISTS FOR. Depth is stuck at 6 AND the graph is refusing events —
   #     measured on the live estate 2026-09-16 as depth 6 / oldest 2.1 days, on a relay that was healthy.
@@ -1270,7 +1270,7 @@ tests:
               service: "catalog"
             exp_annotations:
               summary: "Catalog write announcements are not reaching the bus when announced"
-              description: "A catalog mutation committed to Lance and its announcement did not reach the bus when it was announced, so a pipeline following `/events` has not heard of it. Read `lance.catalog.reason` — `publish` means the bus refused or did not answer, `unsigned` that the catalog had no signing key or the event no canonical form, `derive` that its run id could not be derived while the catalog's key was away, `unbuilt` that its envelope could not be built, a fault of the catalog's own whose `lineage_emit_unbuilt` ERROR log carries the traceback — and `lance.catalog.staged`, `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent"
+              description: "A catalog mutation committed to Lance and its announcement did not reach the bus when it was announced, so a pipeline following the commit feed has not heard of it. Read `lance.catalog.reason` — `publish` means the bus refused or did not answer, `unsigned` that the catalog had no signing key or the event no canonical form, `derive` that its run id could not be derived while the catalog's key was away, `unbuilt` that its envelope could not be built, a fault of the catalog's own whose `lineage_emit_unbuilt` ERROR log carries the traceback — and `lance.catalog.staged`, `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent"
 
   # A re-announced commit pages: only the reconciler announced it (LH-497).
   - interval: 1m
@@ -2516,7 +2516,7 @@ tests:
               service: maintenance
             exp_annotations:
               summary: "Maintenance pass events are not reaching the bus when announced"
-              description: "A maintenance pass committed its reclamation and its lineage event did not reach the bus, so lineage's feed does not record that the pass happened. Read `lance.maintenance.reason` — `unsigned` means the worker had no signing key or no canonical form for the event, `publish` that the bus refused or did not answer — and `lance.maintenance.staged`, `true` when the outbox holds the event for lineage's relay, `false` when it is lost, and the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
+              description: "A maintenance pass committed its reclamation and its lineage event did not reach the bus, so the commit feed does not serve the pass. Read `lance.maintenance.reason` — `unsigned` means the worker had no signing key or no canonical form for the event, `publish` that the bus refused or did not answer — and `lance.maintenance.staged`, `true` when the outbox holds the event for lineage's relay, `false` when it is lost, and the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
 
   # A maintenance lineage event no outbox holds pages at once; one the outbox holds does not page this rule.
   - interval: 1m
@@ -2537,7 +2537,7 @@ tests:
               service: "maintenance"
             exp_annotations:
               summary: "Maintenance lineage events were not published and no outbox holds them"
-              description: "In the last 15 minutes a maintenance pass's lineage event did not reach the bus and no outbox holds it: the worker could not sign it, or the bus refused it before the outbox took it. The reclamation happened and is audited (`expire_versions`), and lineage's feed does not record it. Read the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
+              description: "In the last 15 minutes a maintenance pass's lineage event did not reach the bus and no outbox holds it: the worker could not sign it, or the bus refused it before the outbox took it. The reclamation happened and is audited (`expire_versions`), and the commit feed never serves it. Read the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining"
       - eval_time: 25m
         alertname: MaintenanceLineageEventsLost
         exp_alerts: []

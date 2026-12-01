@@ -186,8 +186,7 @@ _REFUSED_ROWS: Final = frozenset({400, 413, 422})
 #: How many kept parks' payloads one read of the retirement takes. A kept delivery is at most the bus's `max_payload` and
 #: a kept staged event at most `MAX_EVENT_BYTES`, 1 MiB each, so a read holds about this many MiB whatever the table holds.
 _PARKS_PER_READ: Final = 32
-_SUMMARY_COLUMNS: Final = ["event_type", "event_time", "job", "author", "inputs", "outputs", "table_uuids", "namespace_uuids", "unresolved_tables"]
-_FEED_COLUMNS: Final = [*_SUMMARY_COLUMNS, "event"]
+_FEED_COLUMNS: Final = ["event_type", "event_time", "job", "author", "inputs", "outputs", "table_uuids", "namespace_uuids", "event"]
 #: What a bounds probe projects: one fixed-width column, so the catalog sizes its answer without sampling a row.
 _PROBE_COLUMNS: Final = ["received_at"]
 
@@ -796,21 +795,12 @@ class ProvenanceStore:
 
     # ---- reads --------------------------------------------------------------------------------------------
 
-    async def window(self, *, after: int | None = None, since: int | None = None, summary: bool = False) -> FeedWindow:
-        """One read of the feed at its current version: newest first, older than ``after``, or oldest first after ``since``.
-
-        ``summary`` leaves the payload out of every read the window makes. Passing both cursors is a caller error.
-        """
-        if after is not None and since is not None:
-            raise ValueError("a feed read takes `after` or `since`, not both")
+    async def window(self, *, since: int) -> FeedWindow:
+        """One read of the feed at its current version, oldest first after ``since`` (the forwarder's read)."""
         reader = self._reader(FEED)
-        window = FeedWindow(self._run, reader, version=await self._run(reader.table_version), after=after, since=since, summary=summary)
+        window = FeedWindow(self._run, reader, version=await self._run(reader.table_version), since=since)
         await window.open()
         return window
-
-    async def list_events(self, limit: int = 500, *, after: int | None = None, since: int | None = None, summary: bool = False) -> list[EventRecord]:
-        """Feed rows: newest first, older than ``after``, or oldest first after ``since`` (the follower's read)."""
-        return await (await self.window(after=after, since=since, summary=summary)).take(limit)
 
     async def recorded_event(self, key: str) -> dict[str, Any] | None:
         """The payload the feed holds under the row key ``key`` (:func:`feed_key`); ``None`` when it holds none."""
@@ -906,15 +896,11 @@ class FeedWindow:
     A window serves one consumer at a time: its calls are awaited one after another, never gathered.
     """
 
-    def __init__(self, run: _Runner, reader: CatalogTableReader, *, version: int, after: int | None, since: int | None, summary: bool) -> None:
+    def __init__(self, run: _Runner, reader: CatalogTableReader, *, version: int, since: int) -> None:
         self._run = run
         self._reader = reader
         self._version = version
-        self._after = after
         self._since = since
-        self._columns = _SUMMARY_COLUMNS if summary else _FEED_COLUMNS
-        self._summary = summary
-        self._forward = since is not None
         self._buffer: deque[EventRecord] = deque()
         self._bounds: tuple[int, int] | None = None
         self._low, self._high = 1, 0
@@ -946,7 +932,7 @@ class FeedWindow:
         return self._bounds
 
     async def take(self, n: int) -> list[EventRecord]:
-        """The next ``n`` rows in cursor order (oldest first after ``since``, else newest first); fewer once none are left."""
+        """The next ``n`` rows oldest first after ``since``; fewer once none are left."""
         if self._proof is None:
             return await self._run(lambda: self._take(n))
         # The first read goes beside the proof; its rows are handed out only once the bounds it read within hold.
@@ -988,17 +974,13 @@ class FeedWindow:
     def _start(self, row_ids: tuple[int, int] | None) -> None:
         """Read from the start of the cursor within ``row_ids``, the lowest and highest row id the feed holds.
 
-        A seq is a row id plus one, so the bounds are in seqs, ``since`` is the first row id after it and the row below
-        ``after`` is row id ``after - 2``.
+        A seq is a row id plus one, so the bounds are in seqs and ``since`` is the first row id after it.
         """
         self._buffer.clear()
         self._bounds = (row_ids[0] + 1, row_ids[1] + 1) if row_ids else None
         self._low_bound = row_ids[0] if row_ids else 1
         self._low, self._high = row_ids or (1, 0)
-        if self._since is not None:
-            self._low = max(self._low, self._since)
-        elif self._after is not None:
-            self._high = min(self._high, self._after - 2)
+        self._low = max(self._low, self._since)
 
     def _ids(self, *, limit: int | None = None, offset: int | None = None) -> list[int]:
         return _row_ids(self._reader.to_table(columns=_PROBE_COLUMNS, with_row_id=True, limit=limit, offset=offset, version=self._version))
@@ -1010,16 +992,12 @@ class FeedWindow:
     def _take(self, n: int) -> list[EventRecord]:
         width = n - len(self._buffer)
         while len(self._buffer) < n and self._low <= self._high:
-            if self._forward:
-                lo, hi = self._low, min(self._high, self._low + width - 1)
-                self._low = hi + 1
-            else:
-                lo, hi = max(self._low, self._high - width + 1), self._high
-                self._high = lo - 1
+            lo, hi = self._low, min(self._high, self._low + width - 1)
+            self._low = hi + 1
             rows = self._reader.to_table(
-                columns=self._columns, filter=lance_filter(t"_rowid >= {lo} AND _rowid <= {hi}"), limit=hi - lo + 1, with_row_id=True, version=self._version
+                columns=_FEED_COLUMNS, filter=lance_filter(t"_rowid >= {lo} AND _rowid <= {hi}"), limit=hi - lo + 1, with_row_id=True, version=self._version
             )
-            records = sorted((_record_of(row, summary=self._summary) for row in rows.to_pylist()), key=lambda record: record.seq, reverse=not self._forward)
+            records = sorted((_record_of(row) for row in rows.to_pylist()), key=lambda record: record.seq)
             self._buffer.extend(records)
             # A short range met a hole: doubling crosses a hole of `h` ids in about log2(h / n) more reads, and reads at
             # most twice the ids a take needs, the rest waiting in the buffer.
@@ -1027,8 +1005,8 @@ class FeedWindow:
         return [self._buffer.popleft() for _ in range(min(n, len(self._buffer)))]
 
 
-def _record_of(row: dict[str, Any], *, summary: bool) -> EventRecord:
-    payload = json.loads(row["event"]) if not summary and row.get("event") else {}
+def _record_of(row: dict[str, Any]) -> EventRecord:
+    payload = json.loads(row["event"]) if row.get("event") else {}
     return EventRecord(
         seq=int(row["_rowid"]) + 1,
         event_type=row["event_type"],
@@ -1039,6 +1017,5 @@ def _record_of(row: dict[str, Any], *, summary: bool) -> EventRecord:
         outputs=list(row["outputs"] or []),
         table_uuids=list(row["table_uuids"] or []),
         namespace_uuids=list(row["namespace_uuids"] or []),
-        unresolved_tables=list(row["unresolved_tables"] or []),
         event=payload if isinstance(payload, dict) else {},
     )

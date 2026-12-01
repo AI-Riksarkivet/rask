@@ -3,8 +3,8 @@ import { MOCK_CATALOG } from './ports';
 import { ME_ADMIN, ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 
 // Home reads the doors the caller already reads (ADR 0210): the catalog's tables and warehouses,
-// seeded per bearer on the mock catalog; lineage's feed and DLQ, and the catalog's control
-// events, answered in the browser. An estate admin sees the DLQ and the governance changes; anyone else
+// seeded per bearer on the mock catalog; the catalog's commit feed and control events, and lineage's
+// DLQ, answered in the browser. An estate admin sees the DLQ and the governance changes; anyone else
 // gets neither, and the console does not ask for them.
 
 let bearer: string;
@@ -21,13 +21,35 @@ const WAREHOUSE = (id: string, project: string) => ({
 const json = (route: Route, body: unknown) =>
 	route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
+/** A write's announcement on the catalog's commit feed: the envelope the catalog published, with the
+ *  OpenLineage run event it carries. */
 const COMMIT = {
 	seq: 9,
-	event_type: 'COMPLETE',
-	event_time: '2026-11-15T19:11:53Z',
-	job: 'lance-catalog/insert.acme-wh$bronze$orders',
-	author: 'dex~writer',
-	outputs: ['acme-wh$bronze$orders'],
+	event: {
+		specversion: '1.0',
+		datacontenttype: 'application/json',
+		id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a09@COMPLETE',
+		source:
+			'https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py',
+		type: 'rask.lineage.run.complete.v1',
+		subject: 'table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
+		time: '2026-11-15T19:11:53Z',
+		data: {
+			eventType: 'COMPLETE',
+			eventTime: '2026-11-15T19:11:53+00:00',
+			run: {
+				runId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a09',
+				facets: {
+					rask_lance: { operation: 'insert', version: 4 },
+					rask_author: { name: 'dex~writer', sub: 'dex~writer' },
+				},
+			},
+			job: { namespace: 'lance-catalog', name: 'insert.acme-wh$bronze$orders' },
+			outputs: [
+				{ namespace: 'lance-namespace://localhost/api/catalog', name: 'acme-wh$bronze$orders' },
+			],
+		},
+	},
 };
 
 const GRANT_EVENT = {
@@ -63,8 +85,8 @@ async function seedWorld(page: Page): Promise<{ dlqAsked: () => boolean }> {
 			},
 		},
 	});
-	await page.route('**/api/lineage/events?*', (route) =>
-		json(route, { events: [COMMIT], next_cursor: COMMIT.seq }),
+	await page.route('**/api/catalog/management/v1/commit-events?*', (route) =>
+		json(route, { events: [COMMIT], cursor: COMMIT.seq, reset: false }),
 	);
 	let asked = false;
 	await page.route('**/api/lineage/admin/dlq?*', (route) => {
@@ -125,4 +147,23 @@ test('a non-admin’s Home shows their own figures and asks for no admin read', 
 	await expect(page.getByTestId('home-dlq')).toHaveCount(0);
 	await expect(page.getByTestId('home-governance')).toHaveCount(0);
 	expect(world.dlqAsked()).toBe(false);
+});
+
+test('a reader shown none of the newest events says how many were looked at, never that nothing was committed', async ({
+	page,
+}) => {
+	await mockMe(page, ME_MEMBER);
+	await seedWorld(page);
+	const asked: string[] = [];
+	// Registered after the world's own answer, so it is the one the page meets: a feed page serving nothing.
+	await page.route('**/api/catalog/management/v1/commit-events?*', (route) => {
+		asked.push(new URL(route.request().url()).search);
+		return json(route, { events: [], cursor: 500, reset: false });
+	});
+	await page.goto('/');
+
+	await expect(page.getByTestId('home-commits')).toContainText(
+		'None of the newest 500 events is one you may see.',
+	);
+	expect(asked).toContain('?limit=500');
 });

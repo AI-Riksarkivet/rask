@@ -8,14 +8,15 @@ together:
 
 1. Lance holds exactly the commits the drive made, each carrying the run it named and who committed it, and the edge
    list exactly one edge for each input those commits name (criterion 1);
-2. lineage's feed names every version on every ref of the drive's tables, and holds exactly the rows it held when the
-   drive was kept (criterion 4): no version below the tip is unannounced, and nothing was recorded again;
+2. the catalog's commit feed names every version on every ref of the drive's tables, and serves exactly the rows it
+   served when the drive was kept (criterion 4): no version below the tip is unannounced, and nothing was announced
+   again;
 3. estate-wide, nothing parked by lineage's ingest lane from the tenant's creation on, and the lineage outbox is
    drained.
 
 These are the readings XC-090's closes-when names versions_below_tip, unknown_to_graph, the dead-lettered delta and the
-outbox depth, taken where provenance and events are kept (ADR 0158): the commits' `rask.*` properties, the Lance-stored
-feed, edge list and kept parks, and the outboxes. Each is present before it is compared, because the kept drive
+outbox depth, taken where provenance and events are kept: the commits' `rask.*` properties, the commit topic's stream
+the catalog's feed serves (ADR 0231), the Lance-stored edge list and kept parks, and the outboxes. Each is present before it is compared, because the kept drive
 committed versions that name an input and was announced: a soak that reads an emptied tenant fails rather than passing
 on nothing.
 

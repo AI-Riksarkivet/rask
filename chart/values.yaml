@@ -168,14 +168,12 @@ services:
     outbox:
       # -- Maintenance stages each of its lineage events to `s3://<objectStore.bucket>/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.
       enabled: true
-    # Durable /events feed retention, in DAYS of ARRIVAL time (`received_at`, the estate's clock, never the
-    # producer-supplied eventTime). Pruned on the relay tick. 0 = unbounded.
-    #
-    # DAYS, BECAUSE A CONSUMER OF THIS FEED REASONS IN DAYS. A consumer that walks it from a persisted cursor, as a
-    # notifier's catch-up path after an outage does (the bus alone provably misses every external OpenLineage
-    # producer), needs from this number how long an outage the feed survives. 7 is the horizon the deployed feed was
-    # measured holding (2026-08-31 to 2026-09-07, 3,133 rows). Raise it if a consumer's acceptable outage is longer.
-    # -- Days of arrival time the durable /events feed keeps, pruned on the relay tick; bounds how long a consumer's outage it survives. 0 is unbounded.
+    # Retention of lineage's record of the events it took in, in DAYS of ARRIVAL time (`received_at`, the estate's
+    # clock, never the producer-supplied eventTime). Pruned on the relay tick, and a row the graph backend has not taken
+    # yet is kept. 0 = unbounded. The commit feed a follower reads is the catalog's door
+    # (`GET /management/v1/commit-events`, ADR 0231), whose retention is the commit topic's stream's
+    # (`nats.streamMaxAgeSeconds`), not this one.
+    # -- Days of arrival time lineage keeps a recorded event, pruned on the relay tick once the graph backend took it. 0 is unbounded.
     eventsRetentionDays: 7
     # The forwarder (ADR 0158): the lineage graph is bring-your-own, and the relay tick sends every event lineage
     # records, as standard OpenLineage over the HTTP transport, to the backend `url` names (Marquez, DataHub,

@@ -1,8 +1,8 @@
 """Criterion 4, events are correct, read off one drive of the shared scenario (XC-094, `byo_scenario`).
 
 Delivery durability is proven elsewhere (the events-owed tests and the chaos drills); that an event arrives says nothing about
-whether what arrived is right. This module captures every event the scenario causes, as the bus stored it and as
-lineage's feed serves it, and holds them to six claims:
+whether what arrived is right. This module captures every event the scenario causes, as the bus stored it and as the
+catalog's commit feed serves it, and holds them to six claims:
 
 1. each is the shape its contract writes: an OpenLineage event validates against the 2-0-2 schema, its
    `rask_signature` facet against `spec/facets/rask/RaskSignatureRunFacet.json`, and each `rask_lance` and `rask_author`
@@ -11,20 +11,22 @@ lineage's feed serves it, and holds them to six claims:
    the control envelope (`lakehouse.events.control_events.CatalogControlEvent`); and each rides the bus in the CloudEvent its
    contract derives from it (`docs/COMMIT-EVENTS.md` § The envelope on the bus), stored under that envelope's id, the
    message id a stream deduplicates on ([[XC-199]]);
-2. lineage recorded each as the person who called the catalog's door: the author is that person's principal, the
-   project is the tenant, and the catalog signed it on their behalf;
+2. the catalog announced each as the person who called its door: the author is that person's principal, the project
+   is the tenant, and the catalog signed it on their behalf;
 3. each names whom it is about the way a notifier targets it (`docs/COMMIT-EVENTS.md`): a `grant_added` control event
    names the person it grants as `extra.subject`, so each person the drive granted something is named by exactly those
    grants, and a lineage event names each table it wrote by the uuid the catalog's DescribeTable answers for that table
    (`rask_lance.tableUuid`), which no rename moves;
-4. each is recorded once, and a redelivery of the very bytes the bus stored adds no feed row;
-5. a forged copy with its signature dropped, on either lane, is recorded by nobody, and the catalog, which subscribes to
-   its own control lane, keeps the forged control event out of the feed it serves (`GET /management/v1/events`,
-   [[CTL-32]]);
+4. each is served once, and a redelivery of the very bytes the bus stored is served again under the event's own
+   envelope id, which is how a follower of an at-least-once feed knows it for the event it has already handled
+   (`docs/COMMIT-EVENTS.md` § Delivery);
+5. a forged copy with its signature dropped, on either lane, is served by neither of the catalog's feeds: its commit
+   feed passes the forged run over, and the catalog, which subscribes to its own control lane, keeps the forged control
+   event out of the feed it serves (`GET /management/v1/events`, [[CTL-32]]);
 6. nothing the scenario caused, nor the redelivery and forgeries above, was parked by lineage's ingest lane or stayed
    staged in the outbox.
 
-WHAT IS NOT CLAIMED, and why. The edge list has no door of its own, so (4) reads the feed, which shows every row. Refusing a publish from a client the bus does not admit is the bus's own work (operator mode,
+WHAT IS NOT CLAIMED, and why. (4) reads the commit feed, which serves every message of the stream the caller may see. Refusing a publish from a client the bus does not admit is the bus's own work (operator mode,
 proven by `test_nats_admits_each_client_only_to_its_own_subjects.py`), and both targets run the bus with it off
 (XC-159, #650, parked), so (5) rests on the signature alone. The dead-letter counter counts what the lane keeps in the
 provenance namespace's `refusals` table, in a telemetry store the kind lane does not run, so (6) reads the table
@@ -58,6 +60,7 @@ import byo_scenario as scenario
 import pytest
 from bus import BusMessage
 from byo_scenario import Identity, ScenarioRun, Tenant
+from commit_feed import head, lance_facet, lineage_event, read_forward, written
 from correctness import feed_of, parked_since, settled_outbox_depth, uuids_of
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, ValidationError
@@ -95,7 +98,7 @@ pytestmark = [
 
 
 class Captured(BaseModel):
-    """What the drive caused, read once it ended: the feed's rows over its two tables, oldest first, and the
+    """What the drive caused, read once it ended: the commit feed's rows over its two tables, oldest first, and the
     tenant's messages on each lane as the bus stored them."""
 
     feed: list[dict[str, Any]]
@@ -104,13 +107,15 @@ class Captured(BaseModel):
 
 
 class Redelivery(BaseModel):
-    """What publishing cleaned's insert again changed: the feed rows recorded for it after that publish."""
+    """What publishing cleaned's insert again changed: the envelope ids of the commit feed's rows for it after that
+    publish, and the envelope id the bus first stored it under."""
 
-    landed: list[int]
+    served: list[str]
+    stored_id: str
 
 
 class Forgeries(BaseModel):
-    """Where the two forgeries went: the feed rows recorded for the forged run, and the catalog's own control feed rows
+    """Where the two forgeries went: the commit feed's rows for the forged run, and the catalog's own control feed rows
     for the forged control event."""
 
     recorded: list[int]
@@ -142,28 +147,21 @@ def _facets(event: dict[str, Any]) -> dict[str, Any]:
     return facets if isinstance(facets, dict) else {}
 
 
-def _written(event: dict[str, Any]) -> list[dict[str, Any]]:
-    """The datasets an OpenLineage event says it wrote: its outputs, or the dataset a static change names."""
-    outputs = [item for item in event.get("outputs") or [] if isinstance(item, dict)]
-    dataset = event.get("dataset")
-    return [*outputs, dataset] if isinstance(dataset, dict) else outputs
-
-
 def _tables_of(event: dict[str, Any]) -> set[str]:
     """The tables an OpenLineage event says it wrote."""
-    names = (dataset.get("name") for dataset in _written(event))
+    names = (dataset.get("name") for dataset in written(event))
     return {name for name in names if isinstance(name, str)}
 
 
 def _uuids_named(event: dict[str, Any]) -> dict[str, str | None]:
     """Each table an OpenLineage event says it wrote, mapped to the `tableUuid` its dataset's `rask_lance` facet carries."""
-    return {str(dataset.get("name")): dataset_uuids(dataset).table_uuid for dataset in _written(event)}
+    return {str(dataset.get("name")): dataset_uuids(dataset).table_uuid for dataset in written(event)}
 
 
 def _commit(row: dict[str, Any]) -> tuple[str, str, int | None]:
     """``(table, operation, version)`` a feed row announces; a static change names no version."""
-    facet = scenario.lance_facet(row)
-    return (row["outputs"][0], str(facet.get("operation")), facet.get("version"))
+    facet = lance_facet(row)
+    return (str(written(lineage_event(row))[0]["name"]), str(facet.get("operation")), facet.get("version"))
 
 
 def _openlineage_errors(event: dict[str, Any]) -> list[str]:
@@ -197,8 +195,8 @@ def _envelope_of(event: dict[str, Any]) -> dict[str, Any]:
             "time": _instant(event["occurred_at"]),
         }
     state = event.get("eventType", "COMPLETE")
-    written = _written(event)
-    uuid = dataset_uuids(written[0]).table_uuid if len(written) == 1 else None
+    datasets = written(event)
+    uuid = dataset_uuids(datasets[0]).table_uuid if len(datasets) == 1 else None
     return {
         "id": f"{event_identity(event)}@{state}",
         "source": event["producer"],
@@ -270,20 +268,23 @@ def captured(byo_tenant: Tenant, byo_run: ScenarioRun) -> Captured:
 @pytest.fixture(scope="module")
 def redelivery(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> Redelivery:
     """Cleaned's insert, published again as the bus stored it: signature and CloudEvent id intact, without the
-    `Nats-Msg-Id` the stream would drop it on, so lineage receives it a second time. That is the at-least-once path
-    every consumer takes when a relay re-publishes or a broker redelivers."""
+    `Nats-Msg-Id` the stream would drop it on, so the stream holds it a second time. That is the at-least-once path
+    every follower takes when a relay re-publishes or a reconcile announces a commit again. Lineage's lane takes it too,
+    so the parks (6) read is held to it."""
     pipeline = byo_tenant.pipeline
     insert = [row for row in captured.feed if _commit(row) == (byo_run.cleaned_table, "insert", 2)]
     assert len(insert) == 1, f"the feed holds {len(insert)} rows for cleaned's insert"
-    identity = event_identity(insert[0]["event"])
+    identity = event_identity(lineage_event(insert[0]))
     stored = [message for message in captured.lineage if event_identity(message.event) == identity]
     assert len(stored) == 1, f"the bus holds {len(stored)} messages for cleaned's insert"
 
-    cursor = scenario.feed_start(pipeline)
+    cursor = head(pipeline)
     seq = bus.publish(LINEAGE_TOPIC, stored[0].envelope, msg_id=None)
     bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), seq, within=scenario.SETTLE_SECONDS)
-    landed = scenario.read_forward(pipeline, since=cursor, table=byo_run.cleaned_table)
-    return Redelivery(landed=[int(row["seq"]) for row in landed if event_identity(row["event"]) == identity])
+    landed = read_forward(pipeline, since=cursor, table=byo_run.cleaned_table)
+    return Redelivery(
+        served=[str(row["event"]["id"]) for row in landed if event_identity(lineage_event(row)) == identity], stored_id=str(stored[0].envelope["id"])
+    )
 
 
 @pytest.fixture(scope="module")
@@ -307,7 +308,7 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
     forged_grant = uuid.uuid4().hex
     control_event = {key: value for key, value in grant.event.items() if key != "rask_signature"} | {"event_id": forged_grant}
 
-    cursor = scenario.feed_start(pipeline)
+    cursor = head(pipeline)
     lineage_envelope, lineage_id = _forged(insert[0], run_event)
     control_envelope, control_id = _forged(grant, control_event)
     lineage_seq = bus.publish(LINEAGE_TOPIC, lineage_envelope, msg_id=lineage_id)
@@ -319,7 +320,7 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
     kept = _kept_by_the_catalog(byo_tenant.admin, forged=forged_grant, marker=marker)
     return Forgeries(
         recorded=[
-            int(row["seq"]) for row in scenario.read_forward(pipeline, since=cursor, table=byo_run.cleaned_table) if event_identity(row["event"]) == forged_run
+            int(row["seq"]) for row in read_forward(pipeline, since=cursor, table=byo_run.cleaned_table) if event_identity(lineage_event(row)) == forged_run
         ],
         kept=kept,
     )
@@ -327,7 +328,7 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
 
 def test_every_event_is_the_shape_its_contract_writes(captured: Captured) -> None:
     published = [(f"bus {message.stream} #{message.seq}", message.event) for message in captured.lineage]
-    served = [(f"feed #{row['seq']}", row["event"]) for row in captured.feed]
+    served = [(f"feed #{row['seq']}", lineage_event(row)) for row in captured.feed]
     errors = [
         f"{where}: {error}"
         for where, event in published + served
@@ -344,7 +345,7 @@ def test_every_event_is_the_shape_its_contract_writes(captured: Captured) -> Non
     assert errors == []
 
 
-def test_lineage_recorded_each_event_as_the_person_who_called_the_catalogs_door(captured: Captured, byo_tenant: Tenant) -> None:
+def test_the_catalog_announced_each_event_as_the_person_who_called_its_door(captured: Captured, byo_tenant: Tenant) -> None:
     """The pipeline made every commit. The catalog signs as itself on behalf of the person it authenticated, so its
     signature names that person."""
     pipeline = byo_tenant.pipeline.principal
@@ -361,7 +362,7 @@ def test_lineage_recorded_each_event_as_the_person_who_called_the_catalogs_door(
         }
 
     expected = {"author": pipeline, "project": byo_tenant.project, "signer": CATALOG_SIGNER, "for": pipeline}
-    recorded = {row["seq"]: stamp(row["event"], scenario.lance_facet(row).get("project")) for row in captured.feed}
+    recorded = {row["seq"]: stamp(lineage_event(row), lance_facet(row).get("project")) for row in captured.feed}
     announced = {
         message.seq: (
             message.event.get("actor") in people,
@@ -385,7 +386,7 @@ def test_each_event_names_the_person_it_grants_and_the_table_it_wrote_by_the_uui
     tenant = byo_tenant
     uuids = uuids_of(tenant.pipeline, (byo_run.raw_table, byo_run.cleaned_table))
     events = [(f"bus {message.stream} #{message.seq}", message.event) for message in captured.lineage]
-    events += [(f"feed #{row['seq']}", row["event"]) for row in captured.feed]
+    events += [(f"feed #{row['seq']}", lineage_event(row)) for row in captured.feed]
 
     granted = {
         part: sorted((_named(message.event), str((message.event.get("extra") or {}).get("relation"))) for message in _grants_to(captured, person))
@@ -402,10 +403,11 @@ def test_each_event_names_the_person_it_grants_and_the_table_it_wrote_by_the_uui
     assert named == {where: {table: uuids.get(table) for table in written} for where, written in named.items()}
 
 
-def test_each_event_is_recorded_once_and_a_redelivery_of_its_bytes_adds_nothing(captured: Captured, byo_run: ScenarioRun, redelivery: Redelivery) -> None:
-    """Each event once, and each table's commits each once, compared in version order: arrival order is no contract
-    (`docs/COMMIT-EVENTS.md` § Delivery), and lineage records several deliveries at once."""
-    keys = Counter((event_identity(row["event"]), row["event_type"]) for row in captured.feed)
+def test_each_event_is_served_once_and_a_redelivery_is_served_under_its_own_id(captured: Captured, byo_run: ScenarioRun, redelivery: Redelivery) -> None:
+    """Each event once, by its envelope id, and each table's commits each once, compared in version order: arrival order
+    is no contract (`docs/COMMIT-EVENTS.md` § Delivery). A redelivery of the bytes the bus stored is served again, under
+    the id the bus first stored it under, so a follower keyed on the id acts on the event once."""
+    keys = Counter(str(row["event"]["id"]) for row in captured.feed)
     commits = {
         table: sorted(
             ((operation, version) for named, operation, version in map(_commit, captured.feed) if named == table),
@@ -419,10 +421,10 @@ def test_each_event_is_recorded_once_and_a_redelivery_of_its_bytes_adds_nothing(
         byo_run.raw_table: [("declare_table", None), ("create_table", 1), ("insert", 2)],
         byo_run.cleaned_table: [("create_table", 1), ("insert", 2), ("insert", 3)],
     }
-    assert redelivery.landed == []
+    assert redelivery.served == [redelivery.stored_id]
 
 
-def test_a_forged_copy_with_its_signature_dropped_is_recorded_by_nobody(forgeries: Forgeries) -> None:
+def test_a_forged_copy_with_its_signature_dropped_is_served_by_neither_of_the_catalogs_feeds(forgeries: Forgeries) -> None:
     assert (forgeries.recorded, forgeries.kept) == ([], [])
 
 

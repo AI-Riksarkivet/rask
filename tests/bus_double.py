@@ -91,7 +91,7 @@ class BusDouble(Bus):
         self._expired_through = max(self._expired_through, sequence)
 
     @override
-    async def read(self, stream: str, subject: str, *, after: int, limit: int) -> StreamPage:
+    async def read(self, stream: str, subject: str, *, after: int, limit: int, oldest: bool = False) -> StreamPage:
         """What the stream of what was taken holds on ``subject`` after ``after``, paged by `lakehouse.events.bus.StreamPage`'s
         own rules: the subject's end is its last message the stream still holds, as the bus answers it.
 
@@ -102,7 +102,7 @@ class BusDouble(Bus):
             raise BusUnavailableError(f"this process is not connected to the bus: {subject} was not read")
         held = [(n, sent) for n, sent in enumerate(self.sent, start=1) if sent.topic == subject and n > self._expired_through]
         end = held[-1][0] if held else 0
-        place = StreamPage.first_place(after, end, limit)
+        place = StreamPage.first_place(after, end, limit, oldest=oldest)
         page = [] if place is None else [(n, sent) for n, sent in held if n > place][:limit]
         messages = [Delivery(subject=subject, body=json.dumps(sent.envelope).encode(), sequence=n, attempt=1) for n, sent in page]
         return StreamPage.of(after, end, messages)

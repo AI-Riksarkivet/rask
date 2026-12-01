@@ -1,14 +1,12 @@
 import * as v from 'valibot';
 import { catalogJSON } from '#lib/doors.ts';
 import { authorizedFetch } from '#lib/api/client.ts';
-import { lineagePulse, POLL_MS, PROBE_TIMEOUT_MS, type LineagePulse } from '#lib/api/runs-feed.ts';
+import { commitPulse, POLL_MS, PROBE_TIMEOUT_MS, type CommitPulse } from '#lib/api/commit-feed.ts';
 import { query } from '#lib/reads.svelte.ts';
 import { page } from '$app/state';
 import { isEstateAdmin } from '#lib/estate-admin.ts';
-import { LINEAGE_API } from '#lib/upstreams.ts';
+import { CATALOG_API } from '#lib/upstreams.ts';
 import { EventsEnvelopeSchema, readEvent, type FeedEntry } from '#lib/admin/control.ts';
-
-export type { LineagePulse } from '#lib/api/runs-feed.ts';
 
 /**
  * The console's LIVE CURSORS — generators that say *when the estate changed*, so a panel re-reads
@@ -17,17 +15,17 @@ export type { LineagePulse } from '#lib/api/runs-feed.ts';
  *
  * Two event sources, deliberately, and each surface picks the one that actually reports its changes:
  *
- *  - `lineageFeed` — `GET /events?since=` on the lineage plane, followed forward from the feed's head.
- *    **Governed per subject**: an event is returned only if the caller `can_get_metadata` on every
- *    dataset it references, so a non-admin gets a real live feed and never learns that an event they
- *    cannot see exists. Everything data-shaped (tables, namespaces, runs, the lineage DAG, the outbox
- *    backlog) hangs off this.
+ *  - `commitFeed` — the catalog's commit feed, `GET /management/v1/commit-events?since=`, followed
+ *    forward from the stream's head. **Judged per caller**: an announcement is served only if the
+ *    caller `can_get_metadata` on every table it names, so a non-admin gets a real live feed and never
+ *    learns that a commit they cannot see exists. Everything data-shaped (tables, namespaces, the
+ *    lineage DAG, the outbox backlog) hangs off this.
  *  - `controlFeed` — `GET /management/v1/events?since=` on the catalog control plane, which is
  *    **estate-admin gated** (`can_observe_events` on the FGA root) and reports *governance* mutations:
- *    warehouses, tenants, grants. Those never touch a dataset, so they never move the lineage cursor.
+ *    warehouses, tenants, grants. Those never touch a dataset, so they never move the commit cursor.
  *
  * NEVER THROW. A probe that fails does not throw and does not end the stream; every consuming panel
- * renders its own honest sign-in / denied / offline state from its own read's status. The lineage
+ * renders its own honest sign-in / denied / offline state from its own read's status. The commit
  * pulse simply does not tick; the control feed yields the failure for the events page to say, and
  * ends only on a 403.
  */
@@ -122,7 +120,7 @@ export const controlFeed = query.live(async function* (): AsyncGenerator<Control
 	}
 });
 
-/** THE lineage feed — the cursor every data-shaped panel and the bell re-read on. */
-export const lineageFeed = query.live(function (): AsyncGenerator<LineagePulse> {
-	return lineagePulse({ lineageApi: LINEAGE_API, fetch: authorizedFetch });
+/** THE commit feed — the cursor every data-shaped panel re-reads on. */
+export const commitFeed = query.live(function (): AsyncGenerator<CommitPulse> {
+	return commitPulse({ catalogApi: CATALOG_API, fetch: authorizedFetch });
 });

@@ -68,11 +68,12 @@ def _signers(docs: tuple[dict, ...]) -> list[str]:
 
 
 #: The apps that host a signature door, and whether one of their doors takes control events: maintenance's worker, whose
-#: write-event lane runs while MAINTENANCE_ARRIVAL_ENABLED is true, and the catalog, which follows the control events it
-#: publishes while LANCE_CONTROL_EMIT_ENABLED is true ([[CTL-32]]).
+#: write-event lane runs while MAINTENANCE_ARRIVAL_ENABLED is true, and the catalog, which serves the commit feed in
+#: every deploy mode (ADR 0231) and follows the control events it publishes while LANCE_CONTROL_EMIT_ENABLED is true
+#: ([[CTL-32]]).
 _DOOR_APPS = {"maintenance.worker": False, "catalog.main:app": True}
 #: The env switch a door's lane waits on, for the apps whose door is conditional.
-_DOOR_SWITCH = {"maintenance.worker": "MAINTENANCE_ARRIVAL_ENABLED", "catalog.main:app": "LANCE_CONTROL_EMIT_ENABLED"}
+_DOOR_SWITCH = {"maintenance.worker": "MAINTENANCE_ARRIVAL_ENABLED"}
 _DOOR_ENV = ("RASK_SIGNATURE_DOORS", "RASK_EVENT_SIGNERS", "RASK_EVENT_DELEGATORS", "RASK_CONTROL_SIGNER_ROLES")
 #: The door hosts each case names, so a values change that stops rendering one fails the case rather than shrinking it.
 _CONTROL_HOSTS = frozenset({"Deployment/rask-catalog"})
@@ -163,6 +164,8 @@ def test_a_store_nothing_seeds_is_refused_until_the_operator_attests_its_signing
     ("overlay", "enforced", "doors", "door_hosts"),
     [
         pytest.param((), True, "enforce", _ALL_HOSTS, id="lineage-on-and-the-doors-enforcing-by-default-with-the-store-and-auth"),
+        # The commit feed verifies what it serves whether or not the catalog follows its control topic.
+        pytest.param(("--set", "catalog.controlEmit=false"), True, "enforce", _ALL_HOSTS, id="the-commit-feed-verifies-with-control-events-off"),
         # maintenance off is the e2e-stack lane's overlay: a control-event service that is not deployed holds an empty role, which
         # blocks no mode because nothing it would sign can arrive.
         pytest.param(

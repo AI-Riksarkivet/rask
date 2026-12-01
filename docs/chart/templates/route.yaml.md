@@ -49,7 +49,7 @@ rule order.
 | Public prefix | Service | Path at the service |
 | --- | --- | --- |
 | `/api/catalog/v1`, `/api/catalog/management/v1` | `<fullname>-catalog` | unchanged; the catalog strips `/api/catalog` |
-| `/api/lineage/events`, `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<fullname>-lineage` | `/events`, `/api/v1/lineage`, `/admin/dlq` |
+| `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<fullname>-lineage` | `/api/v1/lineage`, `/admin/dlq` |
 | `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json`, under `docs.enabled` only | each of the two | as its row above |
 
 No row publishes a service's root. A pod answers routes for its own platform (the kubelet's `/livez` and `/readyz`),

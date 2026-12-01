@@ -325,7 +325,7 @@ address, token, scrape job, alert or network peer (ADR 0189).
   anywhere and dials nothing.
 - **The cluster route** (`templates/route.yaml`) — Gateway API HTTPRoutes on the platform's Gateway
   (`route.parentRefs`): `<release>-api` sends each door a service publishes (the catalog's `/v1` and `/management/v1`,
-  lineage's feed, intake, parks and derived tables; never a probe) to
+  lineage's intake and parks; never a probe) to
   its service under its public prefix, with a `URLRewrite` `ReplacePrefixMatch` where the service mounts another path
   (the table is `rask.apiRoutes` in `_helpers.tpl`), and
   `<release>-dex`, rendered only with `auth.enabled` and `dex.enabled`, sends `/dex` to the development Dex. Both

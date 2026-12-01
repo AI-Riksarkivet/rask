@@ -55,8 +55,8 @@ class _Feed:
     async def cursor(self, follower: str) -> int:
         return self.cursors.get(follower, 0)
 
-    async def window(self, *, after: int | None = None, since: int | None = None, summary: bool = False) -> FeedWindow:
-        return cast("FeedWindow", _Window([EventRecord(seq=1, event=EVENT)] if (since or 0) < 1 else []))
+    async def window(self, *, since: int) -> FeedWindow:
+        return cast("FeedWindow", _Window([EventRecord(seq=1, event=EVENT)] if since < 1 else []))
 
     async def advance_cursor(self, follower: str, seq: int) -> None:
         self.cursors[follower] = seq

@@ -2,7 +2,7 @@
 
 Every write the catalog commits is announced after the commit, signed with the catalog's own key: its lineage event
 (`catalog.core.lineage_emit`) and its control events (`lakehouse.events.control_emit`). A holder without its key withholds
-both, so a write it took would stay committed and be told to nobody: not lineage's feed, not the edge list, not a
+both, so a write it took would stay committed and be told to nobody: not the commit feed, not the edge list, not a
 pipeline following them, not a person. While the key is unresolved the catalog therefore refuses every write it would
 announce, ServiceUnavailable before the commit, classifying a write the way the read-only window does
 (`maintenance_mode.is_mutating`: by the route it matches, never by its path text, and fail-closed). Its readiness says why meanwhile (`signing_ready_check`), and a missing

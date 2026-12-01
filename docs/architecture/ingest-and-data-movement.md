@@ -11,8 +11,9 @@ moves no data between tables ([ADR 0155](../adr/0155-the-medallion-is-tier-gover
   reaches a table from any client that speaks the namespace doors, as the live lane
   `tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py` does with stock pylance.
 - **Moving data between tables is the user's pipeline.** It writes the next table through the same doors. The catalog
-  announces every committed write on lineage, and the pipeline reads those announcements from lineage's durable
-  `GET /events` with its own token, then decides what to run ([LINEAGE.md](../LINEAGE.md)). What the catalog enforces on
+  announces every committed write, and the pipeline reads those announcements from the catalog's commit feed
+  (`GET /management/v1/commit-events`) with its own token, then decides what to run
+  ([COMMIT-EVENTS.md](../COMMIT-EVENTS.md)). What the catalog enforces on
   those writes is [Write Governance](../WRITE-GOVERNANCE.md).
 - **Annotation output and readiness**:
   [ADR 0131](../adr/0131-annotations-are-derived-and-readiness-is-the-published-tag.md): an annotation is derived data,

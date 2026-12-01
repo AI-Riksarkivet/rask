@@ -1,6 +1,6 @@
 ---
 name: rask-notifications
-description: The producer's side of the targeting contract the lakehouse's events publish for any notifier (docs/COMMIT-EVENTS.md § Telling people) — what a feature must emit so a person CAN be told. The decision procedure (AUTHOR/ORIGINATOR/WATCH/GRANT_ADDED/GRANT_REVOKED/ERASURE_RELEASE_SCHEDULED), each lane's producer requirements, and the five producer traps (an emitted event that names nobody, or that lineage's feed refuses). Use when adding a feature whose outcome a person should hear about; when someone "should have been told" and was not; when adding a `ControlAction`; when emitting an OpenLineage run event from any service; or when wiring a new producer into `lineage.events.v1` / `catalog.control.v1`.
+description: The producer's side of the targeting contract the lakehouse's events publish for any notifier (docs/COMMIT-EVENTS.md § Telling people) — what a feature must emit so a person CAN be told. The decision procedure (AUTHOR/ORIGINATOR/WATCH/GRANT_ADDED/GRANT_REVOKED/ERASURE_RELEASE_SCHEDULED), each lane's producer requirements, and the five producer traps (an emitted event that names nobody, or that the commit feed passes over). Use when adding a feature whose outcome a person should hear about; when someone "should have been told" and was not; when adding a `ControlAction`; when emitting an OpenLineage run event from any service; or when wiring a new producer into `lineage.events.v1` / `catalog.control.v1`.
 ---
 
 # rask notifications — what a producer must emit so a person can be told
@@ -8,8 +8,8 @@ description: The producer's side of the targeting contract the lakehouse's event
 **The lakehouse emits; a notifier delivers** (ADR 0190, ADR 0193). The lakehouse runs no notifier, and this repository
 hosts none: the console's bell is a browser-side log of the reader's own writes, never a feed of what the lakehouse did.
 The lakehouse publishes its events, the fields in them that name whom each is about, and the verbs a notifier asks
-before it tells anyone (`can_be_notified` through the catalog's decision door, the whole run feed at
-`GET /events/projection` for an `event_reader`). That contract lives in `docs/COMMIT-EVENTS.md` § Telling people, and a
+before it tells anyone (`can_be_notified` through the catalog's decision door, the whole commit feed at the catalog's
+`GET /management/v1/commit-events` for an `event_reader`). That contract lives in `docs/COMMIT-EVENTS.md` § Telling people, and a
 client reads it from there, importing nothing of the lakehouse's; inside the lakehouse its producers and doors share
 one definition of it (`lakehouse.events.control_events`, `lakehouse.events.lineage_events`, `lakehouse.governed.subjects`,
 `lakehouse.events.signature_doors`). This skill is the producer's side of it.
@@ -71,8 +71,8 @@ ack is a SUCCESS, so nothing anywhere reports the loss: the estate's most expens
 4. **≥1 output, each naming its table's uuid.** A notifier asks `can_be_notified` (and renders on `can_get_metadata`)
    on `table:<uuid>`, the uuid the output's own `rask_lance` facet carries (`tableUuid`, ADR 0173 §10, [[LH-522]],
    [[LH-524]]). An output without one names no object any grant could reach. The catalog and maintenance stamp the
-   uuids, lineage's HTTP door resolves an outside producer's names as its token, and `/events/projection` keeps each
-   output's `rask_lance` facet.
+   uuids, and the commit feed serves the event as signed, each output's `rask_lance` facet with it; an event naming a
+   dataset with no table uuid is served to the event-feed account alone.
 
 **And the event is SIGNED.** Lineage verifies the `rask_signature` of every event on the bus and in the outbox
 (wherever auth is on; there is no switch) and refuses what does not verify (trap 5). A notifier verifies the same signature
@@ -230,8 +230,9 @@ the action names it reads must survive a member it does not know, since the lake
    bus and outbox event against the keys its signers publish and refuses one with no signature, an identity outside
    `RASK_EVENT_SIGNERS`, a signer that is not its stamped author (only the catalog signs for a person), or bytes that do
    not verify. The refusal is an ACK counted by lineage's signature-refused series (`lineage.core.metrics`): never
-   retried, parked or recorded, and the only alert excludes `unsigned` and `signer`. A notifier that does not enforce
-   would tell a person about a run lineage's feed does not hold. **A new lineage-lane producer is a `lance.signers`
+   retried, parked or recorded, and the only alert excludes `unsigned` and `signer`. The catalog's commit feed passes
+   the same events over (`RASK_SIGNATURE_DOORS`), so a notifier reading the bus without enforcing would tell a person
+   about a run the feed does not serve. **A new lineage-lane producer is a `lance.signers`
    entry in the chart** (it mints the pair, sets `RASK_SIGNING_IDENTITY` and lists the identity in `RASK_EVENT_SIGNERS`)
    that calls `attach_signature` on every event it emits and emits nothing while its key is unresolved
    (`SigningKeyUnavailableError`). Worked reference: `services/maintenance/src/maintenance/core/lineage_emit.py`.

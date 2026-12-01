@@ -17,7 +17,7 @@ What this drives, for real:
      `publish_with_outbox` does for a producer, in the window AFTER its commit,
   2. the OS kills it with SIGKILL (-9) before it can publish or drop — no cleanup, no finally, no flush,
   3. the staged object must SURVIVE on object storage (the durable copy is all that is left),
-  4. the relay tick must drain it into lineage's durable `/events` feed,
+  4. the relay tick must drain it, re-publishing it on the commit topic, where the catalog's commit feed serves it,
   5. the outbox must end empty (the recovered object is removed, not left to re-ingest forever).
 
 THE STAGED EVENT IS SIGNED, because an estate that enforces signing ([[LH-064]]) refuses and retires an event no listed signer's
@@ -41,6 +41,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 
+import commit_feed
 import pytest
 import requests
 from liveness import skip_unless_live
@@ -80,18 +81,25 @@ PROBE_TABLE = "e2e_crash_ds"
 pytestmark = pytest.mark.e2e
 
 
-def _feed_rows(lineage: str, run_id: str) -> list[dict]:
-    """The `/events` rows for ``run_id``, read through lineage's governed feed as the probe table's owner.
+class _Owner:
+    """The probe table's owner as a reader of the commit feed: a session carrying its bearer."""
 
-    RECOVERY, NOT DRAINAGE: a non-zero `outbox_drained` only says the relay counted the event, and the feed
-    row is what a follower of `/events` acts on. Scoped to the probe's table, newest first, so a fresh run is
-    on the first page.
+    def __init__(self) -> None:
+        self.http = requests.Session()
+        token = bearer()
+        if token:
+            self.http.headers["Authorization"] = f"Bearer {token}"
+
+
+def _feed_rows(run_id: str, *, since: commit_feed.Cursor) -> list[dict]:
+    """The commit feed's rows for ``run_id`` after ``since``, the head taken before the producer staged, read forward
+    over the probe's table as its owner.
+
+    RECOVERY, NOT DRAINAGE: a non-zero `outbox_drained` only says the relay counted the event, and the feed row is
+    what a follower acts on.
     """
-    token = bearer()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    resp = requests.get(f"{lineage}/events", params={"table": f"{PROBE_NAMESPACE}${PROBE_TABLE}", "limit": 500}, headers=headers, timeout=30)
-    assert resp.status_code == 200, f"GET /events answered {resp.status_code}: {resp.text[:300]}"
-    return [row for row in resp.json()["events"] if (row.get("event", {}).get("run") or {}).get("runId") == run_id]
+    read = commit_feed.read_forward(_Owner(), since=since, table=f"{PROBE_NAMESPACE}${PROBE_TABLE}")
+    return [row for row in read if (commit_feed.lineage_event(row).get("run") or {}).get("runId") == run_id]
 
 
 def _signing_key() -> SigningKey | None:
@@ -219,7 +227,8 @@ def _await_the_relay(run_id: str, *, budget_seconds: float = 420.0, gap: float =
     return False
 
 
-def test_sigkilled_producer_loses_nothing(lineage: str) -> None:
+@pytest.mark.usefixtures("lineage")
+def test_sigkilled_producer_loses_nothing() -> None:
     # A FRESH run id per invocation. A run id that repeated across runs would already be in the feed after
     # the first run, and "the relay recovered it into the feed" would then pass VACUOUSLY even if the relay
     # did nothing at all. The pre-flight assertion below is what catches that; keep both.
@@ -256,7 +265,9 @@ def test_sigkilled_producer_loses_nothing(lineage: str) -> None:
         event = attach_signature(event, key=key, identity=SIGNING_IDENTITY, on_behalf_of=author or "e2e")
     event_json = json.dumps(event)
 
-    # 1-2. a REAL producer stages, then the OS kills it dead inside the commit→publish window.
+    # 1-2. a REAL producer stages, then the OS kills it dead inside the commit→publish window. The feed is followed
+    # from its head before, so whatever reaches it after is read however busy the stream is.
+    since = commit_feed.head(_Owner())
     _kill_producer_mid_flight(event_json, run_id)
 
     # 3. The durable copy is all that survived the kill. If this fails, #4 does not work at all.
@@ -264,7 +275,7 @@ def test_sigkilled_producer_loses_nothing(lineage: str) -> None:
 
     # Nothing may have reached the feed yet — the producer died BEFORE publishing. If the run is already
     # there, the test is not proving recovery (something else delivered it) and every assert below is vacuous.
-    assert not _feed_rows(lineage, run_id), "the run reached the feed without the relay — test is vacuous"
+    assert not _feed_rows(run_id, since=since), "the run reached the feed without the relay — test is vacuous"
 
     # 4. The relay recovers it.
     drained = _await_the_relay(run_id)
@@ -274,7 +285,7 @@ def test_sigkilled_producer_loses_nothing(lineage: str) -> None:
     )
 
     # 4b. ...into the feed. The object leaving the outbox only proves a tick took it; the feed row is the recovery.
-    assert _feed_rows(lineage, run_id), f"SIGKILLed producer's run {run_id} never reached the /events feed — its provenance was LOST"
+    assert _feed_rows(run_id, since=since), f"SIGKILLed producer's run {run_id} never reached the commit feed — its provenance was LOST"
 
     # 5. ...and cleans up, so the object cannot be re-ingested forever.
     assert not _staged_keys_for(run_id), "the relay ingested the event and left it staged — it will be re-ingested every tick"

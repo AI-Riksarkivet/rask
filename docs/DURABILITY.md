@@ -80,8 +80,9 @@ The S3 store is permanent **infrastructure**; the *data within it* has a lifecyc
   purge, the orphan scan and cross-store reconcile in its hourly audit and daily scan, honouring protection. It rewrites no
   data: compaction and index builds are a bring-your-own job's, committed through `version/create` (ADR 0162).
 - **`gold` + the catalog's registered tables** are what downstream consumers are anchored to.
-- **Lineage's commit feed** keeps `services.lineage.eventsRetentionDays` (default 7) of arrivals, pruned on the
-  relay tick; the long-lived lineage graph is the forwarded backend's (`services.lineage.forward.url`).
+- **The commit feed** is the commit topic's stream, kept `nats.streamMaxAgeSeconds` (default seven days); lineage's
+  record keeps `services.lineage.eventsRetentionDays` (default 7) of arrivals, pruned on the relay tick; the long-lived
+  lineage graph is the forwarded backend's (`services.lineage.forward.url`).
 
 So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that keeps history bounded.
 

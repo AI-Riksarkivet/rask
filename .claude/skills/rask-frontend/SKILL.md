@@ -50,7 +50,7 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 
 | path | what it is |
 |---|---|
-| `/` | Home: the caller's tables per project and lineage's latest commits, and for an estate admin the DLQ depth and the latest governance changes, each from a door the caller already reads (`#lib/home.ts`) |
+| `/` | Home: the caller's tables per project and the latest commits the catalog's commit feed serves them, and for an estate admin the DLQ depth and the latest governance changes, each from a door the caller already reads (`#lib/home.ts`) |
 | `/projects`, `/projects/[project]` | the project gallery and one project's overview (create, delete, policies) |
 | `/settings`, `/settings/access` | estate configuration, estate-admin only (`settings/+layout.ts`): Users & roles (the FGA explorer) and a link to Projects |
 | `/catalog` | a 307 to `/catalog/tables` (`catalog/+page.ts`): an old bookmark lands on a list; the group is no page, so its breadcrumb crumb is plain text |
@@ -237,8 +237,8 @@ every estate:
 
 | base | service | what the browser sends |
 |---|---|---|
-| `/api/catalog` | the catalog | its own paths below the prefix (`/api/catalog/management/v1/me`, `/api/catalog/v1/table/{id}/query`); the catalog strips the prefix itself (`rask.catalogPublicPrefix`) |
-| `/api/lineage` | lineage | `/api/lineage/events?…`, `/api/lineage/admin/dlq…`; the Gateway rewrites the prefix to lineage's root |
+| `/api/catalog` | the catalog | its own paths below the prefix (`/api/catalog/management/v1/me`, `/api/catalog/management/v1/commit-events?…`, `/api/catalog/v1/table/{id}/query`); the catalog strips the prefix itself (`rask.catalogPublicPrefix`) |
+| `/api/lineage` | lineage | `/api/lineage/admin/dlq…`, the parked deliveries; the Gateway rewrites the prefix to lineage's root |
 
 **The bearer is attached in one place.** `#lib/api/client.ts` takes a provider the app installs once
 (`setBearerProvider`, called by `auth.svelte.ts`), and `upstreamJSON` / `requestJSON` send it on every call;
@@ -298,10 +298,14 @@ directory to resolve an id against, so the id is what a person reads and pastes 
 `YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@riksarkivet/ui/utils`' `formatZoned`) on every list of them, the bell and the events feed
 included.
 
-**Liveness rides cursors, not timers.** `#lib/live/tick.svelte.ts` wraps the shared `lineageFeed`/`controlFeed` streams
-of `feeds.api.ts` as `lineageTick`/`controlTick`, read through `liveRead` (`#lib/api/live.svelte.ts`), which opens on mount and
-treats a cursor's arrival as no change. Data mutations move the lineage cursor; governance mutations (grants,
-warehouses, tenants) move the control cursor. `controlFeed` is the page's ONE poller of `/management/v1/events`: it
+**Liveness rides cursors, not timers.** `#lib/live/tick.svelte.ts` wraps the shared `commitFeed`/`controlFeed` streams
+of `feeds.api.ts` as `commitTick`/`controlTick`, read through `liveRead` (`#lib/api/live.svelte.ts`), which opens on mount and
+treats a cursor's arrival as no change. Data mutations move the commit cursor: `commitFeed` follows the catalog's commit feed forward from the stream's head
+(`#lib/api/commit-feed.ts`'s `commitPulse`: the head is a read with no `since` and `limit=1`, each poll reads what lies
+after the cursor, a visible commit or a `reset` is one pulse, a head of 0 is asked again and never followed, since
+`since=0` reads from the stream's oldest message, and the value is a count of changes of its own, since a reset can hand
+back the cursor it held). Home and the workbench's Events panel read the newest 500 messages (`RECENT_WINDOW`, the
+door's ceiling) and, when none is one the reader may see, say so. Governance mutations (grants, warehouses, tenants) move the control cursor. `controlFeed` is the page's ONE poller of `/management/v1/events`: it
 keeps the recent window the events page renders as well as the generation the cursor reads. It parses the page envelope
 strictly and each event alone (`readEvent`), so one malformed event is listed as unreadable and the cursor moves on;
 a failed poll is yielded as `failure` (status and the catalog's `detail`; 0 unreachable, 502 drift) for the events
@@ -317,7 +321,7 @@ The dock lives at `/workbench` (`#lib/dock/`, ADR 0200) on **horizon-layout** (p
 moves and splits; the resizer is a focusable `separator`, the window-splitter pattern). Its tab list points at the
 active tab with `aria-activedescendant` and owns its tabs by `aria-owns`, so the tabs are not the list's DOM descendants
 (`e2e/workbench/dock.spec.ts` reads the owned ids), and after a keyboard move or split the focus goes to the tab list
-of the group the tab landed in. Two panels: `EventsPanel` (lineage's `GET /events` through the workbench's
+of the group the tab landed in. Two panels: `EventsPanel` (the catalog's commit feed through the workbench's
 one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry the catalog page renders). A panel
 RENDERS THE PAGE'S COMPONENT: it is not a smaller re-implementation. `Dock.svelte` adds what the library leaves to its
 host, from `@riksarkivet/ui` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
@@ -350,7 +354,7 @@ floating groups and no context menu.
 
 | loop | command | what runs |
 |---|---|---|
-| UI against the cluster | `make dev-k3s` | reuses :8080 when it already serves the issuer, else port-forwards `kube-system/traefik` 8080:80, waits for `/dex` and lineage's `/api/lineage/events` (200 or its 401), runs `vite dev` (:5173) with `/api` proxied there, and stops the forward by PID |
+| UI against the cluster | `make dev-k3s` | reuses :8080 when it already serves the issuer, else port-forwards `kube-system/traefik` 8080:80, waits for `/dex` and the catalog's `/api/catalog/management/v1/commit-events` (200 or its 401), runs `vite dev` (:5173) with `/api` proxied there, and stops the forward by PID |
 | UI against an edge you name | `make dev` (`RASK_EDGE_URL`, default `http://localhost:8080`) | `vite dev` on :5173 |
 
 `vite.config.ts` serves `/config.json` from `CONSOLE_CONFIG_FILE`, else the committed `frontend/console/dev/config.json`

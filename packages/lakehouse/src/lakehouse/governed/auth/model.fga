@@ -189,20 +189,19 @@ type estate
         # The `estate_admin` flag `/management/v1/me` reports: a display lookup the console offers its admin areas
         # from. No door asks it, so it authorizes nothing; each door behind those areas asks its own verb above.
         define can_administer_estate: owner
-        # Reading lineage's run feed WITHOUT the per-dataset filter (`GET /events/projection`, [[CTL-021]]),
-        # checked ONLY on the root object. The holder is a notifier walking the feed (a client's own identity,
-        # granted it at the estate admin's tuple door), which must see every warehouse's runs to work out whom to
-        # tell: on the governed `/events` a service sees only
-        # the tables its grants reach, so a run in any tenant warehouse it holds nothing on would never
-        # reach it. Disclosure stays gated per person at delivery (`can_be_notified`) and at render
-        # (`can_get_metadata`), so this widens what the SERVICE observes and never what a person receives.
+        # Reading the catalog's commit feed WITHOUT the per-table judging (`GET /management/v1/commit-events`,
+        # ADR 0231, [[CTL-021]]), checked ONLY on the root object. The holder is a client's lineage tool or a notifier
+        # (a client's own identity, granted it at the estate admin's tuple door), which must see every warehouse's
+        # commits: judged per table, a service sees only the tables its grants reach, so a commit in any tenant
+        # warehouse it holds nothing on would never reach it. A person's notification stays gated at delivery
+        # (`can_be_notified`), so this widens what the SERVICE observes and never what a person receives.
         #
-        # ITS OWN GRANTABLE RELATION, never `owner`, which opens every estate-admin verb above: a feed walker
+        # ITS OWN GRANTABLE RELATION, never `owner`, which opens every estate-admin verb above: a feed reader
         # holding it would create nothing and edit nothing, but would hold both. Each machine identity holds a
         # relation narrowed to its purpose, so a compromised one reaches only that purpose.
         #
-        # What the door sends is narrower than the feed row: the run, its state and time, the `author` and
-        # `rask_lance` facets, and the output names (`lineage/api/v1/endpoints/events.py::targeting_view`).
+        # The holder is served each event whole, as every reader is: every output's schema facet and storage location
+        # among them. So granting `event_reader` discloses every table's schema and location on the estate.
         define can_read_event_feed: owner or event_reader
         # Asking the catalog's decision door (`/management/v1/decisions`, [[LH-442]]) what another subject may
         # do. The holders are the check-only services: they hold no credential to the authorization store, so a

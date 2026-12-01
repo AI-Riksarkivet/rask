@@ -38,7 +38,7 @@
 	import { labelChips, type Labels } from './labels.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { CopyButton } from '@riksarkivet/ui/copy-button';
-	import { lineageTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 
 	// Seeded from the shared read instance: a registry mounted again (the workbench remounts a panel
 	// whenever its tab is shown) paints the last rows read at once, and `load` refreshes them.
@@ -92,12 +92,12 @@
 		}
 	}
 
-	// The LINEAGE cursor, not the catalog control feed: the control feed is estate-admin only (a terminal
+	// The COMMIT cursor, not the catalog control feed: the control feed is estate-admin only (a terminal
 	// 403 for everyone else), while this registry is for any signed-in user — and a table appearing is a
-	// lineage event (the catalog records its creator on one), so the governed-per-subject feed sees it.
+	// commit the catalog announces (it records its creator on one), so the feed, judged per caller, sees it.
 	// A transient failure keeps the last-good rows and re-reads on the next advance, so "retrying" is
 	// still honest.
-	liveRead(lineageTick, () => load());
+	liveRead(commitTick, () => load());
 
 	/** The form's toggle, held to hand the focus back to when Escape closes the form. */
 	let declareToggle = $state<HTMLElement | null>(null);

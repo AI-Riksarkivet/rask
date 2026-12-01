@@ -11,8 +11,9 @@ A graph backend joins a dataset by every identifier it carries, and the catalog 
 its events' ``symlinks`` facet ([[LH-553]]). So a producer naming a table by its location, or listing the table among its
 own dataset's symlinks, is decided on that table: lineage asks the catalog's ``locate`` door which table a location
 holds, and resolves a symlinked name as the producer. What the catalog answered scopes the event for every reader after
-([[LH-598]]): its feed row, whole or as a summary, and its staged copy at the outbox door are shown only to a reader who
-may see every table it names, under whatever identifier it names them.
+([[LH-598]]): its staged copy at the outbox door is shown only to a reader who may see every table it names, under
+whatever identifier it names them. What lineage recorded is read from its record through the catalog's query door, as
+alice, who owns the estate's own warehouse it lies in.
 
 The catalog is asked about an event's names in one question, never once per name: a producer that may see none of
 them costs it the one question that says so. An event naming more identifiers than one question holds is refused
@@ -44,7 +45,7 @@ from lakehouse.governed import fga_ids
 from lakehouse.governed.decider import MAX_OBJECTS_PER_QUESTION
 from lakehouse.naming import UUID_PROPERTY, location_identifier
 from lakehouse.storage.options import StorageOptions
-from tests.integration.lineage_app import live_catalog, live_lineage, run_event
+from tests.integration.lineage_app import live_catalog, live_lineage, recorded_by_lineage, run_event
 from tests.integration.store_requests import CountedStore, counted
 
 
@@ -60,11 +61,14 @@ _ROWS = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
 
 class Estate(BaseModel):
     """Lineage's address, the uuid and storage location of each table the catalog made, their namespace's uuid, what
-    lineage asked the catalog, and the outbox lineage's doors read staged events from."""
+    lineage asked the catalog, the outbox lineage's doors read staged events from, and the catalog's address with the
+    bearer of alice, who may read lineage's record there."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     lineage_url: str
+    catalog_url: str
+    alice: dict[str, str]
     uuids: dict[str, str]
     locations: dict[str, str]
     namespace_uuid: str
@@ -134,7 +138,16 @@ def estate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, sa_
         }.items():
             monkeypatch.setenv(key, value)
         with live_lineage(asked.url, monkeypatch) as lineage_url:
-            yield Estate(lineage_url=lineage_url, uuids=uuids, locations=locations, namespace_uuid=namespace_uuid, asked=asked, outbox_uri=outbox_uri)
+            yield Estate(
+                lineage_url=lineage_url,
+                catalog_url=catalog_url,
+                alice=alice,
+                uuids=uuids,
+                locations=locations,
+                namespace_uuid=namespace_uuid,
+                asked=asked,
+                outbox_uri=outbox_uri,
+            )
 
 
 @pytest.mark.parametrize(
@@ -147,7 +160,7 @@ def test_a_service_accounts_event_is_admitted_only_for_a_table_it_may_write_and_
     producer = {"Authorization": f"Bearer {sa_issuer.mint(_PRODUCER_SA, namespace='etl', audience='rask-lineage')}"}
     with httpx.Client(base_url=estate.lineage_url, headers=producer, timeout=60) as lineage:
         posted = lineage.post("/api/v1/lineage", json=run_event("run-1", "COMPLETE", "2026-10-24T10:00:00+00:00", outputs=[table]))
-        feed = lineage.get("/events").json()["events"]
+    feed = _recorded(estate, "run-1", ["outputs", "table_uuids", "namespace_uuids", "unresolved_tables"])
 
     assert posted.status_code == status, posted.text
     assert [(row["outputs"], row["table_uuids"], row["namespace_uuids"], row["unresolved_tables"]) for row in feed] == (
@@ -174,7 +187,7 @@ def test_a_dataset_named_by_a_location_or_symlink_is_decided_on_the_table_it_nam
     event["inputs"] = [named_as(estate)]
     with httpx.Client(base_url=estate.lineage_url, headers=producer, timeout=60) as lineage:
         posted = lineage.post("/api/v1/lineage", json=event)
-        recorded = [(row["outputs"], sorted(row["table_uuids"])) for row in lineage.get("/events").json()["events"]]
+    recorded = [(row["outputs"], sorted(row["table_uuids"])) for row in _recorded(estate, "run-2", ["outputs", "table_uuids"])]
 
     # A location no table holds is the outside world, so the row names the output alone.
     assert (posted.status_code, recorded) == (status, [([_MINE], [estate.uuids[_MINE]])] if status == 201 else []), posted.text
@@ -252,21 +265,22 @@ def test_every_dataset_a_facet_names_is_decided_before_it_is_recorded(estate: Es
     producer = {"Authorization": f"Bearer {sa_issuer.mint(_PRODUCER_SA, namespace='etl', audience='rask-lineage')}"}
     with httpx.Client(base_url=estate.lineage_url, headers=producer, timeout=60) as lineage:
         posted = lineage.post("/api/v1/lineage", json=event)
-        recorded = lineage.get("/events", params={"summary": "true"}).json()["events"]
+    recorded = _recorded(estate, event["run"]["runId"], ["run_id"])
 
     assert (posted.status_code, posted.json().get("code"), recorded) == (status, code, []), posted.text
 
 
+def _recorded(estate: Estate, run: str, columns: list[str]) -> list[dict[str, Any]]:
+    """The rows lineage recorded of ``run``, each with ``columns``."""
+    return recorded_by_lineage(estate.catalog_url, columns=columns, where=f"run_id = '{run}'", headers=estate.alice)
+
+
 def _shown(lineage: httpx.Client, staged_run: str) -> dict[str, object]:
-    """What lineage's read doors show the caller of ``lineage``: the feed whole and as a summary, the staged events at
-    the outbox door, and that door's answer to a replay of ``staged_run``."""
-    feed = lineage.get("/events").json()["events"]
-    summary = lineage.get("/events", params={"summary": "true"}).json()["events"]
+    """What lineage's outbox door shows the caller of ``lineage``: the staged events, and its answer to a replay of
+    ``staged_run``."""
     staged = lineage.get("/admin/dlq").json()["events"]
     replay = lineage.post(f"/admin/dlq/{staged_run}/replay")
     return {
-        "feed": [(row["outputs"], [(d["namespace"], d["name"]) for d in row["event"]["inputs"]], sorted(row["table_uuids"])) for row in feed],
-        "summary": [(row["inputs"], row["outputs"], row["event"]) for row in summary],
         "staged": [(event["run_id"], event["inputs"], event["outputs"]) for event in staged],
         "replay": (
             replay.status_code,
@@ -288,9 +302,9 @@ def test_an_event_naming_a_table_by_an_alias_is_shown_only_to_a_reader_of_that_t
     estate: Estate, sa_issuer: Any, aliased: Callable[[Estate], dict[str, Any]]
 ) -> None:
     """A producer that may read a table records reading it under its location or a symlink, into a table a second reader
-    may see ([[LH-598]]). That reader holds nothing on the table read, so no door shows it the event: not its feed row,
-    whole or as a summary, not its staged copy, and a replay of that copy answers as for a run nothing staged. The
-    producer, who may see both tables, is shown each."""
+    may see ([[LH-598]]). The event is recorded naming both tables by their uuids. That reader holds nothing on the
+    table read, so the outbox door does not show it the staged copy, and a replay of that copy answers as for a run
+    nothing staged. The producer, who may see both tables, is shown it."""
     recorded, staged = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a01", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a02"
     naming = aliased(estate)
     event = run_event(recorded, "COMPLETE", "2026-11-16T10:00:00+00:00", outputs=[_MINE]) | naming
@@ -308,16 +322,15 @@ def test_an_event_naming_a_table_by_an_alias_is_shown_only_to_a_reader_of_that_t
         to_the_reader = _shown(lineage, staged)
         lineage.headers.update(producer)
         to_the_producer = _shown(lineage, staged)
+    stored = [(row["outputs"], sorted(row["table_uuids"])) for row in _recorded(estate, recorded, ["outputs", "table_uuids"])]
 
     assert posted.status_code == 201, posted.text
     inputs = [(dataset["namespace"], dataset["name"]) for dataset in event["inputs"]]
-    both = sorted([estate.uuids[_MINE], estate.uuids[_READ]])
     absent = {"status": 404, "title": "TransactionNotFoundError", "detail": f"no staged lineage event for run {staged}", "code": 10, "run_id": None}
+    assert stored == [([_MINE], sorted([estate.uuids[_MINE], estate.uuids[_READ]]))], stored
     assert (to_the_reader, to_the_producer) == (
-        {"feed": [], "summary": [], "staged": [], "replay": (404, "application/problem+json", absent)},
+        {"staged": [], "replay": (404, "application/problem+json", absent)},
         {
-            "feed": [([_MINE], inputs, both)],
-            "summary": [([name for _, name in inputs], [_MINE], {})],
             "staged": [(staged, [name for _, name in inputs], [_MINE])],
             "replay": (200, "application/json", {"status": "replayed", "title": None, "detail": None, "code": None, "run_id": staged}),
         },
@@ -382,8 +395,10 @@ def test_the_catalogs_signed_rename_is_listed_and_replayed_from_the_outbox_while
     def caller(name: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {sa_issuer.mint(name, namespace='etl', audience='rask-lineage')}"}
 
-    def recorded(lineage: httpx.Client) -> list[tuple[list[str], list[str]]]:
-        return [(row["outputs"], row["table_uuids"]) for row in lineage.get("/events", headers=caller(admin)).json()["events"]]
+    def recorded() -> list[tuple[list[str], list[str]]]:
+        return [
+            (row["outputs"], row["table_uuids"]) for row in recorded_by_lineage(estate.catalog_url, columns=["outputs", "table_uuids"], headers=estate.alice)
+        ]
 
     with httpx.Client(base_url=estate.lineage_url, timeout=60) as lineage:
         listed = {
@@ -393,9 +408,9 @@ def test_the_catalogs_signed_rename_is_listed_and_replayed_from_the_outbox_while
         outage = lineage.get("/admin/dlq", headers=caller(owner))
         app.state.published_keys = available
         refused = lineage.post(f"/admin/dlq/{signed.id}/replay", headers=caller(viewer))
-        unrecorded = recorded(lineage)
+        unrecorded = recorded()
         replayed = lineage.post(f"/admin/dlq/{signed.id}/replay", headers=caller(admin))
-        recorded_after = recorded(lineage)
+        recorded_after = recorded()
 
     # A run lists under its run id, and a dataset change, which has none, under the key it was staged by.
     assert listed == {owner: [signed.id], admin: sorted([signed.id, claimed["run"]["runId"]]), viewer: [signed.id]}, listed

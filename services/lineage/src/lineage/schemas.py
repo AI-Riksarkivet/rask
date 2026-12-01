@@ -19,47 +19,7 @@ class EventRecord(BaseModel):
     #: across a rename, which its name is not.
     table_uuids: list[str] = Field(default_factory=list)
     namespace_uuids: list[str] = Field(default_factory=list)
-    #: The governed tables the event named that resolved to no uuid, which a scoped read matches by name.
-    unresolved_tables: list[str] = Field(default_factory=list)
     event: dict[str, Any]
-
-
-class Events(BaseModel):
-    """A page of the ingested OpenLineage events: oldest first after ``since``, else newest first.
-
-    ``next_cursor`` after ``?since=``: the ``since`` to pass next, never ``None``; equal to the one sent when
-    nothing new is visible. Without ``since`` it pages OLDER as ``?after=`` (keyset over ``seq``), and
-    ``None`` means no rows below this page.
-    """
-
-    events: list[EventRecord]
-    next_cursor: int | None = None
-    #: The oldest seq the feed still RETAINS. ``None`` = an empty feed.
-    #:
-    #: Retention prunes the feed, so a consumer whose cursor has fallen below this number may have lost rows
-    #: before reading them; a seq the feed never filled looks the same, so it is a possible loss, not proof.
-    #: Lineage cannot make the comparison itself: the consumer's cursor lives in its own service's state store.
-    #: So the floor is published and each reader draws its own conclusion.
-    oldest_seq: int | None = None
-
-
-class ProjectedEvent(BaseModel):
-    """One feed row as the unfiltered projection serves it: its seq, and the event cut to what targeting reads."""
-
-    seq: int
-    event: dict[str, Any]
-
-
-class FeedProjection(BaseModel):
-    """A page of the run feed with no per-dataset filter ([[CTL-021]]).
-
-    The cursors and the floor mean exactly what they mean on :class:`Events`, so a walk over either
-    behaves the same; what differs is reach (every warehouse) and width (``ProjectedEvent.event``).
-    """
-
-    events: list[ProjectedEvent]
-    next_cursor: int | None = None
-    oldest_seq: int | None = None
 
 
 class DlqEvent(BaseModel):

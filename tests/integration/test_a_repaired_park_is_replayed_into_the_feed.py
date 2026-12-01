@@ -28,7 +28,7 @@ from lakehouse.governed import fga_reads
 from lakehouse.governed.fga_ids import user_object
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
-from tests.integration.lineage_app import SUBJECT_HEADER, declared, governed_lineage, live_catalog, relay_tick, run_event
+from tests.integration.lineage_app import SUBJECT_HEADER, declared, governed_lineage, live_catalog, recorded_events, relay_tick, run_event
 
 
 _TABLE = "lance_catalog$acme-cleaned$parked"
@@ -150,7 +150,7 @@ def test_a_staged_event_a_grant_would_admit_is_parked_by_the_relay_and_replayed_
         again = lineage.post(_REPLAY, headers={SUBJECT_HEADER: _ADMIN})
         relay_tick(lineage)
         left = lineage.get("/admin/dlq/parked", headers={SUBJECT_HEADER: _ADMIN})
-        feed = asyncio.run(app_of(lineage).state.provenance.list_events())
+        feed = recorded_events(app_of(lineage).state.provenance)
 
     assert (refused.outbox_refused, staged, listed.json()) == (1, [], {"runs": {_RUN: 1}}), "the refused staged event is not kept for replay"
     assert (replayed.status_code, replayed.json()) == (200, {"status": "recovered", "run_id": _RUN}), replayed.text

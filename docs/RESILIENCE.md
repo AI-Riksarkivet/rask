@@ -139,8 +139,8 @@ asked for again by the lane that met it, on the numbers that lane names (`lakeho
    numbers its messages from 1: a replica that finds the topic's last message behind its place begins at the new
    stream's first and logs `bus_follow_began_again`.
 
-4. **The feed is the record.** Lineage writes the edges, then the feed row, each keyed; a failed write asks for the
-   delivery again, and the redelivery lands what is missing and nothing twice. The feed keeps `eventsRetentionDays`
+4. **Lineage's record.** Lineage writes the edges, then the record's row, each keyed; a failed write asks for the
+   delivery again, and the redelivery lands what is missing and nothing twice. The record keeps `eventsRetentionDays`
    (default 7) and is pruned on the relay tick; the long-lived graph is the forwarded backend's
    (`services.lineage.forward.url`), fed at least once, in feed order, from a cursor in `lance_catalog$provenance$cursors`.
 
@@ -151,7 +151,7 @@ asked for again by the lane that met it, on the numbers that lane names (`lakeho
      platform's in production. Down →
      authz checks fail (lineage's ingest gate asks for each delivery again, so events stay buffered for its 5
      attempts and are parked after them, gap 2). Lineage keeps no database: its tables live in the object store behind the catalog.
-   - **The catalog** — lineage's feed and edge list are read and written through its doors. Down → lineage
+   - **The catalog** — lineage's record and edge list are read and written through its doors. Down → lineage
      ingest asks for each delivery again (buffered, then parked, as above) and lineage's `/readyz` reports the catalog unavailable.
    - **NATS / JetStream** — three nodes, `streamReplicas=3`, each on its own volume; the one bus every event rides. All
      down → no event flows: the catalog's writes still land and their announcements wait as rows it owes the bus, and
@@ -198,7 +198,7 @@ chart and live-verified on kind.
   dependency-aware) **and** `livenessProbe` (`/livez`, process-up only — never restarts on a slow backend);
   a workload with no HTTP health route gets a `tcpSocket` probe (`lance.appProbes` / `lance.tcpProbes`).
   `/readyz` answers from memory: each dependency is read in the background every 5 s (`lakehouse.process.health`);
-  the catalog's store and OpenFGA and lineage's feed gate, and the bus, the secret store, lineage's OpenFGA and
+  the catalog's store and OpenFGA and lineage's record gate, and the bus, the secret store, lineage's OpenFGA and
   maintenance's and lineage's object store are reported only (ADR 0203).
 - **A background loop that ends ends its process.** Every loop a lakehouse process starts runs under
   `lakehouse.process.supervision.Supervisor`; one that ends while the process serves ends it (exit 70) so Kubernetes

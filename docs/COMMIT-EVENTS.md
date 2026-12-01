@@ -1,8 +1,8 @@
 # The commit-event contract: following writes and telling people
 
-A pipeline that reacts to writes (trigger the next table's build, refresh a cache, run a check) follows lineage's
-durable feed. This page is the contract it polls; rask code is not needed to read it (LH-472, ADR 0156). It is also the
-contract the lakehouse's events publish for any notifier, a client that tells a person what the lakehouse did
+A pipeline that reacts to writes (trigger the next table's build, refresh a cache, run a check) follows the catalog's
+commit feed. This page is the contract it polls; rask code is not needed to read it (LH-472, ADR 0156, ADR 0231). It is
+also the contract the lakehouse's events publish for any notifier, a client that tells a person what the lakehouse did
 ([§ Telling people](#telling-people-the-notifier-contract),
 [ADR 0190](adr/0190-the-notifications-inbox-is-a-client-of-the-lakehouses-events.md),
 [ADR 0193](adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)).
@@ -10,61 +10,82 @@ contract the lakehouse's events publish for any notifier, a client that tells a 
 ## The call
 
 ```
-GET /api/lineage/events?since=<seq>&limit=<n>[&table=<table-id>][&namespace=<namespace-id>]
+GET /api/catalog/management/v1/commit-events?since=<cursor>&limit=<n>[&table=<table-id>][&namespace=<namespace-id>]
 Authorization: Bearer <token>
 ```
 
-- `since` is the last cursor you stored. The answer holds the events with a larger `seq`, **oldest first**.
-- `limit` is at most 500. A page can be shorter than `limit` while more events exist: see the cursor rule.
-- `table` keeps the events naming the table that id (`warehouse$ns$table`) names now, under every name it has had: lineage
-  resolves the id to the table's uuid, which a rename keeps. `namespace` keeps the events naming a table directly in
-  the namespace that id names now. Each resolves as your token sees it; an id that names nothing you may see keeps the
-  events whose names match it (for `namespace`, every table id under it). Both may be given.
-- The token is a bearer token lineage verifies. Which service-account tokens it admits is LH-474 (#600).
+- The feed is the commit topic's stream, read by sequence: every announcement the catalog and maintenance publish of a
+  commit, oldest first. Any catalog replica answers any cursor.
+- `since` is the last `cursor` you stored. Omitted, the page is the newest `limit` messages: a new follower's baseline.
+  `since=0` reads from the oldest message the stream still holds.
+- `limit` is 1 to 500, default 100: the most stream messages one call reads. A page serves those of them you may see,
+  so it can serve fewer than `limit`, or none, while more follow: see the cursor rule.
+- `table` keeps the events naming the table that id (`warehouse$ns$table`) names now, under every name it has had: the
+  catalog resolves the id to the table's uuid, which a rename keeps. `namespace` keeps the events naming a table in the
+  namespace that id names now, by its uuid. Each resolves as your token sees it, and an id naming nothing you may see
+  is refused as an absent one is (404); a namespace filter naming a warehouse is refused (400). Both may be given.
+- The token is any bearer the catalog verifies: a person's, or a service account's.
 
 ## The cursor rule
 
 ```json
-{"events": [...], "next_cursor": 1043, "oldest_seq": 812}
+{"events": [{"seq": 7101, "event": {...}}], "cursor": 7105, "reset": false}
 ```
 
-- **Always pass `next_cursor` back as `since`.** It is the last seq this page covered, including events
-  your filters or your grants hid, so the next poll never re-reads or skips one.
-- **`next_cursor` equal to the `since` you sent, with no events, means you are caught up.** Poll again later.
-- **`seq` is the only ordering promise.** A row's seq is its Lance stable row id plus one, which Lance assigns
-  in commit order (`lance_docs/lance/format/table/row_id_lineage.md`, "Row ID Assignment"): no event appears with a smaller seq
-  than one you have already read. Seq numbers can have holes; a hole is not a lost event.
-- **Where to start.** To read everything the feed still holds, start at `since = oldest_seq - 1`; to read
-  only what arrives from now on, start at the highest `seq` of a newest-first read (`GET /events?limit=1`).
-- **A cursor below `oldest_seq - 1` may have lost events to retention.** The feed deletes old rows, and a
-  seq hole just below `oldest_seq` looks the same, so this is a possible loss rather than proof. Treat it as
-  one: reconcile the tables you follow from the catalog (`DescribeTable`, `ListTableVersions`).
-- **A cursor beyond the feed's head came from another feed.** A `since` larger than the newest seq the feed
-  holds is answered with no events and `next_cursor` equal to that newest seq, lower than the `since` you
-  sent. The feed was rebuilt or restored; re-read it from `oldest_seq - 1`, and expect to see events again
-  that you have already handled. A notifier walking the feed does exactly this.
+- **Always pass `cursor` back as `since`.** It is the stream's sequence of the last message this page read, served or
+  not, so the next poll never re-reads or skips one, and a page your filters or your grants emptied still moves it.
+- **`cursor` equal to the `since` you sent, with no events, means you are caught up.** Poll again later. A caller at the
+  head costs one request of the stream.
+- **`reset: true` means the stream no longer holds what followed your cursor.** Either retention removed it (the stream
+  keeps messages for `nats.streamMaxAgeSeconds`, seven days by default): the page reads on from the oldest message the
+  stream still holds after your cursor, and its `cursor` is where that read ended. Or the stream was made again, so its
+  sequence starts over below your cursor: the page serves nothing, and its `cursor` is the new stream's end, lower than
+  the `since` you sent. Either way what you missed cannot be read: rebuild what you keep about the tables you follow from
+  the catalog (`DescribeTable`, `ListTableVersions`), then read the feed again from `since=0`.
+- **`seq` orders the stream, not the commits.** Seq numbers can have holes (a message you may not see, or one the
+  stream removed); a hole is not a lost event. Order the writes of one table by `rask_lance.version` (§ Delivery).
+- **Where to start.** To read only what arrives from now on, take the `cursor` of a call with no `since` and `limit=1`;
+  a `cursor` of 0 there names no place (an empty stream, or a newest message the catalog cannot verify yet), so ask the
+  same again on your next poll rather than send `since=0`. To read everything the stream still holds, start at
+  `since=0`, which reads from its oldest message, oldest first.
+- **Delivery is at least once.** A message published twice outside the stream's two-minute duplicate window is served
+  twice. Identify an event by its envelope's `id` (§ The envelope on the bus) and act on each id once.
 
 ## What you can see
 
-An event is returned only if your subject has `can_get_metadata` on every governed table it names, checked on
-`table:<uuid>`, the uuid the table's `rask_lance` facet carries (ADR 0173 §10). Inputs from outside the lakehouse are exempt
-when the event payload is returned; with `summary=true` the payload is dropped, and the event is governed on the uuids
-lineage recorded for it. An event naming a governed table it recorded no uuid for is hidden. Hidden events are never
-returned, with any filter; the cursor still moves past them, and a seq number discloses nothing about a table.
+An event is served only if your subject holds `can_get_metadata` on every table it names, checked on `table:<uuid>`,
+the uuid each dataset's `rask_lance` facet carries (ADR 0173 §10): its outputs, its inputs and, for a dataset change,
+its `dataset`. An event in which any dataset carries no table uuid (an input the catalog could not identify, a source
+outside the lakehouse), or that names no table at all, is served only to the event-feed account, since no grant can be
+asked about such a dataset. A grant revoked takes effect at your next read. Hidden events are never served, with any
+filter; the cursor still moves past them, and a seq number discloses nothing about a table.
+
+**The event-feed account.** A subject holding `can_read_event_feed` on the estate root (the estate's owner, and an
+account granted `event_reader`) is served every event whose signature verifies, with no per-table judging; the filters
+still apply. It is served whole events, as every reader is: each output's schema facet and its storage location among
+them, in every warehouse, so granting `event_reader` discloses every table's schema and location on the estate. No cut
+of the event is served in its place (ADR 0231): a client's lineage tool reads this account and needs the OpenLineage
+event whole. A notifier that tells people about every tenant reads the feed this way (§ What a notifier asks).
+
+**Signatures.** Every event is served as its producer signed it. The catalog verifies each against the published keys
+of the signers the estate lists before serving it, under the rule its other verifying doors apply
+(`RASK_SIGNATURE_DOORS`): an event that does not verify is passed over, and one whose signers' keys cannot be read yet
+ends the page before it, so it is served once they can be.
+
+When the bus does not answer the read, the call is answered 503 with `Retry-After`; nothing you follow is lost while the
+stream keeps it.
 
 ## A feed row
 
 | field | meaning |
 | --- | --- |
-| `seq` | the feed position (see the cursor rule) |
-| `event_type` | the row kind's state, below |
-| `event_time` | the producer's time for the event, an ISO-8601 string |
-| `job` | `<job namespace>/<job name>`, or `null` on a dataset change |
-| `author` | an attribution label: the `rask_author` facet's `name`, else the first owner of an `ownership` facet |
-| `inputs`, `outputs` | the table ids the event reads and writes |
-| `table_uuids`, `namespace_uuids` | the uuids of the governed tables the event names and of their namespaces |
-| `unresolved_tables` | the governed tables the event named that resolved to no uuid (an outside producer's name its credential could not resolve), by name |
-| `event` | the stored OpenLineage event; the empty object `{}` with `summary=true` |
+| `seq` | the message's sequence on the commit topic's stream (see the cursor rule) |
+| `event` | the CloudEvents envelope the producer published, unchanged (§ The envelope on the bus): `specversion` (`1.0`), `datacontenttype` (`application/json`), `id`, `source`, `type`, `subject`, `time`, `dataschema`, `traceparent` and `tracestate` where the publish carried them, and the OpenLineage event its producer signed as `data` |
+
+What a row is about is read from its event: the run's state is `data.eventType` (a dataset change has none), its time
+`time` (or `data.eventTime`), its job `data.job` (a dataset change has none), its author `rask_author.sub`, the table it
+wrote `data.outputs[].name` (or `data.dataset.name` on a dataset change), and what the catalog did the `rask_lance`
+facet's `operation`.
 
 The `rask_lance` facet below is rask's own: `run.facets.rask_lance` on a run, `dataset.facets.rask_lance` on a dataset
 change. Its `version` is the **Lance version the write committed**, an integer, and is the value to act on:
@@ -84,7 +105,7 @@ catalog serving them, https://openlineage.io/docs/spec/naming). Two estates' `ac
 in one graph backend. An event that names a table's location (a create, a write, a register) also lists
 it in the dataset's standard `symlinks` facet as OpenLineage's clients name a storage location, type `LOCATION`:
 `s3://<bucket>` and the key, or `file` and the path. So an engine that reads the table by its location (Spark, Ray or
-DataFusion through the namespace) names the same dataset in the graph the feed is forwarded to: Marquez joins a dataset
+DataFusion through the namespace) names the same dataset in a lineage graph built from the feed: Marquez joins a dataset
 by every identifier it was first seen under (`DatasetSymlinkDao`, 0.51.1). A drop or a deregister names no location;
 the event that made the table laid its symlink, and a rename keeps the location, so in Marquez the location stays
 joined to the name it was first seen under. A rename is one dataset change on the new name whose standard
@@ -94,8 +115,8 @@ deleted.
 
 ### A write that committed rows
 
-`event_type` is the run state (`START`, `RUNNING`, `COMPLETE`, `FAIL`, `ABORT`) and `event` is an
-OpenLineage `RunEvent` whose `producer` is the catalog's emitter
+The envelope's `type` names the run state (`rask.lineage.run.complete.v1`; the states are `START`, `RUNNING`,
+`COMPLETE`, `FAIL`, `ABORT`) and its `data` is an OpenLineage `RunEvent` whose `producer` is the catalog's emitter
 (`https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py`):
 
 - `outputs[0].name`: the table id, byte-for-byte the catalog's id, as the table was named when the event was made.
@@ -114,6 +135,97 @@ OpenLineage `RunEvent` whose `producer` is the catalog's emitter
 - `run.facets.rask_author.sub`: the subject of the verified token that made the call.
 - `inputs`: the tables the write derived from, at their versions.
 
+A pipeline's insert into `acme$silver$orders` from `acme$bronze$orders` at version 12, under its run `pipelines/nightly`,
+as the feed serves it (each facet's `_producer` and `_schemaURL` left out here; a served event carries them, and the
+`rask_signature` facet the catalog signed it with):
+
+```json
+{
+  "seq": 7101,
+  "event": {
+    "specversion": "1.0",
+    "datacontenttype": "application/json",
+    "id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10@COMPLETE",
+    "source": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+    "type": "rask.lineage.run.complete.v1",
+    "subject": "table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
+    "time": "2026-11-30T09:14:02.511204Z",
+    "dataschema": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+    "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    "data": {
+      "eventType": "COMPLETE",
+      "eventTime": "2026-11-30T09:14:02.511204+00:00",
+      "producer": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+      "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
+      "run": {
+        "runId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10",
+        "facets": {
+          "rask_lance": {
+            "operation": "insert",
+            "version": 7,
+            "project": "acme"
+          },
+          "processing_engine": {
+            "name": "lance",
+            "version": "14.0.3"
+          },
+          "parent": {
+            "run": {
+              "runId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07"
+            },
+            "job": {
+              "namespace": "pipelines",
+              "name": "nightly"
+            }
+          },
+          "rask_author": {
+            "name": "dex~alice",
+            "sub": "dex~alice"
+          }
+        }
+      },
+      "job": {
+        "namespace": "lance-catalog",
+        "name": "insert.acme$silver$orders"
+      },
+      "inputs": [
+        {
+          "namespace": "lance-namespace://lakehouse.example/api/catalog",
+          "name": "acme$bronze$orders",
+          "facets": {
+            "version": {
+              "datasetVersion": "12"
+            },
+            "rask_lance": {
+              "tableUuid": "5b1f0c3e-2a44-4d6e-9f51-0c7a8e2d4b19",
+              "namespaceUuid": "a4c2e8f0-7b13-4e59-8d2a-6f1b3c9e0d57"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "namespace": "lance-namespace://lakehouse.example/api/catalog",
+          "name": "acme$silver$orders",
+          "facets": {
+            "version": {
+              "datasetVersion": "7"
+            },
+            "datasetType": {
+              "datasetType": "TABLE"
+            },
+            "rask_lance": {
+              "tableUuid": "9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
+              "namespaceUuid": "c7e1a9d3-5b26-4f80-9c4e-1a8d6b2f0e75"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
 ### A version a pipeline marked ready
 
 The feed carries commits. Which version is ready is the pipeline's own tag, under a name it chooses
@@ -125,40 +237,77 @@ it.
 
 ### A dataset change
 
-A schema or lifecycle change that committed no rows (a create with no rows, a drop, a rename, ...). `event_type` is
-`COMPLETE`, `job` is `null`, and `event` is an OpenLineage `DatasetEvent` with no `run`: the table is `dataset.name`, and the
-`rask_lance` and `rask_author` facets sit on `dataset.facets`. A rename's `dataset.facets.lifecycleStateChange` is `RENAME`
-and names the old name as `previousIdentifier` (`namespace`, `name`), so a follower filtering on the old name reads the
-rename by it.
+A schema or lifecycle change that committed no rows (a create with no rows, a drop, a rename, ...). The envelope's `type`
+is `rask.lineage.dataset.v1` and its `id` ends `@COMPLETE`, and its `data` is an OpenLineage `DatasetEvent` with no
+`run` and no `job`: the table is `dataset.name`, and the `rask_lance` and `rask_author` facets sit on `dataset.facets`. A
+rename's `dataset.facets.lifecycleStateChange` is `RENAME` and names the old name as `previousIdentifier` (`namespace`,
+`name`). The table's uuid is unchanged by the rename, so a follower filtering on the table reads the rename by it.
+
+The rename of `acme$silver$orders` to `acme$silver$orders_v2`, as the feed serves it:
+
+```json
+{
+  "seq": 7102,
+  "event": {
+    "specversion": "1.0",
+    "datacontenttype": "application/json",
+    "id": "cc84d2fc-9a11-517d-a972-6864f63b8e96@COMPLETE",
+    "source": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+    "type": "rask.lineage.dataset.v1",
+    "subject": "table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
+    "time": "2026-11-30T09:20:41.006118Z",
+    "dataschema": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
+    "data": {
+      "eventTime": "2026-11-30T09:20:41.006118+00:00",
+      "producer": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+      "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
+      "dataset": {
+        "namespace": "lance-namespace://lakehouse.example/api/catalog",
+        "name": "acme$silver$orders_v2",
+        "facets": {
+          "lifecycleStateChange": {
+            "lifecycleStateChange": "RENAME",
+            "previousIdentifier": {
+              "namespace": "lance-namespace://lakehouse.example/api/catalog",
+              "name": "acme$silver$orders"
+            }
+          },
+          "datasetType": {
+            "datasetType": "TABLE"
+          },
+          "rask_lance": {
+            "tableUuid": "9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
+            "namespaceUuid": "c7e1a9d3-5b26-4f80-9c4e-1a8d6b2f0e75",
+            "operation": "rename_table",
+            "project": "acme"
+          },
+          "rask_author": {
+            "name": "dex~alice",
+            "sub": "dex~alice"
+          }
+        }
+      }
+    }
+  }
+}
+```
 
 ### Events from other producers
 
-Events posted to `POST /api/lineage/api/v1/lineage` by other OpenLineage producers appear in the same feed.
-Their `rask_author.sub` is bound to the posting token, and each governed dataset's `tableUuid` and `namespaceUuid` are the
-ones its name resolved to through the catalog with that token when lineage took the event in, whatever the producer
-claimed. A name the token cannot resolve (a service account's token is lineage's audience, which the catalog refuses)
-is recorded without a uuid. A governed table another producer names by any identifier (an input, an output, a
-`symlinks` entry, a `columnLineage` upstream, a `lifecycleStateChange`'s `previousIdentifier`) is decided as that table
-before the event is recorded, so a rename's old name, which no table holds once the rename landed, is named only by the
-catalog's own signed announcement. Every other facet is that producer's own claim.
-
-A dataset another producer names by a storage location, and every identifier its `symlinks` facet lists, is decided on
-the table it names, because the forwarded graph joins them to that table: lineage asks the catalog which table a
-location holds (`POST /management/v1/decisions/locate`, on the `governance_prober` role), and resolves a symlinked
-catalog name as the poster. Recording one the poster may not see is refused 403, as naming the table by its id is, and
-a dataset named by a location a table holds carries that table's `tableUuid` in the feed; a location no table holds is
-an outside source, and so is a dataset under another catalog's `lance-namespace://` host. Every table the catalog
-answered for a location or a symlink is in the row's `table_uuids`, and a reader is shown the row, whole or as a
-summary, only if it may see each of them: naming a table by an alias shows nobody an event they could not see had it
-named the table by its id.
+The feed serves what is on the commit topic: the catalog's announcements of its own commits and maintenance's of its
+passes, each signed by a signer the estate lists. An OpenLineage event another producer posts to lineage's HTTP intake
+(`POST /api/lineage/api/v1/lineage`) is recorded by lineage and published on no topic, so the feed never serves it; ADR
+0231 retires that intake. A pipeline's own run reaches a follower through the catalog: the run it names in the spec
+Context or the `rask.*` transaction properties of its commit is the announcement's `parent` run facet.
 
 ## Delivery
 
 - Each write's announcement is a row the catalog owes the bus
   ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7), written signed right after the Lance
   commit, in a transaction of its own, and published by the door once that transaction commits; a publish the bus did
-  not take leaves the row for the catalog's relay (below). From there, delivery into the feed is at least once, and
-  lineage records each event once (an insert-only merge on the row's key), so a redelivery lands no second row. A write
+  not take leaves the row for the catalog's relay (below). From there, delivery into the feed is at least once: the
+  stream stores a copy published twice inside its two-minute duplicate window once, and a follower identifies an event
+  beyond it by its envelope's `id`. A write
   nobody authenticated, where the catalog signs, is announced unsigned and held by no row: the relay sends only what
   verifies as the catalog's own. With the catalog's database not answering after the commit, the announcement is
   published once with no row behind it, and the door answers as it would have.
@@ -171,7 +320,7 @@ named the table by its id.
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
   version, keyed by a secret only the catalog holds), so the write's own announcement and a re-announcement are one
-  run and land one row, whichever arrives first. The reconcile announces such a version by the state of the row of its
+  run and carry one envelope id, whichever arrives first. The reconcile announces such a version by the state of the row of its
   id: where no row stands it writes one owed and publishes it, as a door does (a row the bus then does not take is
   the relay's, and not counted as re-announced); where a row stands owed it does nothing,
   since the relay sends it, and does not count it as re-announced; a commit whose row was sent or refused has its
@@ -218,9 +367,8 @@ named the table by its id.
   by the relay, in the order the rows were written, after events of later commits that published at once, and an event
   the reconciler recovers arrives later still; either takes a new, larger seq. So no reader may rely on arrival order:
   order the writes of one table by `rask_lance.version`, never by `seq` or by the bus's sequence.
-- The feed keeps rows for `services.lineage.eventsRetentionDays` of arrival time (default 7), and longer for a row the
-  configured graph backend has not taken yet, so a follower
-  that stops for longer can find its cursor below `oldest_seq - 1` (see the cursor rule).
+- The feed keeps a message for as long as the commit topic's stream does (`nats.streamMaxAgeSeconds`, seven days by
+  default), so a follower that stops for longer is answered `reset` (see the cursor rule).
 
 ## Telling people: the notifier contract
 
@@ -242,7 +390,7 @@ emitted):
 | field | names |
 | --- | --- |
 | `eventType` | the run's state: `COMPLETE`, `FAIL` and `ABORT` end it |
-| `run.facets.rask_author.sub` | the principal lineage verified as the run's author, `<idp-id>~<user id>`: the posting token's subject on its HTTP door; on the bus the signer, or the person the catalog authenticated, which only the catalog may sign for ([LINEAGE.md](LINEAGE.md) § Signed events). `rask_author.name` and an `ownership` facet are attribution, never an address |
+| `run.facets.rask_author.sub` | the run's verified author, `<idp-id>~<user id>`: the person the catalog authenticated for the commit, which only the catalog may sign for, or the signer itself for a service's own run ([LINEAGE.md](LINEAGE.md) § Signed events). `rask_author.name` and an `ownership` facet are attribution, never an address |
 | `run.facets.rask_lance.originator` | the person a run was done for, when a service authored it as itself |
 | `run.facets.rask_lance.project` | the tenant the run wrote in, whose members may choose to watch it; a run without one reaches no watcher |
 | `outputs[].facets.rask_lance.tableUuid` | each table the run wrote, as the object `table:<tableUuid>` every check is asked on; an output without one names no object a grant could reach |
@@ -273,7 +421,7 @@ string ([[LH-608]]). The doors answer who acted on a record the same way: a tras
 `defined_by`. A service acting for itself names itself (`system:declaration`, `service:maintenance`) or no actor, and a
 stack that authenticates nobody names no actor (a trash entry and a protection say `anonymous`). The actor is who
 acted, never whom to tell: a notifier targets `extra.subject`. A role's `created_by` and an offboarding record's
-`deleted_by` name the principal key itself, as the audit trail does, and so does lineage's run feed (§ Whom a run names);
+`deleted_by` name the principal key itself, as the audit trail does, and so does a run's `rask_author.sub` (§ Whom a run names);
 where no caller was verified, each names `anonymous`, the one spelling the trail gives an unverified caller.
 
 ### What a notifier asks
@@ -289,27 +437,22 @@ about their objects alone: every other object is answered refused, as one that d
 | --- | --- | --- |
 | `decider` | `POST /management/v1/decisions/check` | `can_be_notified` on each `table:<uuid>` a run names, for each person it would tell, and `member` on `project:<id>` for a watcher. `can_be_notified` is the lakehouse's verb for any notifier: a stake in the object itself (`reader`), never a grant on something beneath it |
 | `member_expander` | `POST /management/v1/decisions/list-users` | the people a userset in `extra.subject` holds |
-| `event_reader` | lineage's `GET /events/projection` | the whole run feed, below |
+| `event_reader` | `GET /api/catalog/management/v1/commit-events` | the whole commit feed, below |
 
-### The whole run feed
+### The whole commit feed
 
-`GET /api/lineage/events/projection?since=<seq>&limit=<n>` is the feed without the per-dataset filter, for an account
-holding `event_reader` (`can_read_event_feed` on the estate root). The governed `GET /events` shows a service only the
-tables its own grants reach, so a notifier walking it would never see a run in a warehouse it holds nothing on. Each row
-is `{seq, event}`, the event cut to what deciding whom to tell reads: `eventType`, `eventTime`, `producer`, the run id
-with its `rask_author`, `rask_lance`, `parent` and `rask_signature` facets, and each output's name and namespace with its
-own `rask_lance` facet (for a dataset change, the dataset's name, namespace and its `rask_author`, `rask_lance` and
-`rask_signature` facets). The `rask_signature` facet names who lineage verified signed the event when it recorded it,
-and only an event recorded from the bus or the outbox carries one; the cut is not a document the signature verifies
-over. Nothing describing the data crosses it, and the cursor rule
-above holds unchanged. Who is told stays gated per person by `can_be_notified`, so the role widens what the notifier
-observes and never what a person receives.
+A notifier serving every tenant reads the commit feed (§ The call) as an account holding `event_reader`
+(`can_read_event_feed` on the estate root): it is served every event whose signature verifies, in every warehouse,
+with no per-table judging, as the events were signed, so the `rask_signature` facet it verifies is the one each carries.
+A service holding only grants on tables would see only the tables those reach, and never a run in a warehouse it holds
+nothing on. Who is told stays gated per person by `can_be_notified`, so the role widens what the notifier observes and
+never what a person receives. What it observes is each event whole, every table's schema facet and storage location
+among them (§ What you can see), so grant `event_reader` only to an account trusted with that.
 
-The bus carries the run events too, on `lineage.events.v1`, but only the feed holds the ones producers post over HTTP,
-so a notifier that must not miss a run walks the feed. The topics are internal, and nothing about them is a contract.
-The NATS stream Job removes only a consumer that carries the release's mark (`rask.dev/release`) and that the chart no
-longer declares (`chart/templates/nats-stream-job.yaml`), so a consumer a subscriber outside the release creates on a
-stream is left in place, reading a topic that may change with any release.
+The topics are internal, and nothing about them but the envelope (below) is a contract: the commit feed is how a client
+reads the commit topic. The NATS stream Job removes only a consumer that carries the release's mark
+(`rask.dev/release`) and that the chart no longer declares (`chart/templates/nats-stream-job.yaml`), so a consumer a
+subscriber outside the release creates on a stream is left in place, reading a topic that may change with any release.
 
 ### The envelope on the bus
 
@@ -333,9 +476,8 @@ event rides the envelope its first publish rode.
   over a table carries the run id derived from that table, so a failure repeated inside the window is stored once, as
   the feed keeps its row once. A publisher counts a publish the stream answers as a duplicate as delivered only when
   the stored message carries the same event (`lakehouse.events.bus` reads it back), so a repeat that differs stays staged
-  where its lane stages, and its relay delivers it once the window has passed. The id is the key lineage's feed keeps the row of a run's event, and of a signed dataset
-  change, under, so a reader of the bus and a walker of the feed key those alike; the feed keys an unsigned dataset
-  change under the subject it was recorded for as well.
+  where its lane stages, and its relay delivers it once the window has passed. The id is the one a follower of the
+  commit feed keys an event by, since the feed serves each message the stream holds.
 - **A signature covers `data`, never the envelope.** Verify the event; an envelope attribute is a routing hint that
   anything able to publish can write.
 - **`traceparent` and `tracestate`** (CloudEvents' distributed tracing extension) carry the W3C trace context of the
@@ -367,8 +509,8 @@ name, in the `lakehouse` library:
 
 ### An event's identity
 
-A notifier keys what it delivers by an event's identity and state, and lineage's feed keys a row by the same identity,
-so a reader of the bus and a walker of the feed must derive it alike:
+A notifier keys what it delivers by an event's identity and state, which the envelope's `id` carries, so a reader of
+the bus and a follower of the feed derive it alike:
 
 - **A run event** is its run: the identity is `run.runId`.
 - **A `DatasetEvent`** (a static metadata event) carries no run id, so its identity is derived from its content, never
@@ -378,8 +520,8 @@ so a reader of the bus and a walker of the feed must derive it alike:
   `eventTime` is part of it on purpose: a redelivery carries the same instant and collapses onto one identity, while a
   table dropped and created again carries another and stays a second fact.
 
-Every field a `DatasetEvent`'s identity is derived from can be read by a writer of the table, so an outside producer can
-post a change under the identity the catalog's own announcement will carry. The feed keeps the two as two rows: the
-catalog's signed announcement is never displaced by a posted one, and a walker of the feed may meet one identity twice.
+Every field a `DatasetEvent`'s identity is derived from can be read by a writer of the table, so another producer
+could build an event under the identity the catalog's own announcement carries. Only the signature tells them apart:
+the feed serves only what verifies as signed by a signer the estate lists.
 
 The signature an event carries is verified as `docs/LINEAGE.md` § Signed events (the `rask_signature` facet) describes.

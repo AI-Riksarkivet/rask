@@ -1,6 +1,6 @@
 // A tiny in-memory stand-in for the CATALOG the estate pages call (`/management/v1/me`, the project
-// registry and its warehouse writes, the `/management/v1/access` surface, the control-event feed),
-// served at `/api/catalog` behind the e2e edge (`edge.ts`).
+// registry and its warehouse writes, the `/management/v1/access` surface, the control-event feed and
+// the commit feed), served at `/api/catalog` behind the e2e edge (`edge.ts`).
 //
 // The mechanism is GENERIC and per-BEARER: `__mock/seed` stores exact responses under "METHOD /path"
 // (with-query tried first, then without) and `__mock/calls` returns every mutating request that bearer
@@ -197,6 +197,11 @@ Bun.serve({
 		const isSeeded =
 			seededHere.has(`${req.method} ${url.pathname}${url.search}`) ||
 			seededHere.has(`${req.method} ${url.pathname}`);
+		// The commit feed: a stream holding nothing, so the live commit cursor settles at its head and
+		// stays there; a seed for it wins.
+		if (!isSeeded && url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
+			return json({ events: [], cursor: 0, reset: false });
+		}
 		if (!isSeeded && url.pathname.startsWith('/management/v1/access/')) {
 			const state = accessStateOf(bearer);
 			if (url.pathname === '/management/v1/access/model') {

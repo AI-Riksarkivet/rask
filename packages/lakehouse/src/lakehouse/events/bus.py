@@ -185,12 +185,15 @@ class StreamPage(BaseModel):
     gap: bool
 
     @staticmethod
-    def first_place(after: int, end: int, limit: int) -> int | None:
-        """Where a read after ``after`` begins on a subject whose last sequence is ``end``: at ``after``, at the last
-        ``limit`` messages for a new reader (``after`` 0), and nowhere for a place past the end."""
+    def first_place(after: int, end: int, limit: int, *, oldest: bool = False) -> int | None:
+        """Where a read after ``after`` begins on a subject whose last sequence is ``end``: at ``after``, and nowhere for a
+        place past the end. A new reader (``after`` 0) begins at the last ``limit`` messages, or at the oldest the stream
+        holds when it asks for ``oldest``."""
         if after > end:
             return None
-        return after if after > 0 else max(0, end - limit)
+        if after > 0 or oldest:
+            return after
+        return max(0, end - limit)
 
     @classmethod
     def of(cls, after: int, end: int, messages: list[Delivery]) -> StreamPage:
@@ -535,10 +538,11 @@ class Bus:
         except NatsError as exc:
             raise BusUnavailableError(f"the bus did not take {message_id} on {topic}: {type(exc).__name__}: {exc}"[:500]) from exc
 
-    async def read(self, stream: str, subject: str, *, after: int, limit: int) -> StreamPage:
+    async def read(self, stream: str, subject: str, *, after: int, limit: int, oldest: bool = False) -> StreamPage:
         """What ``stream`` holds on ``subject`` after the sequence ``after``, read by sequence as a follow reads it: at most
-        ``limit`` messages, and from ``after`` 0 the last ``limit`` the stream holds. Every process reading one stream reads
-        the same messages under the same sequences, so a reader's place is good with any of them.
+        ``limit`` messages, and from ``after`` 0 the last ``limit`` the stream holds, or the first ``limit`` it still holds
+        when ``oldest`` asks for them. Every process reading one stream reads the same messages under the same sequences,
+        so a reader's place is good with any of them.
 
         Raises:
             BusUnavailableError: No connection is up, or the bus did not answer the read.
@@ -554,7 +558,7 @@ class Bus:
                 if exc.err_code != _NO_MESSAGE_FOUND:
                     raise  # the stream itself is missing: a read the bus cannot answer, not an empty one
                 end = 0
-            messages = await _stored_after(stream_reads, stream, subject, place=StreamPage.first_place(after, end, limit), end=end, limit=limit)
+            messages = await _stored_after(stream_reads, stream, subject, place=StreamPage.first_place(after, end, limit, oldest=oldest), end=end, limit=limit)
         except NatsError as exc:
             raise BusUnavailableError(f"the bus did not answer the read of {subject}: {type(exc).__name__}: {exc}"[:500]) from exc
         return StreamPage.of(after, end, messages)

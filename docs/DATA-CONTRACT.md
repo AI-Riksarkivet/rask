@@ -14,9 +14,10 @@ code. The decision is [ADR 0212](adr/0212-publication-goes-and-a-tables-data-con
 | **Bus** | Events carry pointers, never data: a write's announcement names the table, its version, its branch and its author. | § 5 and § 7 |
 | **Identity** | One uuid threads every plane: the catalog mints it for a table and keeps it across a rename (ADR 0173). It is the OpenFGA object (`table:<uuid>`), the key of the table's contract, and the `tableUuid` on its events. | `catalog/services/table_claims.py` |
 
-The handshake in practice: the catalog announces every committed write on lineage, naming the table and the version
-it produced. A pipeline reads its upstream at a version, writes downstream through the catalog, and names its inputs at
-their versions. It follows the announcements on lineage's durable `GET /events` with its own token
+The handshake in practice: the catalog announces every committed write, naming the table and the version it produced.
+A pipeline reads its upstream at a version, writes downstream through the catalog, and names its inputs at their
+versions. It follows the announcements on the catalog's commit feed (`GET /management/v1/commit-events`) with its own
+token
 ([`COMMIT-EVENTS.md`](COMMIT-EVENTS.md)).
 
 There is no schema registry: the manifest is the schema, and the contract is one record beside the table.
@@ -166,7 +167,7 @@ No — related species, different format and bigger scope on our side:
 | The "contract" | the Iceberg spec: snapshots, schema evolution via column IDs, hidden partitioning — metadata JSON managed by the catalog | the Lance manifest + immutable versions (§2) — self-describing storage, catalog is a thin adapter |
 | AuthZ | OpenFGA (same choice — we studied theirs) | OpenFGA, threaded through the SAME table uuid as lineage (`table:<uuid>`) |
 | Lineage | none | OpenLineage intake, a durable commit feed and a table-level edge list as catalog-governed Lance tables, every event forwarded to a bring-your-own graph backend |
-| Change events | CloudEvents emitted on every change | OpenLineage events on lineage's durable `GET /events` feed |
+| Change events | CloudEvents emitted on every change | OpenLineage events in CloudEvents envelopes, served at the catalog's commit feed |
 | Change approval | a `ContractVerification` trait inside the catalog that can refuse a table change that would break a data contract; the open-source binary installs no verifier | the same idea on the Lance write path, shipped: a table's ODCS contract is checked on every commit, beside the run rule (ADR 0155, ADR 0156, ADR 0211) |
 | Data movement | none (catalog only) | none either: moving data between tables is the user's pipeline (ADR 0155) |
 

@@ -279,7 +279,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | services.lineage.delivery.ackWaitSeconds | int | `300` | The consumer's ack wait, in seconds: how long a delivery a dead replica held waits before another gets it. Lineage cuts a handling 10 s short of it, so the bus never delivers an event beneath a handling still running (LINEAGE_DELIVERY_ACK_WAIT_SECONDS). |
 | services.lineage.delivery.attempts | int | `16` | Deliveries an event is handled on before lineage parks it (LINEAGE_DELIVERY_ATTEMPTS). |
 | services.lineage.delivery.retrySeconds | int | `120` | Seconds a delivery lineage asks for again waits before the bus delivers it again (LINEAGE_DELIVERY_RETRY_SECONDS). |
-| services.lineage.eventsRetentionDays | int | `7` | Days of arrival time the durable /events feed keeps, pruned on the relay tick; bounds how long a consumer's outage it survives. 0 is unbounded. |
+| services.lineage.eventsRetentionDays | int | `7` | Days of arrival time lineage keeps a recorded event, pruned on the relay tick once the graph backend took it. 0 is unbounded. |
 | services.lineage.forward.authSecret.key | string | `"api-key"` | Field of that secret the API key is under. |
 | services.lineage.forward.authSecret.name | string | `""` | Secret in the estate's secret store holding the backend's API key, sent as `Authorization: Bearer`: a secret name (lowercase letters, digits and `-`), since it is a path of lineage's store policy. Empty sends none. |
 | services.lineage.forward.egress | list | `[]` | NetworkPolicy egress rules ({to, ports}) admitting lineage to the graph backend at `url`, at the port a policy sees. Required under networkPolicy.enabled on a real deployment that sets `url`. |

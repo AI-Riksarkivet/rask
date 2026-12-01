@@ -31,11 +31,10 @@ from catalog.core.lineage_emit import build_write_event
 from lakehouse.events.bus_delivery import Verdict
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
-from lineage.api.v1.endpoints.events import targeting_view
 from lineage.core.metrics import Door
 from lineage.services.consumer import handle_cloud_event
 from tests.app_state import app_of
-from tests.integration.lineage_app import SUBJECT_HEADER, declared, governed_lineage, live_catalog, run_event
+from tests.integration.lineage_app import SUBJECT_HEADER, declared, governed_lineage, live_catalog, recorded_events, run_event
 from tests.open_gate import admits_everything
 
 
@@ -69,8 +68,8 @@ def test_a_run_is_extended_by_its_author_and_refused_to_anyone_else(lineage: Tes
     assert opened.status_code == 201, opened.text
     assert hijacked.status_code == 403, hijacked.text
     assert finished.status_code == 201, finished.text
-    # WHAT WAS RECORDED, read off the store: the feed door hides a row naming no dataset from every caller.
-    recorded = asyncio.run(app_of(lineage).state.provenance.list_events(since=0))
+    # WHAT WAS RECORDED, read off lineage's record, which no door serves.
+    recorded = recorded_events(app_of(lineage).state.provenance)
     assert [(row.event_type, row.author) for row in recorded if row.event["run"]["runId"] == run] == [("COMPLETE", _ALICE)]
 
 
@@ -98,11 +97,5 @@ def test_a_change_the_catalog_announces_is_recorded_though_a_poster_sent_its_ide
 
     assert posted.status_code == 201, posted.text
     assert delivered is Verdict.TAKEN
-    recorded = asyncio.run(app_of(lineage).state.provenance.list_events(since=0))
+    recorded = recorded_events(app_of(lineage).state.provenance)
     assert sorted((row.author, "rask_signature" in row.event["dataset"]["facets"]) for row in recorded if row.job is None) == [(_ALICE, True), (_BOB, False)]
-    # A feed walker tells the two apart by the signer lineage verified, which the projection keeps ([[LH-576]]).
-    projected = [targeting_view(row.event)["dataset"]["facets"] for row in recorded if row.job is None]
-    assert sorted((facets["rask_author"]["sub"], facets.get("rask_signature", {}).get("identity")) for facets in projected) == [
-        (_ALICE, _CATALOG),
-        (_BOB, None),
-    ]

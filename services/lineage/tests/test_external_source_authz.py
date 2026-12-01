@@ -43,10 +43,9 @@ from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
 from lakehouse.governed import fga_ids, fga_provision
 from lakehouse.governed.decider import OpenFgaDecider
 from lakehouse.governed.machine_identity import ServicePrincipal
-from lineage.api.fga_deps import Governed, enforce_output_authz, is_external_source
+from lineage.api.fga_deps import enforce_output_authz, is_external_source
 from lineage.core.config import LineageSettings
 from lineage.models import Dataset, Job, Run, RunEvent
-from lineage.schemas import EventRecord
 
 
 GOVERNED = "bind86-bronze$pages"
@@ -242,65 +241,6 @@ def test_the_discriminator_is_a_uri_scheme_or_a_declared_namespace(namespace: st
     from. For the bare form the NAME is part of the answer: a governed table id always carries the
     catalog delimiter, so it is never exempted even under a declared namespace."""
     assert is_external_source(namespace, name) is external
-
-
-# --- THE READ-PATH TWIN --------------------------------------------------------------------------
-#
-# Everything above is the WRITE path: `enforce_output_authz` exempts an external input, because R23
-# says raw is the external world and no tuple could ever be written for it.
-#
-# The READ path never got the same treatment, and it cannot apply the rule as written: the feed's `inputs`
-# column keeps `[d.name for d in event.inputs]` — the NAMESPACE is discarded — so by the time `GET /events`
-# governs a row it has only bare names, and `is_external_source` needs the namespace. Every event with
-# an external input is therefore governed against `table:<bare name>`, which nobody holds a grant on,
-# and the whole row is hidden from EVERY caller of the feed, whichever client it is.
-#
-# The namespace is not actually lost — the full event payload is stored alongside, and
-# `_column_lineage_datasets` already reads it for exactly this kind of question.
-
-
-def _record(*, inputs: list[str], outputs: list[str], event: dict) -> EventRecord:
-    """A real `EventRecord`, not a stand-in — `_governed_datasets` takes the type the store yields,
-    and a duck-typed double would only prove the helper works on a shape production never sends."""
-    return EventRecord(seq=1, inputs=inputs, outputs=outputs, event=event)
-
-
-def test_the_read_path_can_recover_the_namespace_the_columns_dropped() -> None:
-    """The fix's precondition, stated as a test: the payload still knows what the columns forgot."""
-    from lineage.api.v1.endpoints.events import _governed_datasets
-
-    payload = _event(
-        inputs=[_dataset("s3://lake/batch", "img.png")],
-        outputs=[_table("bronze", "bronze-media$objects")],
-    ).model_dump(by_alias=True)
-    # `inputs` is what the feed keeps: the bare NAME, namespace discarded.
-    record = _record(inputs=["img.png"], outputs=["bronze-media$objects"], event=payload)
-
-    governed_on = _governed_datasets(record)
-
-    # Exact: the external source is in neither set (else every event naming one stays hidden), and the output is
-    # governed as the table its uuid names (outputs are never exempted).
-    assert governed_on == Governed(objects=frozenset({_object("bronze-media$objects")}))
-
-
-def test_a_summary_row_is_governed_on_the_uuids_it_recorded() -> None:
-    """`summary=true` leaves the payload out of the read, so the namespace genuinely is not there.
-
-    The row's recorded uuids are then all there is: each is the table it names, and a governed table the row recorded
-    without a uuid stays unresolved, so the row is hidden rather than governed on nothing.
-    """
-    from lineage.api.v1.endpoints.events import _governed_datasets
-
-    record = EventRecord(
-        seq=1,
-        inputs=["bronze$pages"],
-        outputs=["bronze-media$objects"],
-        table_uuids=[_uuid("bronze-media$objects")],
-        unresolved_tables=["bronze$pages"],
-        event={},
-    )
-
-    assert _governed_datasets(record) == Governed(objects=frozenset({_object("bronze-media$objects")}), unresolved=frozenset({"bronze$pages"}))
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════

@@ -6,8 +6,6 @@ import type { components } from '../generated/lineage';
 
 type S = components['schemas'];
 
-export type EventRecord = S['EventRecord'];
-export type Events = S['Events'];
 export type DlqEvent = S['DlqEvent'];
 export type DlqBacklog = S['DlqBacklog'];
 export type DlqReplayResponse = S['DlqReplayResponse'];

@@ -353,11 +353,12 @@ dev:                  # the console with Vite HMR, /api → RASK_EDGE_URL, signi
 	bun --cwd=frontend run dev
 
 # How long dev-k3s waits for the port-forwarded Traefik to serve both the issuer and the edge before it gives up. The
-# edge serves when lineage's feed door answers through it, 200 or its own 401: the route publishes doors, not probes.
+# edge serves when the catalog's commit feed door answers through it, 200 or its own 401: the route publishes doors, not
+# probes.
 DEV_K3S_WAIT ?= 60
 dev-k3s:              # the console with Vite HMR against the IN-CLUSTER edge and Dex, both through k3s Traefik on :8080
 	@serves() { curl -sf http://localhost:8080/dex/.well-known/openid-configuration >/dev/null 2>&1 && \
-	    case "$$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:8080/api/lineage/events?limit=1')" in 200|401) ;; *) false ;; esac; }; \
+	    case "$$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:8080/api/catalog/management/v1/commit-events?limit=1')" in 200|401) ;; *) false ;; esac; }; \
 	if serves; then \
 	  echo "==> :8080 already serves the issuer and the edge; using it"; \
 	  RASK_EDGE_URL=http://localhost:8080 bun --cwd=frontend run dev; \
@@ -368,7 +369,7 @@ dev-k3s:              # the console with Vite HMR against the IN-CLUSTER edge an
 	  deadline=$$(( $$(date +%s) + $(DEV_K3S_WAIT) )); \
 	  until serves; do \
 	    kill -0 $$PF 2>/dev/null || { echo "!! the port-forward exited (is :8080 held by something that is not the estate's edge?)"; exit 1; }; \
-	    [ "$$(date +%s)" -lt "$$deadline" ] || { echo "!! :8080 did not serve both the issuer and lineage's /api/lineage/events within $(DEV_K3S_WAIT) s"; exit 1; }; \
+	    [ "$$(date +%s)" -lt "$$deadline" ] || { echo "!! :8080 did not serve both the issuer and the catalog's /api/catalog/management/v1/commit-events within $(DEV_K3S_WAIT) s"; exit 1; }; \
 	    sleep 1; done; \
 	  echo "==> issuer and edge reachable; starting the console (Vite HMR)"; \
 	  RASK_EDGE_URL=http://localhost:8080 bun --cwd=frontend run dev; \
@@ -579,7 +580,7 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 	@$(K3S_PINS_CHECK)
 	$(HELM) upgrade --install rask ./chart --wait --wait-for-jobs --timeout 20m --take-ownership $(K3S_VALUES)
 	$(KUBECTL) rollout status deploy/rask-catalog --timeout=300s
-	@echo "API → http://<node-ip>/api/catalog/v1/… and /api/lineage/events   (host-less routes on Traefik's Gateway; over VS Code/ssh -L forward port 80 → http://localhost:<port>/)"
+	@echo "API → http://<node-ip>/api/catalog/v1/… and /api/catalog/management/v1/commit-events   (host-less routes on Traefik's Gateway; over VS Code/ssh -L forward port 80 → http://localhost:<port>/)"
 
 # THE RECOVERY VERBS GO THROUGH THE SEAM ([[XC-055]]): scripts/helm.sh refuses a kubeconfig the caller did not name, and
 # the default one on a developer's machine can be another cluster that answers.
@@ -787,7 +788,7 @@ e2e-byo-erasure:    ## LH-493 live proof: the erasure door records an obligation
 	@test -n "$(LANCE_E2E_LINEAGE_URL)" || { echo "  !! e2e-byo-erasure needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
 	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-byo-erasure needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
 	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_LINEAGE_URL=$(LANCE_E2E_LINEAGE_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) uv run pytest tests/e2e-py -m byo_erasure -v --require-live
-e2e-byo-pipeline:   ## LH-478 live proof: a stock-client pipeline seeds bronze, derives silver with provenance, tags the version it vetted, and is followed on /events?since= (needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX; `bash scripts/e2e_live.sh tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py` discovers them)
+e2e-byo-pipeline:   ## LH-478 live proof: a stock-client pipeline seeds bronze, derives silver with provenance, tags the version it vetted, and is followed on the catalog's commit feed (needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX; `bash scripts/e2e_live.sh tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py` discovers them)
 	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-byo-pipeline needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
 	@test -n "$(LANCE_E2E_LINEAGE_URL)" || { echo "  !! e2e-byo-pipeline needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
 	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-byo-pipeline needs LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL, LANCE_E2E_DEX — a live drive with no live target is a failed invocation, not a pass"; exit 1; }

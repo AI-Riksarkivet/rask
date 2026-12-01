@@ -69,6 +69,9 @@ and rask's erasure needs the record.
 - A lineage read asks the rung a describe asks, `can_get_metadata`, and no rung of its own (owner, 2026-11-30): a table's
   history door already shows each commit's author to the same readers, so a second rung would hide nothing they cannot
   see, and every table in an answer is still judged on its own.
+- The estate's event-feed account (`event_reader`, `can_read_event_feed` on the estate root) is served whole events at
+  the commit feed, every output's schema facet and storage location among them, where lineage's projection served it a
+  cut: granting `event_reader` discloses every table's schema and location on the estate (LH-629, 2026-12-01).
 - A declared input is kept for good (owner, 2026-11-30; `docs/research/postgres-move/lh628-design.md`): no commit,
   door or reconcile pass deletes one, as nothing ended the record of ADR 0183.
 

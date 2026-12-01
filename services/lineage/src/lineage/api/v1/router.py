@@ -2,10 +2,10 @@
 
 from fastapi import APIRouter
 
-from lineage.api.v1.endpoints import dlq, events, ingest
+from lineage.api.v1.endpoints import dlq, ingest
 
 
 # One rule, as the catalog's: each endpoint module's router carries its own prefix, and this list mounts them.
 api_router = APIRouter()
-for _router in (events.router, dlq.router, ingest.router):
+for _router in (dlq.router, ingest.router):
     api_router.include_router(_router)

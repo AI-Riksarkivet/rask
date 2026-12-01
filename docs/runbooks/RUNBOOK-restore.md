@@ -96,8 +96,8 @@ Three things that exercise taught, each of which had already produced a wrong an
 
 ## After restore
 
-- Watch `/readyz` on catalog + lineage flip to 200 (lineage's gates on its feed table answering through the catalog).
-- Drive one read (`GET /api/lineage/events`, and `GET /api/catalog/management/v1/table/<name>/downstream` for a table you
+- Watch `/readyz` on catalog + lineage flip to 200 (lineage's gates on its record table answering through the catalog).
+- Drive one read (`GET /api/catalog/management/v1/commit-events?limit=1`, and `GET /api/catalog/management/v1/table/<name>/downstream` for a table you
   know has derived tables) to confirm provenance resolves against the restored data.
 - A forwarder cursor in `lance_catalog$provenance$cursors` restored behind the graph backend's state re-sends events the backend
   already took: the forwarder promises at least once, never exactly once.

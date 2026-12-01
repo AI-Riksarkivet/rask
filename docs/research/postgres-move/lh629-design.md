@@ -18,7 +18,7 @@ It copies the control events poll (ADR 0216) and builds on the rows of #879 (`lh
 
 | Parameter | Meaning |
 | --- | --- |
-| `since` | the last cursor the caller stored; omitted, the page is the newest `limit` messages (a new follower's baseline) |
+| `since` | the last cursor the caller stored. Omitted, the page is the newest `limit` messages (a new follower's baseline). `0` reads from the oldest message the stream still holds, which is how a follower reads everything retained |
 | `limit` | 1 to 500, default 100: the most stream messages one call reads |
 | `table` | a table id; only events naming that table's uuid |
 | `namespace` | a namespace id; only events naming a table in that namespace (its uuid) |
@@ -50,6 +50,12 @@ same as any other. A caller at the head costs one request. The catalog's bus use
 4. It matches the filters. `table` and `namespace` are resolved once a request to a uuid through the request's
    `Resolver` (a name the caller may not see is refused as any absent name is); an event matches when a table it names
    has that table uuid, or that `namespaceUuid`.
+
+**What the event-feed account is served.** Whole events, as every reader is: the output's schema facet and its
+storage location among them. Lineage's projection door served that account a cut of each event (the run, its state,
+the author and lance facets, the output names). ADR 0231 gives the account to a client's lineage tool, which needs the
+OpenLineage event whole, so the cut is not kept; `docs/COMMIT-EVENTS.md`, the model's comment on `event_reader` and ADR
+0231 say that granting `event_reader` now discloses every table's schema and location on the estate.
 
 **Who asks.** Any authenticated caller: the per-event rule above is the whole decision, and a caller holding nothing
 is answered pages of no events. A caller holding `can_read_event_feed` on the estate root (the estate's owner, and an

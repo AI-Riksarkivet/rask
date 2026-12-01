@@ -36,7 +36,7 @@ from lakehouse.naming import UUID_PROPERTY
 from tests import seeding
 from tests.app_state import app_of
 from tests.governed_catalog import ROWS
-from tests.integration.lineage_app import live_catalog, live_lineage, run_event, served_relay_tick
+from tests.integration.lineage_app import live_catalog, live_lineage, recorded_by_lineage, run_event, served_relay_tick
 from tests.postgres_server import ROLES, PostgresDatabase
 
 
@@ -387,7 +387,7 @@ def test_lineages_intake_refuses_as_a_server_fault_without_its_feed(tmp_path: Pa
             unwired.delattr(app.state, "provenance")
             with caplog.at_level(logging.ERROR):
                 answer = lineage.post("/api/v1/lineage", json=event)
-        recorded = [row for row in lineage.get("/events", params={"since": 0}).json()["events"] if row["event"]["run"]["runId"] == run]
+        recorded = recorded_by_lineage(catalog_url, where=f"run_id = '{run}'", columns=["run_id"])
 
     assert (answer.status_code, answer.json()["code"]) == _INTERNAL, answer.text
     assert _faulted(caplog, "provenance"), caplog.text

@@ -42,8 +42,8 @@ Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
   - **the lakehouse**: `catalog` (governed Lance REST catalog — projects → warehouses → namespaces →
     tables, and the write governance a pipeline's writes pass through: the opt-in run rule, project-defined labels, a
     table's data contract), `lineage`
-    (the OpenLineage intake, the commit feed and edge list as Lance tables, and the durable `GET /events` log; the
-    lineage graph is bring-your-own, ADR 0158), `maintenance` (version expiry, trash purge, the orphan scan,
+    (the OpenLineage intake, its record and edge list as Lance tables; the lineage graph is bring-your-own, ADR 0158;
+    the commit feed a pipeline follows is the catalog's, ADR 0231), `maintenance` (version expiry, trash purge, the orphan scan,
     cross-store reconcile, and the list of tables due for a bring-your-own compaction or index optimize; ADR 0162)
   - **the edge** is the platform's Gateway (Kubernetes Gateway API), not a rask process: the chart's HTTPRoutes
     (`chart/templates/route.yaml`) send each public `/api/*` prefix to its service, and every service authenticates

@@ -30,7 +30,7 @@ _Avoid_: dev stack, bundled copy, stand-in
 
 **Client**:
 Anything that reaches the lakehouse only through its public doors: the catalog's namespace and management doors, the
-credentials it vends, lineage's event feed, and the identity provider. A user's pipeline on their engine is a client,
+credentials it vends, its commit feed, and the identity provider. A user's pipeline on their engine is a client,
 and so is an annotation tool such as Label Studio, and so is a notifier that tells people about the lakehouse's
 events. This repository hosts none. The lakehouse never calls a client and holds none of its state, vocabulary or
 authorization.
@@ -177,8 +177,8 @@ The user's job that reads one table and writes the next through the catalog, on 
 _Avoid_: stage runner, cascade
 
 **Commit announcement**:
-The event the catalog records for every committed write, read by a pipeline from lineage's durable `GET /events` feed
-with its own token. The NATS topics it travels on are internal.
+The event the catalog publishes for every committed write, read by a pipeline from the catalog's commit feed
+(`GET /management/v1/commit-events`) with its own token. The NATS topics it travels on are internal.
 _Avoid_: cascade head, bronze arrival
 
 **Data contract**:

@@ -156,10 +156,10 @@ test('a token about to expire is renewed without leaving the page, and what was 
 	await typed.fill('half-typed');
 
 	await renewal;
-	// The session holds the renewed token once the exchange is answered: the page's next poll of lineage's
-	// feed, which it makes without the person doing anything, carries it.
+	// The session holds the renewed token once the exchange is answered: the page's next poll of the
+	// catalog's commit feed, which it makes without the person doing anything, carries it.
 	const next = await page.waitForRequest((request) =>
-		request.url().includes('/api/lineage/events'),
+		request.url().includes('/api/catalog/management/v1/commit-events'),
 	);
 	expect(next.headers()['authorization']).toBe('Bearer e2e-token:admin:renewed');
 	await expect(typed).toHaveValue('half-typed');

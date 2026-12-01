@@ -1,24 +1,30 @@
 <script lang="ts">
-	/** The OpenLineage event feed from the workbench's one feed, newest first. */
+	/** The catalog's commit feed from the workbench's one feed, newest first. */
+	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
 	import { eventFeed as store } from '#lib/dock/bench.svelte.ts';
-
-	const events = $derived([...store.events].reverse());
 </script>
 
 <div class="h-full min-h-0 overflow-auto">
 	{#if !store.settled}
-		<p class="text-muted-foreground p-3 text-xs">Connecting to the lineage feed…</p>
-	{:else if events.length === 0}
-		<p class="text-muted-foreground p-3 text-xs">No events in the window.</p>
+		<p class="text-muted-foreground p-3 text-xs">Connecting to the commit feed…</p>
+	{:else if store.commits.length === 0}
+		<p class="text-muted-foreground p-3 text-xs">
+			None of the newest {RECENT_WINDOW} events is one you may see.
+		</p>
 	{:else}
 		<ul class="m-0 list-none p-0">
-			{#each events as ev (ev.seq)}
+			{#each store.commits as commit (commit.seq)}
 				<li class="border-border/60 flex items-center gap-2 border-b px-3 py-1.5 text-xs">
 					<span class="border-border text-muted-foreground rounded border px-1.5 text-[11px]"
-						>{ev.event_type ?? '—'}</span
+						>{commit.state ?? 'dataset change'}</span
 					>
-					<span class="min-w-0 flex-1 truncate font-mono" title={ev.job ?? ''}>{ev.job ?? ''}</span>
-					<span class="text-muted-foreground text-[11px]">{ev.event_time ?? ''}</span>
+					<span class="min-w-0 flex-1 truncate font-mono" title={commit.job ?? ''}
+						>{commit.job ?? commit.tables.join(', ')}</span
+					>
+					<span class="text-muted-foreground text-[11px]"
+						>{commit.at ? formatZoned(commit.at) : ''}</span
+					>
 				</li>
 			{/each}
 		</ul>

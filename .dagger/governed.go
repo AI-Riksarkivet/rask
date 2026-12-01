@@ -380,7 +380,6 @@ func (m *Rask) GovernanceChain(
 		WithServiceBinding("dex", stack.Dex).
 		WithServiceBinding("openfga", stack.OpenFGA).
 		WithEnvVariable("LANCE_E2E_AUTH_SERVER", "http://catalog:2333").
-		WithEnvVariable("LANCE_E2E_LINEAGE_URL", "http://lineage-api:8000").
 		WithEnvVariable("LANCE_E2E_DEX", "http://dex:5556/dex").
 		// THE OUTSIDER IS THIS STACK'S, not the live estate's, and the default is not portable between
 		// them. `topology.OUTSIDER` names `publisher@rask.internal` because on k3s the seed assigns bob

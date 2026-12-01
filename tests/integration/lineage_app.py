@@ -26,6 +26,7 @@ from fastapi import Body, FastAPI, Header, Response
 from fastapi.testclient import TestClient
 from openfga_sdk import OpenFgaClient
 
+from lakehouse.arrow_ipc import decode_arrow_response
 from lakehouse.events.bus import BusUnavailableError
 from lakehouse.events.bus_delivery import Handle, Lane, Park, Settlement
 from lakehouse.governed import fga_provision
@@ -45,6 +46,7 @@ from tests.live_server import loop_of, serve
 if TYPE_CHECKING:
     from catalog.api.ticks import Tick
     from lineage.api.relay import RelayReport
+    from lineage.schemas import EventRecord
     from lineage.services.catalog_client import CatalogClients
     from lineage.services.provenance import ProvenanceStore
 
@@ -149,6 +151,31 @@ def live_lineage(catalog_url: str, monkeypatch: pytest.MonkeyPatch) -> Generator
             yield url
     finally:
         get_settings.cache_clear()
+
+
+def recorded_events(store: ProvenanceStore) -> list[EventRecord]:
+    """Every row of lineage's record ``store`` holds, oldest first, read as its forwarder reads it."""
+
+    async def read() -> list[EventRecord]:
+        return await (await store.window(since=0)).take(100_000)
+
+    return asyncio.run(read())
+
+
+#: Lineage's record of the events it took in, in the estate's own warehouse (`services.lineage.provenanceNamespace`).
+LINEAGE_RECORD = "lance_catalog$provenance$events"
+
+
+def recorded_by_lineage(catalog_url: str, *, columns: list[str], where: str | None = None, headers: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """The rows of lineage's record (those matching the filter ``where``, when one is given), read through the catalog's
+    query door at ``catalog_url`` with ``headers`` as any reader of a Lance table reads it, each with ``columns``."""
+    with httpx.Client(base_url=catalog_url, headers=headers, timeout=60) as catalog:
+        answer = catalog.post(
+            f"/v1/table/{LINEAGE_RECORD}/query",
+            json={"vector": {"single_vector": []}, "k": 1000, "columns": {"column_names": columns}, **({"filter": where} if where else {})},
+        )
+    answer.raise_for_status()
+    return decode_arrow_response(answer.content).to_pylist()
 
 
 @contextmanager

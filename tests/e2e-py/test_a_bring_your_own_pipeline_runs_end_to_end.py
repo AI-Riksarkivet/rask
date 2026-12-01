@@ -25,6 +25,7 @@ import lance
 import pytest
 from botocore.exceptions import ClientError
 from byo_scenario import ScenarioRun, Tenant
+from commit_feed import lance_facet, lineage_event
 
 
 pytestmark = [pytest.mark.e2e, pytest.mark.byo_pipeline, pytest.mark.phase1, pytest.mark.skipif(not scenario.LIVE, reason=scenario.REQUIRES)]
@@ -32,19 +33,20 @@ pytestmark = [pytest.mark.e2e, pytest.mark.byo_pipeline, pytest.mark.phase1, pyt
 
 def test_a_pipeline_seeds_raw_derives_cleaned_and_readers_of_its_tag_keep_the_version_it_vetted(byo_run: ScenarioRun) -> None:
     run = byo_run
-    (insert,) = [row for row in run.cleaned_rows if scenario.lance_facet(row).get("operation") == "insert"]
+    (insert,) = [lineage_event(row) for row in run.cleaned_rows if lance_facet(row).get("operation") == "insert"]
 
     assert run.tagged_rows_before_the_move == 8, "a reader of the pipeline's tag saw a version the pipeline had not marked"
     assert run.main_rows_before_the_move == 24
     assert run.tagged_rows_after_the_move == 24
     assert [int(row["seq"]) for row in run.cleaned_rows] == sorted(int(row["seq"]) for row in run.cleaned_rows)
-    assert (insert["inputs"], insert["event"]["run"]["facets"]["parent"]["job"]) == ([run.raw_table], {"namespace": "byo-pipeline", "name": "byo-cleaned"}), (
-        insert
-    )
-    # No cleaned row follows the last commit. The cursor may move past rows of other tables that landed meanwhile,
-    # which the table filter hides and `next_cursor` still covers (`docs/COMMIT-EVENTS.md`), so it is held only to never
+    assert ([dataset["name"] for dataset in insert["inputs"]], insert["run"]["facets"]["parent"]["job"]) == (
+        [run.raw_table],
+        {"namespace": "byo-pipeline", "name": "byo-cleaned"},
+    ), insert
+    # No cleaned row follows the last commit. The cursor may move past messages of other tables that landed meanwhile,
+    # which the table filter hides and `cursor` still covers (`docs/COMMIT-EVENTS.md`), so it is held only to never
     # moving backwards: an equal cursor holds only on an estate where nothing else commits.
-    assert (run.caught_up["events"], run.caught_up["next_cursor"] >= run.cursor) == ([], True), run.caught_up
+    assert (run.caught_up["events"], run.caught_up["cursor"] >= (run.cursor or 0), run.caught_up["reset"]) == ([], True, False), run.caught_up
 
 
 def test_the_write_tier_credential_cannot_forge_a_tag(byo_tenant: Tenant) -> None:

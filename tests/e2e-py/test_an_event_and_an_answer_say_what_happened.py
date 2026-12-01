@@ -2,19 +2,19 @@
 [[LH-595]]).
 
 - C3: the create event of a table three segments deep (`<namespace>$<child>$t`) carries its project, as an insert's does:
-  an event that names no tenant reaches no watcher (`docs/COMMIT-EVENTS.md` § Telling people). Read off lineage's feed,
-  as any follower reads it.
+  an event that names no tenant reaches no watcher (`docs/COMMIT-EVENTS.md` § Telling people). Read off the catalog's
+  commit feed, as any follower reads it.
 - A query naming `minimum_nprobes`, which the spec declares (`lance_docs/ns_catalog/spec.yaml` QueryTableRequest), is
   answered with its rows.
 """
 
-import time
 from collections.abc import Iterator
 from typing import Any
 
 import pyarrow as pa
 import pytest
-from byo_scenario import CATALOG, DEX, LINEAGE, SETTLE_SECONDS, lance_facet, ok
+from byo_scenario import CATALOG, DEX, ok
+from commit_feed import Cursor, follow, head, lance_facet
 from scratch_tenant import Tenant, provisioned
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -22,7 +22,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not (CATALOG and LINEAGE and DEX), reason="set LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL and LANCE_E2E_DEX (a deployed estate)"),
+    pytest.mark.skipif(not (CATALOG and DEX), reason="set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)"),
 ]
 
 
@@ -40,26 +40,26 @@ def _create(tenant: Tenant, table: str, rows: pa.Table) -> None:
     tenant.tables.append(table)
 
 
-def _recorded_create(tenant: Tenant, table: str) -> dict[str, Any]:
-    """The `rask_lance` facet of the create event lineage's feed holds for ``table``, once it is recorded."""
-    deadline = time.monotonic() + SETTLE_SECONDS
-    while True:
-        rows = ok(tenant.admin.http.get(f"{LINEAGE}/events", params={"table": table, "limit": 500}, timeout=30))["events"]
-        created = [lance_facet(row) for row in rows if lance_facet(row).get("operation") == "create_table"]
-        if created:
-            return created[0]
-        assert time.monotonic() < deadline, f"no create event of {table} was recorded within {SETTLE_SECONDS:.0f} s: {[lance_facet(r) for r in rows]}"
-        time.sleep(2)
+def _recorded_create(tenant: Tenant, table: str, *, since: Cursor) -> dict[str, Any]:
+    """The `rask_lance` facet of the create event the commit feed serves for ``table``, followed from ``since``, the head
+    taken before the create, once it is announced."""
+
+    def created(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [lance_facet(row) for row in rows if lance_facet(row).get("operation") == "create_table"]
+
+    rows, _ = follow(tenant.admin, since=since, table=table, until=lambda rows: bool(created(rows)))
+    return created(rows)[0]
 
 
 def test_a_tables_create_event_names_its_project_three_segments_deep(tenant: Tenant) -> None:
     child = f"{tenant.namespace}$child"
     ok(tenant.admin.http.post(f"{CATALOG}/v1/namespace/{child}/create", json={}, timeout=60))
     table = f"{child}$t"
+    since = head(tenant.admin)
 
     _create(tenant, table, pa.table({"id": pa.array([1, 2, 3], pa.int64())}))
 
-    created = _recorded_create(tenant, table)
+    created = _recorded_create(tenant, table, since=since)
     assert created.get("project") == tenant.project, f"the create event of {table} named the project {created.get('project')!r}: {created}"
 
 

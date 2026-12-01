@@ -2,7 +2,8 @@
 
 `GET /management/v1/commit-events` reads the commit topic's durable stream by sequence, as the control poll reads the
 control topic's (ADR 0216): the cursor it answers is the stream's sequence, the same on every replica, so any replica
-answers any cursor, and ``reset`` says the stream no longer holds what followed it. An event is served as it was
+answers any cursor, and ``reset`` says the stream no longer holds what followed it. A caller naming no cursor is
+answered the newest page, and one naming 0 reads from the oldest message the stream still holds. An event is served as it was
 published, the envelope with the OpenLineage event its producer signed inside, unchanged; only to a caller who may see
 every table it names, judged at each read, so a revoked grant takes effect at the next read; and only where it matches
 the ``table`` and ``namespace`` filters, a page that served nothing still moving the cursor. An account holding the
@@ -219,8 +220,8 @@ class _Replicas:
     def signed(self, n: int, by: str) -> dict[str, Any]:
         return self.signers[by].sign(_announcement(n, by))
 
-    def read(self, replica: int, since: int) -> tuple[list[int], int, bool]:
-        answer = self.replicas[replica].get(_FEED, params={"since": since})
+    def read(self, replica: int, since: int | None, limit: int = 100) -> tuple[list[int], int, bool]:
+        answer = self.replicas[replica].get(_FEED, params={"limit": limit} | ({} if since is None else {"since": since}))
         assert answer.status_code == 200, answer.text
         body = answer.json()
         return [served["seq"] for served in body["events"]], body["cursor"], body["reset"]
@@ -292,10 +293,14 @@ def test_a_follower_handed_to_another_replica_misses_nothing_and_resets_only_whe
     handed_on = replicas.read(1, cursor)
     replicas.bus.expire_through(4)
     after_expiry = replicas.read(0, cursor)
+    replicas.publish(replicas.signed(6, CATALOG))
+    from_the_oldest = replicas.read(1, 0, limit=1)
+    newest = replicas.read(0, None, limit=1)
 
     assert (seen, reset) == ([1, 2, 3], False)
     assert handed_on == ([4, 5], 5, False)
     assert after_expiry == ([5], 5, True)
+    assert (from_the_oldest, newest) == (([5], 5, False), ([6], 6, False))
 
 
 def test_a_forged_event_is_passed_over_and_one_whose_keys_cannot_be_read_yet_is_served_once_they_are(

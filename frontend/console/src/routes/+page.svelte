@@ -10,17 +10,19 @@
 	import ControlEventLine from '#lib/admin/ControlEventLine.svelte';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { isEstateAdmin } from '#lib/estate-admin.ts';
-	import { recentCommits, tablesByProject } from '#lib/home.ts';
+	import { tablesByProject } from '#lib/home.ts';
 	import { projectOf } from '#lib/data/project-filter.ts';
 	import { ProjectIndexRead } from '#lib/data/project-index.svelte.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
-	import { fetchDlq, fetchRecentEvents } from '#lib/lineage/remote/lineage.api.ts';
+	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
+	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
+	import { fetchDlq } from '#lib/lineage/remote/lineage.api.ts';
 	import { controlFeed } from '#lib/live/feeds.api.ts';
 
 	// HOME — what this estate is and what is happening in it, for the person signed in. Every figure is
 	// a read the doors already serve the caller, so it is the caller's own view: the tables their grants
-	// list and the commits lineage shows them. An estate admin also sees the dead letters and the latest
-	// governance changes, which the doors refuse everyone else.
+	// list and the commits the catalog's commit feed shows them. An estate admin also sees the dead
+	// letters and the latest governance changes, which the doors refuse everyone else.
 
 	/** How many of the newest commits and governance changes the page lists. */
 	const RECENT = 8;
@@ -32,7 +34,8 @@
 	void projects.load();
 
 	const tables = fetchTables();
-	const events = fetchRecentEvents(RECENT);
+	// The widest page the feed serves: the caller is served only the commits they may see among them.
+	const commitRead = fetchRecentCommits(RECENT_WINDOW);
 	// Only an estate admin may read these two, and creating a read sends it, so nobody else asks.
 	// One event is enough: the backlog's `depth` counts every one.
 	const dlq = $derived(admin ? fetchDlq(1) : null);
@@ -45,7 +48,9 @@
 		if (!listed?.ok || index === null) return null;
 		return tablesByProject(listed.data.tables, (id) => projectOf(index, id));
 	});
-	const commits = $derived(events.current ? recentCommits(events.current.events) : null);
+	const commits = $derived(
+		commitRead.current?.ok ? commitRead.current.data.slice(0, RECENT) : null,
+	);
 	const governanceEntries = $derived(
 		(governance?.current?.entries ?? []).filter((e) => e.kind === 'event').slice(0, RECENT),
 	);
@@ -152,12 +157,16 @@
 				<Activity class="text-muted-foreground size-4" aria-hidden="true" />
 				<h2 class="font-medium">Recent commits</h2>
 			</div>
-			{#if commits === null}
+			{#if commitRead.current && !commitRead.current.ok}
 				<p class="text-muted-foreground text-sm">
-					{events.loading ? 'Loading…' : 'Lineage’s feed could not be read.'}
+					The commit feed could not be read: {failed(commitRead.current)}.
 				</p>
+			{:else if commits === null}
+				<p class="text-muted-foreground text-sm">Loading…</p>
 			{:else if commits.length === 0}
-				<p class="text-muted-foreground text-sm">No commit lineage shows you yet.</p>
+				<p class="text-muted-foreground text-sm">
+					None of the newest {RECENT_WINDOW} events is one you may see.
+				</p>
 			{:else}
 				<ul class="flex flex-col gap-2 text-sm">
 					{#each commits as commit (commit.seq)}

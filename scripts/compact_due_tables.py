@@ -8,7 +8,7 @@ bring-your-own and lives outside this repository. This script is the same caller
 estate that has no such job: it reads the list as the bearer it is given, and runs Lance's own compaction protocol
 (``Compaction.plan``, each task, ``Compaction.commit``: a ``ReserveFragments`` and a ``Rewrite``) on every table the
 list names, at the fragment size the winning policy set. Stable row ids survive a compaction
-(`lance_docs/lance/format/table/row_id_lineage.md`), so no cursor on lineage's feed moves.
+(`lance_docs/lance/format/table/row_id_lineage.md`), so no cursor on lineage's record (its forwarder's) moves.
 
 Why a person would run it: every commit to a provenance table adds a fragment, and each ``_rowid``-filtered read of
 one costs per fragment. Measured on the dev estate 2026-11-13, ``provenance$events`` at 935 fragments answered such a

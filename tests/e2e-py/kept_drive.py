@@ -4,8 +4,8 @@ The acceptance (`-m phase1`) holds one drive of the bring-your-own scenario to t
 (`test_the_estate_stays_correct_while_it_runs.py`) asks the same of the estate a day on: left running, with its
 maintenance passes, outbox relays and reconcilers acting on what the drive made, does it still read the drive the way
 the criteria did? So a run passed `--keep-drive PATH` keeps the scenario's tenant when every test it ran passed, and
-records at PATH what the soak needs to read the drive again: the tenant, the run, who played each part, and what lineage's
-feed held of the drive once the session ended. A run passed `--soak PATH` resumes that tenant, signed in again, and
+records at PATH what the soak needs to read the drive again: the tenant, the run, who played each part, and what the
+catalog's commit feed served of the drive once the session ended. A run passed `--soak PATH` resumes that tenant, signed in again, and
 removes it once the soak passes.
 
 The record is written before the tenant is marked kept, so a record that could not be written leaves the tenant to the
@@ -48,7 +48,7 @@ def passed_whole(session: pytest.Session) -> bool:
 
 
 def keep(tenant: Tenant, run: ScenarioRun, path: Path) -> None:
-    """Record ``run`` on ``tenant`` at ``path``, with what the feed holds of it now, and keep the tenant."""
+    """Record ``run`` on ``tenant`` at ``path``, with what the commit feed serves of it now, and keep the tenant."""
     drive = KeptDrive(
         project=tenant.project,
         tables=list(tenant.tables),

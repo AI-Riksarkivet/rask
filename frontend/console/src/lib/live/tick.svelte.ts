@@ -1,5 +1,5 @@
 import { liveRead, type LiveCursor } from '#lib/api/live.svelte.ts';
-import { controlFeed, lineageFeed } from './feeds.api.ts';
+import { commitFeed, controlFeed } from './feeds.api.ts';
 
 /**
  * The console's live CURSORS. The reader itself — `liveRead`, and the rules that make it not a
@@ -10,17 +10,17 @@ import { controlFeed, lineageFeed } from './feeds.api.ts';
  *
  * Pass a cursor (not a call of it) to `liveRead`, which opens it on mount:
  *
- *     liveRead(lineageTick, () => load());
+ *     liveRead(commitTick, () => load());
  */
 export { liveRead, type LiveCursor };
 
-/** The lineage cursor, from the ONE shared `lineageFeed` stream, so every lineage-backed surface on
- *  a page advances on the same number. */
-export function lineageTick(): LiveCursor {
-	const feed = lineageFeed();
+/** The commit cursor, from the ONE shared `commitFeed` stream, so every data-shaped surface on a
+ *  page advances on the same number. */
+export function commitTick(): LiveCursor {
+	const feed = commitFeed();
 	return {
 		get current() {
-			return feed.current?.cursor;
+			return feed.current?.generation;
 		},
 		get connected() {
 			return feed.connected;
@@ -29,7 +29,7 @@ export function lineageTick(): LiveCursor {
 }
 
 /** The CONTROL-plane cursor — for the surfaces whose changes are governance mutations (grants,
- *  warehouses, tenants) rather than data movement; those never move the lineage cursor. */
+ *  warehouses, tenants) rather than data movement; those never move the commit cursor. */
 export function controlTick(): LiveCursor {
 	const feed = controlFeed();
 	return {

@@ -8,7 +8,7 @@ path, a credential's policy or an FGA object: the table's uuid does (ADR 0173). 
 the whole lifecycle through the doors:
 
 - a stock client makes the table, writes it and reads it back on the credential the catalog vends;
-- a rename keeps its uuid, and lineage's feed, asked by the new name, holds the writes made under both names;
+- a rename keeps its uuid, and the catalog's commit feed, asked by the new name, serves the writes made under both names;
 - the table's own policy, set under the old name to keep one version, expires the versions written under it: the
   estate's default keeps every version for 7 days (`MAINTENANCE_OLDER_THAN_DAYS`), so nothing else expires one this
   young;
@@ -30,6 +30,7 @@ import pyarrow as pa
 import pytest
 import requests
 from byo_scenario import CATALOG, DEX, Identity, ok
+from commit_feed import follow, head, lance_facet, lineage_event
 from fga_store import tuples_on
 from lance_namespace import ErrorCode
 from refusals import assert_refused, namespace_uuid
@@ -42,8 +43,8 @@ from lakehouse.naming import CATALOG_DELIMITER, uuid_of
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.skipif(
-        not (CATALOG and DEX and scenario.LINEAGE),
-        reason="set LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL and LANCE_E2E_DEX (a deployed estate)",
+        not (CATALOG and DEX),
+        reason="set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)",
     ),
 ]
 
@@ -111,7 +112,7 @@ def test_a_table_lives_its_whole_lifecycle_under_any_name(tenant: Tenant, name: 
     admin, client = tenant.admin, tenant.admin.namespace()
     feed_reader = scenario.Identity(admin.bearer)
     made, renamed = [*tenant.namespace.split("$"), name], [*tenant.namespace.split("$"), f"{name} renamed"]
-    since = scenario.feed_start(feed_reader)
+    since = head(feed_reader)
 
     # A stock client makes the table, writes it and reads it, at versions 1 and 2.
     lance.write_dataset(
@@ -140,11 +141,13 @@ def test_a_table_lives_its_whole_lifecycle_under_any_name(tenant: Tenant, name: 
     _append(client, renamed, 3)
 
     # One lineage: the feed, asked by the new name, holds the writes made under both names, each naming the one uuid.
-    rows, _ = scenario.follow(
-        feed_reader, since=since, table=CATALOG_DELIMITER.join(renamed), until=lambda rows: {1, 2, 3} <= {v for _, v in scenario.writes(rows)}
-    )
-    written = {int(scenario.lance_facet(row)["version"]): row for row in rows if "version" in scenario.lance_facet(row)}
-    assert {version: (written[version]["outputs"], written[version]["table_uuids"]) for version in (1, 2, 3)} == {
+    rows, _ = follow(feed_reader, since=since, table=CATALOG_DELIMITER.join(renamed), until=lambda rows: {1, 2, 3} <= {v for _, v in scenario.writes(rows)})
+    written = {int(lance_facet(row)["version"]): lineage_event(row)["outputs"] for row in rows if "version" in lance_facet(row)}
+    named = {
+        version: ([output["name"] for output in outputs], [output["facets"]["rask_lance"]["tableUuid"] for output in outputs])
+        for version, outputs in written.items()
+    }
+    assert {version: named[version] for version in (1, 2, 3)} == {
         1: ([CATALOG_DELIMITER.join(made)], [table_uuid]),
         2: ([CATALOG_DELIMITER.join(made)], [table_uuid]),
         3: ([CATALOG_DELIMITER.join(renamed)], [table_uuid]),

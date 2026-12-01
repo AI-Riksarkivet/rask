@@ -16,7 +16,6 @@ Or, against a stack you stood up yourself:
 
 Config via env (defaults target the local governance stack):
     CATALOG_URL   (default http://localhost:2333)
-    LINEAGE_URL   (default http://localhost:8000)
     DEX_URL       (default http://localhost:5556/dex)
     DEX_CLIENT_SECRET  the confidential sign-in client `rask-web`'s secret (default the dev Dex's, `lance-catalog-secret`)
     ESTATE_WAREHOUSE   the warehouse the demo's namespace is created in (default the estate's own, `lance_catalog`)
@@ -39,7 +38,6 @@ from lineage.models import author_sub_from_payload
 
 
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:2333").rstrip("/")
-LINEAGE = os.environ.get("LINEAGE_URL", "http://localhost:8000").rstrip("/")
 DEX = os.environ.get("DEX_URL", "http://localhost:5556/dex").rstrip("/")
 DEX_CLIENT_SECRET = os.environ.get("DEX_CLIENT_SECRET", "lance-catalog-secret")
 #: Every name's first segment is its warehouse; the estate's own is the id of the catalog's RASK_FGA_DEFAULT_WAREHOUSE_OBJECT.
@@ -163,15 +161,15 @@ def _only_the_owner_reads_raw(raw: str, ah: dict[str, str], bh: dict[str, str]) 
 
 
 def _the_create_is_authored_by_alice(raw: str, ah: dict[str, str], alice_sub: str) -> None:
-    """Lineage's feed names alice, whose token the catalog verified, as an author of the create."""
-    step("how/who: the catalog (which verified alice's token) recorded her as the author of the create")
+    """The catalog's commit feed names alice, whose token the catalog verified, as an author of the create."""
+    step("how/who: the catalog (which verified alice's token) announced her as the author of the create")
 
     def raw_authors() -> set[str | None]:
-        rows = get_json(f"{LINEAGE}/events?table={raw}&limit=500", ah).get("events", [])
-        return {author_sub_from_payload(row.get("event")) for row in rows}
+        rows = get_json(f"{CATALOG}/management/v1/commit-events?table={raw}&limit=500", ah).get("events", [])
+        return {author_sub_from_payload(row["event"].get("data")) for row in rows}
 
     recorded = poll(lambda: alice_sub in raw_authors(), True)
-    check(recorded is True, f"lineage feed authors of {raw} = {raw_authors()} (want {alice_sub} among them)")
+    check(recorded is True, f"commit feed authors of {raw} = {raw_authors()} (want {alice_sub} among them)")
 
 
 def _a_job_promotes_raw_to_cleaned(raw: str, cleaned: str, *, ah: dict[str, str]) -> None:

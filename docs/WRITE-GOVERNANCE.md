@@ -27,9 +27,9 @@ that object.
 
 ## How a pipeline learns a table changed
 
-The catalog announces every committed write as an OpenLineage event on lineage, which records it in its durable commit
-feed. Lineage's `GET /events` is the feed a pipeline follows forward with its own token, from a `since=` cursor; the
-contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md). The NATS topics the announcement travels on are internal to the
+The catalog announces every committed write as an OpenLineage event, and serves those announcements at its commit
+feed, `GET /management/v1/commit-events`, which a pipeline follows forward with its own token from a `since=` cursor;
+the contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md). The NATS topics the announcement travels on are internal to the
 estate.
 
 A pipeline emits its own OpenLineage run events (`POST /api/lineage/api/v1/lineage`, the OpenLineage HTTP transport's
@@ -102,7 +102,7 @@ may.
 
 `make e2e-byo-pipeline` proves the whole contract on a deployed estate
 (`tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py`): a stock pylance client seeds a table through the
-namespace, follows `GET /events?since=` to that commit, derives a table under the run rule naming its run and that input
+namespace, follows the catalog's commit feed to that commit, derives a table under the run rule naming its run and that input
 in the spec Context, tags the version it vetted while a reader of the tag keeps that version, and cannot forge a tag
 with the write credential it was vended.
 `bash scripts/e2e_live.sh tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py` discovers every address from

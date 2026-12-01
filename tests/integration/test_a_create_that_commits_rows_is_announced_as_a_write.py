@@ -5,8 +5,8 @@ client's `write_dataset(mode="create")` stages v1 and finalizes it through `vers
 write made is carried only by a run's output (`docs/COMMIT-EVENTS.md`), so a create announced as a `DatasetEvent`, which
 names no run, hides v1's rows from a follower acting on writes and leaves v1 with no author's write in lineage.
 
-Driven over real sockets, as `test_the_commit_feed_is_a_lance_table_followed_forward.py` is: the real catalog app on a
-real `dir` namespace announces each commit to lineage's own app, which records it in the feed this test follows. The
+Driven over real sockets: the real catalog app on a real `dir` namespace announces each commit on the commit topic, and
+this test follows it at the catalog's commit feed (`GET /management/v1/commit-events`, ADR 0231). The
 verified caller is a stand-in (`authenticate` answers the person `dex~alice`), because who is signed in is not the claim; that the
 announcement carries the caller as its author is.
 """
@@ -24,7 +24,7 @@ import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.callers import person
-from tests.integration.lineage_app import joined_bus, live_catalog, live_lineage
+from tests.integration.lineage_app import joined_bus, live_catalog
 
 
 _ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -65,17 +65,17 @@ def _signed_in(name: str) -> Generator[None]:
         app.dependency_overrides.pop(authenticate, None)
 
 
-def _feed(lineage_url: str) -> list[dict[str, Any]]:
-    """Every row the feed holds, followed forward from its start."""
+def _feed(catalog_url: str) -> list[dict[str, Any]]:
+    """The OpenLineage event of every announcement the commit feed serves, from its newest page on until a page serves none."""
     seen: list[dict[str, Any]] = []
     cursor = 0
-    with httpx.Client(base_url=lineage_url, timeout=60) as lineage:
+    with httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         while True:
-            page = lineage.get("/events", params={"since": cursor, "limit": 500}).json()
-            seen += page["events"]
-            if page["next_cursor"] == cursor:
+            page = catalog.get("/management/v1/commit-events", params={"since": cursor, "limit": 500}).json()
+            seen += [row["event"]["data"] for row in page["events"]]
+            if not page["events"]:
                 return seen
-            cursor = page["next_cursor"]
+            cursor = page["cursor"]
 
 
 def _facets(event: dict[str, Any]) -> dict[str, Any]:
@@ -87,22 +87,18 @@ def _facets(event: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize("count", [2, 0], ids=["rows", "no-rows"])
 def test_a_create_that_commits_rows_is_announced_as_a_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, door: str, count: int) -> None:
     joined_bus(monkeypatch)
-    with (
-        live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url,
-        live_lineage(catalog_url, monkeypatch) as lineage_url,
-        _signed_in("alice"),
-    ):
+    with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, _signed_in("alice"):
         assert httpx.post(f"{catalog_url}/v1/namespace/{_NAMESPACE}/create", json={}, timeout=60).status_code == 200
         DOORS[door](catalog_url, _rows(count))
-        creates = [row for row in _feed(lineage_url) if _facets(row["event"])["rask_lance"]["operation"] == "create_table"]
+        creates = [event for event in _feed(catalog_url) if _facets(event)["rask_lance"]["operation"] == "create_table"]
 
     assert len(creates) == 1, f"{door}: the create must appear once in the feed, got {creates}"
-    row, event = creates[0], creates[0]["event"]
+    (event,) = creates
     assert _facets(event)["rask_author"]["sub"] == "dex~alice", f"{door}: the create is not the verified caller's: {_facets(event)}"
     if count == 0:
-        assert row["job"] is None and "run" not in event, f"{door}: a create that committed no rows ran no job: {event}"
+        assert "job" not in event and "run" not in event, f"{door}: a create that committed no rows ran no job: {event}"
         return
-    assert row["job"] is not None and "run" in event, f"{door}: a create that committed rows was announced as a dataset change: {event}"
+    assert "job" in event and "run" in event, f"{door}: a create that committed rows was announced as a dataset change: {event}"
     assert event["eventType"] == "COMPLETE"
     (output,) = event["outputs"]
     assert output["name"] == _TABLE

@@ -33,7 +33,6 @@ from tests.chart.served_routes import served
 _PRODUCT_ROUTES = {
     "/api/catalog/v1": ("rask-catalog", 2333, None),
     "/api/catalog/management/v1": ("rask-catalog", 2333, None),
-    "/api/lineage/events": ("rask-lineage", 8000, "/events"),
     "/api/lineage/api/v1/lineage": ("rask-lineage", 8000, "/api/v1/lineage"),
     "/api/lineage/admin/dlq": ("rask-lineage", 8000, "/admin/dlq"),
     "/dex": ("rask-dex", 5556, None),

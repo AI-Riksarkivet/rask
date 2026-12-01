@@ -29,7 +29,7 @@ from lineage.services.catalog_client import CatalogClients
 from lineage.services.catalog_reader import CatalogTableReader, RestCatalogTransport
 from lineage.services.consumer import handle_cloud_event
 from lineage.services.provenance import EDGES, FEED, RUNS, ProvenanceStore
-from tests.integration.lineage_app import catalog_clients, ensure_tables, live_catalog, live_lineage, run_event
+from tests.integration.lineage_app import catalog_clients, ensure_tables, live_catalog, live_lineage, recorded_events, run_event
 from tests.open_gate import admits_everything
 
 
@@ -75,7 +75,7 @@ def _deliver(store: ProvenanceStore, events: Sequence[dict[str, Any]]) -> list[V
 
 
 def _feed(store: ProvenanceStore) -> Counter[tuple[str, str]]:
-    return Counter((str(record.event["run"]["runId"]), str(record.event_type)) for record in asyncio.run(store.list_events(10_000, since=0)))
+    return Counter((str(record.event["run"]["runId"]), str(record.event_type)) for record in recorded_events(store))
 
 
 def _edges_by_run(clients: CatalogClients) -> Counter[str]:

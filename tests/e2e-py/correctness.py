@@ -7,8 +7,8 @@ version it read to the version and ref it wrote (ADR 0158). `history_of` reads t
 hold, given the commits a writer was told landed; `recorded_edges` reads the second and `edges_named` says what it must
 hold, given the first.
 
-WHAT A DRIVE CAUSED. `feed_of` reads every row lineage's feed holds about the scenario's two tables and `announced` the
-commit each names; `uuids_of` reads each table's uuid as the catalog's DescribeTable answers it, which is how an event
+WHAT A DRIVE CAUSED. `feed_of` reads every row the catalog's commit feed serves about the scenario's two tables and
+`announced` the commit each names; `uuids_of` reads each table's uuid as the catalog's DescribeTable answers it, which is how an event
 names the table it is about (`docs/COMMIT-EVENTS.md`).
 
 A branch is its own version history (`lance_docs/lance/format/table/branch_tag.md` § Branch and Tag Specification): its manifests and
@@ -49,6 +49,7 @@ import lance
 import requests
 import store_identity
 from byo_scenario import Commit, Identity, ScenarioRun
+from commit_feed import lance_facet, lineage_event, read_forward, written
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events.lineage_events import event_identity
@@ -88,7 +89,7 @@ class Edge(BaseModel):
 
 
 class Announcement(BaseModel):
-    """One row of lineage's feed about a drive's tables: where it sits, the event it records, and the commit it names."""
+    """One row of the commit feed about a drive's tables: where it sits, the event it announces, and the commit it names."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -222,7 +223,7 @@ def parked_since(owner: Identity, since: datetime) -> list[Parked]:
 
     The lane keeps a parked delivery in the provenance namespace's ``refusals`` table under its CloudEvent id, after the
     prefix that sets it apart from the outbox relay's refusals, and a park of the same event again lands on that row
-    (`lineage.api.ingest_lane`). A park whose row the feed already held keeps nothing, since nothing of it was lost. The
+    (`lineage.api.ingest_lane`). A park whose row lineage's record already held keeps nothing, since nothing of it was lost. The
     table is read the way its owner reads any table, by a stock client through the namespace, as `recorded_edges` reads
     the edge list; the lane's own count of the same parks, `lineage.events.processed{outcome="dead_lettered"}`, is in a
     telemetry store the kind lane does not run.
@@ -234,26 +235,27 @@ def parked_since(owner: Identity, since: datetime) -> list[Parked]:
 
 
 def feed_of(reader: Identity, run: ScenarioRun) -> list[dict[str, Any]]:
-    """Every row lineage's feed holds about the drive's two tables from where the pipeline began following, oldest first.
-    A cleaned write names raw as its input, so a row read through both table filters is one row."""
-    rows = {int(row["seq"]): row for table in (run.raw_table, run.cleaned_table) for row in scenario.read_forward(reader, since=run.start, table=table)}
+    """Every row the commit feed serves about the drive's two tables from where the pipeline began following, oldest
+    first. A cleaned write names raw as its input, so a row read through both table filters is one row."""
+    rows = {int(row["seq"]): row for table in (run.raw_table, run.cleaned_table) for row in read_forward(reader, since=run.start, table=table)}
     return [rows[seq] for seq in sorted(rows)]
 
 
 def announced(reader: Identity, run: ScenarioRun) -> list[Announcement]:
-    """The drive's feed rows (`feed_of`), each as the event it records and the commit it names."""
+    """The drive's feed rows (`feed_of`), each as the event it announces and the commit it names. A definition change
+    ends no run, and counts as complete, as the state its envelope's id carries (`@COMPLETE`) says."""
     return [
         Announcement(
             seq=int(row["seq"]),
-            event_id=event_identity(row["event"]),
-            event_type=str(row["event_type"]),
-            table=str(row["outputs"][0]),
+            event_id=event_identity(event),
+            event_type=str(event.get("eventType") or "COMPLETE"),
+            table=str(written(event)[0]["name"]),
             operation=str(facet.get("operation")),
             version=facet.get("version"),
             ref=facet.get("ref"),
         )
         for row in feed_of(reader, run)
-        for facet in (scenario.lance_facet(row),)
+        for event, facet in ((lineage_event(row), lance_facet(row)),)
     ]
 
 

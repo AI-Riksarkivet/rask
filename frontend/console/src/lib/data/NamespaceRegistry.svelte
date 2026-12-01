@@ -37,7 +37,7 @@
 	import LabelFilter from './LabelFilter.svelte';
 	import LabelIndexNotice from './LabelIndexNotice.svelte';
 	import { labelChips, type Labels } from './labels.ts';
-	import { lineageTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
 	import { Button } from '@riksarkivet/ui/button';
 	import { catalogPath } from '#lib/catalog-trail.ts';
@@ -102,7 +102,7 @@
 
 	// The table registry it folds and the namespace listings advance on one shared cursor, so the two
 	// cannot disagree for longer than a tick about what exists.
-	liveRead(lineageTick, () => load());
+	liveRead(commitTick, () => load());
 
 	// Group by the table's PARENT namespace — every segment but the LAST, via `parentNamespace`
 	// (`#lib/api/identifiers.ts`). A bare name with no delimiter is its own root, which is this view's

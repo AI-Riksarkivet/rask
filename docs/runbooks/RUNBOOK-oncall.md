@@ -10,8 +10,8 @@ fixture's) or a user report — not a page.
 ## Orientation
 
 - **Services** (FastAPI): `catalog` (REST catalog and write governance), `lineage`
-  (OpenLineage intake into the commit feed and edge list, Lance tables in the catalog's `lance_catalog$provenance` namespace;
-  the durable `GET /events` log; the relay tick that drains the outbox and forwards to the graph backend), `maintenance` (a NATS work queue its replicas share: each table's pass, the hourly audit with the drift report, the daily scan; and the write-event lane, ADR 0198),
+  (OpenLineage intake into its record and edge list, Lance tables in the catalog's `lance_catalog$provenance` namespace;
+  the relay tick that drains the outbox and forwards to the graph backend), `maintenance` (a NATS work queue its replicas share: each table's pass, the hourly audit with the drift report, the daily scan; and the write-event lane, ADR 0198),
   and the console's static-file server `rask-console`; public `/api/*` reaches the lakehouse through the platform's Gateway on the chart's HTTPRoutes (`chart/templates/route.yaml`), and `/` reaches the console on the chart's HTTPRoute `rask-console` (`chart/templates/console.yaml`). The lakehouse runs no stage and no pipeline: moving data
   between tables is the user's job on their own compute ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)).
 - **Stores**: OpenFGA's Postgres (the platform's; the `rask-postgres` fixture in development),
@@ -309,8 +309,8 @@ failed just after it landed (a `commit_author_unrecorded` ERROR log names that v
 `catalog.commit_authors.unrecorded`). A version whose transaction cannot be read is counted the same way, and a
 `commit_reconcile_unidentified` WARN log names it: no catalog commit leaves one.
 
-**Diagnose.** For a re-announcement, look for a catalog restart or emit failures at the version's commit time; the feed
-now holds the version, so a pipeline following `/events` has caught up. For an unauthored version, look first for a
+**Diagnose.** For a re-announcement, look for a catalog restart or emit failures at the version's commit time; the commit
+feed now serves the version, so a pipeline following it has caught up. For an unauthored version, look first for a
 `commit_author_unrecorded` ERROR log naming it: that version is the catalog's own write, whose author record failed, and
 needs no incident. Then for a `commit_version` success in the catalog's audit log naming that table and version: that is
 a stock client's retry that landed while an earlier attempt of the same commit was still in flight, which the earlier
@@ -673,7 +673,7 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait as rows of events owed.
   First check: the bus.
 - `MaintenanceLineageEventsLost` (critical): a maintenance pass's lineage event did not reach the bus and no outbox
-  holds it (`lance.maintenance.staged=false`), so lineage's feed does not record that pass. First check: the worker's
+  holds it (`lance.maintenance.staged=false`), so the commit feed never serves that pass. First check: the worker's
   `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log, then the bus.
 - `MaintenanceLineageEmitFailing` (warning): a maintenance pass's lineage event did not reach the bus
   (`lance.maintenance.reason`: `unsigned` or `publish`; `lance.maintenance.staged`: whether the outbox holds it). First

@@ -1,9 +1,8 @@
 """Governance end-to-end: catalog authz + lineage provenance, one flow.
 
-Runs against the full governance stack (``make governance-chain``):
-catalog (OIDC + OpenFGA) **+** lineage-api (OpenLineage → its feed and edge list, Lance tables in the
-catalog's provenance namespace), with the catalog's ``LANCE_LINEAGE_EMIT_ENABLED`` on. Skipped unless ``LANCE_E2E_AUTH_SERVER`` and
-``LANCE_E2E_LINEAGE_URL`` are set and reachable.
+Runs against the full governance stack (``make governance-chain``): the catalog (OIDC + OpenFGA), with its
+``LANCE_LINEAGE_EMIT_ENABLED`` on, announcing each commit on the commit topic its commit feed serves. Skipped unless
+``LANCE_E2E_AUTH_SERVER`` is set and reachable.
 
 Asserts the dataops/governance story end to end:
   1. anon create → 401 (OIDC enforced);
@@ -12,7 +11,7 @@ Asserts the dataops/governance story end to end:
   3. alice writes the table she owns (owner cascades to writer);
   4. an outsider holding no grant is refused raw's describe and its drop (403, PermissionDenied), each refusal leaving
      the table and its tuples as alice reads them and naming nothing the outsider did not send ([[LH-255]]);
-  5. the catalog recorded alice as the **verified** author of raw's create on lineage's ``/events`` feed;
+  5. the catalog announced alice as the **verified** author of raw's create on its commit feed;
   6. a promote run (raw → cleaned, as a user's pipeline commits it through the catalog) makes cleaned derived from raw at the
      catalog's downstream door;
   7. every subject the store holds names its identity provider;
@@ -23,8 +22,7 @@ Asserts the dataops/governance story end to end:
      while the namespaces' owner moves one across and its ``parent`` and ``child`` edges then name the namespace it
      is in, and no other.
 
-(The lineage service runs with its own auth OFF in this overlay; the gate is unit-tested +
-has its own e2e. This test focuses on catalog authz + provenance authorship + table lineage.)
+This test focuses on catalog authz + provenance authorship + table lineage.
 """
 
 import json
@@ -53,7 +51,6 @@ from lineage.models import author_sub_from_payload
 
 
 SERVER = os.environ.get("LANCE_E2E_AUTH_SERVER", "")
-LINEAGE = os.environ.get("LANCE_E2E_LINEAGE_URL", "")
 DEX = os.environ.get("LANCE_E2E_DEX", "http://localhost:5556/dex")
 # The sign-in client is confidential in every Dex the suite meets (the Dex fixture and `.docker/dex.config.yaml`), so its
 # password grant carries the client's secret; the default is the dev Dex's.
@@ -64,13 +61,12 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture(scope="module")
-def stack() -> tuple[str, str]:
-    if not (SERVER and LINEAGE):
-        pytest.skip("set LANCE_E2E_AUTH_SERVER and LANCE_E2E_LINEAGE_URL to run the governance e2e")
+def stack() -> str:
+    if not SERVER:
+        pytest.skip("set LANCE_E2E_AUTH_SERVER to run the governance e2e")
     skip_unless_live(f"{SERVER}/livez", what="the catalog")
-    skip_unless_live(f"{LINEAGE}/livez", what="lineage")
     skip_unless_live(f"{DEX}/.well-known/openid-configuration", what="Dex")
-    return SERVER.rstrip("/"), LINEAGE.rstrip("/")
+    return SERVER.rstrip("/")
 
 
 def _token(username: str) -> str:
@@ -96,8 +92,8 @@ def _sub(token: str) -> str:
 def _get_json(url: str, headers: dict | None = None) -> dict:
     """GET + parse JSON, degrading to ``{}`` on any transport/non-JSON error (so polls fail cleanly).
 
-    The catalog's and lineage's reads (``/events``, ``/downstream``) are GOVERNED per table, so a bearer MUST be
-    forwarded — an anonymous read 401s and would poll forever on ``None``.
+    The catalog's reads (its commit feed, ``/downstream``) are GOVERNED per table, so a bearer MUST be forwarded — an
+    anonymous read 401s and would poll forever on ``None``.
     """
     try:
         return requests.get(url, headers=headers, timeout=10).json()
@@ -107,8 +103,7 @@ def _get_json(url: str, headers: dict | None = None) -> dict:
 
 def _poll(fn: Callable[[], object], want: object, *, tries: int = 60, delay: float = 1.0) -> object:
     """Poll ``fn`` until it equals ``want`` — emission is async/fire-and-forget — or give up. Generous
-    window: on kind the create's announcement crosses NATS JetStream → lineage's pull consumer → the catalog's
-    provenance namespace, slower than a direct HTTP emit."""
+    window: on kind the create's announcement reaches the commit topic's stream after the commit, through the bus."""
     last: object = None
     for _ in range(tries):
         last = fn()
@@ -118,8 +113,8 @@ def _poll(fn: Callable[[], object], want: object, *, tries: int = 60, delay: flo
     return last
 
 
-def test_governance_flow(stack: tuple[str, str]) -> None:
-    server, lineage = stack
+def test_governance_flow(stack: str) -> None:
+    server = stack
     alice = _token("alice@example.com")
     alice_sub = _sub(alice)
     outsider = _token(OUTSIDER)
@@ -168,11 +163,11 @@ def test_governance_flow(stack: tuple[str, str]) -> None:
                 foreign={alice_sub, standing["location"], standing["properties"][UUID_PROPERTY], ns_uuid},
             )
 
-        # 5. lineage recorded alice as the VERIFIED author of raw's create (emission is async -> poll).
+        # 5. the catalog announced alice as the VERIFIED author of raw's create (emission is async -> poll).
         # The feed is GOVERNED per table, so forward alice's bearer — an anon read 401s -> None.
         def _raw_authors() -> set[str | None]:
-            rows = _get_json(f"{lineage}/events?table={raw}&limit=500", ah).get("events", [])
-            return {author_sub_from_payload(row.get("event")) for row in rows}
+            rows = _get_json(f"{server}/management/v1/commit-events?table={raw}&limit=500", ah).get("events", [])
+            return {author_sub_from_payload(row["event"].get("data")) for row in rows}
 
         authors = _poll(lambda: alice_sub in _raw_authors(), True)
         assert authors is True, f"expected a feed row for {raw} authored by {alice_sub}, got authors {_raw_authors()}"
@@ -217,10 +212,10 @@ def _store_users() -> set[str]:
     return {held["key"]["user"] for held in read() if held["key"]["user"].startswith("user:")}
 
 
-def test_a_forced_rename_keeps_a_direct_grant_and_protection_and_writes_no_tuple(stack: tuple[str, str]) -> None:
+def test_a_forced_rename_keeps_a_direct_grant_and_protection_and_writes_no_tuple(stack: str) -> None:
     """A table's grants are held by its uuid (ADR 0173 §8, [[LH-524]]): a rename keeps the uuid and writes no tuple, and a
     table created again at the old name is another uuid that holds nothing the renamed one did."""
-    server, _ = stack
+    server = stack
     alice, outsider = _token("alice@example.com"), _token(OUTSIDER)
     ah, bh = {"Authorization": f"Bearer {alice}"}, {"Authorization": f"Bearer {outsider}"}
     ns = create_namespace(server, f"mv{os.getpid()}", ah)
@@ -275,12 +270,12 @@ def _rename_into(server: str, table: str, namespace: str, headers: dict[str, str
     return requests.post(f"{server}/v1/table/{table}/rename", headers=headers, json=body, timeout=30)
 
 
-def test_a_rename_across_a_managed_boundary_needs_grant_authority_and_moves_the_parent_edge(stack: tuple[str, str]) -> None:
+def test_a_rename_across_a_managed_boundary_needs_grant_authority_and_moves_the_parent_edge(stack: str) -> None:
     """A table's grants are held by its uuid and go with it, so a rename into another namespace is a grant-management
     act ([[LH-568]]). A writer of both namespaces who owns the tables they made brings none into the managed one
     (``can_accept_moved_table`` there) and takes none out of it (``can_move`` on the table), each refusal leaving the
     table and its tuples as they were; the namespaces' owner moves one across, and where it inherits from moves with it."""
-    server, _ = stack
+    server = stack
     alice, mover = _token("alice@example.com"), _token(OUTSIDER)
     ah, mh = {"Authorization": f"Bearer {alice}"}, {"Authorization": f"Bearer {mover}"}
     free, managed = (create_namespace(server, name, ah) for name in (f"mvf{os.getpid()}", f"mvm{os.getpid()}"))

@@ -1368,7 +1368,8 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
 async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig) -> list[str]:
     """Two catalog replicas read the commit topic's stream by sequence as the catalog's commit feed reads it (`Bus.read`,
     `GET /management/v1/commit-events`, ADR 0231), under the catalog's own grant: a new reader is answered the last
-    messages, and another replica reads on from the place the first gave, the same messages under the same sequences."""
+    messages, another replica reads on from the place the first gave, the same messages under the same sequences, and a
+    reader asking from the oldest is answered the stream's first messages, the ones just published last among them."""
     published = []
     for n in range(5):
         event = _lane_event(committed=str(n))
@@ -1377,10 +1378,14 @@ async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig) -> list[str]:
     async with _connected_as(bus, "catalog") as first, _connected_as(bus, "catalog") as second:
         recent = await first.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=0, limit=5)
         onward = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=recent.messages[1].sequence, limit=5) if len(recent.messages) > 1 else None
+        oldest = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=0, limit=500, oldest=True)
     if [_id_of(m) for m in recent.messages] != published or recent.gap or recent.end != recent.messages[-1].sequence:
         return [f"commit feed, a read: a new reader was answered {[_id_of(m) for m in recent.messages]} (gap {recent.gap}), not the last five published"]
     if onward is None or [_id_of(m) for m in onward.messages] != published[2:] or onward.gap or onward.end != recent.end:
         return [f"commit feed, a read: another replica read on from the first's place as {onward}, not the last three"]
+    held = [m.sequence for m in oldest.messages]
+    if oldest.gap or held != sorted(held) or held[-5:] != [m.sequence for m in recent.messages] or held[0] > recent.messages[0].sequence:
+        return [f"commit feed, a read from the oldest: answered sequences {held} (gap {oldest.gap}), not the stream's first ending with the five published"]
     return []
 
 

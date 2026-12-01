@@ -25,7 +25,7 @@
 	import { page } from '$app/state';
 	import { fetchDlq, replayDlq } from '#lib/lineage/remote/lineage.api.ts';
 	import type { DlqBacklog, DlqEvent } from '#lib/api/lineage/index.ts';
-	import { lineageTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import DlqEventDrawer from './DlqEventDrawer.svelte';
 
 	const dlqRead = fetchDlq(200);
@@ -69,12 +69,12 @@
 		}
 	}
 
-	// Live on the LINEAGE cursor, not the control one — this is the only admin panel where that is the
-	// right feed. The outbox holds lineage events staged but not yet confirmed delivered, so it drains
-	// exactly when the lineage feed advances: the cursor moving IS the relay making progress, and the
+	// Live on the COMMIT cursor, not the control one — this is the only admin panel where that is the
+	// right feed. The outbox holds lineage events staged but not yet confirmed published, and the relay's
+	// publish puts each on the commit topic: the cursor moving IS the relay making progress, and the
 	// backlog shrinking is what an operator is watching for. Before this the panel read once on mount and
 	// never again, so a drain in progress looked identical to a wedged one.
-	liveRead(lineageTick, () => load());
+	liveRead(commitTick, () => load());
 
 	function age(seconds: number): string {
 		if (seconds < 60) return `${Math.round(seconds)}s`;

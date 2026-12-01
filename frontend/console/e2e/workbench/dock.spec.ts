@@ -6,23 +6,47 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 const TABLES = ['db1$t', 'db1$u'];
 /** A table as the registry names it: its path (ADR 0210). */
 const shown = (id: string | undefined): string => (id ?? '').replaceAll('$', ' › ');
+/** A page of the catalog's commit feed holding one run's announcement, as the catalog publishes it. */
 const EVENTS = {
 	events: [
-		{ seq: 1, event_type: 'COMPLETE', job: 'bronze.ingest', event_time: '2026-11-11T10:00:00Z' },
+		{
+			seq: 1,
+			event: {
+				specversion: '1.0',
+				datacontenttype: 'application/json',
+				id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10@COMPLETE',
+				source:
+					'https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py',
+				type: 'rask.lineage.run.complete.v1',
+				subject: 'table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
+				time: '2026-11-11T10:00:00Z',
+				data: {
+					eventType: 'COMPLETE',
+					eventTime: '2026-11-11T10:00:00+00:00',
+					run: { runId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10', facets: {} },
+					job: { namespace: 'pipelines', name: 'bronze.ingest' },
+					outputs: [{ namespace: 'lance-namespace://localhost/api/catalog', name: 'db1$t' }],
+				},
+			},
+		},
 	],
+	cursor: 1,
+	reset: false,
 };
+
+test.use({ timezoneId: 'UTC' });
 
 const json = (route: Route, body: unknown) =>
 	route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
-/** Answer the registry and the event feed; `hold` stops answering both, so what a panel shows after
+/** Answer the registry and the commit feed; `hold` stops answering both, so what a panel shows after
  *  that comes from what was read before. */
 async function answerReads(page: Page): Promise<{ hold: () => void }> {
 	let held = false;
 	const answer = (body: unknown) => (route: Route) =>
 		held ? new Promise<void>(() => {}) : json(route, body);
 	await page.route('**/api/catalog/v1/table', answer({ tables: TABLES }));
-	await page.route('**/api/lineage/events?*', answer(EVENTS));
+	await page.route('**/api/catalog/management/v1/commit-events?*', answer(EVENTS));
 	return { hold: () => (held = true) };
 }
 
@@ -62,6 +86,8 @@ test('both panels render their data, side by side', async ({ page }) => {
 	await expect(page.getByRole('tablist')).toHaveCount(2);
 	await expect(tab(page, 'Tables')).toBeVisible();
 	await expect(tab(page, 'Events')).toBeVisible();
+	// A moment prints as every list of them prints it, in the reader's zone.
+	await expect(page.getByText('2026-11-11 10:00:00 UTC', { exact: true })).toBeVisible();
 });
 
 test('a closed panel is offered by the panel picker and opens again', async ({ page }) => {
@@ -94,7 +120,7 @@ test('a popped-out panel opens styled in its own window, and comes back when it 
 }) => {
 	// No routed reads here: with a route on the context, Playwright holds the stylesheet requests of
 	// a window opened as `about:blank`, so the window would look unstyled for a reason the console
-	// does not have. The Events panel renders whatever the mock lineage feed answers.
+	// does not have. The Events panel renders whatever the mock catalog's commit feed answers.
 	const refused: string[] = [];
 	const watch = (m: { text: () => string }) => {
 		if (/Content Security Policy/i.test(m.text())) refused.push(m.text());

@@ -55,7 +55,8 @@ configured (Marquez in development), which answers upstream, downstream and run-
 The user's pipeline reads a table, transforms on its own compute, writes the next table through the catalog's doors
 (step 1 again) and emits its own OpenLineage run for the transform (`POST /api/lineage/api/v1/lineage`), naming its
 inputs so the edge list records what the output derives from. A pipeline outside the estate learns of a committed
-write by following lineage's durable `GET /events` feed forward with its own token; the NATS topics are internal. Under
+write by following the catalog's commit feed (`GET /management/v1/commit-events`) forward with its own token; the NATS
+topics are internal. Under
 the run rule the write itself carries the run and its inputs (the spec `Context` headers, stamped by the catalog as
 `rask.*` transaction properties: ADR 0156 C2, LH-225, #180).
 
@@ -82,7 +83,8 @@ judges them.
   write produced.
 - **Drift:** a crash between the Lance commit and its row of events owed loses that write's announcement; the
   catalog's commit reconciler (the `catalog-commit-reconcile` timer) reads the version log of each table a door filed a
-  commit for, after its mark, and announces every committed version lineage's feed lacks (LH-497, #641); the
+  commit for, after its mark, and announces every committed version the catalog's database holds no provenance row of
+  (LH-497, #641, ADR 0231); the
   `catalog-commit-walk` timer does the same over every claimed table, and counts a version committed past every door.
 
 → [`LINEAGE.md`](LINEAGE.md), [`DURABILITY.md`](DURABILITY.md)

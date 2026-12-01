@@ -6,7 +6,8 @@ with a tag of its own. `drive` is that job, run from outside the cluster:
 
 1. it seeds raw with stock pylance through the namespace, on the credential the catalog vends, each commit staging
    the run that made it as `rask.*` transaction properties;
-2. it follows lineage's `GET /events?since=` forward to the raw write and the version it committed;
+2. it follows the catalog's commit feed (`GET /management/v1/commit-events?since=`) forward to the raw write and the
+   version it committed;
 3. it derives cleaned through the catalog's create and insert doors, naming its run and the raw input at that
    version in the spec Context (`x-rask-run-id`, `x-rask-job-namespace`, `x-rask-job`, `x-rask-inputs`);
 4. it marks the version it vetted: it creates the tag `stable` on cleaned through the spec's tag door, readers of the
@@ -29,7 +30,6 @@ asserts it afterwards without driving again.
 
 import json
 import os
-import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -41,6 +41,7 @@ import lance_namespace
 import pyarrow as pa
 import requests
 from botocore.config import Config
+from commit_feed import follow, head, lance_facet, page
 from credentials import Credential, credential
 from principals import DEX_CLIENT, DEX_SCOPE, principal_of
 from pydantic import BaseModel, Field
@@ -59,7 +60,7 @@ PIPELINE_USER = os.environ.get("LANCE_E2E_PIPELINE_USER", "publisher@rask.intern
 CONSUMER_USER = os.environ.get("LANCE_E2E_CONSUMER_USER", "dave@example.com")
 #: The tag the pipeline marks its vetted version with: a name of its own choosing, which the catalog reads nothing into.
 READY_TAG = "stable"
-#: How long a committed write may take to reach lineage's feed.
+#: How long a committed write may take to reach the commit feed.
 SETTLE_SECONDS = float(os.environ.get("LANCE_E2E_SETTLE_SECONDS", "120"))
 #: How long a commit's pass may take to follow it: the first commit of a burst holds its table's pass the commit delay out
 #: (`maintenance.queue.commitPassDelaySeconds`, five minutes by default), then the queue and one pass.
@@ -201,52 +202,6 @@ def vended_store(identity: Identity, table_id: list[str]) -> tuple[Any, str, str
     return store, bucket, prefix
 
 
-def lance_facet(row: dict[str, Any]) -> dict[str, Any]:
-    """The `rask_lance` facet of a feed row: on the run of a write, on the dataset of a definition change."""
-    event = row.get("event") or {}
-    carrier = event.get("run") or event.get("dataset") or {}
-    return (carrier.get("facets") or {}).get("rask_lance") or {}
-
-
-def feed_start(identity: Identity) -> int:
-    """Where a pipeline that has read nothing yet starts following: the newest row it may see, else the oldest held."""
-    body = ok(identity.http.get(f"{LINEAGE}/events", params={"limit": 1}, timeout=30))
-    events = body.get("events") or []
-    return int(events[0]["seq"]) if events else max(int(body.get("oldest_seq") or 1) - 1, 0)
-
-
-def follow(identity: Identity, *, since: int, table: str, until: Callable[[list[dict[str, Any]]], bool]) -> tuple[list[dict[str, Any]], int]:
-    """Follow the feed forward from ``since`` the way the contract says (`docs/COMMIT-EVENTS.md`): pass `next_cursor`
-    back as `since` every time, until the rows read so far satisfy ``until``. The rows, and the cursor to resume from."""
-    rows: list[dict[str, Any]] = []
-    cursor = since
-    deadline = time.monotonic() + SETTLE_SECONDS
-    while True:
-        body = ok(identity.http.get(f"{LINEAGE}/events", params={"since": cursor, "table": table, "limit": 500}, timeout=30))
-        rows += body["events"]
-        assert int(body["next_cursor"]) >= cursor, f"the cursor moved backwards: {cursor} -> {body['next_cursor']}"
-        cursor = int(body["next_cursor"])
-        if until(rows):
-            return rows, cursor
-        assert time.monotonic() < deadline, (
-            f"the feed for {table} did not show what was expected within {SETTLE_SECONDS:.0f} s: {[lance_facet(r) for r in rows]}"
-        )
-        time.sleep(2)
-
-
-def read_forward(identity: Identity, *, since: int, table: str) -> list[dict[str, Any]]:
-    """Every row the feed holds after ``since`` that names ``table``, read forward until a poll answers its own cursor."""
-    rows: list[dict[str, Any]] = []
-    cursor = since
-    while True:
-        body = ok(identity.http.get(f"{LINEAGE}/events", params={"since": cursor, "table": table, "limit": 500}, timeout=30))
-        rows += body["events"]
-        assert int(body["next_cursor"]) >= cursor, f"the cursor moved backwards: {cursor} -> {body['next_cursor']}"
-        if not body["events"] and int(body["next_cursor"]) == cursor:
-            return rows
-        cursor = int(body["next_cursor"])
-
-
 def writes(rows: list[dict[str, Any]]) -> list[tuple[str, int]]:
     """``(operation, version)`` of each row that names a committed version, in feed order."""
     return [(str(lance_facet(row).get("operation")), int(lance_facet(row)["version"])) for row in rows if "version" in lance_facet(row)]
@@ -297,7 +252,7 @@ class ScenarioRun(BaseModel):
     """What one drive did and what the pipeline saw while it ran, in the order it happened."""
 
     #: The feed cursor the pipeline started following from, before its first write.
-    start: int
+    start: int | None
     raw_table: str
     cleaned_table: str
     #: Every commit the pipeline made, in order: raw's stock seed, cleaned's create and insert, and its append on `staging`.
@@ -309,7 +264,7 @@ class ScenarioRun(BaseModel):
     tagged_rows_after_the_move: int
     #: Cleaned's feed rows through its second commit, the cursor after them, and a poll from that cursor.
     cleaned_rows: list[dict[str, Any]]
-    cursor: int
+    cursor: int | None
     caught_up: dict[str, Any]
 
 
@@ -318,7 +273,7 @@ def drive(tenant: Tenant) -> ScenarioRun:
     pipeline, consumer = tenant.pipeline, tenant.consumer
     raw_id, cleaned_id = [*tenant.raw.split("$"), "orders"], [*tenant.cleaned.split("$"), "orders"]
     raw_table, cleaned_table = "$".join(raw_id), "$".join(cleaned_id)
-    start = feed_start(pipeline)
+    start = head(pipeline)
 
     # 1. Seed raw with stock pylance through the namespace, each commit naming its run: a first load, then an increment.
     stock = pipeline.namespace()
@@ -349,7 +304,7 @@ def drive(tenant: Tenant) -> ScenarioRun:
 
     # 3. Derive cleaned through the catalog's doors, naming the run and the input in the spec Context.
     first_run = NamedRun(job="byo-cleaned", inputs=[{"table": raw_id, "version": raw_version}])
-    cleaned_start = feed_start(pipeline)
+    cleaned_start = head(pipeline)
     created = pipeline.namespace(**first_run.context()).create_table(
         lance_namespace.CreateTableRequest(id=cleaned_id, mode="create"), encode_arrow_stream(rows_of(range(8)))
     )
@@ -375,7 +330,7 @@ def drive(tenant: Tenant) -> ScenarioRun:
 
     # 5. Following cleaned's feed reads its writes in commit order.
     cleaned_rows, cursor = follow(pipeline, since=cleaned_start, table=cleaned_table, until=lambda rows: ("insert", 2) in writes(rows))
-    caught_up = ok(pipeline.http.get(f"{LINEAGE}/events", params={"since": cursor, "table": cleaned_table}, timeout=30))
+    caught_up = page(pipeline, since=cursor, table=cleaned_table).model_dump()
 
     # 6. The pipeline cuts `staging` from cleaned through the spec's CreateTableBranch, then commits a stock append on it
     #    through version/create, naming its run and the raw input as transaction properties.
@@ -388,8 +343,8 @@ def drive(tenant: Tenant) -> ScenarioRun:
         transaction_properties=branch_run.transaction_properties(author=pipeline.principal),
     )
     commits.append(Commit(table=cleaned_table, branch=STAGING, version=on_branch.version, run=branch_run))
-    # The drive ends once lineage's feed holds its last commit, so every criterion reads a whole drive: a reader of
-    # the feed right after the commit landed is otherwise racing lineage's ingest of it.
+    # The drive ends once the commit feed serves its last commit, so every criterion reads a whole drive: a reader of
+    # the feed right after the commit landed is otherwise racing the announcement's publish.
     follow(pipeline, since=cursor, table=cleaned_table, until=lambda rows: ("insert", on_branch.version) in writes(rows))
 
     return ScenarioRun(

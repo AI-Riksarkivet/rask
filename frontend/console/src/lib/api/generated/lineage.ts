@@ -19,7 +19,7 @@ export interface paths {
          *     on (:func:`require_caller`, else the raw depth would leak to an anonymous one); ``events`` is the per-dataset-governed
          *     subset of this page the caller may see.
          *
-         *     Paged as the feed is (``/events``): a request covers the next ``limit`` staged events after ``after``, whichever of
+         *     Paged by a cursor: a request covers the next ``limit`` staged events after ``after``, whichever of
          *     them the caller may see, and ``next_cursor`` is the ``after`` to pass next, ``null`` once the page reached the end of
          *     the outbox. A page can therefore be empty, or short, with more to read: a caller whose events sit behind others it
          *     may not see reaches them by following the cursor, at ``limit`` events' work a request.
@@ -169,92 +169,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/events": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Events
-         * @description The ingested OpenLineage events — newest first, or FORWARD from ``since`` for a follower.
-         *
-         *     **Following (LH-472).** ``since=<seq>`` returns the events with a larger seq, oldest first, and
-         *     ``next_cursor`` is always the ``since`` to pass next; it equals the one passed when nothing new has
-         *     committed. Seq order is commit order (a row's stable Lance row id, assigned when its commit lands; see
-         *     ``lineage.services.provenance``), so a follower that always passes
-         *     ``next_cursor`` back reads every row it may see exactly once. ``table=`` keeps the rows naming the table that id
-         *     names now, under every name it has had ([[LH-522]]); ``namespace=`` the rows naming a table directly in that
-         *     namespace. Each resolves to its uuid as the caller sees it, and a name that resolves to none keeps the rows
-         *     naming it, or a table under it. The contract a pipeline polls is ``docs/COMMIT-EVENTS.md``.
-         *
-         *     **Durable** (a Lance table the catalog keeps, shared by every replica) and **governed**: when auth is
-         *     on the feed is filtered like the per-dataset reads — an event is shown only if the caller
-         *     ``can_get_metadata`` on *every* dataset it references (and a dataset-less event is hidden), so the
-         *     audit feed never discloses a table outside the caller's reach. Auth off → pass-through. (#22)
-         *
-         *     Pagination (additive, defaults = the old behavior): ``after`` = keyset cursor (the previous
-         *     page's ``next_cursor``); ``limit`` ≤ 500 (server-capped); ``summary=true`` drops the full
-         *     ``event`` payload from the read itself. The governance filter ALWAYS runs before the slice —
-         *     pagination can never disclose a hidden row's CONTENT. ``next_cursor`` is a WINDOW FLOOR, not
-         *     necessarily a visible row's seq (on a hidden-dense page it is the fetch window's last seq —
-         *     exclusive, so the hidden row itself is never returned; bare seq numbers were already inferable
-         *     from gaps in the pre-pagination feed, so this adds no new disclosure class — reviewed
-         *     2026-07-11).
-         */
-        get: operations["get_events_events_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/events/projection": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Events Projection
-         * @description The run feed WITHOUT the per-dataset filter, for a notifier walking it ([[CTL-021]]).
-         *
-         *     WHY A SECOND DOOR RATHER THAN A FLAG ON THE FIRST. `/events` is governed per dataset, which is
-         *     right for a person: an event naming a table you cannot see must not disclose it. It is wrong for a
-         *     SERVICE that has to reconcile the whole estate, and the wrongness is silent in both directions:
-         *     measured on this estate 2026-09-09, a run that demonstrably exists answered **404** to a service
-         *     principal, and its inputs answered **200 with an empty list**. A walker sees "nothing here", and an
-         *     estate with no work looks identical to an estate it cannot see.
-         *
-         *     THE SERVICE IS NOT THE DISCLOSURE BOUNDARY, and that is what makes this sound rather than a hole.
-         *     A reconciler reads the feed to decide whom to TELL; the telling is gated per subject at delivery
-         *     (`can_be_notified`) and again at render (`can_get_metadata`), which are the checks that protect a
-         *     person's inbox. Filtering the reconciler's own view protects nobody and only guarantees it cannot
-         *     find the events it exists to catch.
-         *
-         *     GATED ON `can_read_event_feed` AT THE ROOT OBJECT, a rung of its own: `event_reader`, which the
-         *     chart grants the reconciler by name, or the estate owner. Each row carries only
-         *     :func:`targeting_view`, because the holder reads the feed to address people and needs nothing more.
-         *
-         *     The cursors are `/events`' own: `since` follows FORWARD, oldest first, and `next_cursor` is the
-         *     `since` to pass next; `after` pages OLDER. `oldest_seq` is reported here too: a follower whose cursor
-         *     falls below it lost a window to the prune, which is the one signal that distinguishes "caught up"
-         *     from "rows went past me". There is no `summary`: the summary drops the payload, and the payload is
-         *     the only place a run id lives.
-         */
-        get: operations["get_events_projection_events_projection_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/livez": {
         parameters: {
             query?: never;
@@ -357,67 +271,6 @@ export interface components {
             status: "replayed" | "recovered";
         };
         /**
-         * EventRecord
-         * @description One ingested OpenLineage event, Marquez-style (summary + the full event with facets).
-         */
-        EventRecord: {
-            /** Author */
-            author?: string | null;
-            /** Event */
-            event: {
-                [key: string]: unknown;
-            };
-            /** Event Time */
-            event_time?: string | null;
-            /** Event Type */
-            event_type?: string | null;
-            /** Inputs */
-            inputs?: string[];
-            /** Job */
-            job?: string | null;
-            /** Namespace Uuids */
-            namespace_uuids?: string[];
-            /** Outputs */
-            outputs?: string[];
-            /** Seq */
-            seq: number;
-            /** Table Uuids */
-            table_uuids?: string[];
-            /** Unresolved Tables */
-            unresolved_tables?: string[];
-        };
-        /**
-         * Events
-         * @description A page of the ingested OpenLineage events: oldest first after ``since``, else newest first.
-         *
-         *     ``next_cursor`` after ``?since=``: the ``since`` to pass next, never ``None``; equal to the one sent when
-         *     nothing new is visible. Without ``since`` it pages OLDER as ``?after=`` (keyset over ``seq``), and
-         *     ``None`` means no rows below this page.
-         */
-        Events: {
-            /** Events */
-            events: components["schemas"]["EventRecord"][];
-            /** Next Cursor */
-            next_cursor?: number | null;
-            /** Oldest Seq */
-            oldest_seq?: number | null;
-        };
-        /**
-         * FeedProjection
-         * @description A page of the run feed with no per-dataset filter ([[CTL-021]]).
-         *
-         *     The cursors and the floor mean exactly what they mean on :class:`Events`, so a walk over either
-         *     behaves the same; what differs is reach (every warehouse) and width (``ProjectedEvent.event``).
-         */
-        FeedProjection: {
-            /** Events */
-            events: components["schemas"]["ProjectedEvent"][];
-            /** Next Cursor */
-            next_cursor?: number | null;
-            /** Oldest Seq */
-            oldest_seq?: number | null;
-        };
-        /**
          * IngestAck
          * @description The door's acknowledgement of one recorded event.
          */
@@ -471,18 +324,6 @@ export interface components {
             status: number;
             title: string;
             type: string;
-        };
-        /**
-         * ProjectedEvent
-         * @description One feed row as the unfiltered projection serves it: its seq, and the event cut to what targeting reads.
-         */
-        ProjectedEvent: {
-            /** Event */
-            event: {
-                [key: string]: unknown;
-            };
-            /** Seq */
-            seq: number;
         };
         /**
          * Readiness
@@ -829,115 +670,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestAck"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    get_events_events_get: {
-        parameters: {
-            query?: {
-                after?: number | null;
-                since?: number | null;
-                table?: string | null;
-                namespace?: string | null;
-                limit?: number;
-                summary?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Events"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    get_events_projection_events_projection_get: {
-        parameters: {
-            query?: {
-                after?: number | null;
-                since?: number | null;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FeedProjection"];
                 };
             };
             /** @description Validation Error */

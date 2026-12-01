@@ -28,10 +28,11 @@ ingest of an external source is a bring-your-own client job that commits through
 
 **The lakehouse runs no stage, no training and no engine (ADR 0155).** Moving data between tables is the user's
 pipeline, on their own compute and orchestrator, writing each tier through the catalog's doors. The catalog announces
-every committed write as an OpenLineage `COMPLETE` on lineage, and the NATS topics stay internal. A pipeline follows
-committed writes on lineage's durable `GET /events`, which follows forward from a `since=` cursor in the commit-event
-shape `docs/COMMIT-EVENTS.md` documents (ADR 0156 C7, LH-472). Lineage keeps that feed as a Lance table in the
-catalog's provenance namespace and answers no graph query; the graph is bring-your-own, fed by its forwarder (ADR 0158).
+every committed write as an OpenLineage `COMPLETE` event, and the NATS topics stay internal. A pipeline follows
+committed writes on the catalog's commit feed, `GET /management/v1/commit-events`, which follows forward from a `since=`
+cursor in the shape `docs/COMMIT-EVENTS.md` documents (ADR 0156 C7, LH-472, ADR 0231). Lineage keeps its record of the
+events it took as a Lance table in the catalog's provenance namespace and answers no graph query; the graph is
+bring-your-own, fed by its forwarder (ADR 0158).
 
 ## Why the library is one package with no extras
 

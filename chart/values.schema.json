@@ -1650,7 +1650,7 @@
                             "additionalProperties": false
                         },
                         "eventsRetentionDays": {
-                            "description": "Days of arrival time the durable /events feed keeps, pruned on the relay tick; bounds how long a consumer's outage it survives. 0 is unbounded.",
+                            "description": "Days of arrival time lineage keeps a recorded event, pruned on the relay tick once the graph backend took it. 0 is unbounded.",
                             "type": "integer"
                         },
                         "forward": {
