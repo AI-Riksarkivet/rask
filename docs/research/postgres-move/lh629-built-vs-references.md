@@ -271,3 +271,11 @@ any of them. Two uncounted cases are in Notes.
   events route beyond `UC/service/IcebergRestCatalogService.java`'s name.
 - **The cost of a feed page in rask.** Inferred from the code (`bus:914-926`, `ce:243-311`). Not measured.
 - **rask's live behaviour.** I ran nothing. Every rask claim is from the code at `6e881b0e7`, `design` and `doc`.
+
+## Measured after the note (2026-12-01, helm revision 174)
+
+The gap of point 8 was read from the code. Measured on the dev estate afterwards, reads only, one catalog pod with a
+limit of one CPU and 1,001 messages on the stream: a feed page with nothing new, 8 ms; a page of 100 from the oldest
+message, 113 ms; a page of 500, 437 ms for the event-feed account and 906 ms for a reader judged per table (19 of the
+500 served); a namespace listing alone, 37 ms, and the same listing while 8 followers each paged 500 events in a loop,
+2,226 ms (worst 3,178 ms). The owner chose a seat limit on the feed, built in #881, with the five smaller observations.
