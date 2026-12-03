@@ -8,6 +8,10 @@
 <div class="h-full min-h-0 overflow-auto">
 	{#if !store.settled}
 		<p class="text-muted-foreground p-3 text-xs">Connecting to the commit feed…</p>
+	{:else if store.failure !== null && store.commits.length === 0}
+		<p class="text-muted-foreground p-3 text-xs">
+			The commit feed could not be read: {store.failure}.
+		</p>
 	{:else if store.commits.length === 0}
 		<p class="text-muted-foreground p-3 text-xs">
 			None of the newest {RECENT_WINDOW} events is one you may see.

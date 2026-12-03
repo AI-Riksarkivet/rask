@@ -14,7 +14,7 @@ GET /api/catalog/management/v1/commit-events?since=<cursor>&limit=<n>[&table=<ta
 Authorization: Bearer <token>
 ```
 
-- The feed is the commit topic's stream, read by sequence: every announcement the catalog and maintenance publish of a
+- The feed is the commit topic's stream, read by sequence in batches: every announcement the catalog and maintenance publish of a
   commit, oldest first. Any catalog replica answers any cursor.
 - `since` is the last `cursor` you stored. Omitted, the page is the newest `limit` messages: a new follower's baseline.
   `since=0` reads from the oldest message the stream still holds.
@@ -58,7 +58,9 @@ the uuid each dataset's `rask_lance` facet carries (ADR 0173 §10): its outputs,
 its `dataset`. An event in which any dataset carries no table uuid (an input the catalog could not identify, a source
 outside the lakehouse), or that names no table at all, is served only to the event-feed account, since no grant can be
 asked about such a dataset. A grant revoked takes effect at your next read. Hidden events are never served, with any
-filter; the cursor still moves past them, and a seq number discloses nothing about a table.
+filter; the cursor still moves past them, and a seq number discloses nothing about a table. **The cursor does disclose
+the estate's commit volume**: any signed-in caller, one holding no grant at all included, sees it move by every message
+the stream takes, so it can tell how many events pass, and when, though not what they name.
 
 **The event-feed account.** A subject holding `can_read_event_feed` on the estate root (the estate's owner, and an
 account granted `event_reader`) is served every event whose signature verifies, with no per-table judging; the filters
@@ -72,8 +74,10 @@ of the signers the estate lists before serving it, under the rule its other veri
 (`RASK_SIGNATURE_DOORS`): an event that does not verify is passed over, and one whose signers' keys cannot be read yet
 ends the page before it, so it is served once they can be.
 
-When the bus does not answer the read, the call is answered 503 with `Retry-After`; nothing you follow is lost while the
-stream keeps it.
+When the bus does not answer the read, or the catalog is named no bus, the call is answered 503 (code 17) with
+`Retry-After`; nothing you follow is lost while the stream keeps it. Each catalog replica serves a few pages at once
+(`catalog.commitFeed.maxConcurrentPages`, four by default), apart from its writes: a page past them is answered 429
+(code 21) with `Retry-After`, and is read again unchanged on the retry.
 
 ## A feed row
 

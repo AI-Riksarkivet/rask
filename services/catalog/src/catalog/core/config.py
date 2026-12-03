@@ -287,8 +287,17 @@ class CatalogControlBusSettings(BaseSettings):
     #: not answer fails the publish, which stays staged, and never holds the request that made it.
     publish_timeout_seconds: float = Field(default=5.0, ge=0.1, alias="RASK_PUBLISH_TIMEOUT_SECONDS")
     #: The most events one `GET /management/v1/events` answer reads off the stream, and the window a new poller is
-    #: answered (the last this many). Each is one read by sequence on the bus.
+    #: answered (the last this many), read off the stream in one batched read.
     control_page_size: int = Field(default=512, ge=1, alias="LANCE_CONTROL_PAGE_SIZE")
+    #: The most pages of the commit feed (`GET /management/v1/commit-events`) one replica serves at once, seats of their
+    #: own beside the bulk writes' (`catalog.api.load_shed.Seats`): a page past them is answered 429. Measured 2026-12-01 on
+    #: the dev estate, one catalog pod at one CPU: eight followers paging 500 events each slowed an unrelated read from
+    #: 37 ms to 2.2 s, and a second replica did not bound them.
+    commit_feed_max_concurrent_pages: int = Field(default=4, ge=1, alias="LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES")
+    #: How many verdicts on the commit topic's messages one replica keeps (`catalog.api.commit_feed_verdicts`), so a
+    #: message every follower reads is parsed and its signature checked once a replica: about the messages the stream
+    #: holds at the chart's retention.
+    commit_feed_verdicts_kept: int = Field(default=10_000, ge=1, alias="LANCE_COMMIT_FEED_VERDICTS_KEPT")
     #: Seconds between two ticks of the relay of the events the catalog owes the bus (`catalog/api/events_relay.py`), on
     #: the catalog's own timer (`catalog/api/timers.py`). Positive, always: the relay alone judges what a door that stopped
     #: left filed and publishes what the bus did not take, so with no relay a stopped door's announcement is never sent and

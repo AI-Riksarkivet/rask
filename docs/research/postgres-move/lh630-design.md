@@ -34,7 +34,9 @@ from 37 ms to 2.2 s, and a second replica did not bound them.
    caller holding no grant still sees the cursor move; OpenFGA's CPU request in the chart is raised so a burst of
    batch checks is not refused at its deadline (measured: 52 batches answered `deadline_exceeded` at a 50m request).
 6. **`via_hidden`** (owner, 2026-11-30). In the upstream and downstream answers, a table reached only through a table
-   the reader may not see carries `via_hidden: true`; nothing of the hidden table (uuid, name, count) is disclosed.
+   the reader may not see carries `via_hidden: true`; nothing of the hidden table (uuid, name, count) is disclosed. Such
+   a table carries no `depth` (`null`), since its depth would count the hidden tables between; one also reached through
+   visible tables is not marked and keeps the depth of that path.
 
 Closes when: the same live measurement repeated (a page of 500 at about a third of its cost; a commit and an unrelated
 read beside eight followers near their lone times, the followers past the limit refused 429), and the five fixes and

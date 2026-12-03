@@ -23,12 +23,22 @@ Content-Type at all (measured on pylance 13.0.0, `RestNamespace.insert_into_tabl
 Pure ASGI (not ``BaseHTTPMiddleware``) so the reject happens before the body is read, mirroring body_limit.
 The in-flight counter is a plain int: the event loop is single-threaded and there is NO await between the
 capacity check and the increment, so the read-modify-write is atomic (no lock needed).
+
+THE COMMIT FEED HAS SEATS OF ITS OWN (:class:`Seats`, ADR 0231: the feed scales apart from the write path). A page reads
+up to 500 messages, checks their signatures and asks OpenFGA about their tables, all on the replica that serves it, so a
+few followers paging at once take the CPU every other request needs: measured 2026-12-01 on the dev estate, eight
+followers paging 500 events each slowed an unrelated read from 37 ms to 2.2 s. A page takes its seat once its caller is
+authenticated, a request dependency of the door, and holds it until its answer is sent; past the limit it is answered
+429 with ``Retry-After``, counted, and the writes' seats are not touched.
 """
 
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 
-from lance_namespace import ErrorCode
+from lance_namespace import ErrorCode, ThrottlingError
 from opentelemetry import metrics
+from opentelemetry.metrics import Counter, UpDownCounter
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from catalog.api.route_path import route_path
@@ -114,3 +124,61 @@ class WriteConcurrencyLimitMiddleware:
             ),
             headers=[(b"retry-after", b"1")],
         )
+
+
+class Seats:
+    """At most ``limit`` requests of one kind at once, each holding a seat while it runs; the next is refused.
+
+    Taken and given back on the serving loop alone, with no await between the check and the take, so the count needs no
+    lock, as the writes' own does.
+    """
+
+    def __init__(self, limit: int, *, shed: Counter, in_flight: UpDownCounter, refusal: str) -> None:
+        self._limit = limit
+        self._taken = 0
+        self._shed = shed
+        self._in_flight = in_flight
+        self._refusal = refusal
+        # At 0 from the app's start, so a rate reads the first refusal as an increase.
+        shed.add(0)
+        in_flight.add(0)
+
+    @contextmanager
+    def seated(self) -> Generator[None]:
+        """Hold a seat for the block.
+
+        Raises:
+            ThrottlingError: Every seat is taken: the spec's 429, answered with ``Retry-After``. Counted.
+        """
+        if self._taken >= self._limit:
+            self._shed.add(1)
+            raise ThrottlingError(self._refusal)
+        self._taken += 1
+        self._in_flight.add(1)
+        try:
+            yield
+        finally:
+            self._taken -= 1
+            self._in_flight.add(-1)
+
+
+_pages_shed = _meter.create_counter(
+    "catalog.commit_feed.shed",
+    unit="{request}",
+    description="Pages of the commit feed answered 429 because the replica was serving as many pages as its seats allow.",
+)
+_pages_in_flight = _meter.create_up_down_counter(
+    "catalog.commit_feed.in_flight",
+    unit="{request}",
+    description="Pages of the commit feed one replica is serving now: at its seats, the next is answered 429.",
+)
+
+
+def commit_feed_seats(limit: int) -> Seats:
+    """The commit feed's seats on one replica: ``limit`` pages at once."""
+    return Seats(
+        limit,
+        shed=_pages_shed,
+        in_flight=_pages_in_flight,
+        refusal="the catalog is serving as many pages of the commit feed as it allows at once; retry after Retry-After",
+    )

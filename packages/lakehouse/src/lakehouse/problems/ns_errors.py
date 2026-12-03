@@ -166,7 +166,8 @@ def error_response(exc: LanceNamespaceError) -> JSONResponse:
     reach the log only. A client (4xx) error keeps its message: it is actionable and self-authored, not an internal
     leak. The app's handler answers with this, and so does a request layer that answers before or outside the app's
     handlers, since an exception raised from a layer passes none of them. A 401 names the scheme a caller must present
-    (RFC 6750 § 3), and nothing about why its bearer was refused; a 503 says when to retry.
+    (RFC 6750 § 3), and nothing about why its bearer was refused; a 429 (a raised ``ThrottlingError``) and a 503 say when
+    to retry (:data:`_HEADERS`).
     """
     status = status_for(int(exc.code))
     return problem_response(
@@ -174,10 +175,15 @@ def error_response(exc: LanceNamespaceError) -> JSONResponse:
     )
 
 
-#: The headers a raised error's answer carries for its status: a 401 the one scheme every governed door admits, and a 503,
-#: which every raised error a retry may clear is answered with, how soon to retry.
+#: The headers a raised error's answer carries for its status: a 401 the one scheme every governed door admits, a 503,
+#: which every raised error a retry may clear is answered with, how soon to retry, and a 429 (a door at its seats), how
+#: soon a seat may be free: a second, as the bulk writes' shed answers.
 _HEADERS: Final[frozendict[int, frozendict[str, str]]] = frozendict(
-    {HTTPStatus.UNAUTHORIZED: frozendict({"WWW-Authenticate": "Bearer"}), HTTPStatus.SERVICE_UNAVAILABLE: _RETRY}
+    {
+        HTTPStatus.UNAUTHORIZED: frozendict({"WWW-Authenticate": "Bearer"}),
+        HTTPStatus.TOO_MANY_REQUESTS: frozendict({"Retry-After": "1"}),
+        HTTPStatus.SERVICE_UNAVAILABLE: _RETRY,
+    }
 )
 
 

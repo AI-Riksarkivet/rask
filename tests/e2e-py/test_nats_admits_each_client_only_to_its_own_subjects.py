@@ -42,6 +42,9 @@ length (`nats_auth_rig.Pod`).
 * The catalog follows its control topic (`Bus.follow`): every replica gets every event once and in order, from where it
   began, through a handling that fails, messages whose publisher gave them the headers of a bus status, and a burst;
   it leaves no consumer on the stream and may create none anywhere.
+* The catalog reads the commit topic's stream for its commit feed (`Bus.read`), the end from the stream's leader and the
+  page in one batched read: a new reader's last messages, another replica's read on, a read at the end, a read from the
+  oldest, and a read whose place retention passed, answered past the removed messages with a gap.
 * Through an outage longer than nats-py's own reconnects, a pulling lane and a following one deliver again on the rebuilt
   connection, nothing lost and nothing handled twice.
 
@@ -105,7 +108,7 @@ from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events import bus as seam
 from lakehouse.events import bus_metrics
-from lakehouse.events.bus import Bus, BusSettings, BusUnavailableError, Follow, bus_session, publish_event
+from lakehouse.events.bus import Bus, BusSettings, BusUnavailableError, Follow, StreamPage, bus_session, publish_event
 from lakehouse.events.bus_delivery import MAX_ENVELOPE_DEPTH, Delivery, Handle, Lane, Verdict
 from lakehouse.events.cloud_events import STRUCTURED_CONTENT_TYPE, TRACE_ATTRIBUTES, CloudEvent
 from lakehouse.process.supervision import Supervisor
@@ -131,6 +134,11 @@ LINEAGE_TOPIC, CONTROL_TOPIC = OWN_CONNECTION_TOPICS
 CONTROL_STREAM = "CATALOG_CONTROL"
 #: The stream the commit topic is kept on, which the catalog's commit feed reads by sequence (`catalog.api.v1.endpoints.commit_events`).
 LINEAGE_STREAM = "LINEAGE"
+#: How long a read of a stream is asked again for while a replica that answers it has not taken the newest messages.
+_REPLICA_CAUGHT_UP_WITHIN = 5.0
+#: The age the commit-feed leg has the stream keep a message for, so retention removes messages after a reader's place
+#: within the leg; the duplicate window, at most the age, with it.
+_RETENTION_SECONDS = 3
 #: A session user of the rig's own, of a ServiceAccount of its own, whose scoped key first grants it only the shared
 #: inbox, as a key scoped before its row gave it an inbox of its own would: the bus grants the session and would hand it
 #: no acknowledgement. Minted beside the table and not a row of it: it may publish lineage and read a stored message back.
@@ -1365,28 +1373,87 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
     return findings
 
 
-async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig) -> list[str]:
-    """Two catalog replicas read the commit topic's stream by sequence as the catalog's commit feed reads it (`Bus.read`,
-    `GET /management/v1/commit-events`, ADR 0231), under the catalog's own grant: a new reader is answered the last
-    messages, another replica reads on from the place the first gave, the same messages under the same sequences, and a
-    reader asking from the oldest is answered the stream's first messages, the ones just published last among them."""
+async def _read_once_held(reader: Bus, holds: Callable[[StreamPage], bool], *, after: int, limit: int, oldest: bool = False) -> StreamPage:
+    """A read of the commit topic's stream, asked again for up to ``_REPLICA_CAUGHT_UP_WITHIN`` until ``holds``: a stream
+    replica that has not yet taken the newest messages may answer the batch, and its page ends early."""
+    deadline = asyncio.get_running_loop().time() + _REPLICA_CAUGHT_UP_WITHIN
+    while True:
+        page = await reader.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=after, limit=limit, oldest=oldest)
+        if holds(page) or asyncio.get_running_loop().time() > deadline:
+            return page
+        await asyncio.sleep(0.1)
+
+
+async def _publish_lineage(publisher: Bus, count: int, leg: str) -> list[str]:
+    """Publish ``count`` events of this run on the commit topic; their ids, in order."""
     published = []
-    for n in range(5):
-        event = _lane_event(committed=str(n))
+    for n in range(count):
+        event = _lane_event(leg=leg, committed=str(n))
         await publish_event(publisher, event, topic=LINEAGE_TOPIC, timeout_seconds=10)
         published.append(event.id)
+    return published
+
+
+async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig, rig: Client) -> list[str]:
+    """Two catalog replicas read the commit topic's stream by sequence as the catalog's commit feed reads it (`Bus.read`,
+    `GET /management/v1/commit-events`, ADR 0231), under the catalog's own grants: the stream's end from its leader and
+    the page in one batched read, which any of the stream's replicas may answer. A new reader is answered the last
+    messages, another replica reads on from the place the first gave, the same messages under the same sequences; a
+    reader at the end is answered nothing and no gap; a reader asking from the oldest is answered the stream's first
+    messages, the ones just published last among them; and a reader whose place retention passed is answered the
+    stream's first message after it, and the gap."""
+    published = await _publish_lineage(publisher, 5, "commit-feed")
     async with _connected_as(bus, "catalog") as first, _connected_as(bus, "catalog") as second:
-        recent = await first.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=0, limit=5)
-        onward = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=recent.messages[1].sequence, limit=5) if len(recent.messages) > 1 else None
-        oldest = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=0, limit=500, oldest=True)
-    if [_id_of(m) for m in recent.messages] != published or recent.gap or recent.end != recent.messages[-1].sequence:
-        return [f"commit feed, a read: a new reader was answered {[_id_of(m) for m in recent.messages]} (gap {recent.gap}), not the last five published"]
-    if onward is None or [_id_of(m) for m in onward.messages] != published[2:] or onward.gap or onward.end != recent.end:
-        return [f"commit feed, a read: another replica read on from the first's place as {onward}, not the last three"]
+        recent = await _read_once_held(first, lambda page: [_id_of(m) for m in page.messages] == published, after=0, limit=5)
+        if [_id_of(m) for m in recent.messages] != published or recent.gap or recent.end != recent.messages[-1].sequence:
+            return [f"commit feed, a read: a new reader was answered {[_id_of(m) for m in recent.messages]} (gap {recent.gap}), not the last five published"]
+        onward = await _read_once_held(second, lambda page: [_id_of(m) for m in page.messages] == published[2:], after=recent.messages[1].sequence, limit=5)
+        at_the_end = await second.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=recent.end, limit=5)
+        oldest = await _read_once_held(
+            second, lambda page: [m.sequence for m in page.messages][-5:] == [m.sequence for m in recent.messages], after=0, limit=500, oldest=True
+        )
+        findings = await _a_page_across_sequences_retention_removed(publisher, first, rig, place=recent.end)
+    if [_id_of(m) for m in onward.messages] != published[2:] or onward.gap or onward.end != recent.end:
+        findings.append(f"commit feed, a read: another replica read on from the first's place as {onward}, not the last three")
+    if at_the_end.messages or at_the_end.gap or at_the_end.end != recent.end:
+        findings.append(f"commit feed, a read at the end: answered {at_the_end}, not nothing and no gap")
     held = [m.sequence for m in oldest.messages]
     if oldest.gap or held != sorted(held) or held[-5:] != [m.sequence for m in recent.messages] or held[0] > recent.messages[0].sequence:
-        return [f"commit feed, a read from the oldest: answered sequences {held} (gap {oldest.gap}), not the stream's first ending with the five published"]
-    return []
+        findings.append(
+            f"commit feed, a read from the oldest: answered sequences {held} (gap {oldest.gap}), not the stream's first ending with the five published"
+        )
+    return findings
+
+
+async def _a_page_across_sequences_retention_removed(publisher: Bus, reader: Bus, rig: Client, *, place: int) -> list[str]:
+    """Retention removes three messages after a reader's place, as the stream's age limit does when a follower stops for
+    longer than it: the rig shortens the age the stream keeps a message for and gives the stream its configuration back
+    once read. The reader is answered the stream's first message after the place, past the removed ones, and the gap."""
+    config = (await rig.request(f"$JS.API.STREAM.INFO.{LINEAGE_STREAM}") or {}).get("config")
+    removed = await _publish_lineage(publisher, 3, "removed-by-retention")
+    shortened = {**(config or {}), "max_age": _RETENTION_SECONDS * 1_000_000_000, "duplicate_window": _RETENTION_SECONDS * 1_000_000_000}
+    findings: list[str] = []
+    try:
+        if "error" in (await rig.request(f"$JS.API.STREAM.UPDATE.{LINEAGE_STREAM}", shortened) or {"error": "no answer"}):
+            return [f"commit feed, retention: the rig could not shorten {LINEAGE_STREAM}'s age limit"]
+        after_removed = place + len(removed)
+
+        async def first_held() -> int:
+            return int(((await rig.request(f"$JS.API.STREAM.INFO.{LINEAGE_STREAM}") or {}).get("state") or {}).get("first_seq", 0))
+
+        deadline = asyncio.get_running_loop().time() + 4 * _RETENTION_SECONDS
+        while await first_held() <= after_removed and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.2)
+        kept = await _publish_lineage(publisher, 2, "kept-after-retention")
+        page = await _read_once_held(reader, lambda page: [_id_of(m) for m in page.messages] == kept, after=place, limit=5)
+    finally:
+        if "error" in (await rig.request(f"$JS.API.STREAM.UPDATE.{LINEAGE_STREAM}", config) or {"error": "no answer"}):
+            findings.append(f"commit feed, retention: the rig could not give {LINEAGE_STREAM} its configuration back")
+    if [_id_of(m) for m in page.messages] != kept or not page.gap or page.messages[0].sequence <= after_removed:
+        findings.append(
+            f"commit feed, retention: a reader whose place it passed was answered {[_id_of(m) for m in page.messages]} (gap {page.gap}), not {kept} and a gap"
+        )
+    return findings
 
 
 # --- an outage past nats-py's own reconnects ---------------------------------------------------------------------------
@@ -1738,7 +1805,7 @@ async def test_nats_admits_each_client_only_to_its_own_subjects(tmp_path: Path, 
         async with _connected_as(bus, "catalog") as publisher:
             findings += await _lineages_ingest_lane(bus, publisher, exporter, rig)
             findings += await _the_catalogs_control_lane(bus, publisher, rig, caplog)
-            findings += await _the_catalogs_commit_feed(publisher, bus)
+            findings += await _the_catalogs_commit_feed(publisher, bus, rig)
             findings += await _a_pulling_and_a_following_lane_deliver_again_after_an_outage(bus, publisher, rig, caplog)
         findings += await asyncio.to_thread(_monitor_reads, bus, tmp_path)
         findings += await _services_publish_as_themselves(bus, services, rig, probes)

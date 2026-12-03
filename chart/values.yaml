@@ -594,6 +594,15 @@ catalog:
   # lowers it further to fit the catalog memory tier — values-prod.yaml states the sizing formula.
   # -- Cap on concurrent in-flight Arrow-IPC writes; over it the catalog answers 429 + Retry-After. Peak buffer memory is this times `maxBodyBytes`.
   maxConcurrentWrites: 16 # @schema type: integer; minimum: 1
+  # The commit feed (GET /management/v1/commit-events) scales apart from the write path (ADR 0231): a page of 500
+  # parses, checks and judges up to 500 announcements on the replica that serves it. Measured 2026-12-01 on the dev
+  # estate, one catalog pod at one CPU: eight followers paging 500 events each slowed an unrelated read from 37 ms to
+  # 2.2 s, and a second replica did not bound them.
+  commitFeed:
+    # -- Pages of the commit feed one catalog replica serves at once, seats of their own beside the writes' (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); a page past them is answered 429 + Retry-After.
+    maxConcurrentPages: 4 # @schema type: integer; minimum: 1
+    # -- Verdicts on the commit topic's messages one catalog replica keeps, so each is parsed and its signature checked once a replica (LANCE_COMMIT_FEED_VERDICTS_KEPT): about the messages the stream holds at `nats.streamMaxAgeSeconds`.
+    verdictsKept: 10000 # @schema type: integer; minimum: 1
   # A door past its deadline is answered and NOT cancelled: it undoes half-done work in its own `except` blocks, which a
   # cancellation skips, so it runs on to its commit or its undo, logged (ADR 0203). 300 s is five times the longest door
   # the estate's traces hold (a warehouse cascade, 50.9 s, 2026-10-29..11-12).
@@ -1299,10 +1308,12 @@ nats:
   #     (measured, and FeatureFlagJsAckFormatV2 is false at v2.14.2; `js_ack_fc_v2` keeps that default in 2.15, whose
   #     upgrade guide makes v2 the default in 2.16), so a v2 pattern refuses every ack and every delivery comes again
   #     until its lane ends it; a server upgrade that flips the flag changes these rows;
-  #   - each catalog replica follows catalog.control.v1 by reading CATALOG_CONTROL by sequence
-  #     (`$JS.API.STREAM.MSG.GET.CATALOG_CONTROL`, the call its read-back makes): the stream's last message once, to
-  #     begin after it, then the subject's next message after the last one it handed on. The bus holds no consumer for a
-  #     replica, and the catalog's user may create none;
+  #   - each catalog replica follows catalog.control.v1 by reading CATALOG_CONTROL by sequence: the stream's last
+  #     message once, from its leader (`$JS.API.STREAM.MSG.GET.CATALOG_CONTROL`, the call its read-back makes), to begin
+  #     after it, then the subject's next messages after the last one it handed on, in batches
+  #     (`$JS.API.DIRECT.GET.CATALOG_CONTROL`, which a stream replica may answer). The commit feed reads LINEAGE the same
+  #     two ways (measured on nats-server 2.15.2, 2026-12-01: a batch of 500 in 10 ms, against 403 ms one message at a
+  #     time). The bus holds no consumer for a replica, and the catalog's user may create none;
   #   - only admin (the stream Job's own command set, measured) creates a stream, creates or edits a durable consumer,
   #     or deletes a consumer; no app holds $JS.API.>, and monitor reads stream and consumer state but no message and
   #     publishes nothing.
@@ -1369,7 +1380,8 @@ nats:
         catalog:
           publish:
             - catalog.control.v1 # its own connection publishes the topic
-            - $JS.API.STREAM.MSG.GET.CATALOG_CONTROL # the read-back of a duplicate acknowledgement, and each replica's read of the topic by sequence
+            - $JS.API.STREAM.MSG.GET.CATALOG_CONTROL # the read-back of a duplicate acknowledgement, and the stream's last sequence from its leader
+            - $JS.API.DIRECT.GET.CATALOG_CONTROL # each replica's follow and the events poll, read in batches
       services.lineage.outbox.enabled:
         lineage:
           publish: [lineage.events.v1, $JS.API.STREAM.MSG.GET.LINEAGE] # recovered signed bytes, republished on its own connection, and their read-back
@@ -1413,7 +1425,8 @@ nats:
       catalog:
         publish:
           - lineage.events.v1 # every committed write, on its own connection
-          - $JS.API.STREAM.MSG.GET.LINEAGE # its own connection reads back the stored message a duplicate acknowledgement names (lakehouse.events.bus)
+          - $JS.API.STREAM.MSG.GET.LINEAGE # its own connection reads back the stored message a duplicate acknowledgement names (lakehouse.events.bus), and the commit feed the stream's last sequence from its leader
+          - $JS.API.DIRECT.GET.LINEAGE # the commit feed's pages, read in batches
         subscribe: [_INBOX_catalog.>]
       lineage:
         publish:
@@ -1528,9 +1541,18 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   # governed read pattern, not an abuse — the store
   # simply outgrew the ceiling. Requests go 128Mi -> 512Mi so the scheduler reserves something near the
   # real working set rather than a floor the process leaves on its first Check storm.
+  #
+  # THE CPU REQUEST is what a burst of the commit feed's permission batches needs. At 50m, with eight followers paging
+  # 500 events each on the dev estate, OpenFGA answered 52 batches `deadline_exceeded` (measured 2026-12-01): with no CPU
+  # limit, the request is its share of a busy node. Measured the same day offline on v1.18.3 in memory, a batch check of
+  # a page's 50 tables costs 72 to 77 ms of CPU (64 to 96 batches a second at 1 to 8 at once). The feed's seats bound how
+  # many pages, so how many batches, run at once: `catalog.commitFeed.maxConcurrentPages` (4) on each catalog replica (1
+  # here), so a burst is 4 x 72 ms = 0.29 s of CPU, which 600m serves in about 0.5 s and 50m in about 5.8 s, past the
+  # catalog's 5 s OpenFGA client timeout (`lakehouse.governed.fga_provision`). Two replicas double it to about 1 s. A
+  # platform's OpenFGA is sized by the platform (values-prod.yaml runs none).
   # -- Subchart passthrough: CPU and memory requests/limits for the OpenFGA server.
   resources:
-    requests: { cpu: 50m, memory: 512Mi }
+    requests: { cpu: 600m, memory: 512Mi }
     limits: { memory: 2Gi }
   # v1.18.3 (2026-08-05), moved off the long-standing v1.8.0 pin. Server + our migrate Job use the
   # SAME tag (templates/openfga-migrate.yaml) so the migrated schema always matches the binary.

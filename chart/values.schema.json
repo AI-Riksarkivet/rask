@@ -202,6 +202,22 @@
                     },
                     "additionalProperties": false
                 },
+                "commitFeed": {
+                    "type": "object",
+                    "properties": {
+                        "maxConcurrentPages": {
+                            "description": "Pages of the commit feed one catalog replica serves at once, seats of their own beside the writes' (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); a page past them is answered 429 + Retry-After.",
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "verdictsKept": {
+                            "description": "Verdicts on the commit topic's messages one catalog replica keeps, so each is parsed and its signature checked once a replica (LANCE_COMMIT_FEED_VERDICTS_KEPT): about the messages the stream holds at `nats.streamMaxAgeSeconds`.",
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "commitReconcile": {
                     "type": "object",
                     "properties": {

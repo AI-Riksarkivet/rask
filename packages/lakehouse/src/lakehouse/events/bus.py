@@ -162,8 +162,24 @@ _PULL_ANSWERED_WITHIN_SECONDS: Final = 10.0
 _PULL_EXPIRED: Final = "408"
 #: What every delivery's reply subject begins with, and no status the bus sends has: a status has no reply subject.
 _ACK_PREFIX: Final = "$JS.ACK."
-#: How often a followed subject that held nothing new is read again.
+#: How often a followed subject that held nothing new is read again, and the most messages one read of it asks for.
 _FOLLOW_EVERY_SECONDS: Final = 1.0
+_FOLLOW_BATCH: Final = 100
+#: The most bytes of stored messages one batched read asks for: a read past it ends early and the next takes up after
+#: it. Well under nats-py's pending limit on a subscription (64 MiB), which drops what it cannot hold; a page of 500
+#: announcements of 4.6 KB, as the estate's are (measured 2026-12-01), is 2.3 MB.
+_BATCH_MAX_BYTES: Final = 8 * 1024 * 1024
+#: How long a batched read waits for each answer before the bus is judged not to answer (500 answers took 10 ms on
+#: nats-server 2.15.2, measured 2026-12-01).
+_BATCH_ANSWERED_WITHIN_SECONDS: Final = 5.0
+#: The statuses the bus ends a batched read with: its end, and nothing held from the sequence asked.
+_END_OF_BATCH: Final = "204"
+_NOTHING_FOUND: Final = "404"
+#: The headers the bus writes on each message of a batched read: its sequence, the sequence before it in the batch, and
+#: its subject.
+_SEQUENCE: Final = "Nats-Sequence"
+_LAST_SEQUENCE: Final = "Nats-Last-Sequence"
+_SUBJECT: Final = "Nats-Subject"
 #: JetStream's error code for a read by sequence that found no message (`JSNoMessageFoundErr`).
 _NO_MESSAGE_FOUND: Final = 10037
 
@@ -178,10 +194,12 @@ class StreamPage(BaseModel):
 
     #: The messages after the place, in the stream's order, at most the page's limit.
     messages: list[Delivery]
-    #: The sequence of the last message the stream holds on the subject; 0 for one that holds none.
+    #: The sequence of the last message the stream holds on the subject as the read saw it; 0 for one that holds none.
     end: int
-    #: Whether a message after the place may be gone: the stream's first message after it is not the next sequence, it
-    #: holds none after it though its end is past it, or the place is past its end (a stream made again).
+    #: Whether a message after the place may be gone: the stream's first message after it is not the next sequence
+    #: (retention removed what followed), or the place is past its end (a stream made again). A read that found nothing
+    #: after the place though the end lies past it is no gap: a stream replica that has not yet taken the newest messages
+    #: answers so, and the next read is answered them.
     gap: bool
 
     @staticmethod
@@ -199,8 +217,8 @@ class StreamPage(BaseModel):
     def of(cls, after: int, end: int, messages: list[Delivery]) -> StreamPage:
         """The page a read after ``after`` found: ``messages``, read on a subject whose last sequence is ``end``."""
         first = messages[0].sequence if messages else None
-        gap = after > end or (after > 0 and ((first is None and end > after) or (first is not None and first > after + 1)))
-        return cls(messages=messages, end=end, gap=gap)
+        gap = after > end or (after > 0 and first is not None and first > after + 1)
+        return cls(messages=messages, end=max(end, messages[-1].sequence if messages else 0), gap=gap)
 
 
 class BusUnavailableError(RuntimeError):
@@ -544,21 +562,21 @@ class Bus:
         when ``oldest`` asks for them. Every process reading one stream reads the same messages under the same sequences,
         so a reader's place is good with any of them.
 
+        Two requests: the subject's last sequence, from the stream's leader (``$JS.API.STREAM.MSG.GET``), and the page in
+        one batched read (:func:`_stored_from`). The end comes from the leader because a replica that answers a direct
+        read may lag it: an end read there could fall behind a place another replica gave, and read as a stream made
+        again. A page a lagging replica answers ends early, and the next page, after its last message, reads the rest.
+
         Raises:
             BusUnavailableError: No connection is up, or the bus did not answer the read.
         """
         client = await self._up()
         if client is None:
             raise BusUnavailableError(f"this process is not connected to the bus: {subject} was not read")
-        stream_reads = client.jetstream()
         try:
-            try:
-                end = (await stream_reads.get_last_msg(stream, subject)).seq or 0
-            except NotFoundError as exc:
-                if exc.err_code != _NO_MESSAGE_FOUND:
-                    raise  # the stream itself is missing: a read the bus cannot answer, not an empty one
-                end = 0
-            messages = await _stored_after(stream_reads, stream, subject, place=StreamPage.first_place(after, end, limit, oldest=oldest), end=end, limit=limit)
+            end = await _last_sequence(client, stream, subject)
+            place = StreamPage.first_place(after, end, limit, oldest=oldest)
+            messages = [] if place is None or place >= end else await _stored_from(client, stream, subject, first=place + 1, limit=limit)
         except NatsError as exc:
             raise BusUnavailableError(f"the bus did not answer the read of {subject}: {type(exc).__name__}: {exc}"[:500]) from exc
         return StreamPage.of(after, end, messages)
@@ -588,11 +606,11 @@ class Bus:
         """Hand every message published on ``subject`` from now on to ``handle``, one at a time and in the stream's
         order, until cancelled.
 
-        The stream is read by sequence (``$JS.API.STREAM.MSG.GET.<stream>``, the call a publisher's read-back makes):
-        the bus keeps no consumer for this process, and no other process takes a message from this one. It begins after
-        the last message the stream holds as the first connection is up, and asks for the subject's next message after
-        the last one handed on, again every ``_FOLLOW_EVERY_SECONDS`` while there is none, so a message is handed on
-        once and none is passed over, through a read the bus refused and a connection it ended. A stream whose end is
+        The stream is read by sequence, as :meth:`read` reads it: the bus keeps no consumer for this process, and no
+        other process takes a message from this one. It begins after the last message the stream holds as the first
+        connection is up, and asks for the subject's next messages after the last one handed on, at most
+        ``_FOLLOW_BATCH`` in one batched read, again every ``_FOLLOW_EVERY_SECONDS`` while there are none, so a message
+        is handed on once and none is passed over, through a read the bus refused and a connection it ended. A stream whose end is
         behind the follower's place was made again: the follower begins at its first message, and says so.
         A handling that raises is said and counted, and the next message is handed on: a followed message is read once.
         """
@@ -640,21 +658,20 @@ class Bus:
             try:
                 if last is None:
                     last = await _end_of(client, following.stream, following.subject)
-                stored = await client.jetstream().get_msg(following.stream, seq=last + 1, subject=following.subject, next=True)
+                stored = await _stored_from(client, following.stream, following.subject, first=last + 1, limit=_FOLLOW_BATCH)
             except NatsError as exc:
-                if isinstance(exc, NotFoundError) and exc.err_code == _NO_MESSAGE_FOUND and last is not None:
-                    said = ""
-                    last = await _place_on(client, following, last)
-                    await asyncio.sleep(_FOLLOW_EVERY_SECONDS)
-                    continue
                 said = _said_once(said, exc, "bus_follow_failed", subject=following.subject)
                 record_pull_failed(following.subject)
                 await asyncio.sleep(_PULL_SECONDS)
                 continue
             said = ""
-            # A message the bus answers without its sequence is passed over as the one asked for, never asked for again.
-            last = stored.seq or last + 1
-            await _handed_on(Delivery(subject=stored.subject or following.subject, body=stored.data or b"", sequence=last, attempt=1), handle)
+            if not stored:
+                last = await _place_on(client, following, last)
+                await asyncio.sleep(_FOLLOW_EVERY_SECONDS)
+                continue
+            for delivery in stored:
+                last = delivery.sequence
+                await _handed_on(delivery, handle)
         return last
 
     async def close(self) -> None:
@@ -911,19 +928,73 @@ async def _handed_on(delivery: Delivery, handle: Follow) -> None:
     record_delivery(delivery.subject, outcome)
 
 
-async def _stored_after(stream_reads: JetStreamContext, stream: str, subject: str, *, place: int | None, end: int, limit: int) -> list[Delivery]:
-    """At most ``limit`` messages ``stream`` holds on ``subject`` after sequence ``place`` up to ``end``, read by sequence."""
+async def _last_sequence(client: Client, stream: str, subject: str) -> int:
+    """The sequence of the last message ``stream`` holds on ``subject``, as its leader answers; 0 for one that holds none.
+
+    Raises:
+        NatsError: The bus did not answer, or holds no such stream: a read it cannot answer, not an empty one.
+    """
+    try:
+        return (await client.jetstream().get_last_msg(stream, subject)).seq or 0
+    except NotFoundError as exc:
+        if exc.err_code != _NO_MESSAGE_FOUND:
+            raise
+        return 0
+
+
+class BatchEndedError(NatsError):
+    """The bus ended a batched read with a status other than its end or finding nothing."""
+
+
+async def _stored_from(client: Client, stream: str, subject: str, *, first: int, limit: int) -> list[Delivery]:
+    """At most ``limit`` messages ``stream`` holds on ``subject`` from sequence ``first`` on, in the stream's order, in
+    one batched direct read (``$JS.API.DIRECT.GET.<stream>``, ADR 31 of nats-architecture-and-design).
+
+    The bus answers on an inbox of this connection's own, one message per stored message, the stored body as it is,
+    then a status: ``204`` ends the batch, ``404`` says it holds nothing from ``first`` on. Each stored message carries
+    its sequence and the one before it in this batch (``Nats-Sequence``, ``Nats-Last-Sequence``), which the bus writes
+    after any header the publisher gave it, so they are the bus's word; a status carries no sequence, which tells it
+    from a stored message whatever headers that message's publisher wrote (measured on nats-server 2.15.2, 2026-12-01:
+    a message published with ``Status: 204`` and ``Nats-Sequence: 999`` is answered with both, and its own sequence
+    last). A sequence the stream no longer holds, or that holds another subject, is passed over by the bus. An answer
+    whose previous sequence is not the last one taken follows an answer this connection dropped (nats-py drops what a
+    subscription's pending limit cannot hold): the batch is cut there, and the next read takes up from its last message.
+
+    Raises:
+        BatchEndedError: The bus ended the batch with another status (``503``: no server answers for the stream).
+        NatsError: The connection took neither the subscription nor the request, or an answer did not come in time.
+    """
+    inbox = client.new_inbox()
+    subscription = await client.subscribe(inbox)
     messages: list[Delivery] = []
-    while place is not None and len(messages) < limit and place < end:
-        try:
-            stored = await stream_reads.get_msg(stream, seq=place + 1, subject=subject, next=True)
-        except NotFoundError as exc:
-            if exc.err_code != _NO_MESSAGE_FOUND:
-                raise
-            break
-        place = stored.seq or place + 1
-        messages.append(Delivery(subject=stored.subject or subject, body=stored.data or b"", sequence=place, attempt=1))
-    return messages
+    try:
+        request = {"seq": first, "next_by_subj": subject, "batch": limit, "max_bytes": _BATCH_MAX_BYTES}
+        await client.publish(f"$JS.API.DIRECT.GET.{stream}", json.dumps(request).encode(), reply=inbox)
+        while True:
+            answer = await subscription.next_msg(timeout=_BATCH_ANSWERED_WITHIN_SECONDS)
+            headers = answer.headers or {}
+            sequence = headers.get(_SEQUENCE)
+            if sequence is None:
+                _require_an_end(headers, stream=stream, subject=subject)
+                return messages
+            if int(headers.get(_LAST_SEQUENCE, "-1")) != (messages[-1].sequence if messages else 0):
+                return messages
+            messages.append(Delivery(subject=headers.get(_SUBJECT) or subject, body=answer.data, sequence=int(sequence), attempt=1))
+    finally:
+        await closed_quietly(subscription.unsubscribe)
+
+
+def _require_an_end(headers: Mapping[str, str], *, stream: str, subject: str) -> None:
+    """Pass the status a batched read of ``subject`` on ``stream`` ended with when it is the batch's end or finding nothing.
+
+    Raises:
+        BatchEndedError: The bus ended it with another status.
+    """
+    status = headers.get(Header.STATUS)
+    if status in (_END_OF_BATCH, _NOTHING_FOUND):
+        return
+    said = " ".join(f"{status} {headers.get(Header.DESCRIPTION, '')}".split())
+    raise BatchEndedError(f"the bus ended a read of {subject} on {stream} with {said}"[:300])
 
 
 async def _stored_carries(stream: JetStreamContext, acknowledged: PubAck, body: bytes) -> bool | None:

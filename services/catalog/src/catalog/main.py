@@ -21,12 +21,13 @@ from opentelemetry import metrics
 from starlette.middleware import Middleware
 
 from catalog.api.authz import decisions
+from catalog.api.commit_feed_verdicts import Verdicts
 from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
 from catalog.api.control_lane import ControlLane, create_signature_refused_series
 from catalog.api.dependencies import app_wire
 from catalog.api.events_relay import attach_filings_resume, attach_published_keys
-from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, is_bulk_write
+from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, commit_feed_seats, is_bulk_write
 from catalog.api.maintenance_mode import maintenance_refusal
 from catalog.api.path_reading import PathReadingMiddleware
 from catalog.api.refusal_gate import RefusalGate
@@ -435,7 +436,9 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
     # `control_emitter`. `None` when the chart names this process no bus.
     app.state.bus = bus
     app.state.owed_publisher = publisher
-    # The commit feed's and the provenance write's paging series, at 0 before their first count.
+    # The commit feed's seats and verdicts are this replica's own, and its and the provenance write's paging series start at 0.
+    setattr(app.state, commit_events.SEATS_STATE, commit_feed_seats(settings.commit_feed_max_concurrent_pages))
+    setattr(app.state, commit_events.VERDICTS_STATE, Verdicts(settings.commit_feed_verdicts_kept))
     commit_events.create_series()
     owed_publisher.create_series()
     app.state.control_emitter = make_catalog_control(

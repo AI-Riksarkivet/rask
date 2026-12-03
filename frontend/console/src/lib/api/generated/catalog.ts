@@ -402,8 +402,10 @@ export interface paths {
          *     longer holds what came after ``since``.
          *
          *     Raises:
-         *         ServiceUnavailableError: The bus did not answer the read, or authorization is on and unwired.
+         *         ServiceUnavailableError: The catalog is named no bus, the bus did not answer the read, or authorization is on
+         *             and unwired.
          *         UnauthenticatedError: Authorization is on and nobody is signed in.
+         *         ThrottlingError: The replica is serving as many pages as its seats allow.
          *         TableNotFoundError: The ``table`` filter names no table the caller may see.
          *         NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.
          *         InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.
@@ -8275,17 +8277,23 @@ export interface components {
         /**
          * LineageTable
          * @description A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),
-         *     and how many links from the named table it lies, at the fewest.
+         *     and how many links from the named table it lies, at the fewest; no depth for a table reached only through one the
+         *     caller may not see, whose depth would count the hidden tables between.
          */
         LineageTable: {
             /** Depth */
-            depth: number;
+            depth: number | null;
             /** Name */
             name: string;
             /** Standing */
             standing: boolean;
             /** Uuid */
             uuid: string;
+            /**
+             * Via Hidden
+             * @default false
+             */
+            via_hidden?: boolean;
         };
         /**
          * LinkCommit

@@ -65,6 +65,9 @@ export interface ApiFailure {
 	/** No answer came because the request's own time ran out: unlike a refused connection, the door may
 	 *  still have acted. Only on `status: 0`. */
 	timedOut?: true;
+	/** How many seconds the door asked to be left before the request is sent again (its `Retry-After`,
+	 *  in seconds), when it named one: a 429 or a 503. */
+	retryAfterSeconds?: number;
 }
 
 /** The types of a delete refused because its object is protected against deletion: a table's, and a
@@ -254,7 +257,10 @@ export async function upstreamJSON(req: UpstreamRequest): Promise<ApiResult<unkn
 	if (!res.ok) {
 		// A non-JSON error body keeps the status-line detail.
 		const body: unknown = await res.json().catch(() => null);
-		return refusal(res.status, body, `${upstream} answered ${res.status}`);
+		const failure = refusal(res.status, body, `${upstream} answered ${res.status}`);
+		const retryAfter = Number(res.headers.get('retry-after') ?? Number.NaN);
+		if (Number.isInteger(retryAfter) && retryAfter >= 0) failure.retryAfterSeconds = retryAfter;
+		return failure;
 	}
 	// A 200 whose body is not JSON is CONTRACT DRIFT, not success.
 	try {

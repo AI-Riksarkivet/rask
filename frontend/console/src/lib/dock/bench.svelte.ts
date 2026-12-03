@@ -15,12 +15,23 @@ export class EventFeed {
 	/** True once the FIRST read settled (success or failure) — before that the panel says
 	 * "connecting", never "no events". */
 	settled = $state(false);
+	/** Why the last read failed, in words, or null once one answered: the panel says so rather than
+	 *  "nothing you may see", which only an answered read can say. */
+	failure = $state<string | null>(null);
 
 	async poll(): Promise<void> {
 		try {
 			const res = await readRecentCommits(RECENT_WINDOW);
 			// A failed read PRESERVES the last good rows.
-			if (res.ok) this.commits = res.data;
+			if (res.ok) {
+				this.commits = res.data;
+				this.failure = null;
+			} else {
+				this.failure =
+					res.status === 0
+						? 'the catalog could not be reached'
+						: `HTTP ${res.status}: ${res.detail}`;
+			}
 		} finally {
 			this.settled = true;
 		}

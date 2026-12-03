@@ -87,6 +87,8 @@ spec:
             {{- end }}
             - { name: LANCE_REQUEST_THREADS, value: {{ .Values.services.catalog.requestThreads | quote }} }
             - { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ $writes | quote }} }
+            - { name: LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES, value: {{ required "catalog.commitFeed.maxConcurrentPages is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.maxConcurrentPages | int | quote }} }
+            - { name: LANCE_COMMIT_FEED_VERDICTS_KEPT, value: {{ required "catalog.commitFeed.verdictsKept is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.verdictsKept | int | quote }} }
             - { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catalog.trashGraceDays 7 | quote }} }
 
             - { name: LANCE_RESERVED_BUCKETS, value: {{ include "lance.platformBuckets" . | quote }} }

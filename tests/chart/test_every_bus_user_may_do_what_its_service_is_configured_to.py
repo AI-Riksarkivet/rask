@@ -14,9 +14,10 @@ streams that take what it publishes. Maintenance's work queue connects the same 
 
 ITS LANE. A service takes its deliveries from a durable consumer the stream Job declares. The user that pulls one holds
 its pull and its settling (`$JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>`, `$JS.ACK.<stream>.<consumer>.>`), no other
-user holds either, and no user holds them for a consumer the render does not declare. The catalog follows its control
-topic by reading its stream by sequence, so where it does its user holds that stream's read, and no user but the stream
-Job's may create a consumer anywhere or answer one's flow control.
+user holds either, and no user holds them for a consumer the render does not declare. The catalog serves its commit
+feed from LINEAGE and follows its control topic on CATALOG_CONTROL by reading each stream by sequence, its end from the
+leader and its messages in batches, so its user holds both reads of exactly the streams it serves and no other user holds
+a batched read; and no user but the stream Job's may create a consumer anywhere or answer one's flow control.
 
 Besides the deployed overlays this renders the ones whose publishers and lanes differ from theirs. No pod of rask's
 mounts a bus credential, the stream Job included, which presents its token as `admin`; the NATS fixture (a prerequisite
@@ -35,6 +36,7 @@ from collections import defaultdict
 import pytest
 
 from catalog.api import control_lane
+from catalog.api.v1.endpoints import commit_events
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_events import CONTROL_TOPIC
 from lineage.api import ingest_lane
@@ -48,6 +50,8 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 _POLICY_PATH = re.compile(r'path "[^"/]+/data/([^"]+)"')
 #: The JetStream API call that reads one stored message of a stream, before the stream's name.
 _READ_BACK = "$JS.API.STREAM.MSG.GET."
+#: The JetStream API call that reads a stream's messages in batches, before the stream's name.
+_BATCHED = "$JS.API.DIRECT.GET."
 #: The call a user pulls a durable consumer with, and the subject it settles each delivery on, before `<stream>.<consumer>`.
 _PULL = "$JS.API.CONSUMER.MSG.NEXT."
 _SETTLE = "$JS.ACK."
@@ -203,13 +207,31 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
             for call in (_PULL, _SETTLE):
                 if grant.startswith(call) and (stream_and_name := tuple(grant.removeprefix(call).removesuffix(".>").split(".", 1))) not in declared:
                     problems.append(f"{user} holds {grant}, for a consumer {stream_and_name} the render does not declare")
-    catalog = _named(docs, "catalog")
-    follower = catalog.get("RASK_BUS_USER") if catalog.get("LANCE_CONTROL_EMIT_ENABLED") == "true" else None
-    if follower is not None and f"{_READ_BACK}{control_lane.STREAM}" not in users.get(follower, (frozenset(), frozenset()))[0]:
-        problems.append(f"{follower} follows {control_lane.TOPIC} and may not read {control_lane.STREAM} by sequence")
+    problems += _stream_reader_problems(_named(docs, "catalog"), users)
     creating = {user: sorted(g for g in publish if g.startswith((_CREATE, _FLOW))) for user, (publish, _) in users.items() if user != _ADMIN}
     if creating := {user: grants for user, grants in creating.items() if grants}:
         problems.append(f"beside the stream Job's user, these may create a consumer or answer its flow control: {creating}")
+    return problems
+
+
+def _stream_reader_problems(catalog: dict[str, str], users: Users) -> list[str]:
+    """The catalog reads the streams it serves by sequence, the stream's end from its leader and the messages in batches
+    (`lakehouse.events.bus.Bus.read`, `Bus.follow`): LINEAGE for its commit feed always, and CATALOG_CONTROL where it
+    follows its control topic. Its user holds both reads of exactly those streams, and no other user holds a batched read
+    of a stream (a key-value bucket's reads are its own)."""
+    reader = catalog.get("RASK_BUS_USER")
+    reads = {commit_events.STREAM} | ({control_lane.STREAM} if catalog.get("LANCE_CONTROL_EMIT_ENABLED") == "true" else set())
+    batched = {
+        user: {grant.removeprefix(_BATCHED) for grant in publish if grant.startswith(_BATCHED) and not grant.startswith(f"{_BATCHED}KV_")}
+        for user, (publish, _) in users.items()
+    }
+    expected = {reader: reads} if reader is not None else {}
+    problems = []
+    if (held := {user: streams for user, streams in batched.items() if streams}) != expected:
+        problems.append(f"the users that may read a stream in batches are {held}, and the catalog ({reader}) serves {sorted(reads)}")
+    publish = users.get(reader or "", (frozenset(), frozenset()))[0]
+    if missing := sorted(stream for stream in reads if f"{_READ_BACK}{stream}" not in publish):
+        problems.append(f"{reader} reads {missing} and may not ask their leader for the stream's last message")
     return problems
 
 

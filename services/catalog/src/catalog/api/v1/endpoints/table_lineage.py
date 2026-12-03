@@ -4,10 +4,13 @@ from it, and the run behind one of its versions.
 Each door asks ``can_get_metadata`` on the table it names, through the router (``upstream``, ``downstream`` and
 ``provenance`` are metadata reads, `catalog.api.read_actions`). Every other table an answer names is judged on its own
 uuid, in one batch: a table the caller may not see is left out with every link that touches it, and the answer says it is
-incomplete. A table is named by its location's claim while that claim records its uuid, as a rename leaves it, and
+incomplete; a table reached only through one is marked ``via_hidden``, so a reader draws a broken edge rather than a
+table that floats, and learns nothing of the tables between (their uuids, names, or how many there are: such a table
+carries no depth). A table is named by its location's claim while that claim records its uuid, as a rename leaves it, and
 otherwise by the name it was last recorded under, as a table that no longer stands.
 """
 
+from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -45,12 +48,16 @@ class Direction(StrEnum):
 
 class LineageTable(BaseModel):
     """A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),
-    and how many links from the named table it lies, at the fewest."""
+    and how many links from the named table it lies, at the fewest; no depth for a table reached only through one the
+    caller may not see, whose depth would count the hidden tables between."""
 
     uuid: str
     name: str
     standing: bool
-    depth: int
+    depth: int | None
+    #: Whether every path the answer knows from the named table to this one runs through a table the caller may not
+    #: see: the links it answers do not reach it, and nothing of the tables between is told (no uuid, name or count).
+    via_hidden: bool = False
 
 
 class LinkCommit(BaseModel):
@@ -178,6 +185,24 @@ def _link(found: provenance.FoundLink) -> LineageLink:
     return LineageLink(output=str(found.out_table), input=str(found.in_table), first_declared_at=found.first_declared_at, commit=commit)
 
 
+def _in_sight(start: UUID, links: Sequence[provenance.FoundLink], *, hidden: frozenset[UUID], direction: Direction, depth: int) -> dict[UUID, int]:
+    """The tables reached from ``start`` in ``direction`` over ``links`` through tables the caller may see alone, within
+    ``depth`` links, each at the fewest links of such a path. A table the walk reached only by a path through a hidden
+    table, or whose visible path is longer than the depth asked, is not in sight: answered at its visible depth, it would
+    tell the reader that a shorter path, and how many hidden tables on it, exists."""
+    onward: dict[UUID, list[UUID]] = defaultdict(list)
+    for link in links:
+        here, there = (link.out_table, link.in_table) if direction is Direction.UPSTREAM else (link.in_table, link.out_table)
+        if there not in hidden:
+            onward[here].append(there)
+    reached, frontier = {start: 0}, [start]
+    while frontier and reached[frontier[0]] < depth:
+        found = list(dict.fromkeys(there for here in frontier for there in onward[here] if there not in reached))
+        reached.update(dict.fromkeys(found, reached[frontier[0]] + 1))
+        frontier = found
+    return reached
+
+
 async def _lineage(*, direction: Direction, depth: int, table: ResolvedTableDep, database: DatabaseDep, context: AuthzContext) -> TableLineage:
     start = UUID(table.require_uuid())
     async with database.reading() as session:
@@ -186,16 +211,28 @@ async def _lineage(*, direction: Direction, depth: int, table: ResolvedTableDep,
     hidden = await _hidden(context, [entry.uuid for entry in walked.tables])
     shown = [entry for entry in walked.tables if entry.uuid not in hidden]
     async with database.reading() as session:
-        links = await provenance.links_among(session, [start, *(entry.uuid for entry in shown)])
+        # Every link among the tables walked, the hidden ones' too, to tell a table reached only through one; only the
+        # links between tables the caller may see are answered.
+        links = await provenance.links_among(session, [start, *(entry.uuid for entry in walked.tables)])
         seen = await provenance.seen(session, [entry.uuid for entry in shown])
     named = await _names_now(context.settings, seen, [entry.uuid for entry in shown])
+    in_sight = _in_sight(start, links, hidden=hidden, direction=direction, depth=depth)
     return TableLineage(
         table=fga_ids.canonical_object_id(table.segments),
         uuid=str(start),
         direction=direction,
         depth=depth,
-        tables=[LineageTable(uuid=str(entry.uuid), name=named[entry.uuid].name, standing=named[entry.uuid].standing, depth=entry.depth) for entry in shown],
-        links=[_link(found) for found in links],
+        tables=[
+            LineageTable(
+                uuid=str(entry.uuid),
+                name=named[entry.uuid].name,
+                standing=named[entry.uuid].standing,
+                depth=in_sight.get(entry.uuid),
+                via_hidden=entry.uuid not in in_sight,
+            )
+            for entry in shown
+        ],
+        links=[_link(found) for found in links if found.out_table not in hidden and found.in_table not in hidden],
         complete=not walked.beyond and not hidden,
     )
 

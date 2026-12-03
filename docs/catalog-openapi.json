@@ -8564,11 +8564,18 @@
         "type": "object"
       },
       "LineageTable": {
-        "description": "A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),\nand how many links from the named table it lies, at the fewest.",
+        "description": "A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),\nand how many links from the named table it lies, at the fewest; no depth for a table reached only through one the\ncaller may not see, whose depth would count the hidden tables between.",
         "properties": {
           "depth": {
-            "title": "Depth",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
           },
           "name": {
             "title": "Name",
@@ -8581,6 +8588,11 @@
           "uuid": {
             "title": "Uuid",
             "type": "string"
+          },
+          "via_hidden": {
+            "default": false,
+            "title": "Via Hidden",
+            "type": "boolean"
           }
         },
         "required": [
@@ -15134,7 +15146,7 @@
     },
     "/management/v1/commit-events": {
       "get": {
-        "description": "The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no\nlonger holds what came after ``since``.\n\nRaises:\n    ServiceUnavailableError: The bus did not answer the read, or authorization is on and unwired.\n    UnauthenticatedError: Authorization is on and nobody is signed in.\n    TableNotFoundError: The ``table`` filter names no table the caller may see.\n    NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.\n    InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.",
+        "description": "The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no\nlonger holds what came after ``since``.\n\nRaises:\n    ServiceUnavailableError: The catalog is named no bus, the bus did not answer the read, or authorization is on\n        and unwired.\n    UnauthenticatedError: Authorization is on and nobody is signed in.\n    ThrottlingError: The replica is serving as many pages as its seats allow.\n    TableNotFoundError: The ``table`` filter names no table the caller may see.\n    NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.\n    InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.",
         "operationId": "follow_commit_events_management_v1_commit_events_get",
         "parameters": [
           {

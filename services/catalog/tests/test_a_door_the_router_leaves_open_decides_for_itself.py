@@ -43,6 +43,8 @@ from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, DueRecord
+from tests.app_state import app_of
+from tests.bus_double import BusDouble
 from tests.governed_catalog import ROWS
 from tests.traces import trace_named, traceparent_named
 
@@ -251,7 +253,7 @@ _DOORS: list[_Door] = [
     _Listing(method="GET", route="/v1/table", shown={"tables": []}),
     _Listing(method="GET", route="/management/v1/erasures", shown={"obligations": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/maintenance/due", shown={"tables": [], "page_token": None}),
-    # The commit feed, whose every event is judged on the tables it names; this catalog is named no bus.
+    # The commit feed, whose every event is judged on the tables it names, on a bus whose stream holds nothing.
     _Listing(method="GET", route="/management/v1/commit-events", shown={"events": [], "cursor": 0, "reset": False}),
 ]
 
@@ -315,8 +317,12 @@ def estate(request: pytest.FixtureRequest) -> Any:
     return catalog
 
 
-def test_every_door_the_router_leaves_to_its_handler_keeps_out_a_caller_it_grants_nothing(estate: Any, caplog: pytest.LogCaptureFixture) -> None:
+def test_every_door_the_router_leaves_to_its_handler_keeps_out_a_caller_it_grants_nothing(
+    estate: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    # A catalog named no bus answers the commit feed 503 whoever asks, so the feed is given a stream to judge.
+    monkeypatch.setattr(app_of(estate.client).state, "bus", BusDouble())
     left, client = _left_to_handlers(), _as_a_caller_sees_it(estate.client)
 
     answers = {door.request_id: door.send(client, estate.bearer(door.caller)) for door in _DOORS if door.key in left}

@@ -26,6 +26,10 @@ FEED = "/management/v1/commit-events"
 PAGE = 500
 #: How long a committed write may take to reach the feed.
 SETTLE_SECONDS = float(os.environ.get("LANCE_E2E_SETTLE_SECONDS", "120"))
+#: How many times a page refused because the replica's feed seats were taken (429) is asked in all, and the longest
+#: wait between two asks whatever its ``Retry-After`` says: a replica serves a few pages at once, by design.
+SEATED_ATTEMPTS = 5
+LONGEST_WAIT_SECONDS = 5.0
 
 type Cursor = int | None
 
@@ -47,13 +51,18 @@ class Page(BaseModel):
 
 
 def page(reader: Reader, *, since: Cursor = None, table: str | None = None, limit: int = PAGE) -> Page:
-    """One page after ``since`` (the newest ``limit`` messages for ``None``), filtered to ``table`` when one is named."""
+    """One page after ``since`` (the newest ``limit`` messages for ``None``), filtered to ``table`` when one is named; a
+    page refused 429 is asked again after its ``Retry-After``, up to ``SEATED_ATTEMPTS`` asks."""
     params: dict[str, str | int] = {"limit": limit}
     if since is not None:
         params["since"] = since
     if table is not None:
         params["table"] = table
-    answer = reader.http.get(f"{CATALOG}{FEED}", params=params, timeout=30)
+    for attempt in range(1, SEATED_ATTEMPTS + 1):
+        answer = reader.http.get(f"{CATALOG}{FEED}", params=params, timeout=30)
+        if answer.status_code != 429 or attempt == SEATED_ATTEMPTS:
+            break
+        time.sleep(min(float(answer.headers.get("Retry-After") or 1), LONGEST_WAIT_SECONDS))
     assert answer.status_code == 200, f"GET {answer.request.url} -> {answer.status_code}: {answer.text[:500]}"
     return Page.model_validate(answer.json())
 

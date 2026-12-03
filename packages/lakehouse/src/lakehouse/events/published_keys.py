@@ -18,7 +18,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.events.signing import KeySourceUnavailableError, PublicKeySource, parse_published_keys
+from lakehouse.events.signing import KeySourceUnavailableError, parse_published_keys
 
 
 #: An identity publishes its keys as the comma-separated text of its list's `keys` field.
@@ -90,15 +90,15 @@ class PublishedKeys:
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
 
-    def for_event(self, kid: str | None) -> PublicKeySource:
+    def for_event(self, kid: str | None) -> KeysForOneEvent:
         """The key source for ONE verification, stamped with the moment it began and the key id its event names.
 
         ``None`` is an event whose facet names no key id. The kit refuses it from the event alone and asks for no
         key, so a source made for it is never asked.
         """
-        return _KeysForOneEvent(self, arrived=self._clock(), kid=kid)
+        return KeysForOneEvent(self, arrived=self._clock(), kid=kid)
 
-    def cached(self, identity: str, *, arrived: float) -> Sequence[str]:
+    def cached(self, identity: str, *, arrived: float) -> _Read:
         """The identity's list from the cache while it is younger than the TTL, else from a fresh read.
 
         ``arrived`` is when the verification asking began: a read that failed since then answers it (`_read`).
@@ -106,10 +106,10 @@ class PublishedKeys:
         with self._lock_for(identity):
             held = self._reads.get(identity)
             if held is not None and self._clock() - held.finished < KEY_TTL_SECONDS:
-                return held.keys
-            return self._read(identity, arrived=arrived).keys
+                return held
+            return self._read(identity, arrived=arrived)
 
-    def read_for_unknown_key_id(self, identity: str, kid: str | None, *, arrived: float) -> Sequence[str]:
+    def read_for_unknown_key_id(self, identity: str, kid: str | None, *, arrived: float) -> _Read:
         """The identity's list as read AFTER ``kid`` was first met unknown for it, which is what an unknown key id is judged on.
 
         ``arrived`` is when THIS delivery reached the verifier. The key id's first sighting is the earliest arrival
@@ -128,13 +128,13 @@ class PublishedKeys:
             first_met = self._record_sighting(identity, kid, arrived)
             held = self._reads.get(identity)
             if held is not None and held.started >= first_met:
-                return held.keys
+                return held
             if held is not None and self._clock() - held.finished < KEY_REFRESH_INTERVAL_SECONDS:
                 raise KeySourceUnavailableError(
                     f"no read of the public keys {identity!r} publishes has begun since this key id was first met, "
                     "and the last one ended moments ago; retry after the interval"
                 )
-            return self._read(identity, arrived=arrived).keys
+            return self._read(identity, arrived=arrived)
 
     def _record_sighting(self, identity: str, kid: str | None, arrived: float) -> float:
         """Record that ``kid`` was met unknown for ``identity`` at ``arrived``, and return when it was FIRST met.
@@ -185,24 +185,38 @@ class PublishedKeys:
         return read
 
 
-class _KeysForOneEvent:
-    """`PublicKeySource` for one verification: `published` may answer from the cache, `refresh` only from a read since the key id was first met."""
+class KeysForOneEvent:
+    """`PublicKeySource` for one verification: `published` may answer from the cache, `refresh` only from a read since the
+    key id was first met. It remembers the oldest list it answered with, so a verdict reached on it is believed no longer
+    than that list is (:attr:`believed_until`)."""
 
     def __init__(self, keys: PublishedKeys, *, arrived: float, kid: str | None) -> None:
         self._keys = keys
         self._arrived = arrived
         self._kid = kid
+        self._oldest_read: float | None = None
 
     def published(self, identity: str) -> Sequence[str]:
-        return self._keys.cached(identity, arrived=self._arrived)
+        return self._answered(self._keys.cached(identity, arrived=self._arrived))
 
     def refresh(self, identity: str) -> Sequence[str]:
-        return self._keys.read_for_unknown_key_id(identity, self._kid, arrived=self._arrived)
+        return self._answered(self._keys.read_for_unknown_key_id(identity, self._kid, arrived=self._arrived))
+
+    @property
+    def believed_until(self) -> float | None:
+        """When the oldest list this verification was answered with stops being believed, on the reader's clock: the end of
+        its read plus `KEY_TTL_SECONDS`, the moment the reader itself would read it again. ``None`` when it answered none."""
+        return None if self._oldest_read is None else self._oldest_read + KEY_TTL_SECONDS
+
+    def _answered(self, read: _Read) -> Sequence[str]:
+        self._oldest_read = read.finished if self._oldest_read is None else min(self._oldest_read, read.finished)
+        return read.keys
 
 
 __all__ = [
     "KEY_REFRESH_INTERVAL_SECONDS",
     "KEY_TTL_SECONDS",
     "MAX_UNKNOWN_KEY_IDS",
+    "KeysForOneEvent",
     "PublishedKeys",
 ]

@@ -140,3 +140,4 @@ set_warehouse_protection  # unused function (services/catalog/src/catalog/api/v1
 _one_credential_source  # unused method (services/catalog/src/catalog/core/schema.py, a model validator pydantic calls)
 DISABLE  # unused variable (packages/lakehouse/src/lakehouse/database.py, DatabaseTls's development mode, which pydantic reads from RASK_DATABASE_SSLMODE)
 complete  # unused variable (services/catalog/src/catalog/api/v1/endpoints/table_lineage.py and services/catalog/src/catalog/services/erasure.py, response fields pydantic serializes)
+via_hidden  # unused variable (services/catalog/src/catalog/api/v1/endpoints/table_lineage.py, a response field pydantic serializes)

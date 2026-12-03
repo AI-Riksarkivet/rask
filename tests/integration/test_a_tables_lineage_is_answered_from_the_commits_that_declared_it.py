@@ -4,7 +4,7 @@ Every commit the catalog announces leaves its provenance as rows of the catalog'
 commit owes: its run, job and author, the table, ref and version it wrote, and each input table at its version. Three
 doors answer from them: ``upstream`` and ``downstream`` walk the links a commit confirmed, and ``provenance`` names the run
 behind one version. Every table in an answer other than the named one is judged on its own uuid, and one the reader may
-not see is left out with the answer saying it is incomplete. A table is named as its location's claim names it now, so a
+not see is left out with the answer saying it is incomplete, and a table reached only through one is marked so. A table is named as its location's claim names it now, so a
 rename keeps its chain. A commit whose door stopped before announcing it is recorded when the commit reconcile announces
 it; one that failed after declaring confirms no link (`test_an_erasure_finds_every_table_derived_from_a_source.py`).
 
@@ -162,18 +162,44 @@ def test_an_exist_ok_create_records_the_commit_its_write_made_and_no_other(
     assert [dataset["name"] for dataset in announced.get("inputs", [])] == ([_REF] if run == "second" else [])
 
 
-def test_a_table_the_reader_may_not_see_is_left_out_and_the_answer_is_incomplete(catalog: GovernedCatalog) -> None:
+def test_a_table_reached_only_through_one_the_reader_may_not_see_is_marked_and_the_answer_is_incomplete(catalog: GovernedCatalog) -> None:
+    """A chain raw, ref, derived, and a table ``both`` written from raw and from ref, read by bob, who may see every table
+    but ref: derived is answered marked, with no depth, nothing of ref and no link; ``both`` is reached directly, so it is
+    not marked and keeps its own depth. alice, who may see them all, is answered every link and no mark.
+
+    A table the walk reaches within the depth asked only through a hidden table is marked though a longer visible path
+    reaches it: a, x, y, c visible and a, h, c through hidden h, asked to depth 2, answer c marked, and to depth 3, at 3.
+    No answer carries a depth past the depth asked."""
+    both = "lance_catalog$db$both"
     _create(catalog, _RAW)
-    _create(catalog, _REF)
-    _create(catalog, _DERIVED, _run("clean", _RAW, _REF))
-    for table in (_DERIVED, _RAW):
+    _create(catalog, _REF, _run("first", _RAW))
+    _create(catalog, _DERIVED, _run("second", _REF))
+    _create(catalog, both, _run("third", _RAW, _REF))
+    for table in (_DERIVED, _RAW, both):
         catalog.ok(f"/management/v1/table/{table}/access/grant", "alice", json={"user": "dex~bob", "relation": "reader"})
 
-    seen_by_bob = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream", "bob")
-    seen_by_alice = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream", "alice")
+    seen_by_bob = _get(catalog, f"/management/v1/table/{_RAW}/downstream", "bob")
+    seen_by_alice = _get(catalog, f"/management/v1/table/{_RAW}/downstream", "alice")
 
-    assert (_tables(seen_by_bob), len(seen_by_bob["links"]), seen_by_bob["complete"]) == ([(_RAW, True, 1)], 1, False)
-    assert (len(seen_by_alice["tables"]), seen_by_alice["complete"]) == (2, True)
+    marked = sorted((table["name"], table["depth"], table["via_hidden"]) for table in seen_by_bob["tables"])
+    links = [(link["output"], link["input"]) for link in seen_by_bob["links"]]
+    uuid_of = {name: catalog.uuid("table", name, "alice") for name in (_RAW, both)}
+    assert (marked, links, seen_by_bob["complete"]) == ([(both, 1, False), (_DERIVED, None, True)], [(uuid_of[both], uuid_of[_RAW])], False)
+    assert ([table["via_hidden"] for table in seen_by_alice["tables"]], len(seen_by_alice["links"]), seen_by_alice["complete"]) == ([False] * 3, 4, True)
+
+    a, x, y, h, c = (f"lance_catalog$db${name}" for name in ("a", "x", "y", "h", "c"))
+    _create(catalog, a)
+    _create(catalog, x, _run("ax", a))
+    _create(catalog, y, _run("xy", x))
+    _create(catalog, h, _run("ah", a))
+    _create(catalog, c, _run("yhc", y, h))
+    for table in (a, x, y, c):
+        catalog.ok(f"/management/v1/table/{table}/access/grant", "alice", json={"user": "dex~bob", "relation": "reader"})
+    bounded = {depth: _get(catalog, f"/management/v1/table/{a}/downstream?depth={depth}", "bob") for depth in (2, 3)}
+
+    answered = {depth: {table["name"]: (table["depth"], table["via_hidden"]) for table in answer["tables"]} for depth, answer in bounded.items()}
+    assert (answered[2][c], answered[3][c]) == ((None, True), (3, False))
+    assert all(table["depth"] is None or table["depth"] <= depth for depth, answer in bounded.items() for table in answer["tables"])
 
 
 def test_a_renamed_input_keeps_its_chain_under_its_new_name(catalog: GovernedCatalog) -> None:
