@@ -76,6 +76,7 @@ from lakehouse.events.control_events import ControlAction, ControlObjectType, Co
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_within, names_a_location, store_of
 from lakehouse.lancekit.filters import lance_filter
 from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.lancekit.manifest_ids import catalog_id, manifest_object_id
 from lakehouse.records import trash, warehouse_records
 from lakehouse.records.base_registry import BaseRegistry, RecordedBase, UnreadableBaseRecordError
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
@@ -330,7 +331,9 @@ class Liveness(BaseModel):
 
 
 def manifest_rows(root: str, storage_options: StorageOptions) -> list[dict[str, Any]] | None:
-    """Every row of ``root``'s ``__manifest`` (``object_id``, ``object_type``, ``location``, ``metadata``), or ``None`` when unreadable.
+    """Every row of ``root``'s ``__manifest`` (``object_id``, ``object_type``, ``location``, ``metadata``), each
+    ``object_id`` the catalog id of the name it keys (:func:`lakehouse.lancekit.manifest_ids.catalog_id`), or ``None`` when
+    unreadable.
 
     A root with no ``_versions`` directory is a fresh estate and yields ``[]``: an absent manifest is not an unreadable
     one, and collapsing the two would let a broken manifest read as "nothing is live".
@@ -338,18 +341,18 @@ def manifest_rows(root: str, storage_options: StorageOptions) -> list[dict[str, 
     return _manifest_rows(root, storage_options, where=None)
 
 
-def manifest_rows_named(root: str, storage_options: StorageOptions, object_ids: Sequence[str]) -> list[dict[str, Any]] | None:
-    """The rows of ``root``'s ``__manifest`` whose ``object_id`` is one of ``object_ids``, or ``None`` when unreadable
-    (:func:`manifest_rows`).
+def manifest_rows_named(root: str, storage_options: StorageOptions, names: Sequence[Sequence[str]]) -> list[dict[str, Any]] | None:
+    """The rows of ``root``'s ``__manifest`` that key one of ``names`` (each a name's segments), or ``None`` when
+    unreadable (:func:`manifest_rows`).
 
     Measured on pylance 13.0.0 (2026-11-09): the ``dir`` namespace keeps its ``__manifest`` as one fragment whatever it
     holds (one at 10, 50 and 150 tables) and builds no index on it, so the read costs the same few requests on any estate,
     and the filter keeps the rows decoded to those asked for.
 
     Raises:
-        ValueError: ``object_ids`` is empty, which names no row to read.
+        ValueError: ``names`` is empty, which names no row to read.
     """
-    ids = list(object_ids)
+    ids = [manifest_object_id(name) for name in names]
     return _manifest_rows(root, storage_options, where=lance_filter(t"object_id IN ({ids})"))
 
 
@@ -360,10 +363,11 @@ def _manifest_rows(root: str, storage_options: StorageOptions, *, where: str | N
             return []
         manifest_uri = f"s3://{base}/{MANIFEST_DIR}" if on_s3(root) else f"{base}/{MANIFEST_DIR}"
         dataset = open_dataset(manifest_uri, storage_options=storage_options.in_clear(), session=shared_lance_session())
-        return dataset.to_table(columns=["object_id", "object_type", "location", "metadata"], filter=where).to_pylist()
+        rows = dataset.to_table(columns=["object_id", "object_type", "location", "metadata"], filter=where).to_pylist()
     except Exception:  # noqa: BLE001 — ANY failure here must read as unreadable, never as a partial set
         log.warning("trash_purge_manifest_unreadable", extra={"root": root}, exc_info=True)
         return None
+    return [{**row, "object_id": catalog_id(str(row["object_id"]))} if row.get("object_id") else row for row in rows]
 
 
 def table_location(root: str, row: dict[str, Any]) -> str | None:

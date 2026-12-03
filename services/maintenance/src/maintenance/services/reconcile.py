@@ -47,6 +47,7 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_reads
 from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import control_prefixes, location_claims, record_store, trash
 from lakehouse.records.project_records import ProjectRecord, standing_projects
@@ -400,7 +401,7 @@ def _top_level_namespaces(root: str, storage_options: StorageOptions) -> list[st
     table = dataset.to_table(columns=["object_id", "object_type"])
     return sorted(
         {
-            str(object_id)
+            catalog_id(str(object_id))
             for object_id, object_type in zip(table.column("object_id").to_pylist(), table.column("object_type").to_pylist(), strict=True)
             if object_type == _MANIFEST_NAMESPACE_TYPE and object_id and CATALOG_DELIMITER not in str(object_id)
         }
@@ -431,7 +432,7 @@ def _tables(root: str, storage_options: StorageOptions) -> list[tuple[str, str |
     locations = table.column("location").to_pylist() if "location" in wanted else [None] * table.num_rows
     return sorted(
         {
-            (str(object_id), str(location) if location else None)
+            (catalog_id(str(object_id)), str(location) if location else None)
             for object_id, object_type, location in zip(table.column("object_id").to_pylist(), table.column("object_type").to_pylist(), locations, strict=True)
             if object_type == _MANIFEST_TABLE_TYPE and object_id
         }

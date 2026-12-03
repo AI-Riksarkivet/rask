@@ -28,6 +28,7 @@ from catalog.services import manifest_reclaim, table_claims
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import uuid_of
 from lakehouse.records import location_claims
 from lakehouse.records.location_claims import ClaimStore
@@ -143,7 +144,8 @@ def _uuid_of(kind: str, obj: str) -> str | None:
 
 
 def _rows(root: str, storage_options: StorageOptions) -> list[_Row]:
-    """The namespace and table rows of ``root``'s ``__manifest``; none for a root holding no index or one that cannot be read."""
+    """The namespace and table rows of ``root``'s ``__manifest``, each keyed by its catalog id; none for a root holding no
+    index or one that cannot be read."""
     try:
         fs, base = fs_and_base(root, storage_options)
         if fs.get_file_info(f"{base}/{manifest_reclaim.MANIFEST_TABLE}/_versions").type != pafs.FileType.Directory:
@@ -153,4 +155,4 @@ def _rows(root: str, storage_options: StorageOptions) -> list[_Row]:
     except (OSError, ValueError, RuntimeError) as exc:
         log.warning("object_name_index_unread", extra={"root": root, "error": f"{type(exc).__name__}: {exc}"})
         return []
-    return [_Row.model_validate(row) for row in read if row.get("object_id")]
+    return [_Row.model_validate({**row, "object_id": catalog_id(str(row["object_id"]))}) for row in read if row.get("object_id")]

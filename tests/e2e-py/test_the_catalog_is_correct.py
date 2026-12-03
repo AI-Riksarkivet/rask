@@ -843,13 +843,13 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.latest(t.table),
         shows=lambda s, role, t, value, before: (s.latest(t.table), t.staged["version"]),
     ),
-    # pylance's client takes this request as a dict, so the typed request is sent as its own dict.
+    # pylance 15.0.0's client takes the typed request and answers the response model.
     Door(
         operation="DescribeTableVersion",
         rung=Rung.READER,
-        send=lambda s, role, t: s.clients[role].describe_table_version(ln.DescribeTableVersionRequest(id=t.table, version=1).to_dict()),
+        send=lambda s, role, t: s.clients[role].describe_table_version(ln.DescribeTableVersionRequest(id=t.table, version=1)),
         shows=lambda s, role, t, value, before: (
-            (value["version"]["version"], value["version"]["manifest_path"]),
+            (value.version.version, value.version.manifest_path),
             (1, s.manifest(t.table, 1)),
         ),
     ),

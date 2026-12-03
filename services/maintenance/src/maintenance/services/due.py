@@ -21,7 +21,6 @@ from lance.optimize import Compaction, CompactionOptions
 from pydantic import BaseModel
 
 from lakehouse.compaction_gate import compaction_refusal
-from lakehouse.governed.fga_ids import canonical_object_id
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.records.maintenance_due import CompactionDue, DueRecord, IndexDue, delete_due, write_due
@@ -53,8 +52,7 @@ def table_ids_of(root: str, storage_options: StorageOptions, *, segments: list[s
     """What ``root``'s ``__manifest`` holds of the table ``segments`` names and of each namespace above it, read by their
     ids (:func:`maintenance.services.purge.manifest_rows_named`), or ``None`` when it cannot be read: what one table's
     pass names its datasets and finds its policy's owners by."""
-    ids = [canonical_object_id(segments[:depth]) for depth in range(1, len(segments) + 1)]
-    rows = manifest_rows_named(root, storage_options, ids)
+    rows = manifest_rows_named(root, storage_options, [segments[:depth] for depth in range(1, len(segments) + 1)])
     if rows is None:
         return None
     found = TableIds()

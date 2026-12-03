@@ -11,9 +11,10 @@ whatever the policy of its namespace allows: a claim on the table's bucket it ca
 store or the database does not answer is retried. The time a pass schedules for the table's next is
 pinned branch by branch, its clock injected.
 
-The table's name is one the catalog percent-encodes ([[LH-319]]): the event names the URL the catalog opened,
-``…$r%C3%A4ksm%C3%B6rg%C3%A5s`` as ``describe_table`` answers it, while the ``__manifest`` row and the store hold
-``…$räksmörgås``. The policy is a row of the catalog's database keyed by the uuid the catalog's register door recorded in
+The table's location is one the catalog percent-encodes ([[LH-319]]): the event names the URL the catalog opened,
+``…$r%C3%A4ksm%C3%B6rg%C3%A5s`` as ``describe_table`` answers it, while the store holds ``…$räksmörgås``. Its name holds
+a ``%``, which the ``__manifest`` row keys as ``%25`` (``lakehouse.lancekit.manifest_ids``, measured on pylance 15.0.0), so
+the pass finds the table, and the policy that governs it, only by the backend's spelling. The policy is a row of the catalog's database keyed by the uuid the catalog's register door recorded in
 the location's claim, read through maintenance's own pool, and the namespace carries its own uuid in its ``__manifest``
 row (ADR 0173 §8, ADR 0230).
 """
@@ -55,8 +56,8 @@ from tests.postgres_server import PostgresDatabase
 
 #: The estate's own warehouse, the first segment of every name in its root.
 WAREHOUSE = "lance_catalog"
-TABLE = f"{WAREHOUSE}$db$räksmörgås"
-LOCATION = f"c0ffee00_{TABLE}"
+TABLE = f"{WAREHOUSE}$db$räksmörgås%"
+LOCATION = f"c0ffee00_{WAREHOUSE}$db$räksmörgås"
 THRESHOLD = 3
 
 
