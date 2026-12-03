@@ -77,7 +77,8 @@ line-length = 160
 #
 # `lance_docs/` is vendored upstream text (`lance_docs/PROVENANCE.md`): its bytes are the release's, so
 # formatting the Python blocks inside its Markdown would make the copy disagree with the tag it names.
-extend-exclude = [".vulture-whitelist.py", "lance_docs"]
+# The upstream skills `skills-lock.json` pins are vendored the same way: their scripts are upstream's bytes.
+extend-exclude = [".vulture-whitelist.py", "lance_docs", ".claude/skills/lance-*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "S", "C4", "SIM", "RUF", "C901", "RET", "PERF", "FURB", "A", "ANN"]
@@ -307,6 +308,8 @@ exclude = [
     # A worktree is a COMPLETE second checkout living inside this one. Walking it type-checks
     # another branch's code and reports failures nobody on this branch can fix.
     "**/.claude/worktrees",
+    # The upstream skills `skills-lock.json` pins: upstream's bytes, checked against upstream's own pylance.
+    ".claude/skills/lance-*",
     # foreign code, regenerated on upgrade, gitignored for the same reason.
     "api",
 ]

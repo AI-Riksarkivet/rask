@@ -1,11 +1,27 @@
 {
-  "version": 1,
   "skills": {
+    "lance-table-maintenance": {
+      "commit": "c58315ac496ba6427a0f640516b259d81d7af984",
+      "computedHash": "104f62162da90a6d308b263ddaa0127bcdcfe27909b1c6cc8802852feb119bad",
+      "installMode": "copy",
+      "skillPath": "skills/lance-table-maintenance/SKILL.md",
+      "source": "lance-format/lance",
+      "sourceType": "github"
+    },
+    "lance-user-guide": {
+      "commit": "c58315ac496ba6427a0f640516b259d81d7af984",
+      "computedHash": "bf8520539f056bee56fe11fafda7c8cbe1c470fd0d1c4fbbb8f03596547a0ad7",
+      "installMode": "copy",
+      "skillPath": "skills/lance-user-guide/SKILL.md",
+      "source": "lance-format/lance",
+      "sourceType": "github"
+    },
     "openfga": {
-      "source": "openfga/agent-skills",
-      "sourceType": "github",
+      "computedHash": "59ddf537464cf2b1ad4202f0ded04aaf3f13906b6b6565882a03fa874c97f755",
       "skillPath": "skills/openfga/SKILL.md",
-      "computedHash": "59ddf537464cf2b1ad4202f0ded04aaf3f13906b6b6565882a03fa874c97f755"
+      "source": "openfga/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
