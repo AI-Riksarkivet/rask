@@ -6,6 +6,7 @@
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { Database } from '@lucide/svelte';
 	import { cn } from '@riksarkivet/ui/utils';
+	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import type { LineageNodeType } from './lineage.ts';
 
@@ -13,6 +14,14 @@
 
 	const Tag = $derived(data.href ? 'a' : 'div');
 	const path = $derived(catalogPath(data.name));
+	// A card is narrow and sibling tables share their warehouse and namespace, so the table's own
+	// name leads and the path it lives under follows; the whole path is the card's accessible name.
+	const leaf = $derived(data.name.slice(data.name.lastIndexOf(DELIMITER) + 1));
+	const parent = $derived(
+		data.name.includes(DELIMITER)
+			? catalogPath(data.name.slice(0, data.name.lastIndexOf(DELIMITER)))
+			: null,
+	);
 	const note = $derived(
 		data.focus
 			? 'this table'
@@ -40,7 +49,11 @@
 >
 	<Database class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
 	<div class="min-w-0 leading-tight">
-		<div class="truncate text-sm font-medium" title={path}>{path}</div>
+		<span class="sr-only">{path}</span>
+		<div class="truncate text-sm font-medium" title={path} aria-hidden="true">{leaf}</div>
+		{#if parent}
+			<div class="text-muted-foreground truncate text-xs" aria-hidden="true">{parent}</div>
+		{/if}
 		{#if note}<div class="text-muted-foreground text-xs">{note}</div>{/if}
 	</div>
 	<Handle type="target" position={Position.Left} class="!opacity-0" />
