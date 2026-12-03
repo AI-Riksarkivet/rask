@@ -36,7 +36,7 @@ from catalog.core.lance_refusals import caller_sql, write_schema_errors
 from catalog.core.modes import InsertMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.query_bounds import refuse_an_unbounded_boolean_chain
-from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
+from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_authors, committed_files, table_claims
 from catalog.services.cast_size import bytes_after_cast
@@ -335,15 +335,14 @@ def insert_into_table(
             # itself, so it waits out another commit's turn here rather than at a finalize ([[LH-259]]); the wait refuses a
             # table no uuid identifies, which takes no write ([[LH-534]]), and its files are recorded under the uuid once it lands.
             table.wait_for_turn(recorded_branch(req.branch))
-            if table.announces(transaction_properties.get(OPERATION_PROPERTY, "")):
-                table.file_pending_commit()
+            table.file_pending_commit()
             dataset.insert(rows, mode=mode.value, transaction_properties=transaction_properties)
             version = int(dataset.version)
             transaction = committed_files.record_landed(
                 table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(req.branch), so=so
             )
             author = transaction_properties.get(AUTHOR_PROPERTY)
-            if author is not None and table.announces(transaction_properties.get(OPERATION_PROPERTY, "")):
+            if author is not None:
                 # The ref's key is read inside the recorder, so a store that does not answer it is a counted miss: the
                 # version has landed, and an error would have the caller append it again.
                 commit_authors.record_landed(

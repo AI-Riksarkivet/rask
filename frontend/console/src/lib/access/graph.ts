@@ -455,17 +455,13 @@ export type Positioned = GraphNode & { x: number; y: number };
 /**
  * Place the graph, reusing the console's layered placer.
  *
- * The first version here put each depth in a column and sorted rows alphabetically. That is layer
- * ASSIGNMENT with no ordering phase, so nothing tried to put connected nodes near one another and the
- * edges crossed arbitrarily — which is the whole of "the graph looks noisy". `#lib/lineage/layout`
- * already solves exactly this, with the barycentre crossing-minimisation sweep that was missing, and
- * it exists in the console *because* dagre (1.1 MB) and elkjs (7.9 MB) do not fit its bundle budget.
- * Adding one of those here would have re-litigated a decision the console already made and documented.
+ * Layer assignment alone (each depth a column, rows sorted alphabetically) puts nothing connected near
+ * one another, so edges cross arbitrarily. `#lib/flow/layout` adds the barycentre crossing-minimisation
+ * sweep, and exists in the console because dagre (1.1 MB) and elkjs (7.9 MB) do not fit its bundle
+ * budget.
  *
- * Depth stays OURS: the lineage placer derives depth from edge direction, which is right for a
- * derivation DAG but wrong here — our depth is a semantic column (subjects left, containment spine,
- * resources right) that survives a graph with no edges at all. So we hand it `depthOf` and let it own
- * only the ordering.
+ * Depth is OURS: a semantic column (subjects left, containment spine, resources right) that survives
+ * a graph with no edges at all. So we hand the placer `depthOf` and let it own only the ordering.
  */
 /**
  * Open the placer's gutters for THIS view's node size.

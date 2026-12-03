@@ -13,15 +13,6 @@ export type Crumb = {
 /** A crumb as the shell renders it: `page: false` is a group (`/catalog`), printed as plain text, never linked. */
 export type ShellCrumb = Crumb & { page: boolean };
 
-/** Route words that are INITIALISMS, so sentence-casing does not turn them into words.
- *
- *  `/admin/dlq` sentence-cased to "Dlq", which reads as a misspelling rather than a name — the nav
- *  calls that page DLQ, and a crumb that renames the thing it points at is worse than an ugly one.
- *
- *  Deliberately a CLOSED list of the console's own route words, not a heuristic (a "≤4 letters ⇒
- *  acronym" rule would shout at `events`, `audit`); adding one is a decision, which is the point. */
-const INITIALISMS = new Set(['dlq']);
-
 /** Percent-decode a path segment for display, falling back to the raw text on a malformed
  *  escape (`decodeURIComponent` throws on a lone `%`). Ids like `silver$features` reach the
  *  URL encoded (`silver%24features`), and the raw form is unreadable in a breadcrumb. */
@@ -33,7 +24,7 @@ function decode(seg: string): string {
 	}
 }
 
-/** A route word for display: dashes to spaces, sentence case, initialisms uppercased. */
+/** A route word for display: dashes to spaces, sentence case. */
 function humanise(seg: string): string {
 	const decoded = decode(seg);
 	// A segment that is not plain lowercase words is an IDENTIFIER — `silver$features`, `A0060198`, a
@@ -44,13 +35,8 @@ function humanise(seg: string): string {
 	if (!/^[a-z][a-z-]*$/.test(decoded)) return decoded;
 	const spaced = decoded.replace(/-/g, ' ');
 
-	// Uppercase the initialisms, then sentence-case the rest. Per-word TITLE case is still refused —
-	// it would render "api docs" as "Api Docs" — so only the first word is capitalised, and only when
-	// it is not already an initialism carrying its own casing.
-	const words = spaced.split(' ').map((w) => (INITIALISMS.has(w) ? w.toUpperCase() : w));
-	const first = words[0]!;
-	if (!INITIALISMS.has(first)) words[0] = first[0]!.toUpperCase() + first.slice(1);
-	return words.join(' ');
+	// Sentence case, not per-word title case, which would render "api docs" as "Api Docs".
+	return spaced[0]!.toUpperCase() + spaced.slice(1);
 }
 
 /**

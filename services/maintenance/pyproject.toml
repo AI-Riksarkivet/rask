@@ -5,8 +5,8 @@ description = "Lance table maintenance — compaction, index optimization, old-v
 requires-python = ">=3.15"
 license = "Apache-2.0"
 dependencies = [
-    # The lakehouse's library, which also signs the lineage events the sweep publishes ([[LH-064]]); the verifier in
-    # `services/lineage` uses the same module, so both sides share one definition of what was signed.
+    # The lakehouse's library, which also signs the run reports the sweep publishes ([[LH-064]]); every verifier uses the
+    # same module, so both sides share one definition of what was signed.
     "lakehouse",
     "fastapi>=0.115",
     "pydantic>=2.7",

@@ -381,8 +381,8 @@ _queue_messages = _meter.create_gauge(
     unit="{message}",
     description="Messages a maintenance stream holds, by stream, as the worker last sampled it.",
 )
-#: Named without its unit: the exporter appends the unit, so the series is `maintenance_queue_oldest_seconds`, as
-#: `outbox.oldest_age` (unit ``s``) is `outbox_oldest_age_seconds` (deploy/alerting/rules.yml).
+#: Named without its unit: the exporter appends the unit, so the series is `maintenance_queue_oldest_seconds`
+#: (deploy/alerting/rules.yml).
 _queue_oldest = _meter.create_gauge(
     "maintenance.queue.oldest",
     unit="s",

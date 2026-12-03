@@ -12,8 +12,8 @@ operator-chosen name, and maintenance's discovery and the purge's protection pre
 estate 2026-09-04/05: a policy that reached warehouses through a `*-wh` name pattern refused `acme-bucket`.
 
 EVERY WRITE IS A VEND'S, owner, 2026-11-03: a compromised maintenance pod must not be able to defeat an erasure or a hold.
-So its own identity writes only the records no table owns, on the control root: its due records, its cadence stamps and
-its lineage outbox. A table's bytes are deleted, and its history fence put, under the catalog's maintain-tier vend for
+So its own identity writes only the records no table owns, on the control root: its due records and its cadence
+stamps. A table's bytes are deleted, and its history fence put, under the catalog's maintain-tier vend for
 that table, which puts nothing of the table; the trash is deleted under the reclaim session the catalog vends for one
 record (`catalog.core.vending`).
 
@@ -29,8 +29,6 @@ import pytest
 import yaml
 from chart_yaml import FAST_LOADER
 
-from lakehouse.timers import claim_key
-from lineage.api.relay import RELAY_TIMER
 from tests.chart.test_invariants import _helm_template
 
 
@@ -133,7 +131,6 @@ def maintenance() -> dict:
         pytest.param("s3:GetObject", CONTROL_BUCKET, "_backups/pg/openfga.dump", False, id="reads-no-backup"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_due/table-x.json", True, id="writes-its-due-records"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/state/u/cadence-x.json", True, id="writes-its-cadence-stamps"),
-        pytest.param("s3:DeleteObject", CONTROL_BUCKET, "_lineage_outbox/run.json", True, id="drains-its-own-outbox"),
         pytest.param("s3:DeleteObject", RUNTIME_BUCKET, "medallion/_versions/1.manifest", False, id="deletes-no-version"),
         pytest.param("s3:PutObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", False, id="writes-no-ref"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/table-x.json", False, id="writes-no-policy"),
@@ -144,26 +141,3 @@ def maintenance() -> dict:
 )
 def test_maintenance_reads_the_estate_and_writes_only_its_own_records(maintenance: dict, action: str, bucket: str, key: str, granted: bool) -> None:
     assert allowed(maintenance, action=action, bucket=bucket, key=key) is granted
-
-
-# ---- lineage's relay timer ------------------------------------------------------------------------
-
-#: The one key lineage's relay claims its windows at, as the timer itself names it.
-_RELAY_CLAIM = claim_key(RELAY_TIMER)
-
-
-@pytest.mark.parametrize(
-    ("relay", "action", "key", "granted"),
-    [
-        pytest.param("true", "s3:GetObject", _RELAY_CLAIM, True, id="reads-its-own-claim"),
-        pytest.param("true", "s3:PutObject", _RELAY_CLAIM, True, id="claims-its-own-windows"),
-        pytest.param("true", "s3:PutObject", claim_key("catalog-events-relay"), False, id="claims-no-catalog-timer"),
-        pytest.param("true", "s3:PutObject", "_locations/table-x.json", False, id="writes-no-record"),
-        pytest.param("true", "s3:DeleteObject", _RELAY_CLAIM, False, id="deletes-no-claim"),
-        pytest.param("false", "s3:PutObject", _RELAY_CLAIM, False, id="claims-nothing-with-the-relay-off"),
-    ],
-)
-def test_lineage_may_claim_its_relays_windows_and_write_nothing_else(relay: str, action: str, key: str, granted: bool) -> None:
-    policy = _policy(_helm_template(f"services.lineage.relay.enabled={relay}"), "lineage")
-
-    assert allowed(policy, action=action, bucket=CONTROL_BUCKET, key=key) is granted

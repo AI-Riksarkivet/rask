@@ -85,8 +85,8 @@ spec:
               # the edit restores:
               #   work      the FIRST ack deletes the message, so the stream's consumers take deliveries from each other
               #             and each looks healthy while seeing a fraction.
-              #   interest  deletes each message once every consumer has acked it, so the retained history a lineage
-              #             REBUILD replays (a consumer started at the stream's first message) is gone.
+              #   interest  deletes each message once every consumer has acked it, so the retained history a follower's
+              #             REBUILD replays (a reader started at the stream's first message) is gone.
               # Interest edits back to limits in place; work refuses, and the Job fails naming why.
               converge_stream() {
                 if bus stream info "$1" >/dev/null 2>&1; then
@@ -144,7 +144,7 @@ spec:
               declare_stream LINEAGE "lineage.events.>"
               converge_stream LINEAGE
               # DLQ holds what a subscriber outside this release parks on dlq.<its own name>. Nothing of the lakehouse's is
-              # published there: lineage keeps a delivery it ends in its refusals table.
+              # published there.
               declare_stream DLQ "dlq.>"
               converge_stream DLQ
               {{- if $.Values.maintenance.enabled }}
@@ -183,18 +183,7 @@ spec:
               converge_stream CATALOG_CONTROL
               {{- end }}
               {{- range $consumers }}
-              {{- if eq (get . "start" | toString) "position" }}
-              # {{ .name }} keeps its place: a consumer's start cannot be edited, so the one it holds is declared back to it.
-              held=$(consumer_of {{ .stream }} {{ .name }}) || exit 1
-              START=$(echo "$held" | sed -n 's/.*"opt_start_seq":\([0-9]*\).*/\1/p')
-              if [ -z "$START" ]; then
-                START=1
-                echo "consumer {{ .stream }}/{{ .name }}: begins at stream sequence $START"
-              fi
-              printf '{"opt_start_seq":%s,%s' "$START" '{{ trimPrefix "{" (toRawJson .config) }}' > "$HOME/{{ .stream }}-{{ .name }}.json"
-              {{- else }}
               printf '%s' '{{ toRawJson .config }}' > "$HOME/{{ .stream }}-{{ .name }}.json"
-              {{- end }}
               converge_consumer {{ .stream }} {{ .name }}
               {{- end }}
               {{- else }}

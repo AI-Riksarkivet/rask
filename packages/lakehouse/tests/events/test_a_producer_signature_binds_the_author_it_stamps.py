@@ -11,7 +11,7 @@ differs is only whom a signer may vouch for: a delegator for a `user:` actor, an
 WHAT PINS THE WIRE FORMAT IS NOT THIS PACKAGE. The root conftest's `EventSigner` writes the contract's NKEY keys,
 canon-1 and `rask_signature` facet from the contract alone, so the signatures here are compared with an
 independent writer's rather than checked against the code that made them, and an RFC 8032 vector anchors the key
-text and the Ed25519 itself. The doors that call the verifier (lineage's four) have their own tests; this file
+text and the Ed25519 itself. The doors that call the verifier have their own tests; this file
 pins the function: what it accepts, the order in which it refuses, and when it reads a key at all.
 
 THE TAMPER ROWS ARE CHOSEN SO ONLY THE SIGNATURE CAN OBJECT, wherever the structural checks would not already

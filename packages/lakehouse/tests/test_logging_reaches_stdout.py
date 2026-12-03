@@ -23,7 +23,7 @@ from lakehouse.process.log_handler import setup_logging
 
 
 #: The loggers these tests move: the root, the lakehouse's own packages and a third-party library's.
-_TOUCHED = ("", "catalog", "lineage", "maintenance", "lakehouse", "botocore")
+_TOUCHED = ("", "catalog", "maintenance", "lakehouse", "botocore")
 #: The timestamp a line opens with, which is not the claim.
 _TIMESTAMP = re.compile(r"^\S+ \S+ ")
 
@@ -58,7 +58,7 @@ def test_a_service_module_record_reaches_stdout_at_the_default_level(monkeypatch
     (the OTLP copy the audit and lifecycle tier rides)."""
     monkeypatch.delenv("RASK_LOG_LEVEL", raising=False)
 
-    assert _stdout_after(("lineage.services.consumer", logging.INFO), monkeypatch=monkeypatch) == ["INFO lineage.services.consumer [-] — canary"]
+    assert _stdout_after(("catalog.api.events_relay", logging.INFO), monkeypatch=monkeypatch) == ["INFO catalog.api.events_relay [-] — canary"]
 
 
 @pytest.mark.parametrize(
@@ -76,7 +76,7 @@ def test_the_lakehouse_loggers_follow_the_level_whatever_an_import_left(
     """The lever decides the lakehouse's loggers even where an import pinned them at INFO before the setup ran. A library
     stays at INFO under ``DEBUG``: botocore's DEBUG writes each request's headers, a session token among them."""
     monkeypatch.setenv("RASK_LOG_LEVEL", setting)
-    for name in ("catalog", "lineage", "maintenance", "lakehouse"):
+    for name in ("catalog", "maintenance", "lakehouse"):
         logging.getLogger(name).setLevel(logging.INFO)
 
     assert _stdout_after(record, monkeypatch=monkeypatch) == lines

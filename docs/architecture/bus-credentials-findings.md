@@ -214,8 +214,9 @@ One `lakehouse` seam owns the connection. It is mechanism-agnostic: the same cod
   a message published after the rebuild reached the new subscription at once (§ 6.2). Messages held unacknowledged are
   redelivered after the durable's `ack_wait`, counted in `num_delivered` (§ 6.2). So a handler acks only through the client
   that is current, treats a failed ack as "will be redelivered", and stays idempotent per message id.
-- **Publishing.** Every publish carries `Nats-Msg-Id` (#787 item 1); one that times out stays staged, and its relay
-  sends it again under the same id. A duplicate PubAck counts as delivered once the stored message is read back and
+- **Publishing.** Every publish carries `Nats-Msg-Id` (#787 item 1); an event the catalog owes whose publish times
+  out stays owed, and its relay sends it again under the same id; a maintenance run report is sent once and counted
+  lost. A duplicate PubAck counts as delivered once the stored message is read back and
   carries the same event (`lakehouse.events.bus`). Measured: publishes that timed out while the bus refused the client were
   retried with the same id, and the stream held each message once (§ 6.4).
 

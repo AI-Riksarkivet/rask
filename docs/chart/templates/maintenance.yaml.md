@@ -67,19 +67,6 @@ same value (`lance.busConsumers`), so its replicas compete for each announcement
 for. The signature door settings (`lance.doorEnv`) render only with the lane on, because only then does the worker
 check an announcement's signature.
 
-## `- { name: MAINTENANCE_LINEAGE_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_lineage_outbox" }`
-
-Stage the emit so a bus blip does not lose it. A maintenance run is emitted ONLY when a
-table's pass does MATERIAL work (`table_pass._did_material_work` gates on versions or
-data-directory files removed), so a dropped publish loses the record of the one pass that
-actually deleted bytes — the graph then shows a dataset whose files changed with nothing
-saying what changed them.
-
-The SAME prefix lineage's `LINEAGE_OUTBOX_URI` names, because `lineage`'s relay tick (its own fixed timer,
-`lineage.api.relay`) is the only thing that reads it, and maintenance is the one producer that stages there: the
-catalog's announcements are rows of its database (ADR 0230 §7). A private prefix here
-would stage objects nothing ever collects, which reads as durability and is not.
-
 ## `- { name: MAINTENANCE_TRASH_PURGE_ENABLED, value: {{ hasKey .Values.maintenance "trashPurge" | ternary .Val...`
 
 #79 reclamation. OFF unless explicitly asked for: with it on, a drop past
@@ -165,7 +152,7 @@ THE SESSION READS HISTORY, NEVER DATA, AND WRITES ONLY ITS OWN RECORDS ([[LH-575
 get on each table's manifests, refs and transactions, each root's `__manifest/` index and the control records it judges
 by, and on no data, deletion, index or backup file; and put and delete only on `<control bucket>/_maintenance_due/*`,
 `<control bucket>/_maintenance_files/*` (its copy of the commit records it has read, which no erasure or hold reads),
-`<control bucket>/_policies/state/*` and `<control bucket>/_lineage_outbox/*`. Owner, 2026-11-03: a compromised
+and `<control bucket>/_policies/state/*`. Owner, 2026-11-03: a compromised
 maintenance pod must not be able to defeat an erasure or a hold. Every other write is the catalog's, or signed by a
 catalog vend:
 
@@ -237,7 +224,7 @@ No `command:`, so the image's tini, its ENTRYPOINT, stays the container's PID 1 
 
 ## `lance.spreadConstraints`
 
-The worker spreads its replicas over the nodes by its own component label, as the catalog and lineage do
+The worker spreads its replicas over the nodes by its own component label, as the catalog does
 (`services.yaml.md`): two worker replicas on one node are one node's loss away from nobody pulling a task, which pages
 only once `MaintenanceQueueStalled` or `MaintenanceTaskMetricsMissing` has waited out its window. `ScheduleAnyway`, so a
 one-node estate still schedules both.

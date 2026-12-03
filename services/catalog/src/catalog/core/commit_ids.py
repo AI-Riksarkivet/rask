@@ -2,14 +2,13 @@
 
 A committed version is announced as a run whose id the catalog derives from the commit's own coordinates: the table's
 uuid, the ref it landed on, that ref's incarnation and the version. The original announcement and a re-announcement the
-reconciler makes from the version log (`catalog.services.commit_reconcile`) carry the same id, so lineage's feed, which
-keys a run's terminal state on ``<runId>@COMPLETE``, lands one row however many arrive.
+reconciler makes from the version log (`catalog.services.commit_reconcile`) carry the same id, so a follower that keys a
+run's terminal state on ``<runId>@COMPLETE`` keeps one however many arrive.
 
-THE DERIVATION IS KEYED (owner, 2026-10-25). Lineage binds a run id to the author of its first recorded event and never
-lets another extend it ([[LIN-5]]), and any producer holding ``can_write_data`` on some table may post a RunEvent with any
-run id. A run id computable from public facts (a table's uuid is answered by DescribeTable and named on every feed row)
-would let a writer of one table post another table's next commit ids first: that table's announcements would then be
-refused as another author's run, and every re-announcement with them. HMAC-SHA256 under ``commit-id-key``, a secret the
+THE DERIVATION IS KEYED (owner, 2026-10-25). A follower that keeps the first event it took under a run id keeps that one,
+and a producer other than the catalog may publish a RunEvent with any run id. A run id computable from public facts (a
+table's uuid is answered by DescribeTable and named on every feed row) would let a writer of one table publish another
+table's next commit ids first, and such a follower would keep the forgery in the commit's place. HMAC-SHA256 under ``commit-id-key``, a secret the
 catalog alone reads from the store, keeps the id deterministic for the catalog and unguessable to every other producer.
 
 The key is never rotated: a commit announced under the old key and found again under a new one would be announced a

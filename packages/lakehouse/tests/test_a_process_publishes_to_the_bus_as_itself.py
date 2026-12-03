@@ -35,7 +35,7 @@ from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricR
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
 
 from lakehouse.events import bus, bus_metrics
-from lakehouse.events.bus_delivery import Delivery, Lane, Verdict
+from lakehouse.events.bus_delivery import Delivery
 from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.process.correlation import continuing
 from lakehouse.process.own_threads import ThreadSet
@@ -318,12 +318,12 @@ async def test_each_publish_is_timed_under_its_topic_and_how_it_ended(
 
 
 @pytest.mark.asyncio
-async def test_a_lane_whose_asks_the_bus_refuses_counts_each_on_series_it_created_at_zero(
+async def test_a_follow_whose_reads_the_bus_refuses_counts_each_on_series_it_created_at_zero(
     connected: tuple[bus.Bus, MagicMock], measured: Points, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A lane binds to a consumer the chart declares and creates none, so one the bus does not hold shows only as asks
-    it refuses. Each is counted under the consumer, beside its delivery series, all of them created at 0 when the lane
-    starts: an alert reads a counter's increase."""
+    """A follow reads a stream the chart declares and creates none, so one the bus does not hold shows only as reads it
+    refuses. Each is counted under the followed subject, beside its delivery series, all of them created at 0 when the
+    follow starts: an alert reads a counter's increase."""
     session, client = connected
     client.is_closed = False
     asked, answered = asyncio.Event(), asyncio.Event()
@@ -333,27 +333,23 @@ async def test_a_lane_whose_asks_the_bus_refuses_counts_each_on_series_it_create
         await answered.wait()
         raise NoServersError
 
-    client.subscribe.side_effect = refused_once_answered
+    client.jetstream.return_value.get_last_msg.side_effect = refused_once_answered
     monkeypatch.setattr(bus, "_PULL_SECONDS", 0.01)
-    lane = Lane(stream="LINEAGE", consumer="lineage-ingest", attempts=3, retry_seconds=0, ack_wait_seconds=30)
-    refused = {"lance.bus.consumer": "lineage-ingest"}
+    refused = {"lance.bus.consumer": TOPIC}
 
-    async def never_handed(_delivery: Delivery) -> Verdict:
-        raise AssertionError("a refused ask handed the lane a delivery")
+    async def never_handed(_delivery: Delivery) -> None:
+        raise AssertionError("a refused read handed the follow a message")
 
-    async def never_parked(_delivery: Delivery, _reason: str) -> None:
-        raise AssertionError("a refused ask parked a delivery")
-
-    pulling = asyncio.create_task(session.consume(lane, never_handed, park=never_parked))
+    following = asyncio.create_task(session.follow("LINEAGE", TOPIC, never_handed))
     await asyncio.wait_for(asked.wait(), 5)
     before_an_answer = measured("bus.pulls.failed")
     answered.set()
     await _until(lambda: any(count >= 2 for labels, count in measured("bus.pulls.failed") if labels == refused))
-    pulling.cancel()
-    await asyncio.gather(pulling, return_exceptions=True)
+    following.cancel()
+    await asyncio.gather(following, return_exceptions=True)
 
     assert before_an_answer == [(refused, 0)]
-    assert sorted((labels["lance.bus.outcome"], count) for labels, count in measured("bus.deliveries")) == [("again", 0), ("parked", 0), ("taken", 0)]
+    assert sorted((labels["lance.bus.outcome"], count) for labels, count in measured("bus.deliveries")) == [("failed", 0), ("taken", 0)]
 
 
 @pytest.mark.parametrize(

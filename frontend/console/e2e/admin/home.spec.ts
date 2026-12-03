@@ -3,9 +3,9 @@ import { MOCK_CATALOG } from './ports';
 import { ME_ADMIN, ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 
 // Home reads the doors the caller already reads (ADR 0210): the catalog's tables and warehouses,
-// seeded per bearer on the mock catalog; the catalog's commit feed and control events, and lineage's
-// DLQ, answered in the browser. An estate admin sees the DLQ and the governance changes; anyone else
-// gets neither, and the console does not ask for them.
+// seeded per bearer on the mock catalog; the catalog's commit feed and control events, answered in the
+// browser. An estate admin sees the governance changes; anyone else does not, and the console does not
+// ask for them.
 
 let bearer: string;
 
@@ -62,8 +62,8 @@ const GRANT_EVENT = {
 	extra: {},
 };
 
-/** The world every test reads; `dlqAsked` records whether the page asked lineage for the DLQ. */
-async function seedWorld(page: Page): Promise<{ dlqAsked: () => boolean }> {
+/** The world every test reads; `governanceAsked` records whether the page asked for the control events. */
+async function seedWorld(page: Page): Promise<{ governanceAsked: () => boolean }> {
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, {
 		data: {
 			bearer,
@@ -89,14 +89,11 @@ async function seedWorld(page: Page): Promise<{ dlqAsked: () => boolean }> {
 		json(route, { events: [COMMIT], cursor: COMMIT.seq, reset: false }),
 	);
 	let asked = false;
-	await page.route('**/api/lineage/admin/dlq?*', (route) => {
+	await page.route('**/api/catalog/management/v1/events?*', (route) => {
 		asked = true;
-		return json(route, { depth: 3, events: [], limit: 1, oldest_age_seconds: 40 });
+		return json(route, { events: [GRANT_EVENT], cursor: 1, reset: false });
 	});
-	await page.route('**/api/catalog/management/v1/events?*', (route) =>
-		json(route, { events: [GRANT_EVENT], cursor: 1, reset: false }),
-	);
-	return { dlqAsked: () => asked };
+	return { governanceAsked: () => asked };
 }
 
 test.beforeEach(async ({ context }, testInfo) => {
@@ -104,7 +101,7 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token: bearer });
 });
 
-test('an estate admin’s Home counts their tables per project, and shows commits, dead letters and governance', async ({
+test('an estate admin’s Home counts their tables per project, and shows commits and governance', async ({
 	page,
 }) => {
 	await mockMe(page, ME_ADMIN);
@@ -131,7 +128,6 @@ test('an estate admin’s Home counts their tables per project, and shows commit
 		'/catalog/tables/acme-wh%24bronze%24orders',
 	);
 
-	await expect(page.getByTestId('home-dlq')).toHaveText('3');
 	await expect(page.getByTestId('home-governance')).toContainText('table created');
 });
 
@@ -143,10 +139,8 @@ test('a non-admin’s Home shows their own figures and asks for no admin read', 
 	await expect(page.getByTestId('home-signed-in')).toHaveText(`Signed in as ${ME_MEMBER.name}`);
 	const tables = page.getByTestId('home-tables');
 	await expect(tables.locator('tbody tr')).toHaveCount(3);
-	await expect(page.getByTestId('home-attention')).toHaveCount(0);
-	await expect(page.getByTestId('home-dlq')).toHaveCount(0);
 	await expect(page.getByTestId('home-governance')).toHaveCount(0);
-	expect(world.dlqAsked()).toBe(false);
+	expect(world.governanceAsked()).toBe(false);
 });
 
 test('a reader shown none of the newest events says how many were looked at, never that nothing was committed', async ({

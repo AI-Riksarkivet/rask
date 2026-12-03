@@ -3,7 +3,7 @@
 An empty signer set verifies nothing and refuses everything: an enforcing door would acknowledge every honest event
 away, counted and gone, and an observing one would report every event as one it would refuse, so the soak that decides
 whether enforcement is safe would read as total failure. Neither is a state a deployment means, so `SignatureDoorSettings`
-makes it a boot error, as lineage's chart guard makes it a render error.
+makes it a boot error.
 
 Driven through the environment, the way the chart configures a service, on a minimal carrier for the mixin: the rule is
 the shared one, not one service's.

@@ -42,7 +42,7 @@ def _rows(*ids: int) -> pa.Table:
 
 @pytest.fixture
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
-    """The bus the catalog publishes on, which keeps every lineage event as the lineage service would receive it."""
+    """The bus the catalog publishes on, which keeps every lineage event as a follower of the topic would receive it."""
     bus = BusDouble()
     state = app_of(real_ns_client).state
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")

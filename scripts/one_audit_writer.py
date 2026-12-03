@@ -32,7 +32,7 @@ WRITER = "packages/lakehouse/src/lakehouse/governed/audit.py"
 LOGGER = "lance.audit"
 LEAF = LOGGER.rpartition(".")[2]
 #: The lakehouse's production trees.
-SOURCE_TREES = ("packages/lakehouse/src", "services/catalog/src", "services/lineage/src", "services/maintenance/src")
+SOURCE_TREES = ("packages/lakehouse/src", "services/catalog/src", "services/maintenance/src")
 
 
 def names_the_logger(tree: ast.AST) -> Iterator[tuple[int, str]]:

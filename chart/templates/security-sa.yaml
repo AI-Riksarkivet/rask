@@ -37,7 +37,7 @@ roleRef:
   kind: ClusterRole
   name: system:service-account-issuer-discovery
 subjects:
-  {{- $verifiers := list "catalog" "lineage" "issuer-mirror" }}
+  {{- $verifiers := list "catalog" "issuer-mirror" }}
   {{- range $verifiers }}
   - kind: ServiceAccount
     name: {{ include "lance.fullname" $ }}-sa-{{ . }}

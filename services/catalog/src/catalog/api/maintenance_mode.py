@@ -6,7 +6,7 @@ Rejects mutating requests on both mounts — the spec's ``/v1`` and rask's ``/ma
 migration windows (flip on, migrate, flip off). Health and read endpoints stay available, and the catalog's
 timers are held, each claiming and running nothing (`catalog.api.timers`). Default OFF, so this is a no-op unless
 explicitly enabled. The chart renders the flag from its one `readOnlyWindow` value, which also holds maintenance's
-worker and lineage's relay, so one value in git puts the whole lakehouse in the window.
+worker, so one value in git puts the whole lakehouse in the window.
 
 NOT the table maintenance surface: version cleanup is ``services/maintenance``'s expiry pass
 (``maintenance.services.expiry``), and compaction and index builds are bring-your-own jobs whose commits are judged

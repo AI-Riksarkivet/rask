@@ -90,7 +90,7 @@ GitOps first: GitOps, cloud native, Lance-namespace/table-idiomatic, zero trust 
   STS without a session policy. On a Kubernetes issuer any pod may project a token for any audience as its own
   ServiceAccount, so rask sets NO role policy: with `..._CLAIM_NAME=sub` a verified token is granted the canned policy
   its `sub` names, which the hook writes only for the accounts git declares
-  (`system:serviceaccount:<ns>:<release>-sa-<component>` for the catalog, lineage, maintenance and each backup that is on,
+  (`system:serviceaccount:<ns>:<release>-sa-<component>` for the catalog, maintenance and each backup that is on,
   `lance.objectStoreIdentities`, ADR 0170). Any other account's token maps to a policy that does not exist and is refused 400 `InvalidRequest`, "OIDC
   policy mapping did not resolve to current policies" (`federated_identity.rs:322-440`). A policy name may hold `:`
   (`rustfs@1.0.3:crates/iam/src/sys.rs:1888-1897`).

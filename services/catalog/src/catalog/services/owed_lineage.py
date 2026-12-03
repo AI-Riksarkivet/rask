@@ -15,7 +15,6 @@ while it signs) is published once and written as no row, since the relay deliver
 """
 
 import logging
-from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, SkipValidation
@@ -46,8 +45,6 @@ class LineageWiring(BaseModel):
         warehouse_uri: Where the data the catalog governs lives, for the same facet.
         signing: This catalog's own signing key ([[LH-064]]), or ``None`` for a catalog with no store to sign from, which
             announces unsigned; a holder without its key announces nothing at all, never an unsigned event.
-        unannounced: Whether a write of an operation under a parent namespace goes unannounced (the provenance namespace's
-            own rows, `catalog.services.provenance_namespace`).
         commit_ids: The key a versioned announcement's run id is derived under (`catalog.core.commit_ids`).
     """
 
@@ -60,7 +57,6 @@ class LineageWiring(BaseModel):
     catalog_impl: str = ""
     warehouse_uri: str = ""
     signing: SkipValidation[SigningKeyHolder[SigningKey]] | None = None
-    unannounced: SkipValidation[Callable[[str, str], bool]] | None = None
     commit_ids: SkipValidation[CommitIds] | None = None
 
 
@@ -86,7 +82,6 @@ class BusEmitter(BaseLineageEmitter):
         self._project_resolver = wiring.project_resolver
         self._catalog_impl = wiring.catalog_impl
         self._warehouse_uri = wiring.warehouse_uri
-        self._unannounced = wiring.unannounced
         self._commit_ids = wiring.commit_ids
         self._signing = wiring.signing
         self._undelivered = publisher.lineage_undelivered

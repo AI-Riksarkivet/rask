@@ -39,8 +39,12 @@ dependencies = [
     "opentelemetry-sdk>=1.44.0",
     # The instrumentation every lakehouse service gets. The chart launches each one under `opentelemetry-instrument`
     # when telemetry is on, which loads every instrumentor INSTALLED, so this list is that instrumentation: declared
-    # here, in the library all three services install, so none of them can ship without it.
+    # here, in the library both services install, so neither can ship without it.
     "opentelemetry-exporter-otlp-proto-http>=1.44.0",
+    # The configurator `opentelemetry-instrument` loads (`opentelemetry_configurator` and `opentelemetry_distro` entry
+    # points): without it the instrumentors run and the SDK is never given its providers and exporters from the
+    # environment, so nothing is exported. It also brings `opentelemetry-instrumentation`, whose script that is.
+    "opentelemetry-distro>=0.65b0",
     # The session the OTLP/HTTP exporters send with (`lakehouse.governed.otlp_identity`), which presents the pod's own token.
     "requests>=2.32",
     "opentelemetry-instrumentation-fastapi>=0.65b0",

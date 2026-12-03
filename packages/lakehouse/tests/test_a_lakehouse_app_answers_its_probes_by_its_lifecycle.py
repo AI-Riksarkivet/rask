@@ -119,8 +119,7 @@ async def _does_not_answer() -> None:
 def test_a_started_lakehouse_app_stays_in_rotation_while_a_dependency_it_rides_through_does_not_answer(
     ridden_answers: bool, answered: dict[str, object]
 ) -> None:
-    """The other side, one it cannot serve without not answering (503, `unhealthy`), is lineage's feed
-    (`services/lineage/tests/test_readiness_never_waits_on_the_feed.py`)."""
+    """A dependency the app rides through does not take it out of rotation while it does not answer."""
     dependencies = [
         Dependency(name="needed", read=_answers, required=True),
         Dependency(name="ridden", read=_answers if ridden_answers else _does_not_answer, required=False),

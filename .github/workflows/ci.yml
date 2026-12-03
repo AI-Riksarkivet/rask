@@ -211,8 +211,8 @@ jobs:
   # because the language dependencies inside the image are the same ones the lockfiles pinned. What it
   # DOES add is the layer no lockfile describes: Debian CVEs in the trixie/bun base images.
   #
-  # The two deployables: the lakehouse (rest-catalog) and the console (frontend). The development fixtures'
-  # images, marquez and bus-signer, are NOT scanned by this job. Widening it is a matter of adding matrix rows and
+  # The two deployables: the lakehouse (rest-catalog) and the console (frontend). The development fixture's
+  # image, bus-signer, is NOT scanned by this job. Widening it is a matter of adding matrix rows and
   # paying the build minutes.
   #
   # BLOCKING ([[XC-184]]): a fixable HIGH or CRITICAL finding in either image fails the nightly run, so a base image that
@@ -301,8 +301,8 @@ jobs:
   # hermetically in a bun container — and as sequential steps a svelte-check failure skipped the e2e
   # entirely, which is the same failure-hiding shape the ms-* split exists to remove.
   #
-  # Hermetic: the console's Playwright suite serves the BUILT app with its upstreams (the catalog, lineage
-  # and a mock OIDC issuer) mocked, so the real sign-in, routing and data paths run with no backend.
+  # Hermetic: the console's Playwright suite serves the BUILT app with its upstreams (the catalog and a mock
+  # OIDC issuer) mocked, so the real sign-in, routing and data paths run with no backend.
   web-e2e:
     runs-on: ubuntu-latest
     steps:
@@ -420,7 +420,7 @@ jobs:
   # backend rather than moto, `rustfs-lifecycle` that the catalog is S3-AGNOSTIC (its lifecycle with
   # the bytes on a RustFS service bound to one exec), `rustfs-provisioning` that the provisioning hook
   # fails on a policy the store refuses and leaves the stored one, and `governance-chain` that authorization
-  # and catalog->lineage provenance hold together with real Dex tokens and no hand-written tuple. All
+  # and the catalog's provenance hold together with real Dex tokens and no hand-written tuple. All
   # four are pure `dagger call`, so `make <lane>` and this job are the same code — the ms-gates
   # contract every other leg here holds.
   e2e-lakehouse-lanes:

@@ -79,7 +79,6 @@ def _door(location: str, database: Database) -> DoorTable:
         store,
         resolved,
         judge=record_judge(store),
-        announces=lambda _operation: True,
         file_commit=None,
         database=database,
     )

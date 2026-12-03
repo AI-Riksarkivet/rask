@@ -14,7 +14,7 @@ test('signed-out: a page visit goes to the issuer with PKCE, and back to the con
 	page,
 	baseURL,
 }) => {
-	await page.goto('/admin/dlq');
+	await page.goto('/admin/events');
 	await expect(page.getByRole('heading', { name: 'Mock IdP login' })).toBeVisible();
 	const authorize = new URL(page.url());
 	expect(authorize.pathname).toBe('/oidc/auth');
@@ -31,12 +31,12 @@ test('signed-in: the shared nav-user shows the session identity when auth is ena
 }) => {
 	await signIn(context);
 	await mockMe(page); // estate-admin identity: the admin layout door opens
-	// Any gated page of the console proves the seam. The DLQ is the cheapest: no observability upstream
-	// to stand in for.
-	await page.goto('/admin/dlq');
+	// Any gated page of the console proves the seam. Events is the cheapest: it reads only the catalog,
+	// which the mock serves.
+	await page.goto('/admin/events');
 	// Back from the issuer, on the page that was asked for.
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
-	await expect(page).toHaveURL(/\/admin\/dlq$/);
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
+	await expect(page).toHaveURL(/\/admin\/events$/);
 	// The account menu renders the signed-in name — the id token's claims flowed
 	// session→user→AppShell→NavbarUser and selected the signed-in branch.
 	await page.getByRole('button', { name: 'Account' }).click();
@@ -60,8 +60,8 @@ test('sign-out ends the issuer session with the id token as its hint', async ({
 }) => {
 	await signIn(context);
 	await mockMe(page);
-	await page.goto('/admin/dlq');
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
+	await page.goto('/admin/events');
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Account' }).click();
 	await page.getByRole('menuitem', { name: 'Sign out' }).click();
@@ -80,8 +80,8 @@ test('sign-out without an issuer end-session endpoint makes the next sign-in re-
 	await signIn(context);
 	await withoutEndSession(context);
 	await mockMe(page);
-	await page.goto('/admin/dlq');
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
+	await page.goto('/admin/events');
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Account' }).click();
 	await page.getByRole('menuitem', { name: 'Sign out' }).click();
@@ -100,8 +100,8 @@ test('the account menu opens on its first item, and Sign out is a menu item bene
 }) => {
 	await signIn(context);
 	await mockMe(page);
-	await page.goto('/admin/dlq');
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
+	await page.goto('/admin/events');
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Account' }).press('Enter');
 	const signOut = page.getByRole('menuitem', { name: 'Sign out' });
 	await expect(signOut).toBeVisible();
@@ -128,8 +128,8 @@ test('signing out is an act, not a page: a link to /auth/logout ends nobody’s 
 	await expect(page).toHaveURL(`${baseURL}/`);
 	expect(ended).toEqual([]);
 	// The issuer's session stands: the next page signs in from it without a login form.
-	await page.goto('/admin/dlq');
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
+	await page.goto('/admin/events');
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 });
 
 /** A refresh-token exchange at the mock issuer. */
@@ -182,10 +182,10 @@ test('a door that answers 401 has the session renewed once, and is asked again',
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/admin/dlq');
+	await page.goto('/admin/events');
 
 	// The identity read was refused, the session renewed, and the read answered: an estate admin's page.
-	await expect(page.getByRole('heading', { name: 'DLQ', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toBeVisible();
 	await page.waitForLoadState('networkidle');
 	expect(renewals).toHaveLength(1);
 });

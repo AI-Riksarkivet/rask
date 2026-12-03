@@ -43,7 +43,7 @@ test("the sidebar is every page's one navigation; an anonymous visitor sees the 
 	}
 	// `me` resolves null here, so every estate-admin row is SHOWN disabled with the sign-in reason as
 	// its description: neither a link nor a button, and none of Settings' children handed out.
-	for (const name of ['Events', 'DLQ', 'Settings']) {
+	for (const name of ['Events', 'Settings']) {
 		await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(0);
 		const row = nav.locator('[aria-disabled="true"]', { hasText: name });
 		await expect(row).toBeVisible();

@@ -3,8 +3,7 @@
 [[XC-165]] (#659), [[XC-199]] (#787), read back on the deployed estate. The render holds the same claim offline
 (`tests/chart/test_every_secret_in_the_dev_store_has_exactly_its_readers.py`); this asks the running layers:
 
-- the app's own login: inside the pod of each Deployment an app runs (the catalog's, lineage's and the maintenance
-  worker's), the process's own read (`lakehouse.governed.secrets`, with the store, the role and the projected token its
+- the app's own login: inside the pod of each Deployment an app runs (the catalog's and the maintenance worker's), the process's own read (`lakehouse.governed.secrets`, with the store, the role and the projected token its
   pod was given) returns a secret the app owns and nothing of one another app owns;
 - the store: a token the store issues to one app's ServiceAccount, through the Kubernetes auth role its Deployment
   names the app's process (`RASK_SECRET_STORE_ROLE`), reads the app's own secret and is refused another app's; the same
@@ -25,12 +24,10 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 #: app -> (a secret its own login reads, a field of it, a secret it may not read). No app holds a store pair (ADR 0170): a
-#: signer's own read is its signing key, and lineage, which signs nothing, reads the key it verifies the catalog by and
-#: is refused the catalog's private one.
+#: signer's own read is its signing key.
 OWN_READS: Final[frozendict[str, tuple[str, str, str]]] = frozendict(
     {
         "catalog": ("signing-key-rask-sa-catalog", "seed", "signing-key-rask-sa-maintenance"),
-        "lineage": ("signing-public-rask-sa-catalog", "keys", "signing-key-rask-sa-catalog"),
         "maintenance": ("signing-key-rask-sa-maintenance", "seed", "signing-key-rask-sa-catalog"),
     }
 )
@@ -39,9 +36,7 @@ OWN_READS: Final[frozendict[str, tuple[str, str, str]]] = frozendict(
 SIGNERS: Final = ("catalog", "maintenance")
 
 #: app -> the release's Deployment that runs its process. Maintenance's one process is its worker.
-DEPLOYMENTS: Final = frozendict(
-    {"catalog": f"{chaos.RELEASE}-catalog", "lineage": f"{chaos.RELEASE}-lineage", "maintenance": f"{chaos.RELEASE}-maintenance-worker"}
-)
+DEPLOYMENTS: Final = frozendict({"catalog": f"{chaos.RELEASE}-catalog", "maintenance": f"{chaos.RELEASE}-maintenance-worker"})
 
 #: Reads each named secret as the pod's own process does, and prints, per secret, the FIELD NAMES the store gave it.
 _READ_AS_THE_APP: Final = """\

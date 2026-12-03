@@ -18,8 +18,8 @@ import { EventsEnvelopeSchema, readEvent, type FeedEntry } from '#lib/admin/cont
  *  - `commitFeed` — the catalog's commit feed, `GET /management/v1/commit-events?since=`, followed
  *    forward from the stream's head. **Judged per caller**: an announcement is served only if the
  *    caller `can_get_metadata` on every table it names, so a non-admin gets a real live feed and never
- *    learns that a commit they cannot see exists. Everything data-shaped (tables, namespaces, the
- *    lineage DAG, the outbox backlog) hangs off this.
+ *    learns that a commit they cannot see exists. Everything data-shaped (the table and namespace
+ *    registries, a table's preview) hangs off this.
  *  - `controlFeed` — `GET /management/v1/events?since=` on the catalog control plane, which is
  *    **estate-admin gated** (`can_observe_events` on the FGA root) and reports *governance* mutations:
  *    warehouses, tenants, grants. Those never touch a dataset, so they never move the commit cursor.

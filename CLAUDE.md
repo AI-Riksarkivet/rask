@@ -173,7 +173,7 @@ path runs. See `.claude/skills/rask-frontend`.
 ### The in-cluster loop: k3s + k9s
 
 `make dev` cannot reproduce anything that only manifests IN-CLUSTER — each service's own store login,
-the catalog's commit announcements reaching lineage's durable feed over the bus, FGA checks. For those, build and deploy:
+the catalog's commit announcements reaching its commit feed over the bus, FGA checks. For those, build and deploy:
 
 ```bash
 make k3s-up          # the cluster + release (one-time per session)
@@ -237,8 +237,8 @@ and k3s holds running images in its own containerd cache.
 
 
 (The lakehouse's relational store is the platform's Postgres, which serves OpenFGA's database and the catalog's own
-(database `catalog`, schema `rask`, ADR 0230); development gets it from the `postgres` fixture. Lineage keeps no
-database: its feed and edge list are Lance tables in the catalog's provenance namespace, ADR 0158.)
+(database `catalog`, schema `rask`, ADR 0230); development gets it from the `postgres` fixture. The catalog keeps provenance there
+too, as rows written with each commit it announces, ADR 0231.)
 
 ## Repository layout
 
@@ -253,7 +253,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
 
 - `packages/` — reusable **Python** libraries, **no entrypoints**. uv workspace members.
   - `packages/lakehouse` — **the lakehouse's one library** (import `lakehouse`, ADR 0195), imported only by its own
-    services (`catalog`, `lineage`, `maintenance`) and by no client: what two or more of them share, organised by module (ADR 0224: code one service alone uses lives in that service, and the library is grouped by job one concern at a time). The
+    services (`catalog`, `maintenance`) and by no client: what two or more of them share, organised by module (ADR 0224: code one service alone uses lives in that service, and the library is grouped by job one concern at a time). The
     lance app factory (`lakehouse.service_app.factory`) and what it installs: exceptions, the request's trace (ADR 0209), logging
     (`lakehouse.process.log_handler`), the probes and the drain, the body cap; the auth plane (`lakehouse.governed`); the naming
     (`naming`); the spec's error mapping and the problem bodies (`lakehouse.problems`); the input and credential guards
@@ -264,8 +264,8 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     `base_refs`, the transaction reader in `transactions`, the bounded session in `lance_session`, and the config keys
     in `auto_cleanup` and `listing_floor`); the events (`lakehouse.events`: `control_events`, `control_emit`, `signature_doors`, `lineage_events`,
     `cloud_events`, the CloudEvents envelope each event rides the bus in, `bus`, the one module
-    that publishes an event and takes a delivery, on the process's own connection to NATS JetStream, `bus_delivery`,
-    the rule that settles a delivery by what its handling answers, the outbox seams (`outbox`), the OpenLineage builders in
+    that publishes an event and reads a stream, on the process's own connection to NATS JetStream, `bus_delivery`,
+    a delivery and the one reading of its body as an envelope, the OpenLineage builders in
     `openlineage` with the parent run facet's model, and the Ed25519 signing and verifying seam in
     `signing`, `published_keys` and `door_verdict`; the address rule `governed.subjects` stays with the auth plane);
     and the store (`lakehouse.storage`: the S3 and STS clients in `client` and `sts`, `split_s3_uri`
@@ -277,8 +277,9 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     autouse fixtures in the root `conftest.py`; a service's own threads and secret-store session belong to the start that
     builds them, and a test builds its own through the root fixtures `own_threads` and `secret_session`.
 - `services/` — runnable **Python** code:
-  - `services/catalog`, `services/lineage`, `services/maintenance` — **the lakehouse**, built from the lance app factory
-    and shipped as ONE image (`.docker/rest-catalog.dockerfile`) run with three commands.
+  - `services/catalog`, `services/maintenance` — **the lakehouse**, built from the lance app factory
+    and shipped as ONE image (`.docker/rest-catalog.dockerfile`) run with two commands. The catalog keeps provenance and
+    answers lineage itself (ADR 0231); a lineage graph tool is a client's, following the catalog's commit feed.
   - **Telling people is a notifier's, and the lakehouse runs none** (ADR 0190, ADR 0193). Its events and their published
     targeting contract (`docs/COMMIT-EVENTS.md` § Telling people) serve any notifier a client builds. **COVERAGE IS
     DECIDED AT THE PRODUCER:** a state change that names nobody is not under-delivered, it is undeliverable — so a
@@ -295,7 +296,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     label. Moving data between tables is the **user's pipeline, on their own compute and
     orchestrator**: it reads a table and writes the next through the catalog's Lance Namespace doors (`CreateTable`,
     `InsertIntoTable`, `MergeInsertIntoTable`, `DeclareTable` + vended credentials, `RegisterTable`;
-    `lance_docs/ns_catalog/spec.yaml`) like any other client, and the catalog announces every committed write on lineage.
+    `lance_docs/ns_catalog/spec.yaml`) like any other client, and the catalog announces every committed write on the commit topic.
     A table's owner sets its data contract (ODCS v3) at the catalog's contract door, and every commit keeps the columns
     it names; a pipeline marks the version it vetted with a Lance tag of its own, and the catalog serves no gate, publish
     or promotion (ADR 0212). The catalog serves no model
@@ -309,7 +310,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     declares it under its own `console` value), with `oidc-client-ts`, tokens in memory and only the transient PKCE
     state in sessionStorage. It reads its issuer, client and scopes from `/config.json` at boot (the chart's ConfigMap
     `rask-console-config`, which adds the audience scope every governed door requires, and `federated:id` under a Dex connector map), and calls
-    the catalog and lineage APIs with its bearer, same-origin. Its bell is a browser-side log of the reader's own
+    the catalog's API with its bearer, same-origin. Its bell is a browser-side log of the reader's own
     writes (`#lib/activity.svelte.ts`: each `command`'s success or failure, in sessionStorage under the principal, at
     most 100 and none older than 24 h, cleared at sign-out). `serve.ts` is its static server: the build with an
     SPA fallback, `/config.json` from `$CONSOLE_CONFIG_FILE`, and the strict CSP SvelteKit computes, sent as a header.
@@ -327,7 +328,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     `.claude/skills/rask-styling`.
   - The console holds the code only it uses: `console/src/lib/shell` (the shell every page renders in: the sidebar,
     the top bar, the bell, the account menu), `console/src/lib/api` (the typed `/api/*` client with the bearer
-    supplied by a provider the app installs, the lineage client and the OpenAPI types generated from
+    supplied by a provider the app installs, and the OpenAPI types generated from
     `docs/*-openapi.json`), `console/src/lib/flow` (the graph views the governance pages draw with, and the project
     hierarchy) and `console/src/lib/dock` (the workbench's dock, on horizon-layout, ADR 0200).
 - `tests/` — `tests/unit`, `tests/chart` (the chart's render tests), `tests/integration` and `tests/e2e-py` (the live suites) for the lakehouse; the console's
@@ -335,7 +336,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
 - `scripts/` — **all** dev/ops scripts, shell + Python. **No production-state-changing CLIs** — data enters, and moves
   between tables, only through the catalog's namespace doors.
 - `deploy/` — the overlays (`values-*.yaml`), the alert rules, kind and k3s configs, and `deploy/fixtures/<name>`: the
-  platform's development stand-ins (dex, external-secrets, marquez, nats, observability, openbao, postgres, registry,
+  platform's development stand-ins (dex, external-secrets, nats, observability, openbao, postgres, registry,
   rustfs). The Dex fixture declares the console's sign-in client under its own `console` value.
 
 **Workspace membership is globbed, per plane** — the directories are language-pure, so every child carries the right
@@ -348,9 +349,8 @@ A new Python library or service is picked up by the glob — but it **must** shi
 workspace. A JS member is named in `workspaces` and must ship a `package.json`, or bun silently skips it.
 
 Deployables are workspace members with a dockerfile: `.docker/rest-catalog.dockerfile` installs and serves the
-lakehouse's `catalog`, `lineage` and `maintenance` and no client (its import gate refuses `lancedb`),
-and `.docker/frontend.dockerfile` the console's image (`web-console`, the static build and `serve.ts`); `.docker/marquez.dockerfile` builds a development
-fixture's image.
+lakehouse's `catalog` and `maintenance` and no client (its import gate refuses `lancedb`),
+and `.docker/frontend.dockerfile` the console's image (`web-console`, the static build and `serve.ts`).
 
 ## Architecture
 
@@ -407,15 +407,15 @@ Key facts that aren't obvious from any single file:
   RED-first, every closure adversarially re-verified (the drain's own commits carry the record).
   **rask runs no edge process** (ADR 0165): the platform's
   Gateway (Kubernetes Gateway API) serves the chart's HTTPRoutes (`chart/templates/route.yaml`), which route each
-  public `/api/*` prefix straight to its service's app port, rewriting the prefix with `URLRewrite`
-  `ReplacePrefixMatch` where the service mounts elsewhere (table: `rask.apiRoutes` in `chart/templates/_helpers.tpl`),
+  public `/api/*` prefix straight to its service's app port, forwarding the path as it was sent, which the service
+  strips its public prefix from itself (table: `rask.apiRoutes` in `chart/templates/_helpers.tpl`),
   and each service authenticates every request itself. The chart's HTTPRoute `rask-console`
   (`chart/templates/console.yaml`) sends `/` to the console's web pod on the same Gateway, and the `/api/*` and `/dex`
   routes are longer prefixes that keep winning, so the browser reaches every API same-origin with its bearer and no
   CORS. On k3s the Gateway
   is Traefik's Gateway provider (`deploy/k3s/traefik-gateway.yaml`, Gateway `traefik-gateway` in `kube-system`).
-- **State surface:** the lakehouse (Lance datasets on S3; RustFS in development, `rask-rustfs`, ADR 0168) governed by the catalog, and the platform's **Postgres**, which serves OpenFGA's database and the catalog's own (database `catalog`, schema `rask`). The chart runs no Postgres (ADR 0228): it names the platform's by `postgres.externalHost`, and development and CI get a stock server from the `postgres` fixture (`deploy/fixtures/postgres`), whose provisioning Job creates the catalog's database, its three base roles (`rask_migrator`, `rask_catalog`, `rask_maintenance`), which log in as nobody, and the issuer `rask_issuer`, as the platform's DBA does in production; every session is an expiring credential the secret store's database engine issues as the issuer (ADR 0230 §8) (`docs/OPERATORS.md`). **The catalog's governance records move into that database kind by kind** (ADR 0230): principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the declared grants are rows (`rask.principals`, `rask.roles`, `rask.contracts`, `rask.maintenance_policies`, `rask.projects`, `rask.warehouses`, `rask.declared_grants`), and maintenance reads the policies and the two registries on a credential of its own as `rask_maintenance`; a kind not yet moved is a JSON record under the control root on the object store. The schema is applied by the release's migration Job (`python -m catalog.schema migrate`: Alembic, every pending revision in one transaction behind an advisory lock), and a catalog pod refuses to start against a schema behind or ahead of its image. Lineage keeps no database (ADR 0158): its record of the events it took (`lance_catalog$provenance$events`, until the lineage rows remove it; the commit feed a follower reads is the catalog's door, `GET /management/v1/commit-events`, ADR 0231), table-level edge list (`lance_catalog$provenance$edges`), outbox refusals and forwarder cursors are Lance tables in the catalog's provenance namespace, written and read through the catalog's doors, and the lineage graph is bring-your-own (the relay forwards every recorded event as OpenLineage to `services.lineage.forward.url`; Marquez in development). **No Redis**; each service publishes its events on NATS JetStream over a connection of its own (`lakehouse.events.bus`) and takes its deliveries on that connection, from the durable consumers the chart's stream Job declares (each catalog replica follows its control topic by reading the stream by sequence). The Helm chart in `chart/` is the single deploy artifact for both local k3s and production, and installs no operator: the External Secrets Operator and NATS JetStream are prerequisites, installed in development from `deploy/fixtures`, each its own release. No compute engine is in the chart (ADR 0153, ADR 0155): the engine is bring-your-own, and the product chart names no part of it — no address, token, scrape job, alert or network peer (ADR 0189). `make k3s-up` installs the lakehouse with its console and no client (XC-183, ADR 0193). Local deploy: `make k3s-install` (one-time), then `make k3s-up`, which pulls from `K3S_REGISTRY` (default `localhost:5000`) at the tags `deploy/values-live-pins.yaml` pins, or `make k3s-build` → `make k3s-import` → `make k3s-up K3S_REGISTRY=` for side-loaded images; tear down with `make k3s-down` / `make k3s-purge`. See `docs/architecture/deployment.md` and `chart/README.md`.
-- **Observability (optional, `observability.enabled`):** the product chart renders **no OTel Collector** (ADR 0215). Each lakehouse service (catalog, lineage, maintenance-worker) exports plain OTLP/HTTP straight to **`observability.export.endpoint`**, the platform's OTLP gateway, as itself: every export presents the pod's projected ServiceAccount token for `observability.identity.audience` (`rask-otlp`) as a bearer, through the OTel SDK credential entry point `rask_service_account` (`lakehouse.governed.otlp_identity`), so no telemetry secret exists. The governance trail is the `lance.audit` instrumentation scope; routing it to its own table, tailing pod logs and scraping OpenFGA are the gateway's. In development the gateway is the `observability` fixture's Collector (Service `otel-collector`, `http://otel-collector.observability:4318`, `deploy/fixtures/observability/chart/templates/collector.yaml`): it verifies the token against the cluster issuer's keys, splits the audit scope into GreptimeDB's `lance_audit`, ships pod logs (filelog, the single log shipper), scrapes OpenFGA, and takes OpenFGA's traces on an unauthenticated OTLP/gRPC port that feeds no log pipeline. **The store, dashboards and alerting are the platform's, not the chart's** ([[XC-127]], ADR 0153): the alert rules are an artefact of their own, `deploy/alerting/rules.yml` (promtool-proven by `make alert-rules-check`, replayed against GreptimeDB by `make alert-rules-drill`), for the platform's evaluator. Development gets the chain from the `observability` fixture (`deploy/fixtures/observability`, namespace `observability`): the gateway Collector → GreptimeDB (`greptimedb.observability:4000`, local volume, retention Job) → Perses (rask's dashboards) and vmalert → Alertmanager, which `deploy/values-local.yaml` names. Standard OTLP throughout (not OTel-Arrow).
+- **State surface:** the lakehouse (Lance datasets on S3; RustFS in development, `rask-rustfs`, ADR 0168) governed by the catalog, and the platform's **Postgres**, which serves OpenFGA's database and the catalog's own (database `catalog`, schema `rask`). The chart runs no Postgres (ADR 0228): it names the platform's by `postgres.externalHost`, and development and CI get a stock server from the `postgres` fixture (`deploy/fixtures/postgres`), whose provisioning Job creates the catalog's database, its three base roles (`rask_migrator`, `rask_catalog`, `rask_maintenance`), which log in as nobody, and the issuer `rask_issuer`, as the platform's DBA does in production; every session is an expiring credential the secret store's database engine issues as the issuer (ADR 0230 §8) (`docs/OPERATORS.md`). **The catalog's governance records move into that database kind by kind** (ADR 0230): principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the declared grants are rows (`rask.principals`, `rask.roles`, `rask.contracts`, `rask.maintenance_policies`, `rask.projects`, `rask.warehouses`, `rask.declared_grants`), and maintenance reads the policies and the two registries on a credential of its own as `rask_maintenance`; a kind not yet moved is a JSON record under the control root on the object store. The schema is applied by the release's migration Job (`python -m catalog.schema migrate`: Alembic, every pending revision in one transaction behind an advisory lock), and a catalog pod refuses to start against a schema behind or ahead of its image. Provenance is the catalog's (ADR 0231): each commit it announces leaves rows of its run and inputs (`rask.provenance`, `rask.provenance_links`, `rask.provenance_declared`, `rask.provenance_tables`), which its lineage doors (`GET /management/v1/table/{id}/upstream`, `/downstream`, `/provenance`) and erasure read; a follower reads new commits at the catalog's commit feed (`GET /management/v1/commit-events`), and a lineage graph tool is a client's, following that feed with an account of its own. **No Redis**; each service publishes its events on NATS JetStream over a connection of its own (`lakehouse.events.bus`) and takes its deliveries on that connection, from the durable consumers the chart's stream Job declares (each catalog replica follows its control topic by reading the stream by sequence). The Helm chart in `chart/` is the single deploy artifact for both local k3s and production, and installs no operator: the External Secrets Operator and NATS JetStream are prerequisites, installed in development from `deploy/fixtures`, each its own release. No compute engine is in the chart (ADR 0153, ADR 0155): the engine is bring-your-own, and the product chart names no part of it — no address, token, scrape job, alert or network peer (ADR 0189). `make k3s-up` installs the lakehouse with its console and no client (XC-183, ADR 0193). Local deploy: `make k3s-install` (one-time), then `make k3s-up`, which pulls from `K3S_REGISTRY` (default `localhost:5000`) at the tags `deploy/values-live-pins.yaml` pins, or `make k3s-build` → `make k3s-import` → `make k3s-up K3S_REGISTRY=` for side-loaded images; tear down with `make k3s-down` / `make k3s-purge`. See `docs/architecture/deployment.md` and `chart/README.md`.
+- **Observability (optional, `observability.enabled`):** the product chart renders **no OTel Collector** (ADR 0215). Each lakehouse service (catalog, maintenance-worker) exports plain OTLP/HTTP straight to **`observability.export.endpoint`**, the platform's OTLP gateway, as itself: every export presents the pod's projected ServiceAccount token for `observability.identity.audience` (`rask-otlp`) as a bearer, through the OTel SDK credential entry point `rask_service_account` (`lakehouse.governed.otlp_identity`), so no telemetry secret exists. The governance trail is the `lance.audit` instrumentation scope; routing it to its own table, tailing pod logs and scraping OpenFGA are the gateway's. In development the gateway is the `observability` fixture's Collector (Service `otel-collector`, `http://otel-collector.observability:4318`, `deploy/fixtures/observability/chart/templates/collector.yaml`): it verifies the token against the cluster issuer's keys, splits the audit scope into GreptimeDB's `lance_audit`, ships pod logs (filelog, the single log shipper), scrapes OpenFGA, and takes OpenFGA's traces on an unauthenticated OTLP/gRPC port that feeds no log pipeline. **The store, dashboards and alerting are the platform's, not the chart's** ([[XC-127]], ADR 0153): the alert rules are an artefact of their own, `deploy/alerting/rules.yml` (promtool-proven by `make alert-rules-check`, replayed against GreptimeDB by `make alert-rules-drill`), for the platform's evaluator. Development gets the chain from the `observability` fixture (`deploy/fixtures/observability`, namespace `observability`): the gateway Collector → GreptimeDB (`greptimedb.observability:4000`, local volume, retention Job) → Perses (rask's dashboards) and vmalert → Alertmanager, which `deploy/values-local.yaml` names. Standard OTLP throughout (not OTel-Arrow).
 - **The lakehouse runs no ingest, no stage, no training and no engine (ADR 0154, ADR 0155).** Data enters through the catalog's namespace doors and the catalog announces each committed write; nothing inside the lakehouse reacts to that announcement by copying rows into the next table — a user's pipeline does, on its own compute. Ingest of an external source is a bring-your-own client job that commits through the catalog, built in the client's own repository; data reaches the lakehouse only from a client speaking the namespace doors; the live lane `tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py` is such a client, seeding a table with stock pylance on the credential the catalog vends. A create that commits no rows is a DDL event, and one that commits rows is announced as a write (LH-492). **No table carries a workload-shaped schema**: a governed row needs no column, because its run and inputs ride the commit as `rask.*` transaction properties (ADR 0156 C9, LH-225); the platform names no column, every column is the writer's, and a column a consumer relies on is held by the table's data contract (ADR 0212). A workload's own output shape belongs to the user's pipeline.
 - **Source bytes are a WORKLOAD concern.** A workload may read from S3, an HTTP endpoint, a read-through cache, anywhere — the platform takes data only through the catalog's namespace doors and does not care where the bytes came from. A workload's source and sink adapters are its own code; the platform ships none and has no privileged ingress for any particular protocol.
 
@@ -504,7 +504,6 @@ Single-context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 | Reaching for Dapr, or for a queue, schedule, lock, config or secret seam: the lakehouse runs no Dapr, and where each such need is met | `rask-dapr` |
 | An authorization model, tuples, `.fga` files | `openfga` |
 | The catalog's database: a table, a migration, an index, a lock, a query, a pool or a credential | `postgres-skills:postgresql-best-practices`, its references read in full, beside `rask-lance-catalog` |
-| The lineage graph in Postgres with Apache AGE: openCypher, graph schema, loading and querying it | `postgres-skills:pg-graph`, its references read in full |
 | RustFS: the dev/CI fixture, its security, admin API, S3 behaviour, operations | `rask-rustfs` |
 | Writing, changing, deleting or auditing any test; a test audit or prune | `testing-python` + `rask-testing` |
 | Anything under `chart/`, a subchart or CRD, `helm upgrade`, a value that never reaches a pod, the 1 MiB release ceiling | `rask-helm` |

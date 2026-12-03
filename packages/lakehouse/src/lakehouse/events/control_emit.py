@@ -140,7 +140,7 @@ class BusControlEmitter:
         try:
             await publish_event(self._bus, control_envelope(wire), topic=self._topic, timeout_seconds=self._timeout_seconds)
         except Exception as exc:  # noqa: BLE001 — post-commit, swallows all; _record_undelivered logs exc_info
-            self._undelivered.unpublished(staged=False)
+            self._undelivered.unpublished()
             _record_undelivered(event, exc, said="control_publish_failed")
 
 

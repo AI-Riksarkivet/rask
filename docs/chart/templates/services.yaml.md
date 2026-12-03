@@ -106,8 +106,7 @@ deployment needs its regional STS endpoint here, for which the chart has no valu
 THE CATALOG LOGS IN TO THE SECRET STORE AS ITSELF ([[XC-199]]). The store's address, its role `<release>-catalog`, the
 mounts and the projected token's path (`lance.secretStoreEnv`, `_helpers.tpl.md`): its secrets (its signing key and its
 commit-id key) come ONLY from the store, read under the
-process's own login at boot and again on a TTL (ADR 0166). None is in pod env. Lineage's Deployment carries
-the same include for its own role.
+process's own login at boot and again on a TTL (ADR 0166). None is in pod env.
 
 ## `- { name: LANCE_VENDING_MODE, value: {{ .Values.vending.mode | quote }} }`
 
@@ -128,15 +127,6 @@ The catalog announces every committed write on the bus. `lance.busEnv` renders `
 every render, since `nats.url` is required, and a catalog told to emit on the bus with no bus named refuses to start
 (`catalog.core.config`), so the switch is on wherever the catalog runs. Pinned by
 `tests/chart/test_invariants.py::test_the_catalog_is_switched_to_publish_on_the_bus_it_is_named`.
-
-## `- { name: LANCE_PROVENANCE_NAMESPACE, value: {{ include "lance.provenanceNamespace" $root | quote }} }`
-
-The namespace the catalog keeps for provenance (ADR 0158): lineage's feed, edge list and outbox refusals are
-tables in it. It is a namespace of the estate's own warehouse (`lance_catalog$provenance`: the first segment of every
-name is its warehouse, and the estate's is the id of `RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`), and the catalog refuses to
-boot on one outside it. The catalog creates it at boot, protects it, and never announces a write under it, because each of
-those rows records an announcement. Rendered from the same value as lineage's `LINEAGE_PROVENANCE_NAMESPACE`, so
-the two services cannot name different namespaces.
 
 ## `- { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.cata...`
 
@@ -203,10 +193,9 @@ had it written by hand into the live store.
 ## `- { name: LANCE_OWN_ACCOUNTS, value: {{ include "lance.ownAccounts" $root | quote }} }`
 
 The release's own accounts (`lance.ownAccounts`), whose machine roles on the estate the catalog's declaration converge
-holds to what git declares ([[XC-011]]): the catalog's boot takes back a
-`writer` on the provenance namespace that `LANCE_PROVENANCE_WRITERS` no longer names only from one of these, so a
-`writer` granted at the namespace's access door to an account outside the release stands ([[LH-563]]). Rendered empty,
-the boot takes back nothing, and a writer the release stopped naming keeps writing lineage's tables.
+holds to what git declares ([[XC-011]]): it takes back a role only from one of these, so a role granted at an access door
+to an account outside the release stands ([[LH-563]]). Rendered empty, the converge takes back nothing, and a role the
+release stopped declaring stands.
 
 ## `- { name: RASK_AUDIT_ENABLED, value: {{ hasKey .Values.auth "audit" | ternary .Values.auth.audit true | qu...`
 
@@ -216,109 +205,3 @@ hasKey+ternary, NOT `| default`: Sprig's default() treats boolean false as empty
 which `helm upgrade --reuse-values` from a pre-#41 release does (live crash 2026-07-15,
 pydantic bool_parsing on RASK_AUDIT_ENABLED=""). hasKey defaults a MISSING key to true and
 still honors an explicit false.
-
-## `apiVersion: apps/v1`
-
-Lineage (consumer): pulls the lineage topic from the durable consumer `lineage-ingest` on its own connection to the bus
-(`lineage.api.ingest_lane`, `lance.busEnv`) and records each event in its feed and edge tables, Lance tables the
-catalog governs (ADR 0158). It keeps no database. Its replicas share the consumer, so each event is delivered to one
-of them.
-
-## `args:`
-
-No `command:`. Each image's ENTRYPOINT is its tini (`.docker/*.dockerfile`), and a container's `command` replaces the
-ENTRYPOINT, so a container that set one made uvicorn its PID 1 ([[LH-313]]). The kernel drops a PID 1's closing re-raise
-of SIGTERM, so a threaded request held a PID 1 uvicorn 25.1 s past a 3 s graceful-shutdown bound (measured 2026-09-28,
-uvicorn 0.51.0), and it drops a SIGKILL sent from inside the PID 1's own namespace, so nothing in the pod could kill it.
-The chart therefore passes uvicorn's whole command line as `args`, which the image's ENTRYPOINT runs, so the init
-survives whatever renders the pod: `opentelemetry-instrument` first when tracing is on, then `uvicorn`, the module, bind
-address, port and graceful-shutdown flag (`rask.shutdownArg`, sized from the pod's termination grace), one per line.
-Pinned by `tests/chart/test_uvicorn_drains_inside_its_pods_grace_period.py`; XC-095's catalog drill proves the PID 1 on
-the kind lane.
-
-`rask.proxyHeaderArgs` adds `--proxy-headers --forwarded-allow-ips=<forwardedAllowIps>`: the
-cluster route sends public traffic here through the Gateway's data plane, so without trusting its
-`X-Forwarded-For` every anonymous request carries the data plane's address and the rate limiter keys
-the whole public estate as one client.
-
-## `- { name: LINEAGE_CATALOG_URL, value: {{ printf "http://%s-catalog:%v" (include "lance.fullname" $root) $r...`
-
-Lineage's store IS the catalog: every row of its feed, edge list and outbox refusals is written through the
-catalog's `merge_insert` door and read back through its `query` door, as lineage's own principal, so each write is
-authorized, judged and audited like any other writer's.
-
-## `- { name: RASK_CATALOG_IDENTITY_TOKEN_FILE, value: /var/run/secrets/rask/identity/rask-catalog/token }`
-
-The projected `rask-catalog` ServiceAccount token (the `lance.identityTokens` mount below), which lineage presents
-to the catalog and re-reads on every call: the kubelet rotates it before it expires. The catalog grants this
-subject `writer` on the provenance namespace (`LANCE_PROVENANCE_WRITERS`), which reaches its tables and nothing else.
-
-## `- { name: LINEAGE_EVENTS_RETENTION_DAYS, value: {{ .Values.services.lineage.eventsRetentionDays | quote }} }`
-
-Lineage's record retention in days of ARRIVAL time (0 = unbounded), pruned on the relay tick once the graph backend
-took a row. The commit feed a follower reads is the catalog's door, kept as long as the commit topic's stream keeps it.
-
-## `{{- with .Values.services.lineage.forward }}`
-
-The forwarder (ADR 0158): the relay tick sends every recorded event, as standard OpenLineage over the HTTP transport, to
-`<url>/<endpoint>`; an empty URL forwards nothing. The API key is never a value: `LINEAGE_FORWARD_API_KEY_SECRET` names
-the secret in the secret store, which lineage reads under its own login on every tick, and only lineage's store role
-reads it (`lance.storeReads`).
-
-## `{{- $delivery := required "services.lineage.delivery is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.services.lineage.delivery }}`
-
-The ingest lane's numbers, rendered from the same values the stream Job declares `lineage-ingest` with
-(`lance.busConsumers`), so the bound lineage handles at once and the consumer's `max_ack_pending` are one value, and the
-ack wait lineage cuts a handling 10 s short of is the consumer's own. `LINEAGE_DELIVERY_ATTEMPTS` and
-`LINEAGE_DELIVERY_RETRY_SECONDS` are lineage's own rule for ending a delivery (`lakehouse.events.bus_delivery`): a delivery
-it cannot record is asked for again after the retry delay, and on its last attempt is parked in the provenance
-namespace's `refusals` table, from which the estate admin's replay door (`POST /admin/dlq/parked/{run_id}/replay`)
-records it. The consumer's own `max_deliver` is unlimited, so this rule is the only one that ends a delivery; nothing
-is published to a dead-letter topic. 16 attempts 120 s apart (the defaults) ride out an outage of 30 minutes, and the
-render refuses numbers that ride out less than `openbao.identity.tokenTtl` plus 360 s, the secret-store outage a signer
-rides (LH-605). Each is
-`required`, so a release upgraded with `--reuse-values` from one without them fails the render.
-
-## `- { name: LINEAGE_RELAY_PERIOD_SECONDS, value: {{ required "services.lineage.relay.periodSeconds is unset — up...`
-
-The relay's period: lineage runs its tick on a fixed timer (`lakehouse.timers`, `lineage/api/relay.py`), a loop in
-every replica whose window one replica claims with a conditional write, so the tick runs once a window whatever the
-replica count. Never a schedule on the bus: the relay is what records events while the bus is away.
-
-## `- { name: LINEAGE_TIMER_ROOT, value: "s3://{{ .Values.objectStore.bucket }}" }`
-
-The control root the relay's claim record lives under, `_timers/lineage-relay.json`. Lineage's store policy reaches
-that one key with get and put and nothing else beside its outbox (`ClaimItsOwnTimersWindows`, `_helpers.tpl.md`).
-
-## `{{- include "lance.objectStoreSessionEnv" (list $root "LINEAGE" "lineage") | nindent 12 }}`
-
-LINEAGE'S STORE IDENTITY IS ITS SERVICEACCOUNT ([[XC-084]], ADR 0170). The pod projects a token for
-`objectStore.identity.audience` beside its `rask-catalog` one, and lineage exchanges it through STS
-`AssumeRoleWithWebIdentity` for the sessions its outbox drain signs with (`lakehouse.storage.store_session`). It holds no key
-pair. The session's reach is its canned policy, `<release>-sa-lineage` in the ConfigMap
-`<release>-object-store-identities` (`lance.objectStorePolicy`): list, get and delete under `_lineage_outbox/`, get and
-put on its relay timer's claim record `_timers/lineage-relay.json`, and nothing else, so a compromised lineage pod can
-drain its own outbox and reach no table.
-
-## `{{- include "lance.governedOidcEnv" . | nindent 12 }}`
-
-Lineage's OIDC coordinates come from the same helper as every other governed door, so its trust anchor
-cannot drift from theirs: `lance.governedOidcEnv` in _helpers.tpl.
-
-## `- { name: RASK_FGA_STORE_ID, value: {{ . | quote }} }`
-
-Operator-pinned FGA store id — the same auth.fgaStoreId every consumer + the model hook
-use (see the catalog twin above). Unset = provision-by-name at boot.
-
-## `- { name: RASK_AUDIT_ENABLED, value: {{ hasKey .Values.auth "audit" | ternary .Values.auth.audit true | qu...`
-
-#41. The SAME `auth.audit` key the catalog reads, because this service declares the
-same `RASK_AUDIT_ENABLED` alias and the chart rendered it into the catalog alone —
-measured live 2026-09-09, the lever reached ONE service of ten while every other pod
-ran on its field default (§ Q17-27). hasKey+ternary for the reason recorded at the
-catalog's copy: `| default` makes an explicit false un-settable, and a bare reference
-renders "" on a `--reuse-values` upgrade, which is a bool_parsing crash at boot.
-
-## `{{- $signers := include "lance.signingIdentities" . | splitList " " | compact }}`
-
-ENFORCEMENT (values.yaml `signing:`): wherever auth is on, both sets, and never an empty signer list.

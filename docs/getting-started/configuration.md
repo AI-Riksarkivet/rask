@@ -31,7 +31,7 @@ The catalog's own settings carry the `LANCE_` prefix, and a setting every lakeho
 | Variable | Purpose |
 |---|---|
 | `LANCE_REST_IMPL` / `LANCE_REST_ROOT` | The namespace implementation and the object-store root it serves. |
-| `LANCE_LINEAGE_EMIT_ENABLED` | Announce every committed write on lineage (off in the code default, always on in the chart). |
+| `LANCE_LINEAGE_EMIT_ENABLED` | Announce every committed write on the commit topic (off in the code default, always on in the chart). |
 | `RASK_LINEAGE_TOPIC` | The topic the announcement is published on, on the catalog's own connection to the bus (`RASK_BUS_URL`). The bus is the only transport: emission switched on with no bus named is refused at start. |
 | `LANCE_CONTROL_EMIT_ENABLED` | Broadcast the catalog's control-plane mutations on `catalog.control.v1`. |
 
@@ -56,9 +56,8 @@ authenticates every request itself. The route table:
 | Public prefix | Service | Path at the service |
 |---|---|---|
 | `/api/catalog` | catalog | `/api/catalog/…` (unrewritten: the catalog strips its public prefix itself, `LANCE_PUBLIC_PATH_PREFIX`) |
-| `/api/lineage` | lineage | `/…` |
 
-Only lineage's rule rewrites, with Gateway API `URLRewrite` `ReplacePrefixMatch`. The chart's HTTPRoute
+The chart's HTTPRoute
 `rask-console` sends `/` to the console's static-file server on the same Gateway, so the page and every API share one
 origin. An unmatched `/api/*` is then caught by the console's `/` rule, and its server (`frontend/console/serve.ts`)
 answers it 404 rather than the page; with `console.enabled: false` it is the Gateway's own 404.

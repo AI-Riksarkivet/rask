@@ -15,8 +15,7 @@ runs after a SIGKILL: at the door's grant (its OpenFGA write) or at its backend 
 records the table's row). The app's middleware answers it 500, which no caller reads. A door that fails once the table
 stands, and whose undo of the table fails too, keeps the table's grants with it.
 
-A create sent again while its first try is still running (a client's retry after a read timeout, as lineage's boot
-create is) meets the table the first try declared and writes it; the first try's own write then finds the table written,
+A create sent again while its first try is still running (a client's retry after a read timeout) meets the table the first try declared and writes it; the first try's own write then finds the table written,
 and leaves it, with its grants, to stand.
 
 A namespace is granted the same way ([[LH-585]]): every ``namespace`` relation resolves through a direct tuple or ``from

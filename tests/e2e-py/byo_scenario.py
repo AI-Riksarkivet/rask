@@ -51,7 +51,6 @@ from lakehouse.storage.options import ENDPOINT
 
 
 CATALOG = os.environ.get("LANCE_E2E_CATALOG_URL", "").rstrip("/")
-LINEAGE = os.environ.get("LANCE_E2E_LINEAGE_URL", "").rstrip("/")
 DEX = os.environ.get("LANCE_E2E_DEX", "").rstrip("/")
 DEX_SECRET = credential(Credential.DEX_SECRET, "lance-catalog-secret")
 ADMIN_USER = os.environ.get("LANCE_E2E_USER", "alice@example.com")
@@ -76,8 +75,8 @@ STAGING = "staging"
 CLOSE_EACH_REQUEST = "close"
 
 #: Whether a deployed estate is named, and what to set when it is not.
-LIVE = bool(CATALOG and LINEAGE and DEX)
-REQUIRES = "set LANCE_E2E_CATALOG_URL, LANCE_E2E_LINEAGE_URL and LANCE_E2E_DEX (a deployed estate)"
+LIVE = bool(CATALOG and DEX)
+REQUIRES = "set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)"
 
 
 class Identity:

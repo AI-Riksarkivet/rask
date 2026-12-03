@@ -34,7 +34,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.edge]
 _PROBES = [
     ("GET", "/api/catalog/management/v1/me"),
     ("GET", "/api/catalog/management/v1/commit-events?limit=1"),
-    ("GET", "/api/lineage/admin/dlq?limit=1"),
 ]
 
 
@@ -42,7 +41,6 @@ _PROBES = [
 #: the route publishes under no prefix: the console's server answers each 404.
 _UNPUBLISHED = [
     ("GET", "/api/catalog/readyz"),
-    ("GET", "/api/lineage/readyz"),
 ]
 
 

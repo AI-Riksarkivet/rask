@@ -119,8 +119,8 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
         # As the catalog's declaration grants the estate admin its values name.
         catalog.store.write((catalog.person("alice"), "admin", "estate:rask"))
     if arrange == "named-in-the-catalogs-settings":
-        # As the chart names a provenance writer, which the catalog grants at boot.
-        monkeypatch.setenv("LANCE_PROVENANCE_WRITERS", json.dumps([ALICE]))
+        # As the chart names a maintenance account, which the catalog grants at each warehouse.
+        monkeypatch.setenv("LANCE_FGA_MAINTAINERS", json.dumps([ALICE]))
         get_settings.cache_clear()
     before = catalog.store.tuples()
 

@@ -3,7 +3,6 @@ import {
 	Database,
 	FolderKanban,
 	House,
-	Inbox,
 	LayoutDashboard,
 	Radio,
 	Settings,
@@ -40,10 +39,9 @@ const CATALOG: PageNavLeaf[] = [
 	{ title: 'Tables', href: '/catalog/tables', match: seg('/catalog/tables'), icon: Database },
 ];
 
-/** Running the estate: its events and dead letters, behind the estate-admin door. */
+/** Running the estate: its events, behind the estate-admin door. */
 const OPERATIONS: PageNavLeaf[] = [
 	{ title: 'Events', href: '/admin/events', match: seg('/admin/events'), icon: Radio },
-	{ title: 'DLQ', href: '/admin/dlq', match: seg('/admin/dlq'), icon: Inbox },
 ];
 
 /** Platform configuration, read across every project: who may do what. */

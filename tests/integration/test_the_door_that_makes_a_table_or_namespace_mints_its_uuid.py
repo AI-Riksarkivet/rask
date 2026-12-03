@@ -13,23 +13,19 @@ the namespace door.
 
 import uuid
 from collections.abc import Callable, Iterator
-from functools import partial
 from pathlib import Path
 
 import lance
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import connect
 from pydantic import BaseModel, ConfigDict
 
 from catalog.core.config import Settings
-from catalog.services.provenance_namespace import ensure_provenance_namespace
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.warehouse_records import WarehouseRecord
 from tests import served_warehouses
-from tests.app_state import app_of
 from tests.postgres_server import PostgresDatabase
 
 
@@ -115,16 +111,6 @@ def _through_the_namespace_door(estate: Estate) -> str:
     return f"/v1/namespace/{ACME}$lane/describe"
 
 
-def _at_boot(estate: Estate) -> str:
-    """The provenance namespace, made by the function the catalog's lifespan runs at boot, in the estate's own catalog."""
-    declared = estate.settings.model_copy(update={"provenance_namespace": "lance_catalog$prov"})
-    portal = estate.client.portal
-    assert portal is not None, "the client runs no lifespan, so the app holds no database"
-    own = connect("dir", estate.settings.namespace_properties())
-    assert portal.call(partial(ensure_provenance_namespace, own, declared, None, database=app_of(estate.client).state.database)) is True
-    return "/v1/namespace/lance_catalog$prov/describe"
-
-
 @pytest.mark.parametrize(
     "door",
     [
@@ -133,7 +119,6 @@ def _at_boot(estate: Estate) -> str:
         pytest.param(_registered, id="table-register"),
         pytest.param(_in_the_warehouse, id="namespace-in-the-warehouse"),
         pytest.param(_through_the_namespace_door, id="namespace-create"),
-        pytest.param(_at_boot, id="namespace-provenance-at-boot"),
     ],
 )
 def test_the_door_that_makes_a_table_or_namespace_mints_its_uuid(estate: Estate, door: Door) -> None:

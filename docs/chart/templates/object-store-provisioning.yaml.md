@@ -8,7 +8,7 @@ in every release revision, under a 1 MiB ceiling. Each section is headed by the 
 THE PLATFORM BUCKETS AND EVERY IDENTITY'S POLICY: the one provisioning step for the development store, rendered whenever
 `objectStore.enabled`. It creates every bucket the estate makes for itself (below), and writes each lakehouse
 workload's canned policy under its ServiceAccount's account name, the documents `<release>-object-store-identities`
-declares (`object-store-identities.yaml`): the catalog, lineage, maintenance and each backup CronJob that is on. No user holds a
+declares (`object-store-identities.yaml`): the catalog, maintenance and each backup CronJob that is on. No user holds a
 policy: the store grants one to the token the account's pod projects (ADR 0170, ADR 0197), so the run makes no user and
 reads no secret but the root's. It is the only workload that presents the root (ADR 0168;
 `tests/chart/test_every_secret_in_the_dev_store_has_exactly_its_readers.py`). A platform's S3 gets neither from rask: its

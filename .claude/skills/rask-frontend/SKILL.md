@@ -21,7 +21,7 @@ views `#lib/flow`, its dock `#lib/dock`.
 Styling and component authoring live in **`rask-styling`**. Svelte 5 and SvelteKit idioms live in `svelte-skills:*`
 and the `svelte` MCP. This skill is the plane above them: the app, its data, its sign-in, its gates.
 
-The console is **the lakehouse's own UI** (ADR 0193): it reaches the catalog and lineage only through the public doors
+The console is **the lakehouse's own UI** (ADR 0193): it reaches the catalog only through the public doors
 any client uses, and the **product chart** ships it (`chart/templates/console.yaml`, `console.enabled`): the Deployment
 and Service `rask-console` (image `web-console`, port `console.port` 3000), the ServiceAccount `rask-sa-console` with no
 token mounted (the console calls no door as itself), the ConfigMap `rask-console-config` holding `/config.json`, and the
@@ -50,12 +50,12 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 
 | path | what it is |
 |---|---|
-| `/` | Home: the caller's tables per project and the latest commits the catalog's commit feed serves them, and for an estate admin the DLQ depth and the latest governance changes, each from a door the caller already reads (`#lib/home.ts`) |
+| `/` | Home: the caller's tables per project and the latest commits the catalog's commit feed serves them, and for an estate admin the latest governance changes, each from a door the caller already reads (`#lib/home.ts`) |
 | `/projects`, `/projects/[project]` | the project gallery and one project's overview (create, delete, policies) |
 | `/settings`, `/settings/access` | estate configuration, estate-admin only (`settings/+layout.ts`): Users & roles (the FGA explorer) and a link to Projects |
 | `/catalog` | a 307 to `/catalog/tables` (`catalog/+page.ts`): an old bookmark lands on a list; the group is no page, so its breadcrumb crumb is plain text |
 | `/catalog/{warehouses,namespaces,tables}` (`warehouses/[id]`, `namespaces/[id]`, `tables/[table]`) | the catalog; the three lists take `?project=<id>` (below) |
-| `/admin`, `/admin/{events,dlq}` | operations, estate-admin only (`admin/+layout.ts`) |
+| `/admin`, `/admin/events` | operations, estate-admin only (`admin/+layout.ts`) |
 | `/workbench` | the dock (events, tables) |
 | `/auth/{login,callback}` | the sign-in round trip, client pages |
 
@@ -75,7 +75,7 @@ in the console.
 **One name per page.** A page's sidebar row, breadcrumb crumb, `h1` and `<title>` say the same name (`#lib/nav.ts`'s
 `PAGE_NAMES` feeds the crumbs, `GROUP_NAMES` the plain crumbs of `/catalog` and `/admin`, "Catalog" and
 "Operations"; `/` has the one crumb "Home"), and a longer description is the subtitle under the `h1`. Every `<title>` is that name
-followed by ` · rask` (`DLQ · rask`). A catalog object is named by its PATH, never by its `$` identifier
+followed by ` · rask` (`Events · rask`). A catalog object is named by its PATH, never by its `$` identifier
 (`#lib/catalog-trail.ts`, ADR 0210): `catalogPath('acme$bronze$t')` is `acme › bronze › t`, which is its `h1`
 (`#lib/data/CatalogName.svelte`), its title before its collection (`acme › bronze › t · tables · rask`) and its name in
 the estate-wide lists, while a child listed on its parent's page shows its own segment. The `$` id appears only where it
@@ -115,8 +115,8 @@ audience scope from `/config.json` (`auth.issuer`, `auth.scopes`) and holds no s
 against the dev estate (2026-11-15).
 
 **One navigation, the sidebar, on every page** (ADR 0202). `consoleSidebar(me)` in `#lib/nav.ts` builds it: Home and
-Projects, a Catalog group (Warehouses, Namespaces, Tables), an Operations group (Events,
-DLQ), and Workbench and Settings pinned at the foot; the console's shell (`#lib/shell`) renders it (`app-sidebar`, `page-nav`) inside one
+Projects, a Catalog group (Warehouses, Namespaces, Tables), an Operations group (Events),
+and Workbench and Settings pinned at the foot; the console's shell (`#lib/shell`) renders it (`app-sidebar`, `page-nav`) inside one
 `<nav aria-label="Pages">`. The top bar holds only the sidebar's toggle, the breadcrumb (the route's own path,
 `pathCrumbs`, named and linked by `AppShell`'s `pages`; a group such as Catalog is plain text), the bell and the account
 menu. A row the caller may not open (Settings and the Operations rows for anyone but an estate admin) renders DISABLED
@@ -226,7 +226,7 @@ that compiles code at runtime is blocked by `script-src`: `patches/apache-arrow@
 insert-rows and create-with-rows forms break.
 
 **A client guard is disclosure, not authorization.** `admin/+layout.ts` and `settings/+layout.ts` refuse a non-admin
-in the browser, and a person can bypass them. What authorizes is the catalog's and lineage's own check on every request
+in the browser, and a person can bypass them. What authorizes is the catalog's own check on every request
 (FGA, estate-admin on the root); the guards keep the UI from offering what will be refused.
 
 ## Fetching data
@@ -238,7 +238,6 @@ every estate:
 | base | service | what the browser sends |
 |---|---|---|
 | `/api/catalog` | the catalog | its own paths below the prefix (`/api/catalog/management/v1/me`, `/api/catalog/management/v1/commit-events?…`, `/api/catalog/v1/table/{id}/query`); the catalog strips the prefix itself (`rask.catalogPublicPrefix`) |
-| `/api/lineage` | lineage | `/api/lineage/admin/dlq…`, the parked deliveries; the Gateway rewrites the prefix to lineage's root |
 
 **The bearer is attached in one place.** `#lib/api/client.ts` takes a provider the app installs once
 (`setBearerProvider`, called by `auth.svelte.ts`), and `upstreamJSON` / `requestJSON` send it on every call;
@@ -269,7 +268,7 @@ page, so a reader that stopped at a first page fails the access specs.
 
 **`#lib/reads.svelte.ts` is the data layer**: `query` (a cached, refreshable read), `query.live` (a cursor that
 advances), and `command` (a write), in the browser. Every `*.api.ts` module (`#lib/remote/`, `#lib/data/remote/`,
-`#lib/admin/remote/`, `#lib/lineage/remote/`, `#lib/live/`, `#lib/storage/remote/`) declares its reads and writes with
+`#lib/admin/remote/`, `#lib/live/`, `#lib/storage/remote/`) declares its reads and writes with
 them, and a component holds a read as `await read()`, `read().current`, `read().refresh()`, and a live cursor as
 `live().current` and `live().error`: a live cursor is no promise, because a template `await` of one held the page's
 render batch open until its first value, and Svelte 5.57.3 read state written in that batch as its old value

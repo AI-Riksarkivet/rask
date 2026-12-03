@@ -9,8 +9,7 @@ A process's own set is its supervisor's (`lakehouse.process.supervision.Supervis
 lifespan or the worker that enters it, so two apps in one process share none. It carries what lets a process recover and
 what its loops do: its store session's exchange and renewal, its secret store's login, its keys' resolves, its OIDC
 refresh, its timers' window claims and its readiness reads. Work that callers drive has a set of its own, so no burst of
-them queues that recovery: the commit turns' reads (`lakehouse.records.commit_turns`) and lineage's calls through the
-catalog.
+them queues that recovery: the commit turns' reads (`lakehouse.records.commit_turns`).
 
 A caller that is cancelled stops waiting at once, so a budget or a shutdown is not held until the call returns. A call
 that has started runs on and keeps its seat until it returns, and one still waiting for a seat is dropped, so a set

@@ -1091,12 +1091,10 @@ func (m *Rask) Lakehouse(
 
 	service, err := cluster.
 		WithExposedPort(2333).
-		WithExposedPort(8000).
 		WithExposedPort(5556).
 		WithExposedPort(9000).
 		AsService(dagger.ContainerAsServiceOpts{Args: []string{"bash", "-c", clusterReady +
 			"kubectl port-forward --address 0.0.0.0 svc/rask-catalog 2333:2333 & " +
-			"kubectl port-forward --address 0.0.0.0 svc/rask-lineage 8000:8000 & " +
 			"kubectl port-forward --address 0.0.0.0 svc/rask-dex 5556:5556 & " +
 			"kubectl port-forward --address 0.0.0.0 svc/rask-rustfs 9000:9000 & wait -n; exit 1"}}).
 		Start(ctx)
@@ -1109,7 +1107,7 @@ func (m *Rask) Lakehouse(
 var (
 	dexClientID  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	k8sAccount   = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?):([a-z0-9]([a-z0-9.-]*[a-z0-9])?)$`)
-	doorAudience = map[string]bool{"rask-catalog": true, "rask-lineage": true}
+	doorAudience = map[string]bool{"rask-catalog": true}
 )
 
 // lakehouseChart is where Lakehouse mounts the release's verified chart archive, which it installs.
@@ -1120,9 +1118,8 @@ const clientAccountLabel = "rask.dev/client-account"
 
 // Lakehouse is a published release the Lakehouse function stood up, for the life of the session.
 type Lakehouse struct {
-	// The lakehouse as one service: the catalog on 2333, lineage on 8000 (its OpenLineage intake is
-	// `POST /api/v1/lineage`), Dex on 5556 and the object store on 9000. Bind it under the in-cluster names,
-	// `rask-catalog`, `rask-lineage`, `rask-dex` and `rask-rustfs`, so a token's issuer (http://rask-dex:5556/dex) and a
+	// The lakehouse as one service: the catalog on 2333, Dex on 5556 and the object store on 9000. Bind it under the
+	// in-cluster names, `rask-catalog`, `rask-dex` and `rask-rustfs`, so a token's issuer (http://rask-dex:5556/dex) and a
 	// vended endpoint resolve as the catalog names them. The estate admin is alice@example.com (password `password`),
 	// whom the Dex fixture serves.
 	Service *dagger.Service
@@ -1132,7 +1129,7 @@ type Lakehouse struct {
 }
 
 // ServiceAccountToken is a token for the ServiceAccount `account` (`<namespace>:<name>`) with the audience of one
-// lakehouse door, `rask-catalog` (the decision door included) or `rask-lineage` (the OpenLineage intake): what the
+// lakehouse door, `rask-catalog` (the decision door included): what the
 // account's pod would project, for a client running outside the cluster. The account is created as the client's own
 // release would render it, labelled as a client's, and holds only what the catalog's doors grant it ([[LH-563]]); an
 // account the release or a fixture renders is refused, so a client cannot act as a lakehouse service. The token lives `duration`: 10m at the least, the API server's floor, and an hour at the most, the longest a door admits.
@@ -1151,7 +1148,7 @@ func (l *Lakehouse) ServiceAccountToken(
 		return nil, fmt.Errorf("account %q is not <namespace>:<serviceaccount>", account)
 	}
 	if !doorAudience[audience] {
-		return nil, fmt.Errorf("audience %q is not a lakehouse door's (rask-catalog, rask-lineage)", audience)
+		return nil, fmt.Errorf("audience %q is not a lakehouse door's (rask-catalog)", audience)
 	}
 	lifetime, err := time.ParseDuration(duration)
 	if err != nil {

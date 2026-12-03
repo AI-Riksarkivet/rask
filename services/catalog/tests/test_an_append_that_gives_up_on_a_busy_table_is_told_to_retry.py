@@ -47,7 +47,7 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
         registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
         holder="$".join(TABLE_ID),
     )
-    table = door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
+    table = door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
     def gives_up(*_args: object, **_kwargs: object) -> None:
         raise OSError(_GAVE_UP)

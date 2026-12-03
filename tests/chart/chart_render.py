@@ -55,9 +55,6 @@ BUS_CIDR = "198.51.100.30/32"
 #: platform states it.
 POSTGRES_HOST = "pg.example.com"
 POSTGRES_CIDR = "198.51.100.40/32"
-#: The graph backend a production render forwards lineage to (ADR 0158), and its address as the platform states it.
-GRAPH_URL = "https://lineage-graph.example.com"
-GRAPH_CIDR = "203.0.113.40/32"
 
 #: The prerequisites a render names: the API the chart checks through `.Capabilities`, the External Secrets Operator
 #: ([[XC-004]]), the NATS bus's address ([[XC-129]]), and the platform's Gateway the routes attach
@@ -110,8 +107,6 @@ PROD_ARGS: tuple[str, ...] = (
     "--set-json", f'openbao.egress=[{{"to":[{{"ipBlock":{{"cidr":"{SECRET_STORE_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":8200}}]}}]',
     "--set-string", f"postgres.externalHost={POSTGRES_HOST}",
     "--set-json", f'postgres.egress=[{{"to":[{{"ipBlock":{{"cidr":"{POSTGRES_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":5432}}]}}]',
-    "--set-string", f"services.lineage.forward.url={GRAPH_URL}",
-    "--set-json", f'services.lineage.forward.egress=[{{"to":[{{"ipBlock":{{"cidr":"{GRAPH_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":443}}]}}]',
     # `--set-json`, so a gate's later `--set-json route.hostnames=[]` replaces it: helm applies every `--set` after every `--set-json`.
     "--set-json", 'route.hostnames=["lance.example.com"]',
     "--set", "image.repository=ghcr.io/example/rask",

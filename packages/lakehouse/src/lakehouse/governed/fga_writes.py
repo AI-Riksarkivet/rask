@@ -78,9 +78,6 @@ TupleOrigin = Literal[
     # there was nothing left to destroy. It also bounds the row: a `drift_repair` revoke is only ever
     # justified by a drift finding, so it can never be evidence of an access decision.
     "drift_repair",
-    # The grants the catalog writes on the namespace it keeps for provenance (ADR 0158): its parent edge and a `writer`
-    # per configured provenance writer. Its own value because no person granted them; the deployment configured them.
-    "provenance_namespace",
     # The parent edge a rename moves when it carries a table into another namespace ([[LH-524]]). Its own value because
     # nobody granted it: the table's grants stay on its uuid, and the rename's control event (`table_renamed`, `from`
     # and `to`) names the move.

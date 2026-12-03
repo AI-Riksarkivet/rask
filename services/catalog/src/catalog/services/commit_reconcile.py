@@ -46,10 +46,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import lineage_emit, run_context, table_objects
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import maintenance_commits, managed_versions, provenance, provenance_namespace
+from catalog.services import maintenance_commits, managed_versions, provenance
 from catalog.services.tables import commits, versions
 from lakehouse.database import Database
-from lakehouse.governed import fga_ids
 from lakehouse.lancekit import auto_cleanup
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.features import flags_from_open_error
@@ -217,7 +216,6 @@ def scan_ref(
     grace: timedelta,
     record_of: Callable[[str, int, str], commit_records.CommitAuthor | None],
     authenticates: bool,
-    unannounced: Callable[[str], bool],
 ) -> RefScan:
     """Every version of ``branch`` after ``mark``, older than ``grace`` and younger than ``horizon``, that the catalog
     holds no record of announcing (``announced``, asked a ref's key and a version). ``root`` is the table at ``location``,
@@ -238,10 +236,7 @@ def scan_ref(
     transaction's uuid is one every reader of the table sees. ``authenticates`` is whether the
     catalog authenticates its callers: where it does, a missing version the catalog recorded no author for was committed
     past every door, and is counted rather than announced, since an announcement must name who made it; so is a version
-    whose transaction cannot be read, or whose operation no door commits. ``unannounced`` answers, for an operation,
-    whether the emitter leaves it unannounced on this table (a row write in the provenance namespace,
-    `catalog.services.provenance_namespace`), which the catalog then records no announcement of and keeps no author for.
-    A version of an operation a door stamps and nothing announces (:data:`_AUTHORED_UNANNOUNCED`, a floor
+    whose transaction cannot be read, or whose operation no door commits. A version of an operation a door stamps and nothing announces (:data:`_AUTHORED_UNANNOUNCED`, a floor
     raise) is confirmed once its author is recorded, and counted otherwise, never announced.
 
     Raises:
@@ -273,7 +268,6 @@ def scan_ref(
         announced=announced,
         record_of=record_of,
         authenticates=authenticates,
-        unannounced=unannounced,
     )
     for version, handle in _versions_after(root, location, branch, mark=mark):
         when = stamped.get(version)
@@ -318,7 +312,6 @@ class _RefReading(BaseModel):
     announced: Callable[[str, int], bool]
     record_of: Callable[[str, int, str], commit_records.CommitAuthor | None]
     authenticates: bool
-    unannounced: Callable[[str], bool]
 
 
 class _VersionFinding(BaseModel):
@@ -341,7 +334,7 @@ def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: in
             log.warning("commit_reconcile_unidentified", extra={"location": reading.location, "branch": reading.branch, "version": version, "error": str(exc)})
             return _VersionFinding(unauthored=True)
         commit = None
-    if commit is None or reading.unannounced(commit.operation):
+    if commit is None:
         return _VersionFinding()
     if commit.operation in _AUTHORED_UNANNOUNCED:
         record = reading.record_of(commit.transaction_uuid, version, reading.key)
@@ -522,7 +515,6 @@ def reconcile_table(
     control, control_so = settings.registry_root, settings.storage_options()
     marks = commit_records.read_marks(control, control_so, table_uuid)
     root = open_dataset(location, storage_options=so.in_clear() or None, session=fresh_session())
-    parent = fga_ids.parent_namespace_id(segments) or ""
     scans: list[RefScan] = []
     unreadable: list[str] = []
     for branch, identifier in _listed_refs(root):
@@ -542,7 +534,6 @@ def reconcile_table(
                         control, control_so, table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
                     ),
                     authenticates=settings.oidc_enabled,
-                    unannounced=lambda operation: provenance_namespace.is_unannounced(parent, operation, settings),
                 )
             )
         except (ReconcileReadError, commit_records.UnreadableAuthorRecordError) as exc:

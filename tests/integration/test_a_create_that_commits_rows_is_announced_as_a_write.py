@@ -24,7 +24,7 @@ import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.callers import person
-from tests.integration.lineage_app import joined_bus, live_catalog
+from tests.integration.live_catalog import catalog_bus, live_catalog
 
 
 _ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -86,7 +86,7 @@ def _facets(event: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize("door", list(DOORS))
 @pytest.mark.parametrize("count", [2, 0], ids=["rows", "no-rows"])
 def test_a_create_that_commits_rows_is_announced_as_a_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, door: str, count: int) -> None:
-    joined_bus(monkeypatch)
+    catalog_bus(monkeypatch)
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, _signed_in("alice"):
         assert httpx.post(f"{catalog_url}/v1/namespace/{_NAMESPACE}/create", json={}, timeout=60).status_code == 200
         DOORS[door](catalog_url, _rows(count))

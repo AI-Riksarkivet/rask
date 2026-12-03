@@ -35,7 +35,7 @@ cleanup() {
   if [ $rc -ne 0 ]; then
     echo "::group::stack diagnostics (failure)"
     kubectl get pods -o wide || true
-    # Dump EVERY not-ready pod, not a hardcoded list. The hardcoded catalog+lineage dump is why two 12-minute
+    # Dump EVERY not-ready pod, not a hardcoded list. A hardcoded dump of the app pods is why two 12-minute
     # CI round-trips told us nothing: the pod actually blocking the stack was OpenFGA, and we never looked at
     # it. A diagnostic that only reports the components you already suspected cannot find a surprise.
     for p in $(kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
@@ -308,7 +308,7 @@ JOB_LOGS="$(mktemp)"
 # Recreate the app pods. Pod DELETE, not `rollout restart`: on a re-run against an existing cluster a rebuilt
 # same-tag image only lands on a freshly-scheduled pod, and delete forces that reschedule to pull the just-loaded
 # digest from the node cache (IfNotPresent) — the kind same-tag staleness fix (memory: kind-same-tag-image-gotcha).
-for d in catalog lineage maintenance-worker console; do
+for d in catalog maintenance-worker console; do
   kubectl delete pods -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$d" \
     --ignore-not-found >/dev/null 2>&1 || true
 done
@@ -318,7 +318,6 @@ done
 # downstream crash-loops and the real cause is buried under a pile of secondary failures.
 kubectl rollout status deploy/"$RELEASE"-openfga --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-catalog --timeout=300s
-kubectl rollout status deploy/"$RELEASE"-lineage --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-maintenance-worker --timeout=300s
 
 # Every running container of a side-loaded image must serve the archive this run built — the definitive proof the whole
@@ -348,8 +347,8 @@ check_fresh
 step "5/8 port-forward the services the suites talk to"
 # A FORWARD FOLLOWS ITS SERVICE'S READY POD. `kubectl port-forward` binds to one pod for its life, and when that pod goes
 # the forward can stay up and drop every connection it accepts (measured on this lane: `RemoteDisconnected` on every call
-# through lineage's forward once a drill had scaled lineage down and back). Criterion 5's drills restart the pods behind
-# six of these, so each forward names the pod it binds, and is restarted once that pod is no longer a ready endpoint of
+# through a service's forward once a drill had scaled it down and back). Criterion 5's drills restart the pods behind
+# each of these, so each forward names the pod it binds, and is restarted once that pod is no longer a ready endpoint of
 # its Service. The loop kills its forward when the lane's cleanup stops it.
 ready_pods() {
   kubectl get endpointslices -l "kubernetes.io/service-name=$1" -o json 2>/dev/null | python3 -c '
@@ -371,7 +370,6 @@ forward() {
     done ) & PF_PIDS+=($!)
 }
 forward "$RELEASE-catalog" 2333:2333 /tmp/pf-cat.log
-forward "$RELEASE-lineage" 18000:8000 /tmp/pf-lin.log
 # The object store fixture's StatefulSet and Service, `rask-rustfs` (deploy/fixtures/rustfs).
 forward "$RELEASE-rustfs" 9900:9000 /tmp/pf-rfs.log
 forward "$RELEASE-dex" 5556:5556 /tmp/pf-dex.log
@@ -383,13 +381,12 @@ forward rask-nats 4222:4222 /tmp/pf-nats.log
 kubectl -n observability port-forward svc/greptimedb 24000:4000 >>/tmp/pf-greptime.log 2>&1 & PF_PIDS+=($!)
 for i in $(seq 1 40); do
   c=$(curl -s -o /dev/null -w '%{http_code}' -m2 http://localhost:2333/livez 2>/dev/null || true)
-  l=$(curl -s -o /dev/null -w '%{http_code}' -m2 http://localhost:18000/livez 2>/dev/null || true)
   d=$(curl -s -o /dev/null -w '%{http_code}' -m2 http://localhost:5556/dex/.well-known/openid-configuration 2>/dev/null || true)
-  [ "$c" = "200" ] && [ "$l" = "200" ] && [ "$d" = "200" ] && break
+  [ "$c" = "200" ] && [ "$d" = "200" ] && break
   sleep 2
 done
-echo "   catalog=$c lineage=$l dex=$d"
-[ "$c" = "200" ] && [ "$l" = "200" ] && [ "$d" = "200" ] || { echo "!! services never became ready"; exit 1; }
+echo "   catalog=$c dex=$d"
+[ "$c" = "200" ] && [ "$d" = "200" ] || { echo "!! services never became ready"; exit 1; }
 
 step "6/8 mint the suites' own store identity"
 # NO ROOT PAIR LEAVES THE STORE ([[XC-081]]). The #3-B data buckets are the provisioning hook's (`catalog.multibase.dataBases`,
@@ -482,7 +479,6 @@ export LANCE_E2E_CATALOG_URL=http://localhost:2333
 # The same catalog under the names the lifecycle and governance suites read.
 export LANCE_REST_E2E_URL=http://localhost:2333
 export LANCE_E2E_AUTH_SERVER=http://localhost:2333
-export LANCE_E2E_LINEAGE_URL=http://localhost:18000
 export LANCE_E2E_GREPTIME_URL=http://localhost:24000
 # WITH the /dex path prefix — that is what every suite defaults to, and what Dex actually serves the OIDC
 # discovery document under. Exporting the bare host OVERRODE the correct default with a broken one, so the
@@ -492,21 +488,20 @@ export LANCE_E2E_FGA=http://localhost:8081
 # The store the tenant above was seeded in, so every suite that reads OpenFGA reads that one.
 export LANCE_E2E_FGA_STORE_ID="$SID"
 export LANCE_E2E_PROJECT="$PROJECT"
-# The warehouse the suites create their namespaces in: the first segment of each name (`topology.create_top_level`,
-# `outbox_probe`).
+# The warehouse the suites create their namespaces in: the first segment of each name (`topology.create_top_level`).
 export LANCE_E2E_WAREHOUSE="$WAREHOUSE"
 export LANCE_E2E_BASE_A="$BASE_A"
 export LANCE_E2E_BASE_B="$BASE_B"
-export LANCE_E2E_OUTBOX_URI="s3://lance-catalog/_lineage_outbox"
 # Phase 1's criteria: the bus they read and publish on, and the release whose ServiceAccounts sign.
 export LANCE_E2E_NATS_URL=nats://localhost:4222
 export LANCE_E2E_RELEASE="$RELEASE"
-# Criterion 2's service identity: the lineage service's account, for the audience the catalog's own door checks.
+# Criterion 2's service identity: the console's account, which no tuple names, for the audience the catalog's own door
+# checks.
 SA_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_SA_AUDIENCE")].value}')"
 # Minted for an hour, the longest lifetime a door admits (`auth.serviceAccountMaxTokenSeconds`), and minted again before
 # the session that presents it, so the token is young whatever the first session took.
 mint_service_token() {
-  SERVICE_TOKEN="$(kubectl create token "$RELEASE-sa-lineage" --audience "$SA_AUDIENCE" --duration 1h)" || { echo "!! could not mint a $SA_AUDIENCE token for $RELEASE-sa-lineage"; exit 1; }
+  SERVICE_TOKEN="$(kubectl create token "$RELEASE-sa-console" --audience "$SA_AUDIENCE" --duration 1h)" || { echo "!! could not mint a $SA_AUDIENCE token for $RELEASE-sa-console"; exit 1; }
   keep service-token "$SERVICE_TOKEN"
 }
 mint_service_token

@@ -25,8 +25,8 @@ them survived the first extraction:
     else's permissions, so every service but the catalog resolves read-only and fails closed against an estate that
     has not been bootstrapped. Reading which store exists is not authoring one, which is the distinction
     `fga_provision.resolve` exists for.
-  * **`on_failure`** (`BootFailure`) — whether a failed build takes the pod down. `catalog` and `lineage`
-    wrap neither construction in a `try` and therefore crash on boot; that is deliberate and it is
+  * **`on_failure`** (`BootFailure`) — whether a failed build takes the pod down. `catalog`
+    wraps neither construction in a `try` and therefore crashes on boot; that is deliberate and it is
     the only signal an operator watches. Defaulting them into the swallowing posture would convert a
     CrashLoopBackOff into a fleet of pods serving 503, which looks healthy from every angle.
 
@@ -55,7 +55,6 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from openfga_sdk import OpenFgaClient
 
-    from lakehouse.governed.decider import AccessDecider
     from lakehouse.governed.idp_identity import IdpVerifier
     from lakehouse.governed.settings import FgaSettings, GovernedAuthSettings, OidcProvider
     from lakehouse.process.own_threads import ThreadSet
@@ -158,10 +157,7 @@ async def attach_auth(
     model_role: ModelRole = ModelRole.READER,
     on_failure: BootFailure = BootFailure.SERVE_UNAVAILABLE,
 ) -> None:
-    """Put `app.state.oidc`, `app.state.sa_oidc`, `app.state.fga` and `app.state.decider` in place when configured, and None otherwise.
-
-    `app.state.decider` answers every gate's authorization question: the catalog's decision door for a service
-    configured with `fga_decider_url`, which then has no `app.state.fga`, or the store through `app.state.fga`.
+    """Put `app.state.oidc`, `app.state.sa_oidc` and `app.state.fga` in place when configured, and None otherwise.
 
     Each verifier's keys are fetched here and then again on a loop of ``loops`` (`OIDCVerifier.refresh_forever`), so a
     request reads keys already held and an identity-provider outage serves the last good ones.
@@ -178,7 +174,6 @@ async def attach_auth(
     app.state.oidc = None
     app.state.sa_oidc = None
     app.state.fga = None
-    app.state.decider = None
     providers = settings.oidc_person_providers
     if settings.oidc_enabled and providers:
         try:
@@ -195,15 +190,7 @@ async def attach_auth(
             raise
         log.exception("service_account_verifier_build_failed", extra={"service": service})
 
-    app.state.decider = build_catalog_decider(settings, service=service)
-    if app.state.decider is not None:
-        return
-    client = await build_fga_client(settings, service=service, threads=loops.threads, model_role=model_role, on_failure=on_failure)
-    if client is not None:
-        from lakehouse.governed.decider import OpenFgaDecider
-
-        app.state.fga = client
-        app.state.decider = OpenFgaDecider(client)
+    app.state.fga = await build_fga_client(settings, service=service, threads=loops.threads, model_role=model_role, on_failure=on_failure)
 
 
 def person_verifier(settings: GovernedAuthSettings, providers: Sequence[OidcProvider], audience: str) -> IdpVerifier:
@@ -283,29 +270,6 @@ async def _attach_service_account_verifier(app: FastAPI, settings: GovernedAuthS
         log.info("service_account_verifier_ready", extra={"service": service, "issuer": sa_issuer})
 
 
-def build_catalog_decider(settings: FgaSettings, *, service: str) -> AccessDecider | None:
-    """The catalog's decision door for a service that writes no tuple, or `None` for one of the store's clients ([[LH-442]]).
-
-    A service given `fga_decider_url` builds no OpenFGA client at all, so it holds no credential that could write a
-    tuple. Nothing is fetched here: the first gated request asks, and a refusal there is a 503 that names the cause in
-    this pod's log (`decision_refused`).
-    """
-    if not (settings.fga_enabled and settings.fga_decider_url):
-        return None
-    from lakehouse.governed.decider import CatalogDecider
-    from lakehouse.governed.machine_identity import read_identity_token
-
-    token_file = settings.fga_decider_token_file
-    if not token_file:
-        raise ValueError(f"{service}: RASK_FGA_DECIDER_URL is set but RASK_FGA_DECIDER_TOKEN_FILE is not; the catalog would refuse every decision")
-
-    def token() -> str:
-        return read_identity_token(token_file)
-
-    log.info("authorization_decider_ready", extra={"service": service, "decider_url": settings.fga_decider_url})
-    return CatalogDecider(settings.fga_decider_url, token=token, timeout_seconds=settings.fga_timeout_seconds)
-
-
 def openfga_dependency(app: FastAPI, *, required: bool) -> list[Dependency]:
     """OpenFGA, read under the client this process holds (``app.state.fga``), or nothing when it asks OpenFGA nothing."""
     fga = getattr(app.state, "fga", None)
@@ -316,7 +280,6 @@ __all__ = [
     "BootFailure",
     "ModelRole",
     "attach_auth",
-    "build_catalog_decider",
     "build_fga_client",
     "openfga_dependency",
     "person_verifier",

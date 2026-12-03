@@ -1,35 +1,27 @@
 /**
- * Layered layout for the lineage DAG — the ordering step the graph was missing.
+ * Layered layout for a directed graph: the console's one placer, which the access graphs lay out with.
  *
- * **Why not a force layout.** Lineage is a DAG whose edges carry direction: `derived_from` means
- * an input precedes what was derived from it. A force simulation treats edges as springs and has no notion
- * of direction, so it settles into a blob and destroys the left-to-right derivation reading — the one
- * thing a lineage graph is for. It is also non-deterministic (a different arrangement every load, so
- * no spatial memory) and animated (it visibly settles). d3-force is the right tool for undirected,
- * clustered graphs; this is not one.
+ * **Why not a force layout.** These graphs carry direction (subjects on the left, the resources they
+ * reach on the right). A force simulation treats edges as springs and has no notion of direction, so
+ * it settles into a blob and destroys the left-to-right reading. It is also non-deterministic (a
+ * different arrangement every load, so no spatial memory) and animated (it visibly settles). d3-force
+ * is the right tool for undirected, clustered graphs; these are not.
  *
  * **Why not dagre or ELK.** They are the correct family — Sugiyama layered layout — and would be
  * better than this at scale. They do not fit: `@dagrejs/dagre` unpacks to 1.1 MB and elkjs to 7.9 MB,
- * for a graph the store caps at 60 nodes (`MAX_GRAPH`). The part actually missing was one phase of the algorithm, not the whole
- * library. If the cap is ever lifted past a few hundred nodes, dagre behind a dynamic import is the
- * upgrade — it also does proper coordinate assignment and routes long edges through dummy nodes,
- * which this deliberately does not.
+ * for graphs of tens of nodes, and the part a layered layout needs here is one phase of the
+ * algorithm, not the whole library. If graphs grow past a few hundred nodes, dagre behind a dynamic
+ * import is the upgrade — it also does proper coordinate assignment and routes long edges through
+ * dummy nodes, which this deliberately does not.
  *
- * **What was wrong before.** The old placer did layer ASSIGNMENT correctly (longest-path depth) and
- * then placed nodes within a layer in *iteration order*. Nothing tried to put connected nodes near
- * each other, so edges crossed arbitrarily — that is the whole of "the graph looks weird". It also
- * packed every depth-0 node into a `ceil(sqrt(n))` grid spanning several columns, which fixed a real
- * problem (60 roots stacked in one column is a 6,600 px tower) by creating another: roots scattered
- * over four columns fan their edges diagonally across the canvas.
+ * **What this does**, in the classic three phases:
  *
- * **What this does instead**, in the classic three phases:
- *
- *  1. **Partition.** Nodes with no edges at all are not part of the DAG and are the majority of a real
- *     estate. They are parked in a compact grid below the graph instead of padding its first column.
- *  2. **Layer** by longest-path depth (unchanged — it was correct).
+ *  1. **Partition.** Nodes with no edges at all are not part of the layered graph. They are placed in
+ *     a compact grid below it instead of padding its first column.
+ *  2. **Layer** by the caller's `depthOf`, its graph's own column for each node.
  *  3. **Order** within each layer by the barycentre of each node's neighbours in the previous layer,
- *     swept forward then backward a few times. This is Sugiyama's crossing-minimisation phase and the
- *     step that was missing.
+ *     swept forward then backward a few times. This is Sugiyama's crossing-minimisation phase: without
+ *     it nothing puts connected nodes near one another, and edges cross arbitrarily.
  */
 /**
  * The minimum an edge must carry to be laid out. Declared structurally rather than importing
@@ -74,8 +66,8 @@ export function layout(
 		degree.set(e.target, (degree.get(e.target) ?? 0) + 1);
 	}
 
-	// (1) PARTITION. An isolated table is not part of the derivation story and must not stretch the
-	// graph's first column; the old sqrt-grid mixed the two and scattered the real roots.
+	// (1) PARTITION. An isolated node is not part of the layered graph and must not stretch its first
+	// column.
 	const connected = ids.filter((id) => (degree.get(id) ?? 0) > 0);
 	const isolated = ids.filter((id) => (degree.get(id) ?? 0) === 0);
 
@@ -131,11 +123,10 @@ export function layout(
 		layer.forEach((id, i) => placed.set(id, { x: X0 + d * COL_W, y: Y0 + offset + i * ROW_H }));
 	});
 
-	// Isolated nodes: a compact grid parked BELOW the graph, roughly as wide as the graph is — but
-	// never narrower than a square block. `layers.length` alone is 0 when the estate has NO edges at
-	// all (a fresh lakehouse, before any OpenLineage event has landed), which collapsed the grid to a
-	// single column and rebuilt the exact tower this partition exists to prevent: 60 datasets became
-	// one 6,600 px strip, and 120 fell outside the fitView gutters entirely.
+	// Isolated nodes: a compact grid BELOW the graph, roughly as wide as the graph is — but never
+	// narrower than a square block. `layers.length` alone is 0 when the graph has NO edges at all,
+	// which would collapse the grid to a single column, the tower this partition exists to prevent:
+	// 60 nodes make one 6,600 px strip, and 120 fall outside the fitView gutters entirely.
 	const isoCols = Math.max(1, layers.length, Math.ceil(Math.sqrt(isolated.length)));
 	const graphBottom = Y0 + tallest * ROW_H + ROW_H;
 	isolated.forEach((id, i) => {

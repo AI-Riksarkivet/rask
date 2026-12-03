@@ -1374,7 +1374,6 @@ def test_a_commit_whose_author_record_cannot_be_read_is_neither_announced_nor_co
                 settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
             ),
             authenticates=True,
-            unannounced=lambda _operation: False,
         )
 
 
@@ -1402,7 +1401,6 @@ def test_a_main_ref_with_nothing_after_its_mark_is_answered_from_one_listing_of_
         grace=timedelta(0),
         record_of=unread,
         authenticates=True,
-        unannounced=unread,
     )
 
     assert scan == commit_reconcile.RefScan(branch=None, branch_identifier=None, mark=head)
@@ -1457,7 +1455,6 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
             settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
         ),
         authenticates=True,
-        unannounced=lambda _operation: False,
     )
     assert (scan.unauthored, [(commit.version, commit.author) for commit in scan.missing]) == ((taken,), [(taken + 1, "dex~alice")])
     # The record that signs nothing there is forgotten with the version it was counted for.

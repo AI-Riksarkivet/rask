@@ -16,9 +16,9 @@ MEASURED LIVE 2026-09-08, and the measurement refuted the row's first version, w
 
 Not one dataset hides below the bound. The 59 stopped prefixes of the primary bucket were 49
 `models/<run>/<id>/` training artefacts and 10 `_lineage_outbox/<event>.json/<id>/` bookkeeping
-entries — `_lineage_outbox` being the only one of the five control prefixes the walk did not skip.
+entries, a control prefix the walk did not skip on that release.
 
-Walking the outbox also RACED ITS DRAIN: it is emptied continuously, so a directory named by one
+Walking that prefix also RACED ITS DRAIN: it was emptied continuously, so a directory named by one
 listing was gone before the descent, and a depth-4 walk died `FileNotFoundError`. The scan catches per BUCKET, so
 that one vanished sub-prefix cost a whole bucket its scan.
 
@@ -133,21 +133,10 @@ def test_the_reconciler_walks_the_configured_bound(tmp_path: Path, monkeypatch: 
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize(
-    "control_dir",
-    [
-        pytest.param("_lineage_outbox/ev@COMPLETE.json/0cadeb18", id="lineage-outbox"),
-        pytest.param("_backups/control/20260914T163435Z/registry/deep/deeper", id="backups"),
-    ],
-)
-def test_a_control_prefix_is_never_walked(tmp_path: Path, control_dir: str) -> None:
+def test_a_control_prefix_is_never_walked(tmp_path: Path) -> None:
     """Control-plane bookkeeping holds no dataset, so the walk must not file it as an unscanned subtree, nor report the
-    catalog's `__manifest` or a loose file as one.
-
-    `_lineage_outbox` is in the same class as `_warehouses` and `_trash`. Measured 2026-09-08 on the
-    deployed estate: 10 of the primary bucket's 59 truncated prefixes were
-    `_lineage_outbox/<event>.json/<id>/` — dead ends filed as `IncompleteScan`, which BLOCKS the purge
-    for a coverage gap that cannot exist. No dataset is ever written under it.
+    catalog's `__manifest` or a loose file as one: a dead end filed as `IncompleteScan` BLOCKS the purge for a coverage
+    gap that cannot exist.
 
     `_backups` holds the snapshots `scripts/control_root_backup.py` writes as
     `_backups/control/<timestamp>/…`, which nest deeper than `discovery_max_depth`. Measured on the
@@ -157,13 +146,13 @@ def test_a_control_prefix_is_never_walked(tmp_path: Path, control_dir: str) -> N
     dataset nested too deep; what is not a coverage gap is failing to reach into a directory no dataset
     may live in.
     """
-    (tmp_path / control_dir).mkdir(parents=True)
+    (tmp_path / "_backups/control/20260914T163435Z/registry/deep/deeper").mkdir(parents=True)
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "real.lance"))
     # The catalog's own `__manifest` is a Lance dataset too, and a loose file is no dataset: neither is reported.
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "__manifest"))
     (tmp_path / "loose.txt").write_text("not a dataset")
 
-    # The bound is set so that DESCENDING would truncate: each control directory's second level sits
+    # The bound is set so that DESCENDING would truncate: the control directory's second level sits
     # at depth 2 and has a child. A walk that skips the prefix truncates nothing; one that enters it
     # files a dead end. Without this the assertion passes on any bound deep enough to exhaust the tree.
     result = discover_datasets(pafs.LocalFileSystem(), str(tmp_path), max_depth=2)

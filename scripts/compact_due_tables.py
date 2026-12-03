@@ -8,11 +8,11 @@ bring-your-own and lives outside this repository. This script is the same caller
 estate that has no such job: it reads the list as the bearer it is given, and runs Lance's own compaction protocol
 (``Compaction.plan``, each task, ``Compaction.commit``: a ``ReserveFragments`` and a ``Rewrite``) on every table the
 list names, at the fragment size the winning policy set. Stable row ids survive a compaction
-(`lance_docs/lance/format/table/row_id_lineage.md`), so no cursor on lineage's record (its forwarder's) moves.
+(`lance_docs/lance/format/table/row_id_lineage.md`), so a reader's cursor on a table's ``_rowid`` does not move.
 
-Why a person would run it: every commit to a provenance table adds a fragment, and each ``_rowid``-filtered read of
-one costs per fragment. Measured on the dev estate 2026-11-13, ``provenance$events`` at 935 fragments answered such a
-read in 213 ms against 12 ms at 2.
+Why a person would run it: every commit to a table adds a fragment, and each ``_rowid``-filtered read of one costs per
+fragment. Measured on the dev estate 2026-11-13, a table at 935 fragments answered such a read in 213 ms against 12 ms
+at 2.
 
 It compacts and does nothing else: index work the list names is the index owner's build, and version expiry is
 maintenance's, which the catalog's announcement of each compaction commit sets off.
@@ -20,7 +20,7 @@ maintenance's, which the catalog's announcement of each compaction commit sets o
 Usage::
 
     uv run python scripts/compact_due_tables.py --token-file <a file holding the person's OIDC id_token>
-    uv run python scripts/compact_due_tables.py --catalog-url http://localhost:8080/api/catalog --only 'lance_catalog$provenance'
+    uv run python scripts/compact_due_tables.py --catalog-url http://localhost:8080/api/catalog --only 'acme$raw'
 
 The bearer is read from a file, never from the environment or an argument: either is readable by every process of the
 same user. With no ``--token-file`` the run sends no bearer, for an auth-off local stack.

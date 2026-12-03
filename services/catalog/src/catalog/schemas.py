@@ -1,6 +1,6 @@
 """Catalog wire schemas — the request/response + value Pydantic models the API exposes.
 
-Gathered here (mirroring ``services/lineage/schemas.py``) instead of scattered inline across the endpoint
+Gathered here instead of scattered inline across the endpoint
 modules, so the wire contract has one home and the endpoints stay routing-only. Grouped by concern. Class
 names are the OpenAPI schema names, so they are preserved verbatim on any move.
 

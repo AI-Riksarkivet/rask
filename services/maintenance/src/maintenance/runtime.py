@@ -151,9 +151,7 @@ async def collaborators(app: FastAPI, settings: MaintenanceSettings, loops: Supe
             job_namespace=settings.lineage_job_namespace,
             dataset_namespace=settings.lineage_dataset_namespace,
             timeout_seconds=settings.publish_timeout_seconds,
-            outbox_uri=settings.lineage_outbox_uri,
-            storage_options=settings.storage_options,
-            # The SAME identity this service presents at the catalog's service door, so the graph and the
+            # The SAME identity this service presents at the catalog's service door, so a reader of the topic and the
             # catalog cannot disagree about who maintained a dataset. A signer must sign as it: the emitter refuses to
             # be built with a key for any other identity.
             author=settings.catalog_service_identity,

@@ -1,6 +1,6 @@
 """Shared object-store plumbing for the services: pyarrow-filesystem resolution + Lance storage options.
 
-One home for the ``storage_options`` → ``pyarrow.fs`` translation that the outbox, the warehouse registry,
+One home for the ``storage_options`` → ``pyarrow.fs`` translation that the warehouse registry,
 the dataset-relocation path and the compaction sweep all need — and
 for building the lance-style ``storage_options`` itself, so the path-style/allow-http keys can never
 drift per-service (audit 2026-07-15: compaction's hand-rolled copy had already dropped

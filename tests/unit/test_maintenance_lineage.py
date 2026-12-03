@@ -1,8 +1,8 @@
 """Unit tests for compaction → lineage emission (#7b + §4 failure visibility) — infra-free.
 
 Drives the async emit with stdlib ``asyncio.run`` (the project convention). Covers:
-* the OpenLineage maintenance-event shapes (COMPLETE and FAIL) **round-tripped through the lineage
-  ``RunEvent`` model** — the cross-service wire contract,
+* the OpenLineage maintenance-event shapes (COMPLETE and FAIL) as a reader of the topic finds them (the wire is held
+  to the OpenLineage schema by `tests/unit/test_openlineage_spec_conformance.py`),
 * that a pass's emit never raises, even for an emitter that predates the FAIL protocol (which dataset gets which
   event is `services/maintenance/tests/test_a_pass_emits_each_dataset_on_its_lane.py`'s), and that a pass is named
   only by the table its manifest row named,
@@ -13,18 +13,11 @@ Drives the async emit with stdlib ``asyncio.run`` (the project convention). Cove
 """
 
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
-from lakehouse.events.bus import BusUnavailableError
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.storage.options import StorageOptions
-from lineage.models import RunEvent
 from maintenance.core.lineage_emit import (
     EXPIRE_VERSIONS,
     UNRESOLVED,
@@ -38,8 +31,6 @@ from maintenance.core.lineage_emit import (
 from maintenance.services.expiry import DatasetResult, FailedAt
 from maintenance.services.table_pass import emit_pass_lineage
 from tests.bus_double import BusDouble
-from tests.undelivered_counts import counting, undelivered_counts
-from tests.unit.no_store_session import no_store_session
 
 
 # --------------------------------------------------------------------------- #
@@ -47,10 +38,10 @@ from tests.unit.no_store_session import no_store_session
 # --------------------------------------------------------------------------- #
 
 
-def test_maintenance_event_round_trips_through_lineage_run_event() -> None:
-    # The wire contract: the lineage service must parse a compaction event as a successful, input-less run on
-    # the dataset — so it records the run and asserts no edge (nothing was derived from anything). Its run carries no
-    # `nominalTime`: a pass is no schedule time of the table's run (ADR 0180).
+def test_a_maintenance_event_is_a_completed_input_less_run_on_the_dataset() -> None:
+    # A reader of the topic finds a pass as a completed, input-less run on the dataset, so it derives no edge: nothing
+    # was derived from anything. Its run carries no `nominalTime`: a pass is no schedule time of the table's run
+    # (ADR 0180).
     event = build_maintenance_event(
         table_id="cleaned$features",
         namespace="cleaned",
@@ -58,16 +49,14 @@ def test_maintenance_event_round_trips_through_lineage_run_event() -> None:
         run_id="r2",
         event_time="2026-06-30T00:00:00Z",
     )
-    parsed = RunEvent.model_validate(event)
-    assert parsed.is_success
-    assert parsed.operation == EXPIRE_VERSIONS
-    assert [d.name for d in parsed.outputs] == ["cleaned$features"]
-    assert parsed.inputs == []
+    assert (event["eventType"], event["run"]["facets"]["rask_lance"]["operation"]) == ("COMPLETE", EXPIRE_VERSIONS)
+    assert [d["name"] for d in event["outputs"]] == ["cleaned$features"]
+    assert event.get("inputs", []) == []
     assert set(event["run"]["facets"]) == {"rask_lance"}
 
 
 # --------------------------------------------------------------------------- #
-# FAIL event shape + the cross-service wire contract (§4 failure visibility)
+# FAIL event shape (§4 failure visibility)
 # --------------------------------------------------------------------------- #
 
 
@@ -84,16 +73,13 @@ def _fail_event(**overrides: Any) -> dict[str, Any]:
     return build_maintenance_fail_event(**kwargs)
 
 
-def test_fail_event_round_trips_through_lineage_run_event() -> None:
-    # The wire contract: lineage parses it as a FAILED run on the dataset, which the feed records and which
-    # asserts no edge, because a failed run derived nothing.
+def test_a_fail_event_is_a_failed_run_on_the_dataset_naming_its_error() -> None:
+    # A FAILED run on the dataset, which derives no edge, because a failed run derived nothing.
     event = _fail_event()
-    parsed = RunEvent.model_validate(event)
     assert set(event["run"]["facets"]) == {"errorMessage", "rask_lance"}
-    assert not parsed.is_success
-    assert parsed.operation == EXPIRE_VERSIONS
-    assert [d.name for d in parsed.outputs] == ["ns$table"]
-    assert parsed.run.facets["errorMessage"]["message"] == "maintain: Commit conflict for version 42"
+    assert (event["eventType"], event["run"]["facets"]["rask_lance"]["operation"]) == ("FAIL", EXPIRE_VERSIONS)
+    assert [d["name"] for d in event["outputs"]] == ["ns$table"]
+    assert event["run"]["facets"]["errorMessage"]["message"] == "maintain: Commit conflict for version 42"
 
 
 def test_fail_event_caps_the_error_message() -> None:
@@ -200,51 +186,9 @@ def test_the_emitter_publishes_on_its_configured_topic() -> None:
     assert payload["run"]["facets"]["rask_lance"]["operation"] == EXPIRE_VERSIONS
 
 
-@pytest.mark.parametrize(
-    ("outbox_at", "storage_options", "staged"),
-    [
-        pytest.param("lineage-outbox", None, True, id="the-outbox-holds-it"),
-        pytest.param("occupied/lineage-outbox", None, False, id="the-stage-fails"),
-        pytest.param("lineage-outbox", no_store_session, False, id="the-store-session-is-gone"),
-    ],
-)
-def test_the_emitter_swallows_a_failed_publish_and_says_whether_the_outbox_holds_it(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    outbox_at: str,
-    storage_options: Callable[[], StorageOptions] | None,
-    staged: bool,
-) -> None:
-    """A bus outage never fails a maintenance pass, and the line it logs says whether the relay can still
-    deliver the event ([[LH-573]]). The failure is counted the same way, on a series the emitter created at 0 when it
-    was built, so the first one is an increase an alert reads."""
-    reader = InMemoryMetricReader()
-    counting(monkeypatch, MeterProvider(metric_readers=[reader]))
-    (tmp_path / "occupied").write_text("a file where the outbox's directory would be")
-    emitter = BusMaintenanceEmitter(
-        BusDouble(failing=BusUnavailableError("this process is not connected to the bus")),
-        topic="t",
-        job_namespace="compaction",
-        timeout_seconds=5.0,
-        dataset_namespace="lance-namespace://localhost/api/catalog",
-        outbox_uri=f"file://{tmp_path}/{outbox_at}",
-        storage_options=storage_options,
-    )
-
-    at_start = undelivered_counts(reader, service="maintenance", lane="lineage")
-
-    asyncio.run(emitter.emit_maintenance(table_id="ns$a"))
-
-    assert [getattr(record, "staged", None) for record in caplog.records if record.getMessage() == "maintenance_publish_failed"] == [staged]
-    nothing = {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0}
-    after = undelivered_counts(reader, service="maintenance", lane="lineage")
-    assert (at_start, after) == (nothing, nothing | {("publish", "true" if staged else "false"): 1})
-
-
 def test_fail_run_id_is_deterministic_per_dataset_and_complete_stays_random() -> None:
-    # The flood guard (§4): every tick's FAIL for the same dataset carries the SAME run id, so the graph
-    # MERGEs one (:Run) node and /events dedups the redelivered terminal — while COMPLETE keeps uuid4
+    # The flood guard (§4): every tick's FAIL for the same dataset carries the SAME run id, so a reader of the topic
+    # keys them to one run — while COMPLETE keeps uuid4
     # (each materially-compacting tick IS a distinct run; §4 says do NOT change that).
     bus = BusDouble()
     emitter = BusMaintenanceEmitter(

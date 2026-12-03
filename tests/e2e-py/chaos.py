@@ -10,7 +10,7 @@ sent before it is gone measures the old pod, not the outage (`docs/agents/lesson
 running again.
 
 EACH DEPENDENCY IS TAKEN DOWN THE WAY ITS OUTAGE LOOKS, without destroying what it holds. A store with a volume (the
-object store, the bus) and a stateless server (OpenFGA, lineage) are scaled to zero. The dev issuer and the dev secret
+object store, the bus) and a stateless server (OpenFGA) are scaled to zero. The dev issuer and the dev secret
 store keep their state in memory, so a new pod would be a new signing key or an empty store: the issuer's Service is cut
 from its pod instead, and the secret store is sealed in place, the outage a Vault-shaped store really has. The catalog
 is killed with SIGKILL from inside its container, which reaches uvicorn because the image's tini, not uvicorn, is the
@@ -44,13 +44,12 @@ SETTLE_SECONDS = float(os.environ.get("LANCE_E2E_CHAOS_SETTLE_SECONDS", "300"))
 
 #: The release's own workloads.
 CATALOG = f"{RELEASE}-catalog"
-LINEAGE = f"{RELEASE}-lineage"
 OPENFGA = f"{RELEASE}-openfga"
 #: The release's workloads whose own connection to the bus the drills' readings depend on, and which ride out a bus
-#: outage in-process (`lakehouse.events.bus`): the catalog announces and follows its control lane, lineage records and relays.
+#: outage in-process (`lakehouse.events.bus`): the catalog announces and follows its control lane.
 #: The maintenance worker holds a connection of its own too, but a replica in the middle of a pass when the outage
 #: outlasts its ack wait ends itself (ADR 0198), so a drill holds it to its consumer delivering again instead.
-BUS_CLIENTS = (CATALOG, LINEAGE)
+BUS_CLIENTS = (CATALOG,)
 #: The dev fixtures standing in for the platform's dependencies.
 #: The object store's StatefulSet (`deploy/fixtures/rustfs`), which the store drill scales to zero.
 STORE = os.environ.get("LANCE_E2E_STORE_WORKLOAD", "rask-rustfs")

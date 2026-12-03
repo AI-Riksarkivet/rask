@@ -1,37 +1,34 @@
 """A check-only service asks the catalog's decision door and is answered only inside the scope it is granted ([[LH-442]], [[LH-563]]).
 
-OpenFGA authorizes none of its callers, so a service holding an OpenFGA token can write any tuple. The services that
-only check hold none and ask the catalog: `lakehouse.governed.decider.CatalogDecider`, presenting the pod's projected
+OpenFGA authorizes none of its callers, so a service holding an OpenFGA token can write any tuple. A client service that
+only checks holds none and asks the catalog's decision door over HTTP, as a client would, presenting its pod's projected
 `rask-catalog` token, against the real catalog app on a real socket, every decision the real model's on an OpenFGA store
 of the test's own.
 
-A service's scope is a grant to its own identity. Lineage serves every tenant and holds `decider` and `governance_prober`
-on the estate root, as the catalog's declaration writes them. A service serving one tenant holds `decider` on that
+A service's scope is a grant to its own identity. A service serving every tenant holds `decider` on the estate root,
+which the estate admin grants at the tuple door. A service serving one tenant holds `decider` on that
 tenant's project alone, granted by the project's admin at the project's access door, and is answered about the
 project's tables: another project's table is answered refused, exactly as a table that does not exist is, so the service
 learns nothing outside its scope. A notifier holds `member_expander` on the estate root, which the estate admin grants at
 the tuple door. What may be asked is closed: a role such as `writer` is not a question a decision answers, and neither is
 a decision rung. The door refuses a route its caller holds no rung for 403 (code 15) and a question it does not answer
-400 (code 13), and every refusal reaches the service as `ServiceUnavailableError`, its gates' 503.
+400 (code 13), each as a problem body carrying that code.
 
 Arranged through the doors on a `dir` catalog: two projects, each holding one warehouse, whose record, project edge and
 own catalog row are written where the warehouse door writes them (the door provisions a bucket), a namespace in it
 through the namespace door and one table.
 """
 
-import json
-import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
 import httpx
 import pytest
-from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
-from lakehouse.governed.decider import CatalogDecider, TableDecision
+from lakehouse.governed.decider import DECISIONS_PREFIX, DecisionCheckResult, DecisionListUsersResult, TableDecision
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
 from tests import served_warehouses
@@ -44,10 +41,8 @@ from tests.postgres_server import PostgresDatabase
 ACME, BETA = "acme", "beta"
 _TENANTS: Final = frozendict({ACME: ("wh-acme", "wh-acme$lake"), BETA: ("wh-beta", "wh-beta$far")})
 LAKE, FAR = "wh-acme$lake$t", "wh-beta$far$t"
-#: The accounts that ask: lineage, a service of acme's and a notifier.
-LINEAGE, ACME_SERVICE, NOTIFIER = "rask-sa-lineage", "rask-sa-acme-service", "rask-sa-a-notifier"
-#: A table uuid no table holds and no tuple names.
-_STRAY = "table:00000000-0000-4000-8000-000000000000"
+#: The accounts that ask: a service serving every tenant, a service of acme's and a notifier.
+ESTATE_SERVICE, ACME_SERVICE, NOTIFIER = "rask-sa-an-estate-service", "rask-sa-acme-service", "rask-sa-a-notifier"
 
 
 def _account(sa: str) -> str:
@@ -96,14 +91,11 @@ _FORBIDDEN, _MALFORMED = Refused(status=403, code=15), Refused(status=400, code=
 def _arrange(url: str, store: Any, dex_issuer: Any, database_url: str) -> dict[str, tuple[str, str]]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
     """root, the estate admin as the catalog's declaration grants it, makes both tenants through the doors (each warehouse as
     its create door provisions one, in the catalog's database at ``database_url``) and grants bob reading both tables and
-    acme's membership; acme's admin grants acme's service the asking on acme, and the estate admin grants a notifier the
-    expansion of members at the tuple door."""
+    acme's membership; acme's admin grants acme's service the asking on acme, and the estate admin grants a service serving
+    every tenant the asking and a notifier the expansion of members at the tuple door."""
     from catalog.core.config import get_settings
 
-    store.write(
-        (user_object("dex~root"), "admin", "estate:rask"),
-        *((user_object(_account(LINEAGE)), role, "estate:rask") for role in ("decider", "governance_prober")),
-    )
+    store.write((user_object("dex~root"), "admin", "estate:rask"))
     settings = get_settings()
     root = {"Authorization": f"Bearer {dex_issuer.mint('root', connector='local', audience='lance-catalog')}"}
     uuids: dict[str, tuple[str, str]] = {}
@@ -120,6 +112,7 @@ def _arrange(url: str, store: Any, dex_issuer: Any, database_url: str) -> dict[s
             enclosing = _ok(client.post(f"/v1/namespace/{namespace}/describe", json={})).json()["properties"]
             uuids[table] = (described[UUID_PROPERTY], enclosing[UUID_PROPERTY])
         _ok(client.put(f"/management/v1/projects/{ACME}/members", json={"user": "dex~bob", "relation": "member"}))
+        _ok(client.post("/management/v1/access/tuples", json={"user": user_object(_account(ESTATE_SERVICE)), "relation": "decider", "object": "estate:rask"}))
         _ok(client.post("/management/v1/access/tuples", json={"user": user_object(_account(NOTIFIER)), "relation": "member_expander", "object": "estate:rask"}))
         _ok(client.post(f"/management/v1/projects/{ACME}/access/grant", json={"user": _account(ACME_SERVICE), "relation": "decider"}))
     return uuids
@@ -172,63 +165,50 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
 
 
 #: (the account asking, the question, its answer by what was asked, or the door's refusal). A table is asked about by
-#: its name in `tables` and by its uuid object in `objects` and `governed`.
+#: its name in `tables` and by its uuid object in `objects`.
 _CASES = [
-    pytest.param(LINEAGE, ("tables", "can_read_data", [LAKE, FAR]), {LAKE: True, FAR: True}, id="an-estate-decider-decides-in-every-tenant"),
+    pytest.param(ESTATE_SERVICE, ("tables", "can_read_data", [LAKE, FAR]), {LAKE: True, FAR: True}, id="an-estate-decider-decides-in-every-tenant"),
     pytest.param(ACME_SERVICE, ("tables", "can_read_data", [LAKE, FAR]), {LAKE: True, FAR: False}, id="another-tenants-table-is-answered-as-absent"),
     pytest.param(ACME_SERVICE, ("objects", "can_read_data", [LAKE, FAR]), {LAKE: True, FAR: False}, id="and-so-is-its-uuid"),
-    pytest.param(LINEAGE, ("governed", [LAKE, _STRAY]), {LAKE: True, _STRAY: False}, id="a-governance-prober-probes"),
-    pytest.param(ACME_SERVICE, ("governed", [LAKE]), _FORBIDDEN, id="a-tenants-decider-may-not-probe"),
     pytest.param(NOTIFIER, ("list-users", "member", f"project:{ACME}"), ["dex~bob", "dex~root"], id="a-member-expander-expands"),
-    pytest.param(LINEAGE, ("list-users", "member", f"project:{ACME}"), _FORBIDDEN, id="lineage-may-not-expand-members"),
+    pytest.param(ESTATE_SERVICE, ("list-users", "member", f"project:{ACME}"), _FORBIDDEN, id="an-estate-decider-may-not-expand-members"),
     pytest.param(NOTIFIER, ("list-users", "admin", f"project:{ACME}"), _MALFORMED, id="only-a-membership-userset-expands"),
     pytest.param(
-        LINEAGE,
+        ESTATE_SERVICE,
         ("objects", "member", [f"project:{ACME}", f"project:{BETA}"]),
         {f"project:{ACME}": True, f"project:{BETA}": False},
         id="a-membership-is-a-question",
     ),
-    pytest.param(LINEAGE, ("objects", "writer", [LAKE]), _MALFORMED, id="a-role-is-not-a-question"),
-    pytest.param(LINEAGE, ("objects", "can_decide_access", ["estate:rask"]), _MALFORMED, id="the-decision-rungs-are-not-a-question"),
+    pytest.param(ESTATE_SERVICE, ("objects", "writer", [LAKE]), _MALFORMED, id="a-role-is-not-a-question"),
+    pytest.param(ESTATE_SERVICE, ("objects", "can_decide_access", ["estate:rask"]), _MALFORMED, id="the-decision-rungs-are-not-a-question"),
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("account", "question", "answer"), _CASES)
-async def test_a_check_only_service_is_answered_only_inside_its_scope(
+def test_a_check_only_service_is_answered_only_inside_its_scope(
     estate: Estate,
     sa_issuer: Any,  # noqa: ANN401 — the root conftest's issuer
-    caplog: pytest.LogCaptureFixture,
     account: str,
     question: tuple[Any, ...],
     answer: dict[str, bool] | list[str] | Refused,
 ) -> None:
     token = sa_issuer.mint(account, audience="rask-catalog")
-    decider = CatalogDecider(estate.url, token=lambda: token, timeout_seconds=10)
-    route, *args = question
+    route, relation, asked = question
+    if route == "list-users":
+        path, body = "/list-users", {"relation": relation, "object": asked}
+    else:
+        path, body = "/check", {"user": "dex~bob", "relation": relation, route: [estate.asked(name) for name in asked] if route == "objects" else asked}
+    with httpx.Client(base_url=f"{estate.url}{DECISIONS_PREFIX}", headers={"Authorization": f"Bearer {token}"}, timeout=30) as client:
+        answered = client.post(path, json=body)
 
-    async def ask() -> dict[str, TableDecision] | dict[str, bool] | list[str]:
-        if route == "tables":
-            return await decider.check_tables(user="dex~bob", relation=args[0], tables=args[1])
-        if route == "objects":
-            return await decider.batch_check(user="dex~bob", relation=args[0], objects=[estate.asked(name) for name in args[1]])
-        if route == "governed":
-            return await decider.governed([estate.asked(name) for name in args[0]])
-        return await decider.list_users(relation=args[0], obj=args[1])
-
-    try:
-        if isinstance(answer, Refused):
-            with caplog.at_level(logging.ERROR, logger="lakehouse.governed.decider"), pytest.raises(ServiceUnavailableError):
-                await ask()
-            # The client logs the door's answer as it fails closed: the status, and the problem body it read.
-            told = [vars(r) for r in caplog.records if r.name == "lakehouse.governed.decider" and r.getMessage() in ("decision_refused", "decision_failed")]
-            assert [Refused(status=r["status"], code=json.loads(r["body"])["code"]) for r in told] == [answer]
-        elif route == "tables":
-            assert isinstance(answer, dict)
-            assert await ask() == {name: estate.decision(name, allowed=allowed) for name, allowed in answer.items()}
-        elif isinstance(answer, dict):
-            assert await ask() == {estate.asked(name): allowed for name, allowed in answer.items()}
-        else:
-            assert await ask() == answer
-    finally:
-        await decider.close()
+    if isinstance(answer, Refused):
+        assert Refused(status=answered.status_code, code=answered.json()["code"]) == answer
+    elif route == "tables":
+        assert isinstance(answer, dict)
+        expected = {name: estate.decision(name, allowed=allowed) for name, allowed in answer.items()}
+        assert (answered.status_code, DecisionCheckResult.model_validate_json(answered.content).tables) == (200, expected)
+    elif isinstance(answer, dict):
+        expected_objects = {estate.asked(name): allowed for name, allowed in answer.items()}
+        assert (answered.status_code, DecisionCheckResult.model_validate_json(answered.content).allowed) == (200, expected_objects)
+    else:
+        assert (answered.status_code, DecisionListUsersResult.model_validate_json(answered.content).users) == (200, answer)

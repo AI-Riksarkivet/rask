@@ -2,10 +2,11 @@
 
 PROVENANCE. Lance holds the ground truth: each ref's version history, and the `rask.*` transaction properties each
 commit carries (`read_transaction(v)`; `lance_docs/PROVENANCE.md` § Transaction properties, `catalog.core.run_context`).
-Lineage records the table-level edge list from each commit's announcement: one row for each input a run names, from the
-version it read to the version and ref it wrote (ADR 0158). `history_of` reads the first and `as_named` says what it must
-hold, given the commits a writer was told landed; `recorded_edges` reads the second and `edges_named` says what it must
-hold, given the first.
+The catalog records each commit it announces with the tables it declared it read (`catalog.services.provenance`, ADR
+0231), and answers it at its provenance door, `GET /management/v1/table/{id}/provenance`: one edge for each input a run
+names, from the version it read to the version and ref it wrote. `history_of` reads the first and `as_named` says what
+it must hold, given the commits a writer was told landed; `recorded_edges` reads the second and `edges_named` says what
+it must hold, given the first.
 
 WHAT A DRIVE CAUSED. `feed_of` reads every row the catalog's commit feed serves about the scenario's two tables and
 `announced` the commit each names; `uuids_of` reads each table's uuid as the catalog's DescribeTable answers it, which is how an event
@@ -16,56 +17,35 @@ transactions live under `tree/<branch>/`, and its history starts after the paren
 records, which the branch lists as the clone it was cut from. So the walk takes the branches Lance lists from `_refs`,
 never by listing `tree/`, and reads each one's versions past that parent version.
 
-The edge list is read once lineage has acknowledged every message the bus held, so a missing or a duplicated edge is
-lineage's decision, never an announcement still in flight; the read then waits out an announcement the catalog still
-owes the bus, which its relay of events owed sends. It is read the way its owner reads any table, by a stock client opening
-`lance_catalog$provenance$edges` through the namespace: the estate's owner owns the provenance namespace through the
-estate's own warehouse
-(`catalog.services.provenance_namespace`).
-
-EVENTS. Nothing a drive caused is parked by lineage's ingest lane: `parked_since` reads the deliveries the lane keeps in
-the provenance namespace's ``refusals`` table (`lineage.api.ingest_lane`), the way the edge list is read. And the
-lineage outbox, where maintenance stages its events, drains: `settled_outbox_depth` is its depth as lineage's admin door
-reports it, read once the settle window allows its relay to drain what is staged. The catalog's control events and
-write announcements are rows it owes the bus, which no door counts: what it owes is measured by its relay
-(`catalog.events_owed.owed`) and paged on by `CatalogEventsOwedAging`.
-
-Every wait is bounded by ``within``, the scenario's settle window unless a caller needs longer: a delivery lineage hands
-back waits out its lane's 120 s delay (`services.lineage.delivery.retrySeconds`), so a drill that takes a dependency down
-passes a window of its own.
+The provenance door is asked about every version Lance holds, so an edge no version names is found as surely as one
+that is missing. A commit is recorded with the event the catalog owes for it, and one whose answer was lost is recorded
+by the catalog's reconcile pass, so the read waits out ``within`` while a version names an input the door does not
+answer yet. The catalog's control events and write announcements are rows it owes the bus, which no door counts: what it
+owes is measured by its relay (`catalog.events_owed.owed`) and paged on by `CatalogEventsOwedAging`.
 """
 
 import json
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
+from urllib.parse import quote
 
-import bus
 import byo_scenario as scenario
 import lance
-import requests
 import store_identity
 from byo_scenario import Commit, Identity, ScenarioRun
 from commit_feed import lance_facet, lineage_event, read_forward, written
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events.lineage_events import event_identity
-from lakehouse.lancekit.filters import lance_filter
 from lakehouse.naming import uuid_of
 from lakehouse.process.correlation import is_traceparent
 from lakehouse.storage.options import StorageOptions
-from lineage.api.ingest_lane import CONSUMER as INGEST_CONSUMER
-from lineage.api.ingest_lane import STREAM as INGEST_STREAM
-from lineage.services.provenance import PARKED_KEY_PREFIX, REFUSALS
 
 
-#: The namespace the catalog keeps lineage's tables in (`services.lineage.provenanceNamespace`), a namespace of the
-#: estate's own warehouse: its first segment is that warehouse's id.
-PROVENANCE_NAMESPACE = os.environ.get("LANCE_E2E_PROVENANCE_NAMESPACE", "lance_catalog$provenance")
-#: The store the lineage outbox (maintenance's staging) lives in.
+#: The estate's store, which the suites' own store identity reads and writes (`store_options`).
 STORE = os.environ.get("LANCE_E2E_S3", "")
 
 #: Each version of a set of tables, as ``(table, branch, version)`` with ``None`` for main, and the `rask.*`
@@ -74,7 +54,8 @@ type History = dict[tuple[str, str | None, int], dict[str, Any]]
 
 
 class Edge(BaseModel):
-    """One row of the edge list, without its key, its announcement's run id or its times."""
+    """One input a commit read, as the catalog's provenance door answers it: the version read, the version and ref
+    written, the commit's run and its author."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -101,17 +82,6 @@ class Announcement(BaseModel):
     #: The version and ref the row names; a definition change names no version, and main is no ref.
     version: int | None
     ref: str | None
-
-
-class Parked(BaseModel):
-    """One delivery lineage's ingest lane parked and keeps: the CloudEvent it is kept under, its run, why, and when."""
-
-    model_config = ConfigDict(frozen=True)
-
-    key: str
-    run_id: str | None
-    reason: str
-    refused_at: datetime
 
 
 #: What a commit's `rask.traceparent` reads as when it is a well-formed W3C traceparent: the trace of the request whose
@@ -194,44 +164,40 @@ def uuids_of(reader: Identity, tables: Iterable[str]) -> dict[str, str]:
     return found
 
 
-def recorded_edges(owner: Identity, tables: Iterable[str], *, expected: Iterable[Edge], within: float = scenario.SETTLE_SECONDS) -> list[Edge]:
-    """The edge list's rows naming any of ``tables``, read by the estate's ``owner``: first once lineage has acknowledged
-    every message the bus holds, then again while ``expected`` names an edge they lack and ``within`` lasts, for an
-    announcement the catalog's relay of events owed sends late.
+def _provenance_of(reader: Identity, table: str, branch: str | None, version: int) -> list[Edge]:
+    """The edges the catalog's provenance door answers ``reader`` for ``version`` of ``table`` on ``branch``: one for each
+    input its commit declared. A version the catalog recorded no commit of (404) names none."""
+    params: dict[str, str | int] = {"version": version} | ({"branch": branch} if branch is not None else {})
+    answer = reader.http.get(f"{scenario.CATALOG}/management/v1/table/{quote(table, safe='')}/provenance", params=params, timeout=30)
+    if answer.status_code == 404:
+        return []
+    commit = scenario.ok(answer)
+    assert commit["complete"], f"the provenance of {table}@{branch or 'main'}:{version} hides an input from {reader.principal}"
+    return [
+        Edge(
+            in_table=source["name"],
+            in_version=source["version"],
+            in_branch=source.get("branch"),
+            out_table=table,
+            out_version=version,
+            out_branch=branch,
+            writer_run_id=commit.get("run_id"),
+            author=commit.get("author"),
+        )
+        for source in commit["inputs"]
+    ]
 
-    The edge list keys a governed table by its uuid ([[LH-522]]), so the rows are selected by the tables' uuids, and each
-    edge is read by the names its event used (`in_name`, `out_name`), which is what ``expected`` names.
-    """
-    bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), bus.last_seq(INGEST_STREAM), within=within)
-    names = {table_uuid: table for table, table_uuid in uuids_of(owner, tables).items()}
-    keyed = list(names)
+
+def recorded_edges(reader: Identity, history: History, *, expected: Iterable[Edge], within: float = scenario.SETTLE_SECONDS) -> list[Edge]:
+    """The edges the catalog's provenance door answers ``reader`` for every version in ``history``, read again while
+    ``expected`` names an edge they lack and ``within`` lasts, for a commit the catalog's reconcile pass records late."""
     wanted = Counter(expected)
     deadline = time.monotonic() + within
     while True:
-        edge_list = lance.dataset(namespace_client=owner.namespace(), table_id=[*PROVENANCE_NAMESPACE.split("$"), "edges"])
-        rows = edge_list.to_table(
-            columns=[*Edge.model_fields, "in_name", "out_name"], filter=lance_filter(t"in_table IN ({keyed}) OR out_table IN ({keyed})")
-        ).to_pylist()
-        recorded = [Edge.model_validate({**row, "in_table": row["in_name"], "out_table": row["out_name"]}) for row in rows]
+        recorded = [edge for table, branch, version in history for edge in _provenance_of(reader, table, branch, version)]
         if wanted <= Counter(recorded) or time.monotonic() > deadline:
             return recorded
         time.sleep(2)
-
-
-def parked_since(owner: Identity, since: datetime) -> list[Parked]:
-    """Each delivery lineage's ingest lane parked at or after ``since``, read by the estate's ``owner``, oldest first.
-
-    The lane keeps a parked delivery in the provenance namespace's ``refusals`` table under its CloudEvent id, after the
-    prefix that sets it apart from the outbox relay's refusals, and a park of the same event again lands on that row
-    (`lineage.api.ingest_lane`). A park whose row lineage's record already held keeps nothing, since nothing of it was lost. The
-    table is read the way its owner reads any table, by a stock client through the namespace, as `recorded_edges` reads
-    the edge list; the lane's own count of the same parks, `lineage.events.processed{outcome="dead_lettered"}`, is in a
-    telemetry store the kind lane does not run.
-    """
-    refusals = lance.dataset(namespace_client=owner.namespace(), table_id=[*PROVENANCE_NAMESPACE.split("$"), REFUSALS])
-    rows = refusals.to_table(columns=["outbox_key", "run_id", "reason", "refused_at"], filter=f"starts_with(outbox_key, '{PARKED_KEY_PREFIX}')").to_pylist()
-    kept = [Parked(key=row["outbox_key"], run_id=row["run_id"], reason=row["reason"], refused_at=row["refused_at"]) for row in rows]
-    return sorted((parked for parked in kept if parked.refused_at >= since), key=lambda parked: parked.refused_at)
 
 
 def feed_of(reader: Identity, run: ScenarioRun) -> list[dict[str, Any]]:
@@ -259,32 +225,7 @@ def announced(reader: Identity, run: ScenarioRun) -> list[Announcement]:
     ]
 
 
-def _settled(depth: Callable[[], int], within: float) -> int:
-    """``depth`` read until it is 0 or ``within`` is spent. A read the connection drops is read again: it is an
-    idempotent GET, and a forward re-binding to a restarted pod drops the connections it has accepted."""
-
-    def read() -> int | None:
-        try:
-            return depth()
-        except requests.ConnectionError:
-            return None
-
-    deadline = time.monotonic() + within
-    found = read()
-    while found != 0 and time.monotonic() < deadline:
-        time.sleep(3)
-        found = read()
-    assert found is not None, f"the depth could not be read within {within:.0f} s"
-    return found
-
-
-def settled_outbox_depth(reader: Identity, *, within: float = scenario.SETTLE_SECONDS) -> int:
-    """The depth of the lineage outbox, where maintenance stages its events, once its relay has had ``within`` to drain
-    it: the passes' events not yet confirmed delivered, as lineage's admin door counts them."""
-    return _settled(lambda: int(scenario.ok(reader.http.get(f"{scenario.LINEAGE}/admin/dlq", params={"limit": 1}, timeout=30))["depth"]), within)
-
-
 def store_options() -> StorageOptions:
-    """A session of the suites' own store identity at the estate's store (`store_identity`): the outbox reader, a pipeline
-    that writes a dataset before registering it."""
+    """A session of the suites' own store identity at the estate's store (`store_identity`): a pipeline that writes a
+    dataset before registering it."""
     return store_identity.store_options(STORE)

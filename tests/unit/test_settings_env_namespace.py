@@ -39,7 +39,6 @@ _ROOT = Path(__file__).resolve().parents[2]
 #: settings class that will not import without its service's deps would turn a discovery walk into a
 #: skip, and a skipping gate measures nothing.
 _SETTINGS: list[tuple[str, str, str]] = [
-    ("services/lineage", "lineage.core.config", "LineageSettings"),
     ("services/catalog", "catalog.core.config", "Settings"),
     ("services/maintenance", "maintenance.core.config", "MaintenanceSettings"),
 ]

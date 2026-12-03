@@ -21,7 +21,6 @@ from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE, require_data
 from lakehouse.events.signature_doors import SignatureDoorSettings
 from lakehouse.governed.principal import PrincipalKey
 from lakehouse.governed.settings import GovernedAuthSettings
-from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import commit_turns
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import SSE_KMS_ALGORITHMS, StoreTimeouts, lance_storage_options
@@ -322,9 +321,8 @@ class CatalogLineageSettings(BaseSettings):
     every one of its fields, aliases and defaults.
     """
 
-    # Lineage emission (opt-in). When enabled, the catalog emits an OpenLineage event to the lineage
-    # service on a table write — fire-and-forget + best-effort, so the lineage service being down can
-    # never block or fail a catalog write. The catalog is the only component that knows the verified
+    # Lineage emission (opt-in). When enabled, the catalog announces each table write as an OpenLineage event on the
+    # lineage topic, as a row it owes the bus written with the commit. The catalog is the only component that knows the verified
     # principal, so it is the authoritative source of "who created/changed a table" (author = token.subject).
     # It is published on NATS JetStream over this process's own connection (`lakehouse.events.bus`), the one transport.
     lineage_emit_enabled: bool = Field(default=False, alias="LANCE_LINEAGE_EMIT_ENABLED")
@@ -338,26 +336,11 @@ class CatalogLineageSettings(BaseSettings):
     lineage_dataset_namespace: Annotated[str, AfterValidator(require_dataset_namespace)] = Field(
         default=DEFAULT_DATASET_NAMESPACE, alias="LANCE_LINEAGE_DATASET_NAMESPACE"
     )
-    #: The namespace this catalog keeps for provenance (ADR 0158): lineage's commit feed and edge list are tables
-    #: in it, governed like any other. The catalog creates it at boot, protects it, and never announces a write
-    #: under it on lineage, because lineage records every announcement as a row of those tables. Empty, the code
-    #: default, keeps no such namespace; the chart names one whenever it deploys lineage. It lies in the estate's own
-    #: warehouse (``lance_catalog$provenance``), whose root is this catalog's own.
-    provenance_namespace: str = Field(default="", alias="LANCE_PROVENANCE_NAMESPACE")
-    #: The principals that write the provenance namespace: lineage's service-account principal
-    #: (`kubernetes~system:serviceaccount:<ns>:<sa>`). Each is granted `writer` on the namespace at boot, which
-    #: reaches every table in it and nothing outside it. A bare name is refused when the settings are read.
-    provenance_writers: list[PrincipalKey] = Field(default_factory=list, alias="LANCE_PROVENANCE_WRITERS")
     #: The accounts the release that deploys this catalog renders (the chart's `lance.ownAccounts`, the list its bootstrap
-    #: hook converges): the boot takes back a `writer` on the provenance namespace that `provenance_writers` no longer
-    #: names only from one of these, so a `writer` granted at the namespace's access door to any other account stands
-    #: ([[LH-563]]). A bare name is refused when the settings are read. Empty, the code default, takes back none.
+    #: hook converges): a grant the catalog takes back because its settings or the declaration no longer name it is taken
+    #: back only from one of these, so a grant made at an access door to any other account stands ([[LH-563]]). A bare
+    #: name is refused when the settings are read. Empty, the code default, takes back none.
     own_accounts: list[PrincipalKey] = Field(default_factory=list, alias="LANCE_OWN_ACCOUNTS")
-    #: The versions maintenance keeps of each provenance table: the namespace's maintenance policy (keep the last N),
-    #: which the catalog writes at boot, so the history every open of those tables lists stays short ([[LH-529]]). No
-    #: lineage read holds a version longer than one read. Unset, the catalog removes the policy it wrote while it stands as
-    #: written, and the sweep's global retention applies; a hold set through the policy door stands.
-    provenance_retain_versions: int | None = Field(default=None, ge=1, le=100_000, alias="LANCE_PROVENANCE_RETAIN_VERSIONS")
 
 
 class CatalogMaintenanceSettings(BaseSettings):
@@ -646,7 +629,7 @@ class Settings(
     # 256 MiB — generous for tabular batches + small inline blobs, bounded well under a worker's memory.
     max_body_bytes: int = Field(default=256 * 1024 * 1024, ge=1, alias="LANCE_MAX_BODY_BYTES")
     #: The cap on every other route's body ([[LH-606]]): a JSON body is read and parsed on the serving loop at whatever
-    #: size it is admitted, so only the bulk Arrow writes take ``max_body_bytes``. 8 MiB is lineage's cap on an event.
+    #: size it is admitted, so only the bulk Arrow writes take ``max_body_bytes``.
     #: Held to ``max_body_bytes`` where that is the smaller (:attr:`json_body_cap`).
     max_json_body_bytes: int = Field(default=8 * 1024 * 1024, ge=1, alias="LANCE_MAX_JSON_BODY_BYTES")
 
@@ -697,16 +680,6 @@ class Settings(
             raise ValueError(
                 f"LANCE_MAX_CONCURRENT_WRITES ({self.max_concurrent_writes}) and the {commit_turns.THREAD_WAITERS} threads that may wait for a commit "
                 f"turn must stay below LANCE_REQUEST_THREADS ({self.request_threads}), or writers hold every thread and reads wait"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _validate_provenance_namespace(self) -> Self:
-        """The provenance namespace is served from the estate's own root, so its name begins with the estate's warehouse."""
-        inside = f"{self.estate_warehouse}{CATALOG_DELIMITER}"
-        if self.provenance_namespace and not (self.provenance_namespace.startswith(inside) and len(self.provenance_namespace) > len(inside)):
-            raise ValueError(
-                f"LANCE_PROVENANCE_NAMESPACE={self.provenance_namespace!r} is not a namespace of the estate's own warehouse: name it {inside}<namespace>"
             )
         return self
 

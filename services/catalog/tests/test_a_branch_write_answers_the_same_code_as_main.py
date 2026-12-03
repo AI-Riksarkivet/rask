@@ -68,7 +68,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as the merge door acts on it."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def _code(table: DoorTable, *, branch: str | None, on: str, payload: pa.Table) -> int | None:

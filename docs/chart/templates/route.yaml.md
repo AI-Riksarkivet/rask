@@ -9,7 +9,7 @@ The decision itself is recorded in `docs/adr/0165-the-edge-is-the-platforms-gate
 The north-south edge is the PLATFORM's Gateway (Kubernetes Gateway API), not a rask process. The chart
 renders the `/api` HTTPRoute that attaches to it, plus a `/dex` one with the development Dex, and every service behind them authenticates each request
 itself: nothing at the edge holds a token, a session or an authorization decision. Only Core path
-matches and the `URLRewrite` filter are used, so any conformant implementation serves these routes —
+matches are used, with no filter, so any conformant implementation serves these routes —
 kgateway (the intended production edge), Envoy Gateway, Istio, Cilium, and on k3s Traefik's Gateway
 provider, which `deploy/k3s/traefik-gateway.yaml` switches on (`scripts/k3s-install.sh` installs it).
 
@@ -40,8 +40,7 @@ whatever host its listener accepts (`localhost`, the node's address), and the ki
 ## `name: {{ include "rask.fullname" . }}-api`
 
 `<release>-api`: the doors each service publishes, ranged from the `rask.apiRoutes` helper (`_helpers.tpl`): one
-rule holding every match of a service whose path is forwarded unchanged, and one rule per path of a service the route
-rewrites, since a rule carries one rewrite. The helper is the ONE route table — the NetworkPolicy edge rules
+rule per service holding every match, each path forwarded unchanged. The helper is the ONE route table — the NetworkPolicy edge rules
 (`network-policy.yaml`, `<release>-edge-<component>`) range the same list, so a service the route
 publishes is always a port the policy admits. Gateway API matches the longest prefix first, regardless of
 rule order.
@@ -49,8 +48,7 @@ rule order.
 | Public prefix | Service | Path at the service |
 | --- | --- | --- |
 | `/api/catalog/v1`, `/api/catalog/management/v1` | `<fullname>-catalog` | unchanged; the catalog strips `/api/catalog` |
-| `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<fullname>-lineage` | `/api/v1/lineage`, `/admin/dlq` |
-| `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json`, under `docs.enabled` only | each of the two | as its row above |
+| `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json`, under `docs.enabled` only | `<fullname>-catalog` | as its row above |
 
 No row publishes a service's root. A pod answers routes for its own platform (the kubelet's `/livez` and `/readyz`),
 and a prefix over the root would publish those and every route the service mounts later. The route keeps them off the
@@ -71,13 +69,11 @@ the live one is `tests/e2e-py/test_the_cluster_route_reaches_each_service.py` (m
 route publishes a route the pod answers only for its platform, leaves a door the app mounts unpublished, or names a
 path the app mounts nothing under: a new root route of a service is a path in its `rask.apiRoutes` row.
 
-## `- type: URLRewrite`
+## `- matches:`
 
-`ReplacePrefixMatch` maps a public path to the path the service mounts, so the route owns the
-public→internal mapping and the services, their tests and their in-cluster callers keep their own paths
-(lineage serves at its root). A row with `rewrite: false` forwards the path unchanged. The catalog's row is one: a rewrite rebuilds the path from its decoded form, so the `%2B` and `%2F` the
-catalog judges a name by would arrive as `+` and `/` (measured on Traefik 3.7.8), and the catalog strips its public
-prefix itself (`rask.catalogPublicPrefix`, `LANCE_PUBLIC_PATH_PREFIX`, [[LH-526]]).
+A rule forwards the path as it was sent, with no `URLRewrite`: a rewrite rebuilds the path from its decoded form, so the
+`%2B` and `%2F` the catalog judges a name by would arrive as `+` and `/` (measured on Traefik 3.7.8). The catalog
+strips its public prefix itself (`rask.catalogPublicPrefix`, `LANCE_PUBLIC_PATH_PREFIX`, [[LH-526]]).
 
 ## `{{- if and .Values.auth.enabled .Values.dex.enabled }}`
 

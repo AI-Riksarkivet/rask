@@ -1,22 +1,21 @@
-"""End-to-end observability test against the deployed kind stack (catalog + the bus + lineage + GreptimeDB).
+"""End-to-end observability test against the deployed kind stack (catalog + the bus + maintenance + GreptimeDB).
 
 The regression guard for the thing that must never silently break while refactoring: the event-driven
 pipeline AND its observability. ONE catalog table-create drives the real path, and we assert it produced
 the four things that make this system trustworthy — exercising the *deployed* services and the *real*
 GreptimeDB store, not mocks:
 
-  1. Durable provenance                    — the create's event landed on lineage's feed (the pipeline actually works)
-  2. The custom domain metric in GreptimeDB — lineage_events_processed_total by lance_lineage_outcome went UP
-  3. A distributed trace in GreptimeDB      — ONE trace spans catalog → its publish on the bus → lineage → its feed write
+  1. Durable provenance                    — the create's event is served on the catalog's commit feed
+  2. The custom domain metric in GreptimeDB — catalog_commit_feed_events_total by lance_catalog_outcome went UP
+  3. A distributed trace in GreptimeDB      — ONE trace spans catalog → its publish on the bus → the maintenance
+                                              worker's commit lane taking it
   4. Logs in GreptimeDB                      — apps (OTLP) + infra (the gateway's filelog) → opentelemetry_logs
 
-Run (port-forward the three services first), or `make e2e-obs`:
+Run (port-forward the two services first), or `make e2e-observability`:
 
     kubectl port-forward svc/rask-catalog                      2333:2333 &
-    kubectl port-forward svc/rask-lineage                      8000:8000 &
     kubectl port-forward -n observability svc/greptimedb      4000:4000 &
     LANCE_E2E_CATALOG_URL=http://localhost:2333 \
-    LANCE_E2E_LINEAGE_URL=http://localhost:8000 \
     LANCE_E2E_GREPTIME_URL=http://localhost:4000 \
     uv run pytest tests/e2e-py/test_observability_e2e.py -v
 """
@@ -30,6 +29,7 @@ from typing import Any
 import pyarrow as pa
 import pytest
 import requests
+from commit_feed import follow, head
 from credentials import Credential, credential
 from liveness import skip_unless_live
 from principals import DEX_CLIENT, DEX_SCOPE
@@ -39,13 +39,14 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
 CATALOG = os.environ.get("LANCE_E2E_CATALOG_URL", "")
-LINEAGE = os.environ.get("LANCE_E2E_LINEAGE_URL", "")
 GREPTIME = os.environ.get("LANCE_E2E_GREPTIME_URL", "")
 DEX = os.environ.get("LANCE_E2E_DEX", "http://localhost:5556/dex")
 DEX_SECRET = credential(Credential.DEX_SECRET, "lance-catalog-secret")
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-#: The topic the catalog announces each commit on and lineage takes it from (`pubsub.topic`).
+#: The topic the catalog announces each commit on, which the maintenance worker's commit lane takes.
 LINEAGE_TOPIC = "lineage.events.v1"
+#: The maintenance worker's service name (`maintenance.appId`).
+MAINTENANCE = "maintenance"
 
 pytestmark = [pytest.mark.e2e, pytest.mark.observability]
 
@@ -80,6 +81,14 @@ def _auth_headers() -> dict[str, str]:
     if "id_token" not in body:
         pytest.skip(f"stack is governed but the Dex password grant failed: {body}")
     return {"Authorization": f"Bearer {body['id_token']}"}
+
+
+class _FeedReader:
+    """The commit feed's reader (`commit_feed.Reader`): a session carrying the run's bearer, or none on an open stack."""
+
+    def __init__(self, auth: dict[str, str]) -> None:
+        self.http = requests.Session()
+        self.http.headers.update(auth)
 
 
 def _eventually(fn: Callable[[], Any], *, timeout: float = 60.0, interval: float = 3.0) -> Any:
@@ -143,14 +152,13 @@ def _create_table(table_id: str, namespace: str, auth: dict[str, str], trace_id:
 
 @pytest.fixture(scope="module")
 def pipeline_run() -> Iterator[dict[str, Any]]:
-    """Drive the real pipeline once: baseline the metric, create a table in a trace of the run's own, yield the run
-    context, then drop the namespace with its table. Skips cleanly unless all three services are reachable (the
-    LANCE_E2E_*_URL env vars)."""
-    if not (CATALOG and LINEAGE and GREPTIME):
-        pytest.skip("set LANCE_E2E_CATALOG_URL / _LINEAGE_URL / _GREPTIME_URL (see module docstring)")
+    """Drive the real pipeline once: baseline the metric, create a table in a trace of the run's own, follow the commit
+    feed until it serves the create (1), yield the run context, then drop the namespace with its table. Skips cleanly
+    unless the catalog and GreptimeDB are reachable (the LANCE_E2E_*_URL env vars)."""
+    if not (CATALOG and GREPTIME):
+        pytest.skip("set LANCE_E2E_CATALOG_URL / _GREPTIME_URL (see module docstring)")
     probes = (
         ("catalog", CATALOG, "/livez"),
-        ("lineage", LINEAGE, "/livez"),
         ("greptime", GREPTIME, "/health"),
     )
     for name, url, probe in probes:
@@ -159,20 +167,24 @@ def pipeline_run() -> Iterator[dict[str, Any]]:
     auth = _auth_headers()
     token = uuid.uuid4().hex[:8]
     namespace = namespace_id(f"obsns{token}")
-    table_id = f"{namespace}$obsns{token}tbl"  # catalog id == lineage Dataset
-    metric_query = 'sum(lineage_events_processed_total{lance_lineage_outcome="ingested"})'
+    table_id = f"{namespace}$obsns{token}tbl"
+    metric_query = 'sum(catalog_commit_feed_events_total{lance_catalog_outcome="served"})'
     before = _gt_promql_sum(metric_query)
+    reader = _FeedReader(auth)
 
+    cursor = head(reader)
     trace_id = uuid.uuid4().hex
     _create_table(table_id, namespace, auth, trace_id)
-    yield {"table_id": table_id, "metric_query": metric_query, "ingested_before": before, "auth": auth, "trace_id": trace_id}
+    follow(reader, since=cursor, table=table_id, until=bool)
+    yield {"table_id": table_id, "metric_query": metric_query, "served_before": before, "auth": auth, "trace_id": trace_id}
     dropped = requests.post(f"{CATALOG}/v1/namespace/{namespace}/drop", json={"behavior": "Cascade"}, headers=auth, timeout=60)
     assert dropped.status_code == 200, dropped.text[-400:]
 
 
 def test_custom_metric_incremented(pipeline_run: dict[str, Any]) -> None:
-    """2. The custom domain metric went UP in GreptimeDB/PromQL — metrics are queryable + valuable."""
-    before = pipeline_run["ingested_before"]
+    """2. The custom domain metric went UP in GreptimeDB/PromQL — metrics are queryable + valuable: the commit feed
+    counted the events it served the fixture's read."""
+    before = pipeline_run["served_before"]
     query = pipeline_run["metric_query"]
 
     def metric_increased() -> float | None:
@@ -182,21 +194,21 @@ def test_custom_metric_incremented(pipeline_run: dict[str, Any]) -> None:
     assert _eventually(metric_increased) > before
 
 
-def test_distributed_trace_spans_catalog_to_lineage(pipeline_run: dict[str, Any]) -> None:
-    """3. The create's own trace spans catalog → its publish on the bus → lineage → its feed write — true distributed tracing.
+def test_distributed_trace_spans_catalog_to_the_maintenance_worker(pipeline_run: dict[str, Any]) -> None:
+    """3. The create's own trace spans catalog → its publish on the bus → the maintenance worker taking it — true
+    distributed tracing.
 
     The publish is the catalog's own span (`lakehouse.events.bus`, named `publish <topic>`), and the envelope carries its
-    `traceparent` to lineage, whose delivery of it is a CONSUMER span `process <topic>` in the same trace. The span is
-    read with its service: the maintenance worker's commit lane names its own delivery of the same publish alike.
+    `traceparent` to the maintenance worker's commit lane, whose delivery of it is a CONSUMER span `process <topic>` in
+    the same trace (`maintenance.services.arrival`). The span is read with its service.
 
-    Read off the trace the create's `traceparent` names, never the newest trace that spans both services: lineage
-    writes its feed through the catalog's doors, so each relay tick spans catalog and lineage with no publish in it.
+    Read off the trace the create's `traceparent` names, never the newest trace that spans both services.
 
-    The wait is for the two spans themselves. A span is exported when it ends, and lineage's delivery span ends after
+    The wait is for the two spans themselves. A span is exported when it ends, and the worker's delivery span ends after
     every call its handling makes, so one of those calls is in the trace a batch before the delivery that encloses it.
     """
     query = f"SELECT DISTINCT service_name, span_name FROM opentelemetry_traces WHERE trace_id = '{pipeline_run['trace_id']}' AND {_RECENT}"
-    joined = {("catalog", f"publish {LINEAGE_TOPIC}"), ("lineage", f"process {LINEAGE_TOPIC}")}
+    joined = {("catalog", f"publish {LINEAGE_TOPIC}"), (MAINTENANCE, f"process {LINEAGE_TOPIC}")}
 
     def joined_trace() -> set[tuple[str, str]]:
         named = {(service, name) for service, name in _gt_sql(query)}

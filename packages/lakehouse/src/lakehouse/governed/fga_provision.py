@@ -543,7 +543,7 @@ def make_client(
 
 
 async def dispose(app: object) -> None:
-    """Close the OpenFGA client and the decider this app opened, if it opened them.
+    """Close the OpenFGA client this app opened, if it opened one.
 
     THE FACTORY'S PACKAGE OWNS THE DISPOSAL, which is the whole point rather than a convenience. Five
     lifespans call `make_client` and exactly one of them closed the result — the other four each would
@@ -559,11 +559,9 @@ async def dispose(app: object) -> None:
     silent too: FGA-off stacks never build one, and a lifespan that failed before it got that far must
     still be able to unwind.
     """
-    state = getattr(app, "state", None)
-    # The decider too: a catalog decider holds an HTTP pool of its own, and a store decider's close is a no-op.
-    for held in (getattr(state, "decider", None), getattr(state, "fga", None)):
-        if held is not None:
-            await closed_quietly(held.close)
+    held = getattr(getattr(app, "state", None), "fga", None)
+    if held is not None:
+        await closed_quietly(held.close)
 
 
 __all__ = [

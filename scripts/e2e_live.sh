@@ -62,7 +62,6 @@ svc() {
 
 step "1/4 discovering the deployed release"
 CATALOG="$(svc "$RELEASE-catalog")"  || true
-LINEAGE="$(svc "$RELEASE-lineage")"  || true
 # The edge is the cluster's Gateway: on k3s, Traefik's Service, which serves the release's HTTPRoutes.
 EDGE="$(svc traefik kube-system)"   || true
 # The object store fixture's Service (deploy/fixtures/rustfs). An estate on a platform's S3 has none, and the address
@@ -81,7 +80,7 @@ NATS_SCHEME="${NATS_HOST%% *}"
 NATS_HOST="${NATS_HOST##* }"
 [ -n "$NATS_HOST" ] && NATS="$(svc "$NATS_HOST")" || true
 [ -n "$CATALOG" ] || fail "no $RELEASE-catalog service — is the release deployed?"
-printf '   catalog=%s lineage=%s edge=%s s3=%s\n' "$CATALOG" "$LINEAGE" "$EDGE" "$S3"
+printf '   catalog=%s edge=%s s3=%s\n' "$CATALOG" "$EDGE" "$S3"
 
 step "2/4 minting a real bearer through Dex"
 # The estate is governed, so an unauthenticated suite proves nothing. The password grant is the same
@@ -125,7 +124,6 @@ url() {  # url VARNAME HOST[/path] — export VARNAME=http://HOST... only if HOS
   if [ -n "$host" ]; then export "$var=http://$host$suffix"; else _missing="$_missing $var"; fi
 }
 url LANCE_E2E_CATALOG_URL     "$CATALOG"
-url LANCE_E2E_LINEAGE_URL     "$LINEAGE"
 url RASK_E2E_EDGE_URL         "$EDGE"
 url LANCE_E2E_S3              "$S3"
 url LANCE_E2E_S3_ENDPOINT     "$S3"
@@ -173,14 +171,15 @@ named = newest_store(json.load(sys.stdin).get('stores') or [], STORE_NAME)
 print(named['id'] if named else '')" 2>/dev/null || true)"
   [ -n "$STORE_ID" ] && export LANCE_E2E_FGA_STORE_ID="$STORE_ID"
 fi
-# THE SERVICE IDENTITY criterion 2's matrix calls as (tests/e2e-py/test_the_catalog_is_correct.py): the lineage service's
-# account, for the audience the catalog's own door checks, read off the deployed catalog container. An account
-# authenticates whatever namespace it runs in, and what it may do is the tuples that name it.
+# THE SERVICE IDENTITY criterion 2's matrix calls as (tests/e2e-py/test_the_catalog_is_correct.py): the console's
+# account, which the release mints and no tuple names (`lance.fgaEstateRoles` grants only maintenance's), for the
+# audience the catalog's own door checks, read off the deployed catalog container. An account authenticates whatever
+# namespace it runs in, and what it may do is the tuples that name it.
 SA_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_SA_AUDIENCE")].value}' 2>/dev/null || true)"
 if [ -n "$SA_AUDIENCE" ]; then
   # An hour: the longest lifetime a door admits (`auth.serviceAccountMaxTokenSeconds`).
-  minted="$(kubectl create token "$RELEASE-sa-lineage" --audience "$SA_AUDIENCE" --duration 1h)" \
-    || fail "could not mint a $SA_AUDIENCE token for $RELEASE-sa-lineage"
+  minted="$(kubectl create token "$RELEASE-sa-console" --audience "$SA_AUDIENCE" --duration 1h)" \
+    || fail "could not mint a $SA_AUDIENCE token for $RELEASE-sa-console"
   keep service-token "$minted"
 fi
 export LANCE_E2E_CREDENTIALS="$CREDENTIALS"
@@ -191,11 +190,12 @@ export LANCE_E2E_RELEASE="$RELEASE"
 # The namespace the release runs in: its ServiceAccounts are the services' signing identities.
 LANCE_E2E_RELEASE_NAMESPACE="$(kubectl config view --minify -o jsonpath='{..namespace}' 2>/dev/null || true)"
 export LANCE_E2E_RELEASE_NAMESPACE="${LANCE_E2E_RELEASE_NAMESPACE:-default}"
-# The namespace lineage keeps its feed and edge list in (`services.lineage.provenanceNamespace`), read off the deployed
-# lineage container: criterion 1's module reads the edge list there.
-PROVENANCE_NS="$(kubectl get deploy "$RELEASE-lineage" -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="LINEAGE_PROVENANCE_NAMESPACE")].value}' 2>/dev/null || true)"
-[ -z "$PROVENANCE_NS" ] || export LANCE_E2E_PROVENANCE_NAMESPACE="$PROVENANCE_NS"
-export LANCE_E2E_OUTBOX_URI="s3://lance-catalog/_lineage_outbox"
+# The estate's own warehouse, which belongs to no project: the object the deployed catalog container names
+# (`RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`), or, where the release sets none, the one the catalog then runs with
+# (`lakehouse.governed.settings.FgaSettings`).
+ESTATE_WAREHOUSE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_FGA_DEFAULT_WAREHOUSE_OBJECT")].value}' 2>/dev/null || true)"
+[ -n "$ESTATE_WAREHOUSE" ] || ESTATE_WAREHOUSE="$(uv run python -c "from lakehouse.governed.settings import FgaSettings; print(FgaSettings.fga_default_warehouse_object.default)" 2>/dev/null || true)"
+ESTATE_WAREHOUSE="${ESTATE_WAREHOUSE#warehouse:}"
 # The store's pair rides as the files above, never as AWS_*: a pair in the environment is every client's ambient
 # credential, so a vended session missing a key would silently sign as the root.
 export LANCE_E2E_S3_BUCKET="${LANCE_E2E_S3_BUCKET:-lance-catalog}"
@@ -210,8 +210,7 @@ export LANCE_REST_E2E_URL="http://$CATALOG"
 
 # THE WAREHOUSE IS DISCOVERED, not assumed. Every name's first segment is its warehouse, so a suite creates its
 # namespaces as `<LANCE_E2E_WAREHOUSE>$<namespace>` through the spec's own door: the project's oldest active warehouse,
-# so a suite's grants are the project's, or else the estate's own warehouse, the first segment of the release's
-# provenance namespace, which belongs to no project.
+# so a suite's grants are the project's, or else the estate's own warehouse, which belongs to no project.
 # `GET /management/v1/warehouses` answers a page, `{"warehouses": [...], "page_token": ...}`, and every page is read by
 # following its token, the bearer handed over on stdin as `authorized` hands it to curl. A page that cannot be read ends
 # the discovery with what was read, never the run: this is discovery, and a runner that dies on a response shape is the
@@ -247,11 +246,11 @@ if matches:
 if [ -n "$WAREHOUSE" ]; then
   export LANCE_E2E_WAREHOUSE="$WAREHOUSE"
   printf '   warehouse: %s (project %s)\n' "$WAREHOUSE" "${LANCE_E2E_PROJECT:-acme}"
-elif [ -n "$PROVENANCE_NS" ]; then
-  export LANCE_E2E_WAREHOUSE="${PROVENANCE_NS%%\$*}"
+elif [ -n "$ESTATE_WAREHOUSE" ]; then
+  export LANCE_E2E_WAREHOUSE="$ESTATE_WAREHOUSE"
   printf '   note: no warehouse found for project %s — the suites create in the estate warehouse %s, which no project holds\n' "${LANCE_E2E_PROJECT:-acme}" "$LANCE_E2E_WAREHOUSE"
 else
-  printf '   note: no warehouse found for project %s and no provenance namespace on %s-lineage — LANCE_E2E_WAREHOUSE is unset\n' "${LANCE_E2E_PROJECT:-acme}" "$RELEASE"
+  printf '   note: no warehouse found for project %s and no estate warehouse on %s-catalog — LANCE_E2E_WAREHOUSE is unset\n' "${LANCE_E2E_PROJECT:-acme}" "$RELEASE"
 fi
 
 step "4/4 running the suites against the live estate"

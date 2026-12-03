@@ -2,7 +2,7 @@
 
 [[XC-199]] step D2. A pod with a wrong role, a token its role's audience refuses, or a store that never comes up must
 not serve, and the process logs in to the store itself, so its own start is what fails closed and says why: the
-catalog's and lineage's lifespans and the maintenance worker's start each ask the store for a login before anything of
+catalog's lifespan and the maintenance worker's start each ask the store for a login before anything of
 theirs reads a secret. Each is started here against a store that never admits it: the start ends on the login, naming
 the role the store refused, never on the first secret the process went on to read, and leaves no session behind.
 """
@@ -15,8 +15,6 @@ from fastapi import FastAPI
 
 from catalog.core.config import Settings
 from lakehouse.governed import secrets
-from lineage import main as lineage_main
-from lineage.core.config import LineageSettings
 from maintenance import worker
 from maintenance.core.config import MaintenanceSettings
 from tests.secret_store_double import SecretStoreDouble
@@ -31,11 +29,6 @@ async def _catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     await catalog_main.lifespan(FastAPI()).__aenter__()
 
 
-async def _lineage(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(lineage_main, "get_settings", lambda: LineageSettings.model_validate({}))
-    await lineage_main.lifespan(FastAPI()).__aenter__()
-
-
 async def _worker(_monkeypatch: pytest.MonkeyPatch) -> None:
     await worker.run(MaintenanceSettings.model_validate({"s3_bucket": "b", "nats_url": "nats://bus:4222"}), asyncio.Event())
 
@@ -44,7 +37,6 @@ async def _worker(_monkeypatch: pytest.MonkeyPatch) -> None:
     "start",
     [
         pytest.param(_catalog, id="catalog"),
-        pytest.param(_lineage, id="lineage"),
         pytest.param(_worker, id="maintenance-worker"),
     ],
 )

@@ -102,7 +102,7 @@ _SHARED_IDENTITIES: dict[str, str] = {
 }
 
 #: The D1 verifiers LH-220 adds the SA issuer to; each reads the issuer's discovery document and JWKS.
-_ISSUER_VERIFIERS = ("Deployment/rask-catalog", "Deployment/rask-lineage")
+_ISSUER_VERIFIERS = ("Deployment/rask-catalog",)
 
 #: The hook phases Helm runs before it applies the release manifest. A pod in one of them runs only as an SA that
 #: already exists: an ordinary SA arrives with the manifest, AFTER them, on the install or upgrade that introduces it.

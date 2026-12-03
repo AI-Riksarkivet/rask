@@ -2,14 +2,14 @@
 
 A readiness answer read off a dependency on the probe's own request waits for whatever that read waits for, and the
 kubelet's probe allows one second. A check queued for a request thread waits behind a burst holding all 40, so every
-replica the burst reaches fails readiness together while nothing has failed; lineage's read of its feed through the
-catalog took 1.03-1.25 s (measured live 2026-10-19), longer than the probe allows. So each dependency is read here, on
+replica the burst reaches fails readiness together while nothing has failed; a read of a table through the catalog
+took 1.03-1.25 s (measured live 2026-10-19), longer than the probe allows. So each dependency is read here, on
 its own interval and within its own budget, and the probe reads the verdicts.
 
 A dependency the service cannot serve without is REQUIRED: while it does not answer, ``/readyz`` answers 503 and
 Kubernetes takes the replica out of rotation (owner, 2026-11-12, "Gate on required"). One the service rides through is
-reported and never gates: the bus, which the outbox stands in for, and the secret store, whose keys the service already
-holds.
+reported and never gates: the bus, whose announcements the catalog owes as rows of its database until it takes them,
+and the secret store, whose keys the service already holds.
 
 A verdict is the latest read's: one that fails or overruns its budget turns it at once, and one no longer made (a loop
 starved by a wedged event loop) turns it once the last answer is older than two rounds.

@@ -17,7 +17,7 @@ consumers are rask's: without them every publish would fail and every pull would
 
 The declare phase is NOT a Helm hook (see "BOOTSTRAP JOBS" in _helpers.tpl): it is a plain manifest Job, applied in the
 same wave as the Deployments, and under Argo CD a `Sync` hook (`lance.reconciledJob`). A service whose consumer is not
-declared yet asks for it again (`bus_pull_failed`, said once per fault) until the Job has run, so nothing waits on an
+declared yet asks for it again (`maintenance_fetch_failed`) until the Job has run, so nothing waits on an
 order the chart would have to know.
 
 The RETIRE phase, `<release>-nats-stream-retire-r<rev>`, removes what git no longer declares. It is a Helm
@@ -68,8 +68,7 @@ A server that is not up yet is waited for; one that refuses this Job's token (no
 
 ## `consumer_of() {`
 
-Both phases judge a consumer by its info: the declare phase reads the start a consumer holds, and the retire phase reads
-its ownership mark before it removes it. A judgement on a failed read must not act ([[LH-343]]: measured 2026-10-27 on
+The retire phase judges a consumer by its info, reading its ownership mark before it removes it. A judgement on a failed read must not act ([[LH-343]]: measured 2026-10-27 on
 the nats-auth rig with an admin that may list and delete but not read, a pass that judged on a failed read deleted every
 durable on LINEAGE, DLQ and CATALOG_CONTROL and the Job exited 0). The CLI's `consumer info` cannot tell a missing
 consumer from a failed read (on a missing name nats-box 0.14.5's CLI v0.1.5 tries to prompt for one, "cannot pick a
@@ -97,10 +96,10 @@ because `nats stream add --defaults` sets it, so a stream created that way edits
 would turn it off. `tests/chart/test_the_stream_job_converges_each_stream_to_its_declared_config.py` runs the script against a
 stand-in CLI; the GitOps lane reads a running bus back after a change.
 
-RETENTION IS A FAN-OUT CORRECTNESS INVARIANT on a stream several consumers read (LINEAGE is read by `lineage-ingest`
-and `maintenance-arrival`, each of which must see every event): `limits`, never `workqueue`, whose first ack deletes a
+RETENTION IS A FAN-OUT CORRECTNESS INVARIANT on a stream several consumers read (LINEAGE is read by the catalog's
+commit feed, by sequence, and by `maintenance-arrival`, each of which must see every event): `limits`, never `workqueue`, whose first ack deletes a
 message so the consumers take deliveries from each other, and never `interest`, which deletes a message once every
-consumer has acked it, so the history a lineage rebuild replays is gone. The edit restores `limits` from `interest` in
+consumer has acked it, so the history a follower's rebuild replays is gone. The edit restores `limits` from `interest` in
 place; from `workqueue` it is refused and the Job fails naming why.
 
 ## `converge_bucket() {`
@@ -135,14 +134,12 @@ place (where a consumer starts, its `max_waiting`) fails the Job with the server
 omits them does not fail.
 
 The rendered declare and retire scripts were run against a scratch nats-server 2.15.2 (no auth), 2026-11-14: a fresh bus
-is declared, and a second run converges all 12 objects; changed values edit `lineage-ingest` in place and keep its
-start.
+is declared, and a second run converges all 12 objects; changed values edit a declared consumer in place.
 
 ## `declare_stream DLQ "dlq.>"`
 
 DLQ holds what a subscriber outside this release parks on `dlq.<its own name>`. Nothing of the lakehouse's is published
-there: lineage keeps a delivery it ends in the provenance namespace's `refusals` table, and the other lanes end theirs
-on the bus and count them. The stream stays declared so such a subscriber has a place to park without a stream of its
+there: each of its lanes ends a delivery on the bus and counts it. The stream stays declared so such a subscriber has a place to park without a stream of its
 own.
 
 ## `converge_stream MAINTENANCE_TASKS`
@@ -214,19 +211,6 @@ Every durable consumer the services pull comes from one derivation, `lance.busCo
 both phases read: the declare phase converges each one, and the retire phase keeps each one. So a consumer the chart
 declares is never the retire phase's to remove, and a consumer the chart stops declaring is removed by the next sync.
 Each config carries the release's mark, `metadata: {"rask.dev/release": "<release name>"}`.
-
-## `held=$(consumer_of {{ .stream }} {{ .name }}) || exit 1`
-
-A CONSUMER'S START IS DECLARED BACK TO IT. `lineage-ingest` starts by stream sequence (`start: position` in
-`lance.busConsumers`), and JetStream refuses to change a consumer's start in place (`... can not be updated (10012)`,
-measured 2026-11-14 as above), so a config naming any other start than the one the consumer holds fails the edit. So
-the Job reads the `opt_start_seq` the consumer
-holds and writes it into the config it converges: the edit keeps the start and applies everything else.
-
-## `START=1`
-
-A consumer that starts by stream sequence and does not exist yet begins at the stream's first message: `lineage-ingest`
-is handed every event the stream retains, and each one lineage has already recorded lands nothing new.
 
 ## `MARK='"rask.dev/release":"{{ $.Release.Name }}"'`
 

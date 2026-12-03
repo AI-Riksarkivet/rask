@@ -201,9 +201,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   A check-only service asks the decision door's `/management/v1/decisions/check` about objects by uuid, or about
   `tables` by name ([[LH-531]]): the door resolves each name through the request's `Resolver`, decides on the uuid and
   answers keyed by the name, with the table's and its namespace's uuid only when allowed (a name naming no table, one
-  in a quarantined warehouse and one no uuid identifies answer refused). What a caller is answered is its scope's ([[LH-563]]): every object for one holding `can_decide_access` on the estate root (lineage), otherwise each object it holds that relation on, which `decider` on a project or a warehouse confers on everything beneath, granted at the project's or warehouse's access door; an object outside the scope is answered refused unasked, as an absent one is (`tests/integration/test_a_check_only_service_decides_through_the_catalog.py`). Lineage's HTTP door asks it, as the caller's
-  subject on `can_get_metadata`, for every governed dataset its DescribeTable left without a uuid, which is every name a
-  service account's lineage-audience token names (`tests/integration/test_a_service_account_records_lineage_on_the_tables_it_names.py`).
+  in a quarantined warehouse and one no uuid identifies answer refused). What a caller is answered is its scope's ([[LH-563]]): every object for one holding `can_decide_access` on the estate root, otherwise each object it holds that relation on, which `decider` on a project or a warehouse confers on everything beneath, granted at the project's or warehouse's access door; an object outside the scope is answered refused unasked, as an absent one is (`tests/integration/test_a_check_only_service_decides_through_the_catalog.py`).
   Pinned by `services/catalog/tests/test_a_grant_is_held_by_the_objects_uuid.py` and
   `services/catalog/tests/test_a_listing_judges_its_own_candidates.py`.
 - **An object that records no uuid holds no grant, and only the estate admin's deregister reaches it** ([[LH-534]]). A
@@ -213,7 +211,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   caller. `POST /v1/table/{id}/deregister` on such a table asks `can_deregister_unidentified_table` on the estate root in place of
   `can_deregister` (`write_doors._rung_check`) and refuses anyone else with the refusal an absent name gets; the door
   fences the location, detaches the row, releases the claim and announces `table_deregistered` naming it
-  `table:<name>` with no `object_uuid`. It emits no lineage marker, since lineage refuses an output no uuid names
+  `table:<name>` with no `object_uuid`. It emits no lineage marker, since an output no uuid names names no object any grant reaches
   ([[LH-166]]). A namespace that records no uuid has no such door. Measured live 2026-10-24: a rename on helm rev 4
   (before LH-528's second commit) re-registered its table at a location no claim named. Pinned by
   `services/catalog/tests/test_the_estate_admin_deregisters_a_table_no_uuid_identifies.py` and the listing test above.
@@ -296,7 +294,7 @@ The spec defines **24 numeric error codes (0–23)** — 22/23 are `TableBranchN
 clients dispatch on the **code**, not the HTTP status. On the wire they are **RFC 9457 problem
 bodies** (`application/problem+json`).
 
-**The one rule, at every door** (the catalog's, lineage's, maintenance's and the issuer mirror's; ADR 0226): a door
+**The one rule, at every door** (the catalog's, maintenance's and the issuer mirror's; ADR 0226): a door
 raises `lance_namespace` typed errors (`InvalidInputError`, `NamespaceNotFoundError`, …) and lets
 `lakehouse/problems/ns_errors.py::install_problem_handlers` translate — it maps all 24 codes
 (not-founds → 404, already-exists/not-empty/concurrent → 409, `InvalidInput` → 400,
@@ -312,11 +310,6 @@ envelope derives from the error's class name: a delete refused for protection is
 `ProtectedContainerError` (code 3), and a project or warehouse that still holds children is `ContainerHoldsError`
 (code 3), whose extension member `holds` lists them (`catalog.api.authz.hierarchy`, [[FE-021]]). The console reads
 those, never the sentence.
-Lineage answers a failed call through the catalog as one `CatalogAnsweredError`: 503 code 17, the catalog's answer in its log, for
-every call it makes as itself (its provenance tables) and for any answer that is no refusal a describe owes its caller
-(code 0 among them); only a describe asked under the caller's own bearer (`lineage.services.names`) relays what the
-catalog refuses the caller's name with (codes 13, 14 and 19, at the status the code maps to), with the catalog's status,
-`code` and `detail`. It is deliberately not a `PermissionDeniedError`, which lineage's lanes park.
 Every raised 503 (code 17) is answered with `Retry-After: 5` and the detail "Service Unavailable" (a 5xx's redacted detail
 is its status in words), the catalog's database's outage among them ([[LH-615]], ADR 0230 §12), and every raised
 `ThrottlingError` (429, code 21: the commit feed's seats, `catalog.api.load_shed.Seats`) with `Retry-After: 1`
@@ -412,11 +405,10 @@ GET, HEAD and OPTIONS read, DELETE, PUT and PATCH write, and a POST reads only w
 listed read action (the vend door at the read tier alone); a POST matching no route writes. Through the window the spec
 vend doors vend at most the read tier (`write_doors.spec_vend_tier`), and every one of the catalog's timers is held: it
 claims nothing and runs nothing, and the first window after the read-only window does the work (`catalog.api.timers`,
-`lakehouse.timers`). The chart's one `readOnlyWindow` renders the flag into the catalog, maintenance's worker and lineage's relay
+`lakehouse.timers`). The chart's one `readOnlyWindow` renders the flag into the catalog and maintenance's worker
 alike ([[LH-572]]). The same classification
 refuses every write the catalog would announce while it holds no signing key (`catalog/api/signing_gate.py`, [[XC-095]]):
-503 code 17 before the commit, since an announcement signed after the commit could not be made; only a data write under
-the provenance namespace, which the catalog never announces, is served then.
+503 code 17 before the commit, since an announcement signed after the commit could not be made.
 
 **A table is under the run rule when any namespace on its path declares `rask.requires_run = "true"`** (ADR 0156 C8,
 ADR 0211, LH-596). The platform has no tiers and reads no layering vocabulary; `catalog/core/write_judge.py` holds
@@ -539,8 +531,7 @@ the rule:
   given, measured) matches no record; a record written before its finalize also names the SHA-256 of the manifest the
   catalog judged, which the backend lands unchanged (measured), and the reconciler signs only when that manifest is the
   one committed there, so a writer past every door that lands an in-flight commit's version first under its uuid matches
-  nothing. The emitter's rule decides which (`DoorTable.announces`, `provenance_namespace.announcer`): a provenance row
-  write keeps none. Written once (one held for another caller or
+  nothing. A commit keeps one when the door stamps it with its author (`rask.author`). Written once (one held for another caller or
   ref refuses `version/create` 400 code 13, as does a staged commit naming no transaction or a non-canonical uuid) and
   ended with the table by `end_object_records`: `commit_stamped` and `version/create` (every stock commit, one naming
   itself as `rask.author` included) before the finalize, an attempt whose finalize did not land deleting its record (at
@@ -559,9 +550,7 @@ the rule:
   it after their commit, holding no transaction. A versioned announcement's OpenLineage run id is a UUIDv8 of HMAC-SHA256
   under `commit-id-key` (a secret only the catalog reads; a stack with no store derives under the empty key) over the
   table's uuid, the ref, its incarnation and the version (`catalog.core.commit_ids`), and its `eventTime` is the
-  commit's own time, so every announcement of one commit is one run, under one envelope id, on the commit feed. Keyed because lineage binds a
-  run id to its first author for ever (LIN-5) and any writer may post any run id: a predictable id would let one
-  table's writer suppress another's announcements. The `catalog-commit-reconcile` timer's tick
+  commit's own time, so every announcement of one commit is one run, under one envelope id, on the commit feed. The `catalog-commit-reconcile` timer's tick
   (`catalog.api.commit_reconcile`) lists the entries doors filed before their commits (`_commit_pending/`, one a request,
   removed once older than a door's lease and the grace; a door that cannot file one answers 503), takes the location
   claim of each table they name whose name still describes to it (the `catalog-commit-walk` timer takes every held
@@ -577,15 +566,14 @@ the rule:
   refused, nothing published and counted on `catalog.commit_reconcile.refused`. A commit whose row the catalog wrote has
   its provenance beside it, so a sent or refused row is announced already; an event published with no row
   (`OwedPublisher.direct` keeps its provenance, a database outage after the commit does not) is announced again, the
-  stream then holding it twice under one id. The pass reads no Lance table but the ones it judges and needs no
-  provenance namespace or lineage service; signed for the
+  stream then holding it twice under one id. The pass reads no Lance table but the ones it judges. Its announcement is signed for the
   author the catalog recorded authorizing the commit,
-  never for the `rask.author` a version carries, which any writer that can put a final manifest can stamp, so lineage
-  records it on the catalog's signature as it records the original ([[LH-551]], [[LH-550]]); each find counts
+  never for the `rask.author` a version carries, which any writer that can put a final manifest can stamp, so a reader
+  verifies it on the catalog's signature as it verifies the original ([[LH-551]], [[LH-550]]); each find counts
   `catalog.commit_reconcile.reannounced`, and a version of an announced operation the catalog recorded no author for at
   that version, or whose transaction cannot be read (`commit_reconcile_unidentified`), counts
   `catalog.commit_reconcile.unauthored` (both page, `deploy/alerting/rules.yml`). A mark moves only past versions
-  confirmed announced, unannounced by design (a `Clone`, a pure disarm of commit-path cleanup, a provenance row write),
+  confirmed announced, unannounced by design (a `Clone`, a pure disarm of commit-path cleanup),
   confirmed by its recorded author (a listing-floor raise, announced nowhere; any other config-only commit needs a
   recorded author, ADR 0204) or unauthored,
   and only once each confirmed version's author record is deleted: a delete the store refuses holds the mark below it.
@@ -647,8 +635,8 @@ tables are never declared.
   written (`LookupError`, counted). With FGA off no grant is converged.
 - **The estate's own grants** ([[XC-011]]). The declaration's `estate` section carries `admins` (people:
   `auth.bootstrapAdmin`, which the chart renders there) and `roles` (`{relation, principal}`, a machine relation of the
-  estate root held by one of the release's services: `lance.fgaEstateRoles`, lineage's `decider` and
-  `governance_prober`, maintenance's `reclaimer` and `reconciler`); `catalog.services.declaration.DeclaredEstate`
+  estate root held by one of the release's services: `lance.fgaEstateRoles`, maintenance's `reclaimer` and
+  `reconciler`); `catalog.services.declaration.DeclaredEstate`
   refuses a machine as an admin and a person or a non-machine relation as a role. An admin is `admin` on the estate root
   (`RASK_FGA_ROOT_OBJECT`) and `owner` of the estate's own warehouse (`RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`); a role is
   held on the root; `LANCE_FGA_MAINTAINERS` are `maintenance` on the estate's own warehouse, which has no record for
@@ -678,8 +666,6 @@ estate's admin and roles) and, live,
 | the events the catalog owes the bus | rows of `rask.events_owed` in the catalog's database (`catalog.core.rows.EventOwedRow`, revision 0007; the one seam `catalog.services.events_owed`), one a control event, a lineage marker or a write's announcement (owed right after its Lance commit, `catalog.services.owed_lineage`), its `body` the signed envelope as published (text: a signature covers bytes). A door whose change is a row owes the event in that change's transaction (`catalog.services.owed_control`: `control.owe(session, event)`, then `control.send(owed)` once committed); every other door's `emit_control` owes it in a transaction of its own right after the change. The door publishes it once and marks it sent; the relay (`catalog.api.events_relay`, timer `catalog-events-relay`, `catalog.eventsRelay`) reads `owed` rows by state in `seq` order past a grace, publishes each under its `event_id`, marks it sent, refuses with its reason one the bus can never take or that does not verify as the catalog's own, and prunes sent rows after `sentRetentionDays`. An event owed with its change that cannot be signed (`ControlEventUnsignedError`, 503 code 17) or that its model refuses fails that change's transaction. One event id is one row, and a door or the relay publishes only the row's own body (`owed_publisher.publish_owed`; a door's lineage rows through `owed_publisher.OwedPublisher`, `app.state.owed_publisher`); the relay verifies a lineage row as the catalog's own signed event as it does a control row; a publish the stream refuses because it holds another event under the id (`MessageIdTakenError`) refuses that row and the pass goes on. The refused doors are `GET /management/v1/events-owed/refused`, `POST /management/v1/events-owed/{event_id}/retry` and `DELETE /management/v1/events-owed/{event_id}` (`can_read_parked_events`, `can_replay_parked_events` on the estate root). What the lineage lane carries is served back to a follower by the commit feed, `GET /management/v1/commit-events` (`catalog/api/v1/endpoints/commit_events.py`, ADR 0231): a page is one batched read of the `LINEAGE` stream by sequence (`Bus.read`: the end from the leader, the messages by `$JS.API.DIRECT.GET`), judged in one worker thread: the `table` and `namespace` filters first, then each event verified under the signature doors' rule (each verdict kept once a replica, `catalog.api.commit_feed_verdicts`) and served to a caller holding `can_get_metadata` on every table it names, or to the event-feed account (`can_read_event_feed` on the estate root), which alone is served an event naming no table or a dataset no table uuid identifies, a bus that does not answer, or none named, is 503 code 17 (the first counted on `catalog.commit_feed.unreadable`, alert `CatalogCommitFeedUnreadable`), and a page past the replica's seats (`catalog.commitFeed.maxConcurrentPages`, `catalog.api.load_shed.Seats`) is 429 with `Retry-After`, counted on `catalog.commit_feed.shed`. Signals: `catalog.events_owed.owed`, `.oldest_age`, `.refused`, `.oldest_intended_age`; alerts `CatalogEventsOwedAging`, `CatalogEventsRefused`, `CatalogEventsIntendedPastLease`, `CatalogEventsFilingDeletedUnread`. The relay's period is positive (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`, 0 refused at start). A door settles the filings past their lease on its object before it files; on an id a row still `intended` holds, its write takes the row over (its filing, a lease of its own); its exit deletes only rows of its own filing whose send it never tried. A marker the catalog would send unsigned while it signs is sent directly and never filed (`UnsignedMarkerError`). The relay logs `events_relay_tick` only for a tick that acted. Only the catalog's role holds a grant on the table |
 | provenance | rows of `rask.provenance` (one an announced commit: run, job, author, table, ref, incarnation, version, inputs as JSONB; `SELECT, INSERT`), `rask.provenance_links` (one a pair of tables, confirmed by a commit or a clone's registration, never deleted; `SELECT, INSERT, UPDATE`), `rask.provenance_declared` (one row a pair of tables a door declared before a commit, never deleted; `SELECT, INSERT`) and `rask.provenance_tables` (where each named table was last seen; `SELECT, INSERT, UPDATE`) in the catalog's database, revision 0008 (0009 makes the declarations one row a pair, indexed by input for erasure's walk; 0010 indexes `rask.provenance` by table and `recorded_at`, the commit reconcile's one read a table), the one seam `catalog.services.provenance` (ADR 0231). A commit's row and links are written with the event it owes, a commit having both or neither; a clone's links by its admission. An erasure's walk reads the links and the declarations together |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
-| lineage | Lance tables in the catalog's provenance namespace (`services.lineage.provenanceNamespace`, default `lance_catalog$provenance`, a namespace of the estate's own warehouse, which the render and the catalog's settings both require): lineage's record `events` (no door serves it: the commit feed is the catalog's), the table-level edge list `edges`,
-outbox `refusals` and forwarder `cursors`. The catalog creates the namespace at boot (`catalog/services/provenance_namespace.py`), in a background task that retries every failed try with backoff, logs it (`provenance_namespace_error`) and counts it by kind (`catalog.estate_namespaces.failed`, `outage` or `fault`) and never ends the replica (ADR 0203, 2026-11-22); a replica that loses the create race to another keeps the winner's namespace. It protects it, grants each `LANCE_PROVENANCE_WRITERS` subject `writer`, revokes a `writer` the settings no longer name from one of the release's own accounts (`LANCE_OWN_ACCOUNTS`, the chart's `lance.ownAccounts`, the list the declaration converge holds the estate's machine roles to), and leaves every other grant there to the doors: a bring-your-own compaction job's account is granted `reader` and `maintainer` at the namespace's access door, and no boot revokes it, nor a `writer` granted there to an account outside the release ([[LH-563]]). It writes its keep-last-N maintenance policy (`LANCE_PROVENANCE_RETAIN_VERSIONS`) and removes the one it wrote, while it stands as written, once none is declared, and announces no write under it but a compaction's, after which maintenance's write-event lane holds the table's pass, which expires it (ADR 0174, [[LH-529]]). Lineage writes through `merge_insert` and reads through `query` as its own principal; the graph is bring-your-own, fed by lineage's forwarder (ADR 0158) |
 
 The catalog's governance records move from the control root into its own Postgres database (`catalog`, schema `rask`)
 kind by kind, in the order of the spec's batches (ADR 0230, #859): principals, roles, data contracts, maintenance
@@ -740,7 +726,7 @@ governing their data. The project-scoped surface is the console's project page, 
   object with a live trash record, whose records and grants stay for its undrop. Of the tables it listed it ends only
   those it removed itself, each under its claim's fence ([[LH-586]], "A cascade removes each table as that door does"
   above): one a rename carried out before its turn keeps its grants. The namespace door's destroyed cascade
-  (`catalog.services.namespace_subtrees.destroy_subtree`, a generator) announces each table to lineage as it goes and ends the subtree through the same
+  (`catalog.services.namespace_subtrees.destroy_subtree`, a generator) announces each table on `lineage.events.v1` as it goes and ends the subtree through the same
   walk, as do its Restrict, Skip and Overwrite paths. A part-way failure answers 503 `PartiallyAppliedError` naming
   `namespaces_dropped` (nested ones included), `tables_removed`, `trash_ended` and `tuples_revoked`, which counts each
   revoke as it lands and a partly revoked object's removed tuples through `fga_writes.RevokeInterruptedError`; re-issuing the call
@@ -974,7 +960,7 @@ governing their data. The project-scoped surface is the console's project page, 
   whatever the replica count: its schedule fires on a subject of its own, and the queue holds one task per subject. The
   two share one claim (`queue_worker._claim_key`, `reconcile`), since each repairs the estate from a report of its own: they
   never run at once, and the scan fires off the hour so it rarely waits. Maintenance runs no fixed timer; the estate's
-  six are the catalog's five and lineage's relay (`lakehouse.timers`, `catalog.api.timers`, `lineage.api.relay`).
+  seven are the catalog's (`lakehouse.timers`, `catalog.api.timers`).
 - **OpenFGA rejects a bare-type Read.** `read_tuples(obj="project:")` with no user is HTTP 400
   (*"the object id and user cannot be empty"*), and the wrapper reports it as
   `ServiceUnavailableError` — so it presents as a permanent outage on a healthy server. To enumerate
@@ -1100,7 +1086,7 @@ governing their data. The project-scoped surface is the console's project page, 
   (`BaseJudge.from_settings`): an approved entry admits a base only where a door records it, the create naming it or
   the register door, which asks the entries approved for the table's warehouse and no governed storage
   (`BaseJudge.judge`, `GovernedStorage`). A base planted inside an approved entry past every door is therefore
-  sanctioned by nothing and refuses the table (409 code 19); maintenance and lineage keep configuration's standing
+  sanctioned by nothing and refuses the table (409 code 19); maintenance keeps configuration's standing
   for protection. A pipeline deriving a table from one names its upstream's base as
   `external_blob_base` on the create. `vend_sanctioned_bases` is gone: the vendor's allowlist is
   `LANCE_MULTIBASE_DATA_BASES` alone. Pinned by
@@ -1180,8 +1166,8 @@ governing their data. The project-scoped surface is the console's project page, 
   be the hold, and no retry reads it otherwise), and 503 code 17 when the store did not answer the policy read; and
   maintenance's probe asks no vend for such a table.
   **The trash is the catalog's to end, and maintenance deletes only a due record's bytes** ([[XC-084]], ADR 0197).
-  Maintenance's own canned policy writes only its due list, its copy of the commit records (`_maintenance_files/`),
-  policy state and lineage outbox (`lance.objectStorePolicy.maintenance`, `chart/templates/_helpers.tpl`), so it asks four doors
+  Maintenance's own canned policy writes only its due list, its copy of the commit records (`_maintenance_files/`)
+  and its policy state (`lance.objectStorePolicy.maintenance`, `chart/templates/_helpers.tpl`), so it asks four doors
   under `/management/v1/trash/{kind}/{uuid}` (`api/v1/endpoints/trash_reclaim.py`, judgement
   `services/trash_reclaim.py`, client `maintenance.services.credentials`), each asking `can_reclaim_trash` on the
   estate root, which only the `reclaimer` estate role opens (granted to maintenance's ServiceAccount by the catalog's

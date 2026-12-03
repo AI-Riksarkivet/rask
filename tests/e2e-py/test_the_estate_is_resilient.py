@@ -6,8 +6,7 @@ criteria 1 and 4 hold the scenario to (`correctness`):
 
 - every version of the drill's table is a commit the pipeline made, carrying exactly the run it named and who committed
   it, no write refused while the dependency was gone landed, and no run landed twice;
-- the edge list holds exactly one edge for each input those versions name;
-- nothing parked by lineage's ingest lane from the drill's start, and the lineage outbox drained.
+- the catalog's provenance door answers exactly one edge for each input those versions name.
 
 The drills, and what each outage must look like while it lasts:
 
@@ -16,24 +15,22 @@ The drills, and what each outage must look like while it lasts:
    is a failure: a catalog that did not answer or was not there is not one that refused.
 2. OpenFGA, the authorization decision. A governed write answers ServiceUnavailable at its authorization check: never an
    allow, and never a deny, which would read as a missing grant (`lakehouse.governed.fga_resilience`).
-3. Lineage, the commit feed's recorder. Commits go on landing, and each announcement is recorded once lineage is back:
-   its durable consumer resumes where it stopped.
-4. The bus, held down past the window a service's own NATS client reconnects for. Commits and grants go on landing while
+3. The bus, held down past the window a service's own NATS client reconnects for. Commits and grants go on landing while
    NATS is gone, each announcement a row the catalog owes the bus, which the catalog's relay of events owed sends once
    NATS answers again. The outage closes each service's connection for good, and each opens another in-process once the bus
-   answers again (`lakehouse.events.bus`): no pod of the catalog or lineage restarts, both relays publish what they hold, and
-   every consumer delivers again: lineage's records each commit, the catalog's control feed takes the grant made while
-   the bus was gone, and the maintenance worker's commit lane, where the release runs it, settles every announcement.
-5. The issuer. A door verifies a bearer offline against the issuer's key set, which it holds for 300 s
+   answers again (`lakehouse.events.bus`): no pod of the catalog restarts, its relay publishes what it holds, and every
+   consumer delivers again: the catalog's control feed takes the grant made while the bus was gone, and the maintenance
+   worker's commit lane, where the release runs it, settles every announcement.
+4. The issuer. A door verifies a bearer offline against the issuer's key set, which it holds for 300 s
    (`lakehouse.governed.oidc`): an existing token is accepted while the door holds the keys, answered
    ServiceUnavailable once a door must fetch them and cannot (never Unauthenticated, the caller is not at fault), and
    accepted again when the issuer is back, with no restart.
-6. The secret store, sealed in place. The catalog goes on signing with the key it holds for as long as the login the
+5. The secret store, sealed in place. The catalog goes on signing with the key it holds for as long as the login the
    store last admitted it under stands (ADR 0203), so a write it can still announce lands. Once that login has run out
    it drops the key at its next re-read, and from then refuses every write it would announce, ServiceUnavailable,
    before committing it: a write it cannot announce never lands. The store's contents survive the seal, so nothing is
    minted again.
-7. The catalog itself, its process killed with SIGKILL while pipelines commit concurrently through `version/create`.
+6. The catalog itself, its process killed with SIGKILL while pipelines commit concurrently through `version/create`.
    Lance's put-if-not-exists of each `_versions/` manifest (`lance_docs/lance/format/table/transaction.md` § Commit Protocol) keeps one
    history: every acknowledged commit landed once, a commit whose answer the kill lost landed at most once, and no run
    landed twice.
@@ -41,11 +38,8 @@ The drills, and what each outage must look like while it lasts:
 THE DRILL TABLES live in a namespace the module makes in the shared tenant's warehouse, beside the scenario's raw and
 cleaned rather than in them, as criterion 2's matrix does, so criteria 1 and 4 read only what the scenario made. The pipeline
 holds `writer` there and owns each table it makes. Every commit names a run whose input is the namespace's source table
-at version 1, so every version has an edge to hold the edge list to.
-
-A DRILL BEGINS QUIET. Before it takes anything down it waits until lineage has acknowledged every announcement the bus
-holds, so the outage meets no announcement in flight, and its window for parked deliveries opens there. Its outage ends in a `finally`, so
-a drill that fails hands the release back with what it took down serving again.
+at version 1, so every version has an edge to hold the provenance door to. A drill's outage ends in a `finally`, so a
+drill that fails hands the release back with what it took down serving again.
 
 WHAT IS NOT CLAIMED, and why. A commit whose writer never got its answer may lack its announcement: a kill between the
 Lance commit and its row of events owed loses it until the commit reconcile finds it (LH-497), so such a version is held to at most one
@@ -64,7 +58,6 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
 from typing import Literal
 
 import bus
@@ -76,21 +69,19 @@ import pytest
 import requests
 from byo_scenario import CATALOG, Commit, NamedRun, Tenant
 from chaos import Workload
-from correctness import as_named, edges_named, history_of, parked_since, rask_properties, recorded_edges, settled_outbox_depth
+from correctness import as_named, edges_named, history_of, rask_properties, recorded_edges
 from pydantic import BaseModel
 from refusals import body_of, problem_code
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.fga_ids import user_object
-from lineage.api.ingest_lane import CONSUMER as INGEST_CONSUMER
-from lineage.api.ingest_lane import STREAM as INGEST_STREAM
 from maintenance.services.queue_wire import ARRIVALS_CONSUMER, ARRIVALS_STREAM
 
 
 #: The spec's code for a door that cannot answer now (`lance_docs/ns_catalog/spec.yaml`, `ErrorResponse.code`).
 SERVICE_UNAVAILABLE = 17
-#: How long an announcement may take to land once its dependency is back: a delivery lineage hands back waits out its
-#: lane's 120 s delay (`services.lineage.delivery.retrySeconds`), and a relay ticks every 30 s (lineage) or 60 s (control).
+#: How long an announcement may take to land once its dependency is back: the catalog's relay of events owed ticks every
+#: 60 s, and its commit reconcile records a commit whose answer was lost.
 RECOVERY_SECONDS = chaos.SETTLE_SECONDS
 #: How long the bus stays down: past the window a service's own NATS client goes on reconnecting for, since a client
 #: that is still reconnecting holds its subscriptions and resumes them once the bus is back, so a shorter outage never
@@ -255,16 +246,6 @@ class Drills:
             self.commits.append(commit)
         return commit
 
-    def quiet(self) -> datetime:
-        """Wait until lineage has acknowledged every announcement the bus holds; the instant the drill's window for parked
-        deliveries opens.
-
-        Lineage's is the one durable consumer the readings depend on. The control lane has none: each catalog replica
-        follows it by reading the stream by sequence, with no consumer on the bus, and what the catalog owes it is a row of
-        its database, which the relay of events owed measures."""
-        bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), bus.last_seq(INGEST_STREAM), within=RECOVERY_SECONDS)
-        return datetime.now(UTC)
-
     def granted_in_the_control_feed(self, principal: str, relation: str) -> bool:
         """Whether the catalog's control feed (`GET /management/v1/events`, read by the tenant's admin, the estate's) holds
         the grant of ``relation`` on the namespace to ``principal``: the catalog read it off the control stream."""
@@ -285,12 +266,12 @@ class Drills:
             for event in events
         )
 
-    def assert_correct(self, tables: Iterable[list[str]], *, since: datetime) -> None:
-        """The estate as criteria 1 and 4 read it, over ``tables``.
+    def assert_correct(self, tables: Iterable[list[str]]) -> None:
+        """The estate as criterion 1 reads it, over ``tables``.
 
         Lance holds exactly the commits the pipeline was told landed, plus any whose answer was lost, each at most once;
-        the edge list holds one edge for each input an acknowledged commit names, and at most one for a commit whose
-        answer was lost (LH-497); nothing parked from ``since``; and the lineage outbox drained.
+        the catalog's provenance door answers one edge for each input an acknowledged commit names, and at most one for a
+        commit whose answer was lost (LH-497).
         """
         names = ["$".join(table) for table in tables]
         author = self.pipeline.principal
@@ -300,17 +281,14 @@ class Drills:
         landed = {key: properties for key, properties in history.items() if key not in acknowledged and properties.get("rask.run_id") in lost}
         runs = Counter(properties.get("rask.run_id") for properties in history.values())
         owed = edges_named({key: history[key] for key in acknowledged if key in history})
-        edges = recorded_edges(self.tenant.admin, names, expected=owed, within=RECOVERY_SECONDS)
+        edges = recorded_edges(self.tenant.admin, history, expected=owed, within=RECOVERY_SECONDS)
         unowed = [edge for edge in edges if (edge.out_table, edge.out_branch, edge.out_version) in landed]
-        parked = parked_since(self.tenant.admin, since)
-        depth = settled_outbox_depth(self.tenant.admin, within=RECOVERY_SECONDS)
 
         assert history == acknowledged | landed, "Lance holds a version the pipeline did not commit, or lacks one it was told landed"
         assert all(properties == lost[str(properties["rask.run_id"])] for properties in landed.values())
         assert [run for run, count in runs.items() if count > 1] == []
         assert Counter(edge for edge in edges if edge not in unowed) == Counter(owed)
         assert Counter(unowed) <= Counter(edges_named(landed)), f"a commit whose answer was lost has an edge it does not name, or two: {unowed}"
-        assert (parked, depth) == ([], 0)
 
 
 def _outage_failure(error: Exception) -> Literal["lost", "refused"] | None:
@@ -341,7 +319,6 @@ def drills(byo_tenant: Tenant) -> Drills:
 def test_an_object_store_outage_refuses_a_write_and_the_estate_recovers_correct(drills: Drills) -> None:
     table = drills.make("store")
     bound = chaos.store_outage_answer_bound()
-    started = drills.quiet()
 
     with chaos.scaled_to_zero(Workload(kind="statefulset", name=chaos.STORE)):
         refused = drills.insert(table, range(4, 8), within=bound)
@@ -350,12 +327,11 @@ def test_an_object_store_outage_refuses_a_write_and_the_estate_recovers_correct(
     drills.append(table, range(8, 12))
 
     assert _refused(refused), f"a write while the object store was gone answered {refused}"
-    drills.assert_correct([table], since=started)
+    drills.assert_correct([table])
 
 
 def test_an_authorization_outage_refuses_a_governed_write_and_the_estate_recovers_correct(drills: Drills) -> None:
     table = drills.make("authz")
-    started = drills.quiet()
 
     with chaos.scaled_to_zero(Workload(kind="deployment", name=chaos.OPENFGA)):
         refused = drills.insert(table, range(4, 8), within=RECOVERY_SECONDS)
@@ -363,28 +339,14 @@ def test_an_authorization_outage_refuses_a_governed_write_and_the_estate_recover
     drills.append(table, range(8, 12))
 
     assert _refused(refused), f"a write while OpenFGA was gone answered {refused}"
-    drills.assert_correct([table], since=started)
-
-
-def test_a_lineage_outage_loses_no_announcement_and_the_estate_recovers_correct(drills: Drills) -> None:
-    table = drills.make("lineage")
-    started = drills.quiet()
-
-    with chaos.scaled_to_zero(Workload(kind="deployment", name=chaos.LINEAGE)):
-        while_gone = [drills.append(table, range(4 * n, 4 * n + 4)) for n in range(1, 4)]
-    drills.append(table, range(16, 20))
-
-    assert [commit.version for commit in while_gone] == [2, 3, 4]
-    drills.assert_correct([table], since=started)
+    drills.assert_correct([table])
 
 
 def test_a_bus_outage_loses_no_announcement_restarts_no_pod_and_the_estate_recovers_correct(drills: Drills) -> None:
-    """Every consumer delivers again: lineage's is read by `assert_correct` (it waits on the consumer's ack floor and holds
-    the edge list to every commit), the catalog's control lane by its control feed taking the grant made while the bus
+    """Every consumer delivers again: the catalog's control lane by its control feed taking the grant made while the bus
     was gone, and the maintenance worker's commit lane, where the release declares it, by its consumer's ack floor."""
     table = drills.make("bus")
     grantee = f"{drills.pipeline.principal.split('~', 1)[0]}~c5-grantee-{uuid.uuid4().hex[:8]}"
-    started = drills.quiet()
     before = chaos.container_restarts(chaos.BUS_CLIENTS)
 
     with chaos.scaled_to_zero(Workload(kind="statefulset", name=chaos.BUS)):
@@ -404,8 +366,8 @@ def test_a_bus_outage_loses_no_announcement_restarts_no_pod_and_the_estate_recov
         bus.wait_until_acked(ARRIVALS_STREAM, (ARRIVALS_CONSUMER,), bus.last_seq(ARRIVALS_STREAM), within=RECOVERY_SECONDS)
 
     assert [commit.version for commit in while_gone] == [2, 3]
-    assert chaos.container_restarts(chaos.BUS_CLIENTS) == before, "a pod of the catalog or lineage restarted or was replaced across the bus outage"
-    drills.assert_correct([table], since=started)
+    assert chaos.container_restarts(chaos.BUS_CLIENTS) == before, "a pod of the catalog restarted or was replaced across the bus outage"
+    drills.assert_correct([table])
 
 
 def test_an_issuer_outage_keeps_an_existing_token_while_a_door_holds_its_keys_and_refuses_it_once_the_door_must_fetch_them(drills: Drills) -> None:
@@ -413,7 +375,6 @@ def test_an_issuer_outage_keeps_an_existing_token_while_a_door_holds_its_keys_an
     table = drills.make("issuer")
     chaos.restarted(catalog)
     drills.serving(table)
-    started = drills.quiet()
 
     with chaos.unreachable(chaos.ISSUER):
         held = drills.try_append(table, range(4, 8))
@@ -425,12 +386,11 @@ def test_an_issuer_outage_keeps_an_existing_token_while_a_door_holds_its_keys_an
 
     assert isinstance(held, Commit), "an existing token was refused by a door that held the issuer's keys"
     assert _refused(fetching), f"a door that had to fetch the issuer's keys while it was gone answered {fetching}"
-    drills.assert_correct([table], since=started)
+    drills.assert_correct([table])
 
 
 def test_a_sealed_secret_store_is_ridden_through_until_the_catalogs_login_runs_out_and_the_estate_recovers_correct(drills: Drills) -> None:
     table = drills.make("secrets")
-    started = drills.quiet()
 
     with chaos.sealed_store():
         ridden = drills.insert(table, range(4, 8), within=RECOVERY_SECONDS)
@@ -442,14 +402,13 @@ def test_a_sealed_secret_store_is_ridden_through_until_the_catalogs_login_runs_o
 
     assert isinstance(ridden, Commit), f"a write the catalog could announce on the key it held answered {ridden}"
     assert _refused(refused), f"a write the catalog could not announce answered {refused}"
-    drills.assert_correct([table], since=started)
+    drills.assert_correct([table])
 
 
 def test_a_catalog_killed_mid_commit_keeps_one_history_and_the_estate_recovers_correct(drills: Drills) -> None:
     catalog = Workload(kind="deployment", name=chaos.CATALOG)
     table = drills.make("kill")
     named = "$".join(table)
-    started = drills.quiet()
     stop = threading.Event()
     flying = [0]
     failed: list[Exception] = []
@@ -506,4 +465,4 @@ def test_a_catalog_killed_mid_commit_keeps_one_history_and_the_estate_recovers_c
 
     assert failed == [], f"a writer failed the way no outage explains: {failed[0]!r}"
     assert lost(), f"none of {KILLS} kills met a commit in flight, so none lost a commit's answer"
-    drills.assert_correct([table], since=started)
+    drills.assert_correct([table])

@@ -26,7 +26,7 @@ from lakehouse.process.lifecycle import mark_draining
 
 
 #: The loggers the mirror's log setup moves, restored after the test that runs it.
-_LOGGERS = ("", "catalog", "lineage", "maintenance", "lakehouse")
+_LOGGERS = ("", "catalog", "maintenance", "lakehouse")
 _KEYS: dict[str, Any] = {"keys": [{"kty": "RSA", "kid": "k3s-1", "alg": "RS256", "use": "sig", "n": "AQAB", "e": "AQAB"}]}
 
 

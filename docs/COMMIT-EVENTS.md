@@ -304,9 +304,9 @@ The rename of `acme$silver$orders` to `acme$silver$orders_v2`, as the feed serve
 ### Events from other producers
 
 The feed serves what is on the commit topic: the catalog's announcements of its own commits and maintenance's of its
-passes, each signed by a signer the estate lists. An OpenLineage event another producer posts to lineage's HTTP intake
-(`POST /api/lineage/api/v1/lineage`) is recorded by lineage and published on no topic, so the feed never serves it; ADR
-0231 retires that intake. A pipeline's own run reaches a follower through the catalog: the run it names in the spec
+passes, each signed by a signer the estate lists. The lakehouse takes no OpenLineage event from another producer: a
+pipeline reports its own runs to a lineage tool of its own (ADR 0231). A pipeline's own run reaches a follower through
+the catalog: the run it names in the spec
 Context or the `rask.*` transaction properties of its commit is the announcement's `parent` run facet.
 
 ## Delivery
@@ -325,7 +325,7 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   caller it authorized the commit for and the commit names its operation, and the catalog's reconcile timer (`catalog.commitReconcile`, every 10 minutes by default) announces
   every committed version older than `catalog.commitReconcile.graceSeconds` that the catalog's database holds no
   provenance row of, from the table's version log (LH-497). That row is written in one transaction with the commit's row
-  of events owed, so the reconcile reads no other service's table and runs whether or not lineage runs. It reads the tables a door committed to lately; a walk of every table
+  of events owed, so the reconcile reads no other service's table. It reads the tables a door committed to lately; a walk of every table
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
   version, keyed by a secret only the catalog holds), so the write's own announcement and a re-announcement are one
@@ -370,6 +370,11 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   signed by the catalog's own key) is refused and kept: the estate admin lists it at
   `GET /management/v1/events-owed/refused` and asks for it again at `POST /management/v1/events-owed/{event_id}/retry`.
   The event's content and the targeting fields below are the same whichever sends it.
+- Maintenance publishes each of its run reports (`expire_versions`, `COMPLETE` or `FAIL`) once, signed, and keeps no
+  copy: a report the bus does not take is lost, counted on maintenance's undelivered counter and warned of by
+  `MaintenanceLineageEventsLost` (a warning, not a page), and the run itself stays recorded on the `lance.audit` trail
+  ([`docs/research/postgres-move/lh630-design.md`](research/postgres-move/lh630-design.md) § Change 2). Nothing in the
+  lakehouse reads these reports.
 - **Order.** A door publishes its own row in its request, after its commit, so while the bus takes what each door
   publishes, writes made one after another reach the bus in the order they were committed; two requests committing to
   one table at once publish in whichever order their requests finish. A row whose door's publish failed is sent later
@@ -484,16 +489,17 @@ event rides the envelope its first publish rode.
   which is why the state is part of it. One event is told under one id by design: every failure of maintenance's pass
   over a table carries the run id derived from that table, so a failure repeated inside the window is stored once, as
   the feed keeps its row once. A publisher counts a publish the stream answers as a duplicate as delivered only when
-  the stored message carries the same event (`lakehouse.events.bus` reads it back), so a repeat that differs stays staged
-  where its lane stages, and its relay delivers it once the window has passed. The id is the one a follower of the
+  the stored message carries the same event (`lakehouse.events.bus` reads it back), so a repeat that differs is not
+  delivered: the catalog's row stays owed and its relay sends it once the window has passed, and maintenance's report
+  is counted lost. The id is the one a follower of the
   commit feed keys an event by, since the feed serves each message the stream holds.
 - **A signature covers `data`, never the envelope.** Verify the event; an envelope attribute is a routing hint that
   anything able to publish can write.
 - **`traceparent` and `tracestate`** (CloudEvents' distributed tracing extension) carry the W3C trace context of the
   publish, which runs in the trace of the request that caused the event (ADR 0209): its trace id is the one the
   request's log lines, audit records (`audit.trace_id`), problem body (`instance`) and commits (`rask.traceparent`) carry.
-  A relay's copy of a staged event is published in the trace the event was staged under, so it carries the same trace
-  id as the first publish would have. Any other attribute a reader finds on a message carries no contract.
+  The catalog's relay publishes an owed row in the trace the row was written under, so it carries the same trace id as
+  the first publish would have. Any other attribute a reader finds on a message carries no contract.
 - **A `type` ends in its version.** A change that breaks a reader of an event or of its envelope is a new version.
 
 ### The names that carry the contract

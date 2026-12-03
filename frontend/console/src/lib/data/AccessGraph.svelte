@@ -3,7 +3,7 @@
 	// visual upgrade of the #68 who-can-do-what form. One hop: the focus object, every subject directly
 	// granted a rung (edges subject→object labelled owner/writer/reader), and the parent/project
 	// container edge. Click a subject to prefill the grant form; grant/revoke re-fetches so the graph
-	// reflects the change. SvelteFlow (reusing the LineageExplorer pattern) + the design system's Select + GSAP.
+	// reflects the change. SvelteFlow + the design system's Select + GSAP.
 	import AccessNode, { type AccessNodeType } from '#lib/data/AccessNode.svelte';
 	import type { NodeTypes } from '@xyflow/svelte';
 

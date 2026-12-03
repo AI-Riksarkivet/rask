@@ -34,8 +34,8 @@ change before anyone can be told: say that in the design rather than emitting so
 | **Q7** | Will a scheduled act take something from a person unless they act first? | `ERASURE_RELEASE_SCHEDULED` | the same envelope, one per person (the erasure obligation's requester and each table owner), when a verification settles the obligation; `extra.due_at` is the deadline (ADR 0138, ADR 0163) |
 
 **Q2 is the one people miss, and it exists because Q1 is unreachable for most long work.** Expensive runs execute
-detached, hours after the request, and post their own lineage as a service. `enforce_author` then OVERWRITES the
-author facet with that service's verified sub (trap 2), so the human CANNOT be the author and must not try to be.
+detached, hours after the request, and commit as a service. The catalog then stamps the author facet with that
+service's verified sub (trap 2), so the human CANNOT be the author and must not try to be.
 `originator` is the field for a run authored by a service but run FOR a person; it is a TARGETING hint that authorizes
 nothing, because a notifier re-derives every recipient's visibility at delivery. Every hop between the request and the
 job's own events must carry it, or the person is not told.
@@ -52,8 +52,8 @@ the pipeline makes is authored as the verified caller.
 
 **A tag's move names nobody.** A pipeline marks the version it vetted with a tag of its own (ADR 0212), and the tag
 doors announce it as an untargeted control event (`table_tag_created`, `table_tag_updated`): no lineage run, so no
-watcher is told. A pipeline that wants its project's watchers told emits its own run (Q1 to Q3). Lineage answers no graph
-query (ADR 0158): a person cannot be targeted on an upstream or downstream walk, only on what the event itself names.
+watcher is told. A pipeline that wants its project's watchers told emits its own run (Q1 to Q3). Targeting reads only
+what the event itself names: a person is never reached through a table upstream or downstream of it.
 
 Q4 is the sharpest and is why the control lane names its subject at all: *losing access silently is how someone
 discovers it by hitting a 403 in the middle of work*. After a revoke the subject can no longer see the object, so a
@@ -65,7 +65,6 @@ Four things must ALL hold, or the run names nobody. A notifier answers such an e
 ack is a SUCCESS, so nothing anywhere reports the loss: the estate's most expensive silent failure mode.
 
 1. **Terminal state** — `COMPLETE` / `FAIL` / `ABORT` (`lakehouse.events.openlineage.TERMINAL_STATES`). `START`/`RUNNING` end nothing.
-   `RECONCILED` is lineage's REPAIR marker for a run whose real terminal event was lost, not an outcome anyone chose.
 2. **A VERIFIED `rask_author.sub`** — see traps 1 and 2. This is the one that keeps biting.
 3. **`rask_lance.project`** — optional, but omitting it costs you **every** watcher.
 4. **≥1 output, each naming its table's uuid.** A notifier asks `can_be_notified` (and renders on `can_get_metadata`)
@@ -74,8 +73,8 @@ ack is a SUCCESS, so nothing anywhere reports the loss: the estate's most expens
    uuids, and the commit feed serves the event as signed, each output's `rask_lance` facet with it; an event naming a
    dataset with no table uuid is served to the event-feed account alone.
 
-**And the event is SIGNED.** Lineage verifies the `rask_signature` of every event on the bus and in the outbox
-(wherever auth is on; there is no switch) and refuses what does not verify (trap 5). A notifier verifies the same signature
+**And the event is SIGNED.** The catalog's commit feed verifies the `rask_signature` of every event it reads, in the
+mode `RASK_SIGNATURE_DOORS` names, and passes over what does not verify (trap 5). A notifier verifies the same signature
 against the same signer sets, by the contract `docs/LINEAGE.md` § Signed events (the `rask_signature` facet) publishes,
 so an unsigned event reaches nobody whose notifier enforces.
 
@@ -106,18 +105,17 @@ event = {
     "outputs": [with_dataset_uuids({"namespace": "gold", "name": f"{project_id}-gold$catalog"}, uuids, producer=PRODUCER)],
 }
 # (5) SIGNED with this service's own key, through the service's one emit door
-#     (`maintenance/core/lineage_emit.py` is a worked service emitter). A bare dict is refused by lineage and acked.
+#     (`maintenance/core/lineage_emit.py` is a worked service emitter). A bare dict is passed over by every verifying reader.
 event = attach_signature(event, key=holder.key(), identity=holder.identity)
-# Staged, then published on this process's own connection to the bus (`bus`, the `lakehouse.events.bus.Bus` its lifespan
-# opened) in the envelope derived from the event (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's
-# identity and state, the message id the stream deduplicates on, so a relay's copy is stored once. This is maintenance's
+# Published once on this process's own connection to the bus (`bus`, the `lakehouse.events.bus.Bus` its lifespan opened)
+# in the envelope derived from the event (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's
+# identity and state, the message id the stream deduplicates on. A report the bus does not take is lost: counted on the
+# service's undelivered counter and warned of by `MaintenanceLineageEventsLost` (a warning, not a page), never resent. This is maintenance's
 # shape; in the catalog every announcement is a row it owes the bus instead (`catalog.services.owed_lineage.BusEmitter`
 # over `owed_publisher.OwedPublisher`, ADR 0230 §7), written signed right after the commit and published by the door.
-await outbox.publish_with_outbox(
+await publish_event(  # lakehouse.events.bus
     bus,
     lineage_envelope(event),
-    outbox_uri=outbox_uri,
-    storage_options=storage_options,
     topic="lineage.events.v1",
     timeout_seconds=5.0,
 )
@@ -209,9 +207,9 @@ the action names it reads must survive a member it does not know, since the lake
    nothing (`catalog.api.dependencies.originator_hint`) and stamps it on the run it emits for that request. The catalog
    owns that decision because its door is the one that verified the caller: a `ServicePrincipal` (a projected
    service-account token, [[LH-220]]) is a service, and an IdP token is a person whatever claims it carries.
-2. **A service token SUBSTITUTES the author.** If your emit runs behind a service bearer, `enforce_author`
-   (`lineage/api/fga_deps.py`) **overwrites** the facet with that service's sub — "never trust the request body" is
-   doing its job, and your human is gone. Carrying the human's sub through your own call graph is the only fix.
+2. **A service token SUBSTITUTES the author.** If your write reaches the catalog behind a service bearer, the catalog
+   stamps the commit's author from the caller it verified, which is that service's sub — "never trust the request
+   body" is doing its job, and your human is gone. Carrying the human's sub through your own call graph is the only fix.
 3. **No `rask_lance.project` disables WATCH silently.** The catalog resolves the tenant in the emitter itself, in
    `BaseLineageEmitter.emit_write` (`catalog/core/lineage_emit.py`), the one method every catalog event passes, through
    `project_for` on the table's warehouse, the first segment of its name (`identifiers.warehouse_of`), whose registry
@@ -226,13 +224,12 @@ the action names it reads must survive a member it does not know, since the lake
 4. **A non-personal principal is not an address.** `user:*` (managed access) is a statement about everyone and
    addresses no one. A userset (`team:acme#member`) on the control lane is expanded to the persons it holds, and names
    nobody with authorization off. An address must identify a person.
-5. **An unsigned event, or one from a publisher lineage does not list, is recorded by nobody.** Lineage verifies every
-   bus and outbox event against the keys its signers publish and refuses one with no signature, an identity outside
-   `RASK_EVENT_SIGNERS`, a signer that is not its stamped author (only the catalog signs for a person), or bytes that do
-   not verify. The refusal is an ACK counted by lineage's signature-refused series (`lineage.core.metrics`): never
-   retried, parked or recorded, and the only alert excludes `unsigned` and `signer`. The catalog's commit feed passes
-   the same events over (`RASK_SIGNATURE_DOORS`), so a notifier reading the bus without enforcing would tell a person
-   about a run the feed does not serve. **A new lineage-lane producer is a `lance.signers`
+5. **An unsigned event, or one from a publisher the estate does not list, is served to nobody.** The catalog's commit
+   feed verifies every event against the keys its signers publish and passes over one with no signature, an identity
+   outside `RASK_EVENT_SIGNERS`, a signer that is not its stamped author (only the catalog signs for a person), or
+   bytes that do not verify (`RASK_SIGNATURE_DOORS`). The refusal is counted under the feed's `refused` outcome
+   (`catalog.commit_feed.events`) and never retried, so a notifier reading the bus without enforcing would tell a
+   person about a run the feed does not serve. **A new lineage-lane producer is a `lance.signers`
    entry in the chart** (it mints the pair, sets `RASK_SIGNING_IDENTITY` and lists the identity in `RASK_EVENT_SIGNERS`)
    that calls `attach_signature` on every event it emits and emits nothing while its key is unresolved
    (`SigningKeyUnavailableError`). Worked reference: `services/maintenance/src/maintenance/core/lineage_emit.py`.

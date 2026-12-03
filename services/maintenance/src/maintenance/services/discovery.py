@@ -28,11 +28,8 @@ class Discovery(BaseModel):
 #: Control-plane bookkeeping the walk never enters. No dataset is ever written under one, so descending
 #: costs S3 round-trips on the hot discovery path and, worse, MANUFACTURES coverage gaps: a subtree the
 #: walk stops inside becomes an `IncompleteScan`, which blocks `purge.report_is_clean` for a gap that
-#: cannot be filled. Measured 2026-09-08: 10 of the primary bucket's 59 truncated prefixes were
-#: `_lineage_outbox/<event>.json/<id>/`, the only one of the five not listed here.
-#:
-#: The outbox is also the one that is DRAINED continuously, so walking it races the drain — a depth-4
-#: walk died `FileNotFoundError` on an entry that was gone by the time it was opened.
+#: cannot be filled. Measured 2026-09-08: 10 of the primary bucket's 59 truncated prefixes were under one
+#: control prefix the walk did not then skip.
 #: `_staging` is where a DISTRIBUTED write lands its output before the one merge that converges it
 #: into the tier (LH-007). It is a real Lance dataset while it
 #: exists, so without this it would be discovered, maintained and counted among the estate's governed

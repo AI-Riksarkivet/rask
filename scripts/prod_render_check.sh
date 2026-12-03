@@ -113,17 +113,22 @@ awk '/^kind: StatefulSet$/{f=1} f&&/^  name: /{print $2; f=0}' "$OUT" | grep -qx
   && fail "prod must not render a NATS server (it is a prerequisite)"
 grep -q 'S="tls://nats.example.com:4222"' "$OUT" || fail "prod's stream Job must provision rask's streams on the bus nats.url names"
 
-# 4. PodDisruptionBudgets: the request-serving backends (catalog/lineage). NAMED asserts on the PDB
-# documents themselves, not a count: a raw count is inflated by the subcharts' PDBs.
+# 4. PodDisruptionBudgets: the request-serving backend (the catalog), the console and the maintenance worker, each run
+# at more than one replica. NAMED asserts on the PDB documents themselves, not a count: a raw count is inflated by the subcharts'
+# PDBs.
 pdb_names=$(awk '/^kind: PodDisruptionBudget$/{f=1} f&&/^  name: /{print $2; f=0}' "$OUT")
-for p in catalog lineage; do
+for p in catalog console maintenance-worker; do
   grep -qx "rask-$p" <<<"$pdb_names" \
     || fail "prod is missing the rask-$p PodDisruptionBudget (got: $(tr '\n' ' ' <<<"$pdb_names"))"
 done
 
-# 5. Anti-affinity: the replicas:2 services spread across nodes (else one node loss defeats their PDB).
-spread=$(grep -c "topologySpreadConstraints:" "$OUT" || true)
-[ "$spread" -ge 2 ] || fail "prod must spread the 2 multi-replica services (catalog, lineage) across nodes (>=2), got $spread"
+# 5. Anti-affinity: each Deployment a PDB guards spreads across nodes (else one node loss defeats its PDB). Named, by
+# the Deployment each spread is rendered in.
+spread_names=$(awk '/^kind: /{k=$2} /^  name: /{n=$2} /topologySpreadConstraints:/ && k=="Deployment" {print n}' "$OUT")
+for p in catalog console maintenance-worker; do
+  grep -qx "rask-$p" <<<"$spread_names" \
+    || fail "prod must spread rask-$p across nodes (spread: $(tr '\n' ' ' <<<"$spread_names"))"
+done
 
 # 6. Resource tiers: the memory-heavy workload in the release (the catalog's Arrow buffer) gets a limit above the
 # chart's own catalog tier (values.yaml `resources.catalog.limits.memory`, the headroom one catalog process needs), sized
@@ -244,4 +249,4 @@ automount=$(grep -c "automountServiceAccountToken: false" "$OUT" || true)
 grep -q "deployment.environment.name=prod" "$OUT" \
   || fail "prod telemetry must carry deployment.environment.name=prod (observability.environment) — it renders $(grep -oE 'deployment\.environment\.name=[^,\"]*' "$OUT" | sort -u | head -1)"
 
-echo "✓ prod-render-check: NetworkPolicy=$np, OpenFGA+Postgres+secret store+bus external, PDBs=$(wc -l <<<"$pdb_names") (backends named), spread=$spread, catalog-tier=$cat_mem above $chart_tier, export named, no-bespoke-scraper, write-cap=$cap fits $cat_mem, object-store-externalize atomic, ESO path renders, hook pods labeled, ServiceAccounts=$sa, token-automount-refusals=$automount"
+echo "✓ prod-render-check: NetworkPolicy=$np, OpenFGA+Postgres+secret store+bus external, PDBs=$(wc -l <<<"$pdb_names") (backends named), spread=$(wc -l <<<"$spread_names") (named), catalog-tier=$cat_mem above $chart_tier, export named, no-bespoke-scraper, write-cap=$cap fits $cat_mem, object-store-externalize atomic, ESO path renders, hook pods labeled, ServiceAccounts=$sa, token-automount-refusals=$automount"

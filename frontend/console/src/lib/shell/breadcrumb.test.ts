@@ -26,18 +26,6 @@ describe('pathCrumbs', () => {
 		]);
 	});
 
-	it('uppercases an initialism segment instead of sentence-casing it', () => {
-		// `/admin/dlq` would read "Dlq", a misspelling. The nav calls that page DLQ — a breadcrumb that
-		// renames its destination is worse than an ugly one.
-		expect(pathCrumbs('/admin/dlq').at(-1)?.label).toBe('DLQ');
-	});
-
-	it('leaves ordinary words alone — the initialism list is CLOSED, not a heuristic', () => {
-		// The tempting rule ("short segment ⇒ acronym") would shout at every one of these.
-		expect(pathCrumbs('/admin/events').at(-1)?.label).toBe('Events');
-		expect(pathCrumbs('/settings/audit').at(-1)?.label).toBe('Audit');
-	});
-
 	it('percent-decodes a segment for the label but keeps the href encoded', () => {
 		// A table id reaches the URL encoded (silver$features -> silver%24features); the crumb must READ
 		// as the id, while still linking to the path that resolves.

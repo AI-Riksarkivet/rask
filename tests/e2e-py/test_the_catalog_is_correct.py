@@ -96,7 +96,8 @@ OUTSIDER_USER = os.environ.get("LANCE_E2E_OUTSIDER_USER", "erin@example.com")
 #: Tenant B's admin holds nothing in the shared tenant, so it is nobody the scenario grants there: a caller who reads
 #: any namespace of a warehouse is answered a hidden sibling's 404, where this role is owed the 403.
 TENANT_B_ADMIN_USER = os.environ.get("LANCE_E2E_TENANT_B_ADMIN_USER", "bob@example.com")
-#: A token a fleet service account (`<release>-sa-lineage`) holds for the catalog's audience, minted by the launcher.
+#: A token a fleet service account no tuple names (`<release>-sa-console`) holds for the catalog's audience, minted by
+#: the launcher.
 SERVICE_TOKEN = credential(Credential.SERVICE_TOKEN)
 #: The spec's error codes this module reads (spec.yaml, `ErrorResponse.code`).
 UNSUPPORTED, NAMESPACE_NOT_EMPTY, TABLE_NOT_FOUND, TABLE_TAG_NOT_FOUND, INVALID_INPUT, PERMISSION_DENIED, INVALID_TABLE_STATE = 0, 3, 4, 8, 13, 15, 19

@@ -132,8 +132,8 @@ class CatalogControlEvent(BaseModel):
     The model ignores that member, so a signed and an unsigned envelope parse alike.
     """
 
-    #: Client-side dedupe key (a redelivery carries the same id). Time-ordered (UUIDv7), so the outbox that stages an
-    #: event under it lists events of one moment in the order they were made.
+    #: Client-side dedupe key (a redelivery carries the same id). Time-ordered (UUIDv7), so a reader listing events by it
+    #: lists events of one moment in the order they were made.
     event_id: str = Field(default_factory=lambda: uuid7().hex)
     #: When the mutation happened (UTC).
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

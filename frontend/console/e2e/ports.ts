@@ -14,12 +14,9 @@ export const AUTH_OFF_PORT = 5293;
 export const AUTH_ON_PORT = 5288;
 /** The mock CATALOG behind the estate pages' `/api/catalog`, seeded per bearer. */
 export const MOCK_CATALOG_PORT = 5287;
-/** The mock LINEAGE service behind `/api/lineage` (the live cursor, the DLQ). */
-export const MOCK_LINEAGE_PORT = 5291;
 /** The mock OIDC issuer, served same-origin under `/oidc` by every auth-ON preview. */
 export const MOCK_OIDC_PORT = 5284;
 
 export const AUTH_OFF = `http://localhost:${AUTH_OFF_PORT}`;
 export const AUTH_ON = `http://localhost:${AUTH_ON_PORT}`;
 export const MOCK_CATALOG = `http://localhost:${MOCK_CATALOG_PORT}`;
-export const MOCK_LINEAGE = `http://localhost:${MOCK_LINEAGE_PORT}`;

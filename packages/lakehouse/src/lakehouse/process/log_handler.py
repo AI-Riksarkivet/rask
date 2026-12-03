@@ -1,8 +1,8 @@
 """The process's logs: one level, read from ``RASK_LOG_LEVEL``, and one handler that writes every record to stdout stamped
 with the trace id it was written under.
 
-Every lakehouse process runs `setup_logging` before it does anything else: the catalog, lineage and the maintenance
-worker through `lakehouse.service_app.factory.build_service_app`, the issuer mirror from its app factory and the OpenFGA
+Every lakehouse process runs `setup_logging` before it does anything else: the catalog and the maintenance worker
+through `lakehouse.service_app.factory.build_service_app`, the issuer mirror from its app factory and the OpenFGA
 model Job from its entry point. So each logs through one handler, one format and one level.
 
 The handler sits on the ROOT logger. Every module logs through ``logging.getLogger(__name__)``, and a record that reaches
@@ -32,7 +32,7 @@ from lakehouse.process.correlation import CorrelationFilter
 
 #: The lakehouse's own packages, whose module loggers follow the level. A client of the lakehouse configures its own
 #: logging: naming one here would put a client's name in a shared seam.
-_LAKEHOUSE_LOGGERS: Final = ("catalog", "lineage", "maintenance", "lakehouse")
+_LAKEHOUSE_LOGGERS: Final = ("catalog", "maintenance", "lakehouse")
 _HANDLER_NAME: Final = "rask-stdout"
 _FORMAT: Final = "%(asctime)s %(levelname)-7s %(name)s [%(trace_id)s] — %(message)s"
 
@@ -77,9 +77,9 @@ class DiagnosticFormatter(logging.Formatter):
     ``repr`` rather than ``str`` for the values: the commonest diagnostic is ``error=str(exc)``, and an unquoted
     exception string runs straight into the next field, or, when it spans lines, into what looks like another record.
 
-    Nothing is truncated: a cap would silently drop entries (`lineage_reconcile_storage_loss` records every dataset it
-    names), and only a call site knows whether its diagnostic can be bounded, so an unbounded one is bounded there. The
-    OTLP copy carries the whole value either way, so a cap here would only make the two tiers disagree.
+    Nothing is truncated: a cap would silently drop entries of a record that lists what it names, and only a call site
+    knows whether its diagnostic can be bounded, so an unbounded one is bounded there. The OTLP copy carries the whole
+    value either way, so a cap here would only make the two tiers disagree.
 
     A secret's NAME may be recorded in ``extra=``, never its value, the rule that keeps a tail like this free of
     credentials; `services/maintenance/tests/test_the_rewrite_is_signed_by_a_scoped_credential.py` asserts on the

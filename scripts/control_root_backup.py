@@ -16,9 +16,8 @@ A LOGICAL BACKUP IS THE RIGHT SHAPE HERE, not a second PVC snapshot. The whole r
 1,460-odd objects of a few hundred bytes each, and a volume snapshot restores a whole store — which is
 the wrong granularity for "somebody deleted the warehouse records". This restores the RECORDS.
 
-THE OUTBOX IS DELIBERATELY NOT IN THE SET, and that is the one judgement in this file worth reading.
-`_lineage_outbox/` is a queue, not records: restoring it re-publishes events the estate has already acted
-on — a replayed announcement — which is a worse outcome than losing them. A queue's correct recovery is to be empty. See :data:`SKIPPED_PREFIXES`.
+THE LEASES ARE DELIBERATELY NOT IN THE SET, and that is the one judgement in this file worth reading. A restored lease
+would hold a turn, a fence or a timer's window whose time has passed. See :data:`SKIPPED_PREFIXES`.
 
 SAME-BUCKET IS NOT DISASTER RECOVERY. The default destination lives under the control root itself,
 which protects against the failure that actually happens — a bad write, an accidental delete, a
@@ -53,8 +52,8 @@ from lakehouse.records.control_prefixes import BACKUPS, CONTROL_PREFIXES, RECORD
 #: on a leading underscore, so what a backup copies is what the estate declares a record and nothing a feature leaves.
 BACKED_UP_PREFIXES: tuple[str, ...] = tuple(f"{prefix}/" for prefix in sorted(RECORD_PREFIXES))
 
-#: Every other control prefix, named in the backup's manifest so the omission reads as a decision: the queues, whose
-#: restore would publish what the estate already handled, the leases, which lapse, and what is not a record.
+#: Every other control prefix, named in the backup's manifest so the omission reads as a decision: the leases, which
+#: lapse, and what is not a record.
 SKIPPED_PREFIXES: tuple[str, ...] = tuple(f"{prefix}/" for prefix in sorted(CONTROL_PREFIXES - RECORD_PREFIXES))
 
 #: Where a backup lands when `--dest` is not given, under the control root itself (`_backups/control/<stamp>/`).

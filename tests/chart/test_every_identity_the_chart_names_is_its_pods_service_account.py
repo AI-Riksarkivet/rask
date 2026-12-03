@@ -5,7 +5,7 @@
 an author a service stamps on what it signs, and the identity it signs as must each be the subject of the account its
 pod actually runs as, in the namespace the release is installed in. A name that differs authenticates nobody: the
 grant is held by no caller, and a signed event authored as another subject is authorized against tuples its signer
-does not hold, so lineage refuses it and nothing reports the loss.
+does not hold, so its verifier refuses it and nothing reports the loss.
 
 Rendered into a namespace other than `default`, so a subject built from a hand-typed namespace cannot pass.
 """

@@ -5,8 +5,8 @@ and a person's or a client's token from an identity provider. Which verifier jud
 unverified ``iss``, the service-account issuer first; the verifier then checks the signature, audience and expiry.
 
 Every outcome writes one ``authn`` audit record: who was admitted, or why a bearer was refused (``missing_token``,
-``invalid_token``, or ``verifier_unavailable`` when the fault is the deployment's and not the caller's). The catalog
-and lineage both call this, so no door admits or refuses a caller without the record another door would have left.
+``invalid_token``, or ``verifier_unavailable`` when the fault is the deployment's and not the caller's). Every door of
+the catalog calls this, so no door admits or refuses a caller without the record another door would have left.
 """
 
 from typing import Protocol

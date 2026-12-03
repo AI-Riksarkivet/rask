@@ -5,7 +5,7 @@ fetch), runs on a thread under anyio's default limiter. The limiter is bounded (
 held each further call waits for one while its request holds its place: latency rises with no error anywhere. The three
 gauges say so before the latency does: the threads in use, the limit, and the calls waiting for a thread. What a
 process runs on thread sets instead (`lakehouse.process.own_threads`: its own renewals, timers and readiness reads, the
-commit turns' reads, lineage's calls through the catalog) is apart from this pool and not in the gauges.
+commit turns' reads) is apart from this pool and not in the gauges.
 
 Observable gauges, read at each export from the limiter of the loop that called :func:`watch`. Only that process
 reports them: one that never serves (a script importing the library) exports no constant zero.

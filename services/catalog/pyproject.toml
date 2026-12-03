@@ -6,8 +6,8 @@ requires-python = ">=3.15"
 license = "Apache-2.0"
 dependencies = [
     # The lakehouse's library: the storage internals, the auth plane, the control lane and the events this service runs
-    # on, and the lineage signing seam ([[LH-064]]) the verifier in `services/lineage` shares, so both sides hold one
-    # definition of what was signed.
+    # on, and the signing seam ([[LH-064]]) every verifier of its events shares, so both sides hold one definition of what
+    # was signed.
     "lakehouse",
     "fastapi>=0.115",
     "pydantic>=2.7",

@@ -3,8 +3,8 @@
 How the estate is backed up, and the **order-sensitive** procedure to restore it. rask runs no database: the catalog's
 database (its principals, and each record kind ADR 0230 moves there) and OpenFGA's datastore are on the platform's
 Postgres, which the platform backs up and restores (in development, the `postgres` fixture, which has no backup); the
-control-root backup copies none of them. Lineage keeps no database: its commit feed and edge list are Lance tables in the catalog's
-`lance_catalog$provenance` namespace, so they come back with the object store. The object-store `VolumeSnapshot` leg is
+control-root backup copies none of them. Provenance is rows of the catalog's database (ADR 0231), so it comes back with
+that database, and the commit feed is the bus's `LINEAGE` stream, which no backup here holds. The object-store `VolumeSnapshot` leg is
 not drilled: validate it on your cluster's CSI driver before trusting it in an incident.
 
 > The in-cluster backups are the SELF-CONTAINED path. With a managed S3 (object store), use ITS PITR + snapshots
@@ -14,9 +14,10 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 
 | Artifact | What | Where | Template |
 |---|---|---|---|
-| **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data, and lineage's provenance tables) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
+| **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
 | **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_trash/`, `_branch_trash/`, `_protection/`, `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
-| **the catalog's database** | principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration: the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
+| **the catalog's database** | principals, roles, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration, and the provenance of every announced commit (`rask.provenance`,
+`rask.provenance_links`, `rask.provenance_declared`, `rask.provenance_tables`, ADR 0231): the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
 > cluster: `kubectl get volumesnapshotclass` answers *"the server doesn't have a resource type"*, and
@@ -42,9 +43,8 @@ feed answers a cursor beyond its head with its newest seq, and the follower re-r
 
 1. Provision a new PVC from the VolumeSnapshot (`dataSource: {kind: VolumeSnapshot, name: <snap>}`).
 2. Point the RustFS fixture's StatefulSet at it (or restore into the existing PVC per your CSI driver's clone flow).
-3. Restart the store; then `catalog`/`lineage`/`maintenance` reconnect (their `/readyz` gates hold them out until the
-   object store answers). Lineage's commit feed and edge list come back with the store: they are Lance tables in
-   the catalog's `lance_catalog$provenance` namespace, restored like any other table.
+3. Restart the store; then `catalog`/`maintenance` reconnect (their `/readyz` gates hold them out until the
+   object store answers).
 
 ## Restore — the control root (projects, warehouses, trash)
 
@@ -79,12 +79,8 @@ uv run python scripts/control_root_backup.py restore \
 than in a plan: 1,454 records backed up, `verify` intact with 0 missing and 0 changed, and a restore into
 a scratch prefix returning `verified: true` with 0 mismatched.
 
-Three things that exercise taught, each of which had already produced a wrong answer once:
+Two things that exercise taught, each of which had already produced a wrong answer once:
 
-- **The outbox is NOT restored.** `_lineage_outbox/` is a queue, not records:
-  putting it back re-publishes events the estate already acted on — a replayed announcement. A queue's
-  correct recovery is to be empty. The catalog's control events are rows of its database, whose backup is
-  its owner's (ADR 0228).
 - **A backup of a live root is not a point-in-time snapshot.** Three `_tasks/` records changed between
   the listing and the copy on a single run. The manifest records the ETag of what was COPIED, so `verify`
   answers "is this backup intact", and the records that moved are reported separately as `raced`.
@@ -96,19 +92,7 @@ Three things that exercise taught, each of which had already produced a wrong an
 
 ## After restore
 
-- Watch `/readyz` on catalog + lineage flip to 200 (lineage's gates on its record table answering through the catalog).
+- Watch `/readyz` on the catalog flip to 200.
 - Drive one read (`GET /api/catalog/management/v1/commit-events?limit=1`, and `GET /api/catalog/management/v1/table/<name>/downstream` for a table you
   know has derived tables) to confirm provenance resolves against the restored data.
-- A forwarder cursor in `lance_catalog$provenance$cursors` restored behind the graph backend's state re-sends events the backend
-  already took: the forwarder promises at least once, never exactly once.
-- A forwarder's cursor is kept under the uuid of the feed table it was taken on (`rask.uuid` of
-  `lance_catalog$provenance$events`). To replace the feed and keep the cursors, drop `events` at the catalog and restart
-  lineage, whose start creates it again: the new table has another uuid, so the forwarder follows it from its first row.
-  A feed that comes back under another uuid for any other reason (registered again at its restored location) is
-  forwarded from its first row too, and the backend is sent again what it already took.
-- Putting the bytes of `lance_catalog$provenance$events` back from an older copy keeps its uuid and rewinds its row
-  ids, so restore `lance_catalog$provenance$cursors` from the same point, or delete the forwarder's row there before
-  lineage ticks. Without that, rows committed after the restore reuse seqs the cursor has passed and are not forwarded;
-  the forwarder notices only while the feed's newest row is still behind the cursor (WARN
-  `lineage_forward_cursor_ahead_of_feed`, after which it follows the feed from its oldest row).
 - See [RUNBOOK-oncall.md](RUNBOOK-oncall.md) for the failure modes you may hit during recovery.

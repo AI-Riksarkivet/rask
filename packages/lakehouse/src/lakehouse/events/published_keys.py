@@ -32,9 +32,9 @@ KEY_TTL_SECONDS: Final = 60.0
 #: costs one read per interval rather than one per event. A key id is judged on a list read AFTER IT WAS FIRST MET
 #: (`PublishedKeys.read_for_unknown_key_id`), not after the delivery in hand arrived: a redelivery arrives later than
 #: the delivery before it, so a rule keyed on the arrival is deferred again by every read another event made in the
-#: interval before it. The interval therefore only paces reads. It is far BELOW the delay before lineage's lane asks for
-#: a delivery again (the chart's `services.lineage.delivery.retrySeconds`, 120 s), so when a key id comes round again a read has either begun
-#: since it was first met or ended long enough ago to repeat, and the redelivery ends in a verdict.
+#: interval before it. The interval therefore only paces reads. A lane is handed a delivery again only after its
+#: consumer's ack wait or a delay that grows with each delivery, so when a key id comes round again a read has either
+#: begun since it was first met or ended long enough ago to repeat, and the redelivery ends in a verdict.
 KEY_REFRESH_INTERVAL_SECONDS: Final = 30.0
 
 #: How many key ids ONE identity remembers having met unknown, each with when it was first met. The ids are the events'

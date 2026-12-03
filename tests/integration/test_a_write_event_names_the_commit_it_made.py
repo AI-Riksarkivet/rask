@@ -23,7 +23,6 @@ the bus.
 import json
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -42,8 +41,6 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.options import StorageOptions
-from lineage.models import parse_event
-from lineage.services.provenance import edges_of
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.callers import person
@@ -65,7 +62,7 @@ def _rows(*ids: int) -> pa.Table:
 
 @pytest.fixture
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
-    """The bus the catalog publishes on, which keeps every lineage event as the lineage service would receive it."""
+    """The bus the catalog publishes on, which keeps every lineage event as a follower of the topic receives it."""
     bus = BusDouble()
 
     async def _tenant_of(warehouse_id: str) -> str | None:
@@ -301,7 +298,7 @@ def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_rais
     from catalog.core.config import get_settings
     from catalog.services import table_claims
 
-    table = door_table(ns, table_claims.claim_store(get_settings()), ["lance_catalog", "lh214", "t"], announces=lambda _operation: True, database=catalog_pool)
+    table = door_table(ns, table_claims.claim_store(get_settings()), ["lance_catalog", "lh214", "t"], database=catalog_pool)
     assert versions.committed_version(table, StorageOptions(), "00000000-0000-0000-0000-000000000000", branch=BRANCH) is None
 
 
@@ -459,8 +456,9 @@ def test_a_branch_delete_announces_every_branch_it_removes_as_the_incarnation_it
 
 
 def test_an_edge_names_the_incarnation_of_each_branch_it_joins(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:
-    """[[LH-413]] An edge reads ``src@feed`` into ``t@dev``; each ref is named with its incarnation, since a branch deleted
-    and created again under the name restarts its numbering. The event the catalog emits is the one lineage records."""
+    """[[LH-413]] An edge reads ``src@feed`` into ``t@dev``; the event names each ref with its incarnation, the input's on
+    its dataset and the write's on the run, since a branch deleted and created again under the name restarts its
+    numbering."""
     client = real_ns_client
     created = client.post("/v1/table/lance_catalog$lh214$src/create?mode=create", content=encode_arrow_stream(_rows(7)), headers=ARROW)
     assert created.status_code == 200, created.text
@@ -478,10 +476,9 @@ def test_an_edge_names_the_incarnation_of_each_branch_it_joins(real_ns_client: T
 
     assert answer.status_code == 200, answer.text
     (written,) = bus.events[before:]
-    edges = edges_of(parse_event(written), received_at=datetime.now(UTC))
-    identifiers = [(edge["in_branch"], edge["in_branch_identifier"], edge["out_branch"], edge["out_branch_identifier"]) for edge in edges]
+    read, wrote = written["inputs"][0]["facets"]["rask_lance"], written["run"]["facets"]["rask_lance"]
+    identifiers = [(read["ref"], read.get("branchIdentifier"), wrote["ref"], wrote.get("branchIdentifier"))]
     source, target = _incarnations(str(created.json()["location"])), _incarnations(location)
     assert identifiers == [("feed", source["feed"], BRANCH, target[BRANCH])], identifiers
-    # The writer's run is the commit's parent, on the edge and in the event a follower of the feed reads (ADR 0191).
-    named = (edges[0]["writer_run_id"], written["run"]["facets"]["parent"]["run"])
-    assert named == (run["x-rask-run-id"], {"runId": run["x-rask-run-id"]}), named
+    # The writer's run is the commit's parent, in the event a follower of the feed reads (ADR 0191).
+    assert written["run"]["facets"]["parent"]["run"] == {"runId": run["x-rask-run-id"]}, written["run"]["facets"]

@@ -4,7 +4,7 @@ DUP-12: "The lance-service entrypoint is hand-assembled eight times; there is no
 `make_lance_service_app`." Each opened `app = FastAPI(...)` at module level and then repeated the same five
 steps in prose comments copied between them.
 
-This pins what `lakehouse.service_app.factory` gives catalog, lineage and maintenance: the copies had drifted, one service
+This pins what `lakehouse.service_app.factory` gives the catalog and maintenance: the copies had drifted, one service
 serving no correlation layer at all, and nothing compared them.
 """
 
@@ -24,7 +24,6 @@ from lakehouse.process.correlation import current_trace_id
 
 LANCE_APPS = (
     ("catalog", "catalog.main"),
-    ("lineage", "lineage.main"),
     ("maintenance", "maintenance.worker"),
 )
 
@@ -96,7 +95,7 @@ def test_every_lance_app_runs_each_request_in_a_trace(name: str, module_path: st
     assert (trace_id == _CALLERS_TRACE) if sent else (trace_id is not None and len(trace_id) == 32), trace_id
 
 
-_CATALOG, _MAINTENANCE = (row[1] for row in LANCE_APPS if row[0] != "lineage")
+_CATALOG, _MAINTENANCE = (row[1] for row in LANCE_APPS)
 #: One byte over the catalog's cap on a JSON body (`LANCE_MAX_JSON_BODY_BYTES`, 8 MiB), far under its bulk ceiling.
 _OVER_THE_JSON_CAP = 8 * 1024 * 1024 + 1
 
@@ -114,8 +113,7 @@ def test_every_lance_app_refuses_a_body_over_its_routes_cap_before_reading_it(mo
     """The app factory takes the body cap as a required keyword and installs it (CTL-006), so a body declared over its
     route's cap is refused 413 from its Content-Length, before a byte of it is read. Only the catalog's bulk Arrow writes
     take the larger ceiling ([[LH-606]]): a JSON body is read and parsed on the serving loop at whatever size it is
-    admitted. Lineage's is driven over a socket, where its callers reach it:
-    `services/lineage/tests/test_a_post_to_the_intake_is_refused_before_its_body_is_read.py`."""
+    admitted."""
     answered: list[Message] = []
     reads = 0
 

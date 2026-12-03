@@ -30,7 +30,7 @@ _FLAG = "--timeout-graceful-shutdown="
 #: Workloads whose app arms `lakehouse.process.draining.arm_drain_on_sigterm` (every service the app factory builds, and the
 #: issuer mirror in its own lifespan), so the drain hands SIGTERM to THIS uvicorn. A floor: a detection that stopped
 #: finding uvicorn must not pass by finding nothing.
-_DRAIN_ARMED = frozenset({"Deployment/rask-catalog", "Deployment/rask-lineage", "Deployment/rask-issuer-mirror"})
+_DRAIN_ARMED = frozenset({"Deployment/rask-catalog", "Deployment/rask-issuer-mirror"})
 
 _DEFAULTS = yaml.safe_load((REPO / "chart" / "values.yaml").read_text(encoding="utf-8"))["lifecycle"]
 
@@ -92,7 +92,7 @@ def test_every_uvicorn_drains_inside_its_own_pods_grace_period(lifecycle: dict[s
 
 
 #: Each service whose doors answer at a deadline, and the variable that carries it (ADR 0203).
-_DEADLINES = {"Deployment/rask-catalog": "LANCE_REQUEST_DEADLINE_SECONDS", "Deployment/rask-lineage": "LINEAGE_REQUEST_DEADLINE_SECONDS"}
+_DEADLINES = {"Deployment/rask-catalog": "LANCE_REQUEST_DEADLINE_SECONDS"}
 
 
 @pytest.mark.parametrize("deadline", [None, 45], ids=["default-deadline", "deadline-moved"])
@@ -100,7 +100,7 @@ def test_a_door_answered_at_its_deadline_ends_inside_its_pods_grace(deadline: in
     """Every door is answered by its deadline (ADR 0203), and it works in a thread that uvicorn's bound does not interrupt
     and only the kubelet's SIGKILL ends. So the drain of a pod whose doors answer at a deadline lasts that deadline: a
     shorter one lets a rollout or an eviction kill a write that would have been answered."""
-    sets = () if deadline is None else ("--set", f"catalog.requestDeadlineSeconds={deadline}", "--set", f"services.lineage.requestDeadlineSeconds={deadline}")
+    sets = () if deadline is None else ("--set", f"catalog.requestDeadlineSeconds={deadline}")
     docs = render(*_overlay({}), *sets)
     bounded = _bounded(docs)
     envs = {
@@ -173,4 +173,4 @@ def test_every_deployment_keeps_each_pod_serving_until_its_replacement_is_ready(
 
     taken_away = {doc["metadata"]["name"]: (doc["spec"].get("strategy") or {}).get("rollingUpdate", {}).get("maxUnavailable") for doc in own}
 
-    assert taken_away == dict.fromkeys(("rask-catalog", "rask-console", "rask-issuer-mirror", "rask-lineage", "rask-maintenance-worker"), 0)
+    assert taken_away == dict.fromkeys(("rask-catalog", "rask-console", "rask-issuer-mirror", "rask-maintenance-worker"), 0)

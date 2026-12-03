@@ -31,14 +31,12 @@ _DATASETS = "lance-namespace://rask.example.org/api/catalog"
 
 
 def _settings() -> Settings:
-    # The create records no bases (its write is faked) and requests no external blob base; no namespace is the provenance
-    # one (ADR 0187); and the Lance file names the table under the catalog's dataset namespace, as every event does
+    # The create records no bases (its write is faked) and requests no external blob base; and the Lance file names the table under the catalog's dataset namespace, as every event does
     # ([[LH-553]]). A catalog that emits lineage names the bus it publishes on, which this test never dials.
     return catalog_settings(
         root="",
         lineage_emit_enabled=True,
         bus={"RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "catalog", "RASK_BUS_TOKEN_FILE": "/var/run/unread"},
-        provenance_namespace="",
         lineage_dataset_namespace=_DATASETS,
     )
 

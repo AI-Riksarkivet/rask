@@ -1,24 +1,21 @@
 """Phase 1's soak: a day after the acceptance, the estate still reads its drive as the criteria did (XC-090).
 
 The acceptance holds one drive of the bring-your-own scenario to the criteria the moment it ends. An estate left running
-goes on acting on what that drive made: maintenance runs its tables' passes, the relays deliver what the catalog owes
-the bus and what maintenance staged, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with `--keep-drive PATH`
-(`kept_drive`), and a day later this module reads that drive again and holds the estate to three claims, reported
-together:
+goes on acting on what that drive made: maintenance runs its tables' passes, the relay delivers what the catalog owes
+the bus, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with
+`--keep-drive PATH` (`kept_drive`), and a day later this module reads that drive again and holds the estate to two
+claims, reported together:
 
-1. Lance holds exactly the commits the drive made, each carrying the run it named and who committed it, and the edge
-   list exactly one edge for each input those commits name (criterion 1);
+1. Lance holds exactly the commits the drive made, each carrying the run it named and who committed it, and the
+   catalog's provenance door exactly one edge for each input those commits name (criterion 1);
 2. the catalog's commit feed names every version on every ref of the drive's tables, and serves exactly the rows it
    served when the drive was kept (criterion 4): no version below the tip is unannounced, and nothing was announced
-   again;
-3. estate-wide, nothing parked by lineage's ingest lane from the tenant's creation on, and the lineage outbox is
-   drained.
+   again.
 
-These are the readings XC-090's closes-when names versions_below_tip, unknown_to_graph, the dead-lettered delta and the
-outbox depth, taken where provenance and events are kept: the commits' `rask.*` properties, the commit topic's stream
-the catalog's feed serves (ADR 0231), the Lance-stored edge list and kept parks, and the outboxes. Each is present before it is compared, because the kept drive
-committed versions that name an input and was announced: a soak that reads an emptied tenant fails rather than passing
-on nothing.
+These are the readings XC-090's closes-when names versions_below_tip and unknown_to_graph, taken where provenance and
+events are kept: the commits' `rask.*` properties, the catalog's provenance records, and the commit topic's stream the
+catalog's feed serves (ADR 0231). Each is present before it is compared, because the kept drive committed versions that
+name an input and was announced: a soak that reads an emptied tenant fails rather than passing on nothing.
 
 WHAT IS NOT CLAIMED, and why. Only the drive's two tables are read: criterion 5's drill tables commit enough versions for
 maintenance to expire old ones, and criterion 2's objects are its own. Nobody's inbox is read: whether a person is told
@@ -41,7 +38,7 @@ import byo_scenario as scenario
 import kept_drive
 import pytest
 from byo_scenario import Tenant
-from correctness import announced, as_named, edges_named, history_of, parked_since, recorded_edges, settled_outbox_depth
+from correctness import announced, as_named, edges_named, history_of, recorded_edges
 from kept_drive import KeptDrive
 
 
@@ -79,22 +76,18 @@ def test_the_estate_left_running_still_reads_the_drive_as_the_criteria_did(kept:
     history = history_of(tenant.pipeline, tables)
     committed = as_named(drive.run.commits, author=drive.principals["pipeline"])
     owed = edges_named(history)
-    edges = recorded_edges(tenant.admin, tables, expected=owed)
+    edges = recorded_edges(tenant.admin, history, expected=owed)
     feed = announced(tenant.pipeline, drive.run)
-    parked = parked_since(tenant.admin, drive.created_at)
-    depths = {"lineage": settled_outbox_depth(tenant.admin)}
     named = {(row.table, row.ref, row.version) for row in feed}
     findings = {
         "versions Lance holds other than as the drive committed them": [
             version for version in sorted(history.keys() | committed.keys(), key=repr) if history.get(version) != committed.get(version)
         ],
         "edges recorded beyond those the versions name": list((Counter(edges) - Counter(owed)).elements()),
-        "edges the versions name and the list lacks": list((Counter(owed) - Counter(edges)).elements()),
+        "edges the versions name and the catalog lacks": list((Counter(owed) - Counter(edges)).elements()),
         "versions no feed row names": [version for version in sorted(history, key=repr) if version not in named],
         "feed rows recorded since the drive was kept": [row for row in feed if row not in drive.feed],
         "feed rows gone since the drive was kept": [row for row in drive.feed if row not in feed],
-        "parked by lineage since the tenant was made": parked,
-        "left in an outbox": [f"{outbox}: {depth}" for outbox, depth in depths.items() if depth],
     }
 
     assert owed and drive.feed, "the kept drive named no input or held no feed row, so there is nothing to soak"

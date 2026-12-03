@@ -19,7 +19,7 @@ import {
 /** Every panel the workbench can show, in the order the panel picker lists them. */
 export const PANELS = [
 	{ id: 'tables', title: 'Tables', keywords: ['tables', 'catalog', 'registry', 'namespace'] },
-	{ id: 'events', title: 'Events', keywords: ['events', 'feed', 'lineage', 'log'] },
+	{ id: 'events', title: 'Events', keywords: ['events', 'feed', 'commits', 'log'] },
 ] as const satisfies readonly { id: string; title: string; keywords: readonly string[] }[];
 
 export type PanelId = (typeof PANELS)[number]['id'];

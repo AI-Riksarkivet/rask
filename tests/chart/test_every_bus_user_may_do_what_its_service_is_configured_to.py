@@ -39,7 +39,6 @@ from catalog.api import control_lane
 from catalog.api.v1.endpoints import commit_events
 from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_events import CONTROL_TOPIC
-from lineage.api import ingest_lane
 from maintenance.services import queue_wire
 from tests.chart import chart_render
 from tests.chart.chart_render import DEFAULT_ARGS, OIDC_ARGS, render
@@ -76,7 +75,6 @@ _OTHER_PUBLISHERS = [
     ("every-optional-publisher", (*DEFAULT_ARGS, "--set", "maintenance.controlEmit=true")),
     ("no-write-event-lane", (*DEFAULT_ARGS, "--set", "maintenance.arrivalEnabled=false")),
     ("no-control-lane", (*DEFAULT_ARGS, "--set", "catalog.controlEmit=false")),
-    ("no-lineage-outbox", (*DEFAULT_ARGS, "--set", "services.lineage.outbox.enabled=false")),
     ("maintenance-emits-nothing", (*DEFAULT_ARGS, "--set", "maintenance.lineageEmit=false")),
     ("production", chart_render.PROD_ARGS),
 ]
@@ -89,8 +87,6 @@ def _configured_to_publish(env: dict[str, str]) -> set[str]:
     and the topic variable or the control lane's one topic beside it."""
     topics: set[str] = set()
     if env.get("LANCE_LINEAGE_EMIT_ENABLED") == "true":
-        topics.add(env["RASK_LINEAGE_TOPIC"])
-    if env.get("LINEAGE_OUTBOX_URI"):
         topics.add(env["RASK_LINEAGE_TOPIC"])
     if env.get("MAINTENANCE_LINEAGE_EMIT_ENABLED") == "true":
         topics.add(env["RASK_LINEAGE_TOPIC"])
@@ -192,9 +188,8 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
     create a consumer beside the stream Job."""
     problems: list[str] = []
     declared = chart_render.bus_consumers(docs)
-    lineage = _named(docs, "lineage").get("RASK_BUS_USER")
     for stream, name in sorted(declared):
-        puller = lineage if (stream, name) == (ingest_lane.STREAM, ingest_lane.CONSUMER) else queue_wire.BUS_USER if (stream, name) in _WORKERS else None
+        puller = queue_wire.BUS_USER if (stream, name) in _WORKERS else None
         if puller is None:
             problems.append(f"the stream Job declares {stream}/{name}, which no service is configured to pull")
             continue

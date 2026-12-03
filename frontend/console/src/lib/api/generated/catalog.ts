@@ -444,26 +444,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/management/v1/decisions/governed": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Decide Governed
-         * @description Whether any tuple names each ``table:`` object: a refusal on an object nothing governs can never be granted away.
-         */
-        post: operations["decide_governed_management_v1_decisions_governed_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/management/v1/decisions/list-users": {
         parameters: {
             query?: never;
@@ -478,34 +458,6 @@ export interface paths {
          * @description The people in a membership userset (``role:<id>#assignee``, ``project:<id>#member``).
          */
         post: operations["decide_list_users_management_v1_decisions_list_users_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/management/v1/decisions/locate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Decide Locate
-         * @description Which governed table each storage location holds, by the location claims every door that makes a table takes.
-         *
-         *     For lineage, which records an outside producer's event naming a dataset by its location (``s3://<bucket>`` and the
-         *     key) as well as by its name ([[LH-553]]): a location a table holds is that table, and its grants decide whether the
-         *     producer may record it, while one no table holds is the outside world. The fact is structural, like ``governed``'s,
-         *     so it answers to the same role. A claim that cannot be read (the store's error, a record that is no claim, a root the
-         *     conditional read does not serve: `lakehouse.storage.conditional_records`) is 503, never "holds none", which would exempt it. The
-         *     claims are the answer because the ``dir`` backend keeps no location exclusive (``lance_docs/ns_catalog/catalog/dir``
-         *     § Manifest Table Commits) and the claim store picks one holder (`lakehouse.records.location_claims`).
-         */
-        post: operations["decide_locate_management_v1_decisions_locate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6597,24 +6549,6 @@ export interface components {
             };
         };
         /**
-         * DecisionGoverned
-         * @description Whether any tuple names each of ``objects`` (ADR 0050: "is this governed at all" is OpenFGA's to answer).
-         */
-        DecisionGoverned: {
-            /** Objects */
-            objects: string[];
-        };
-        /**
-         * DecisionGovernedResult
-         * @description One answer per object asked about.
-         */
-        DecisionGovernedResult: {
-            /** Governed */
-            governed: {
-                [key: string]: boolean;
-            };
-        };
-        /**
          * DecisionListUsers
          * @description Which ``user`` subjects hold ``relation`` on ``object``, effective access included.
          */
@@ -6631,24 +6565,6 @@ export interface components {
         DecisionListUsersResult: {
             /** Users */
             users: string[];
-        };
-        /**
-         * DecisionLocate
-         * @description Which governed table each of ``locations`` holds: a storage location an event names a dataset by ([[LH-553]]).
-         */
-        DecisionLocate: {
-            /** Locations */
-            locations: string[];
-        };
-        /**
-         * DecisionLocateResult
-         * @description One answer per location asked about: the uuid of the governed table it holds, or ``None`` where it holds none.
-         */
-        DecisionLocateResult: {
-            /** Located */
-            located: {
-                [key: string]: string | null;
-            };
         };
         /**
          * DeclareTableRequest
@@ -11488,62 +11404,6 @@ export interface operations {
             };
         };
     };
-    decide_governed_management_v1_decisions_governed_post: {
-        parameters: {
-            query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
-                delimiter?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DecisionGoverned"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DecisionGovernedResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
     decide_list_users_management_v1_decisions_list_users_post: {
         parameters: {
             query?: {
@@ -11567,62 +11427,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionListUsersResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    decide_locate_management_v1_decisions_locate_post: {
-        parameters: {
-            query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
-                delimiter?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DecisionLocate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DecisionLocateResult"];
                 };
             };
             /** @description Validation Error */

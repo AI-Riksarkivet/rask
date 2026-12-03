@@ -1,6 +1,5 @@
 """The table a catalog door hands its handler, built without a request for a test that drives the handler's service."""
 
-from collections.abc import Callable
 from typing import Final
 
 from lance_namespace import LanceNamespace
@@ -23,15 +22,14 @@ def record_judge(store: ClaimStore) -> BaseJudge:
     return BaseJudge(registry=BaseRegistry(control_root=store.control_root, storage_options=store.storage_options), configured=[])
 
 
-def door_table(ns: LanceNamespace, store: ClaimStore, segments: list[str], *, announces: Callable[[str], bool], database: Database) -> DoorTable:
-    """The table ``segments`` names now, whose writes the emitter judges by ``announces``, and whose commits judge the
-    contract the catalog's ``database`` holds for it (`catalog_pool`)."""
+def door_table(ns: LanceNamespace, store: ClaimStore, segments: list[str], *, database: Database) -> DoorTable:
+    """The table ``segments`` names now, whose commits judge the contract the catalog's ``database`` holds for it
+    (`catalog_pool`)."""
     return DoorTable(
         ns,
         store,
         resolve(ns, store, segments),
         judge=record_judge(store),
-        announces=announces,
         file_commit=commit_filer(store),
         database=database,
     )

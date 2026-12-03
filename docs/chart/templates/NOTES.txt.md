@@ -15,13 +15,6 @@ lance block is ever dropped from values.yaml rather than taking the release down
 No `| default <number>` anywhere here — chart-wide invariant (test_invariants.py): Helm's `default` fires
 on an explicit 0, so numeric fallbacks use `hasKey` + `ternary`.
 
-## `{{- with .Values.services.lineage }}`
-
-The #4 durability chain is stage (outbox) -> publish -> drain (the relay tick). BOTH default ON
-now, so this only fires when an operator deliberately broke the chain — and then it says exactly
-WHICH half is missing and what is lost, instead of the old generic line that every default install
-printed and everyone learned to scroll past (live-proof 2026-07-28, defect 7).
-
 ## `{{- if .Values.route.enabled }}`
 
 The banner names the address a person opens: the first of `route.hostnames` when the routes carry one,

@@ -5,7 +5,6 @@
 //
 //   PORT                the origin the browser uses
 //   CATALOG_API         /api/catalog  → its root paths (the prefix stripped)
-//   LINEAGE_API         /api/lineage  → its root paths (the Gateway's own rewrite)
 //   OIDC_MOCK           /oidc → the mock issuer, told this origin's host in `x-forwarded-host`
 //   CONSOLE_CONFIG_FILE passed through to serve.ts (absent: /config.json 404s and the console refuses to run)
 //   INNER is PORT + 1000, where serve.ts listens behind this edge.
@@ -17,7 +16,6 @@ const env = process.env;
 // Each route strips its prefix: the upstream answers at its root.
 const routes: { prefix: string; target: string | undefined }[] = [
 	{ prefix: '/api/catalog', target: env.CATALOG_API },
-	{ prefix: '/api/lineage', target: env.LINEAGE_API },
 	{ prefix: '/oidc', target: env.OIDC_MOCK },
 ];
 

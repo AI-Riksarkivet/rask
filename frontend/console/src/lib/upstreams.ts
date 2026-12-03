@@ -6,5 +6,3 @@
 
 /** The catalog, published unrewritten under `/api/catalog` (it strips the prefix itself). */
 export const CATALOG_API = '/api/catalog';
-/** Lineage, published under `/api/lineage` and rewritten to its root. */
-export const LINEAGE_API = '/api/lineage';

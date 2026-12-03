@@ -92,10 +92,9 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
 - **What leaves the chart lands in `deploy/fixtures/`** (ADR 0153, [[XC-124]]): one directory per prerequisite, an
   upstream chart pinned in `fixture.env`, installed as its own release by `scripts/fixtures.sh` before rask's
   (`make k3s-fixtures`, a prerequisite of `make k3s-up`; `FIXTURES` names which, default `external-secrets nats
-  postgres dex rustfs openbao observability marquez`: the NATS
+  postgres dex rustfs openbao observability`: the NATS
   JetStream bus `rask-nats` in rask's namespace that `nats.url` names ([[XC-129]]), the development Postgres
-  `rask-postgres` that `postgres.enabled` names, holding OpenFGA's database and the catalog's (ADR 0228, ADR 0230; `WAIT=false`, its passwords are the dev store's), the dev OIDC issuer `rask-dex`, object store `rask-rustfs` ([[XC-163]], ADR 0168) and secret store `rask-openbao` ([[XC-131]]; both stores' fixtures are `WAIT=false`: the object store's root credential and the secret store's seed scripts are rask's), the telemetry chain whose Collector every service exports to as itself ([[XC-127]], ADR 0215), and the OpenLineage graph backend
-  `rask-marquez` lineage's forwarder sends to (ADR 0158)). **The Dex fixture** (`deploy/fixtures/dex/chart`) enforces PKCE for every
+  `rask-postgres` that `postgres.enabled` names, holding OpenFGA's database and the catalog's (ADR 0228, ADR 0230; `WAIT=false`, its passwords are the dev store's), the dev OIDC issuer `rask-dex`, object store `rask-rustfs` ([[XC-163]], ADR 0168), secret store `rask-openbao` ([[XC-131]]; both stores' fixtures are `WAIT=false`: the object store's root credential and the secret store's seed scripts are rask's), and the telemetry chain whose Collector every service exports to as itself ([[XC-127]], ADR 0215)). **The Dex fixture** (`deploy/fixtures/dex/chart`) enforces PKCE for every
   authorization code (`oauth2.pkce.enforce: true`, `codeChallengeMethodsSupported: [S256]`; the password,
   client-credentials and token-exchange grants never pass `/auth`), serves no device grant (its `/auth` leg carries no
   challenge, so under enforced PKCE it could not complete), and answers CORS only for the origins its `allowedOrigins`
@@ -201,10 +200,7 @@ provisioned by its operator and attested by `signing.provisioned`).
   Read a declared change back on the catalog (`managed_by: "git"` on the project or warehouse read, the
   `declaration_converged` log line), not on the Deployment's revision: none moves. `docs/OPERATORS.md` § 2 is the
   procedure. Pinned by `tests/chart/test_the_chart_declares_the_tenants_the_catalog_converges.py`.
-- **`services.lineage.provenanceNamespace` must name a namespace of the estate's own warehouse**
-  (`lance_catalog$<namespace>`, default `lance_catalog$provenance`): `lance.provenanceNamespace` fails the render on
-  any other, and the catalog refuses to boot on one. The first segment of every name is its warehouse ([[LH-593]]).
-  There is no `catalog.warehouses` value and no `auth.lockRootCreate`: every namespace is created inside a warehouse,
+- **The first segment of every name is its warehouse** ([[LH-593]]). There is no `catalog.warehouses` value and no `auth.lockRootCreate`: every namespace is created inside a warehouse,
   and nothing reads either key (the schema refuses unknown keys only at the root, so a stale overlay setting one renders
   silently).
 
@@ -261,7 +257,7 @@ Any pod with no `serviceAccountName` runs as the namespace's `default` SA, and s
 of every subchart. A grant to `default` is a grant to all of them, and a platform chart can ship exactly that: a
 `secrets: get` Role bound to `default` for a built-in secret store of its own. Measured live 2026-09-25 (audit,
 read-only): `kubectl auth can-i get secrets --as=system:serviceaccount:default:default` answered yes, and the catalog,
-lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mounted token.
+maintenance, OpenBao and Dex, among others, ran as `default` with a mounted token.
 
 - **Every first-party pod names its own SA**, and the NATS fixture's server and nats-box run as their own
   (`serviceAccount` values in deploy/fixtures/nats). A shared SA is allowed only where the sharers are one identity
@@ -300,7 +296,7 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
   evaluates both arms, so neither may fail on the other's input.
 - **Every workload's store identity is a projected token, named by one value** ([[XC-083]], [[XC-084]], ADR 0170,
   ADR 0197): `objectStore.identity.audience` (`lance.objectStoreAudience`, `required`) is both the token the catalog,
-  lineage, maintenance and each backup CronJob mount through `lance.identityTokens` and the client id the dev store's
+  maintenance and each backup CronJob mount through `lance.identityTokens` and the client id the dev store's
   provider trusts (`deploy/fixtures/rustfs` `identityProvider.clientId`). Each signs with sessions it exchanges that
   token for (`lance.objectStoreSessionEnv`: `<PREFIX>_S3_WEB_IDENTITY_TOKEN_FILE`, `_STS_ENDPOINT`, `_ASSUME_ROLE_ARN`
   from `objectStore.identity.roleArns.<component>`, `_SESSION_SECONDS`), and holds no key pair. The policies render in
@@ -329,9 +325,9 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
   pair (`signing-public-<key name>`, then `signing-key-<key name>`) over from the outgoing pod
   (`test_the_dev_openbao_is_seeded_by_its_own_pod.py`); a `mint` init container on a memory volume makes
   the candidates. A replacement with no outgoing pod (a deleted pod, a drained node) mints every pair
-  afresh: the old public keys go with the old store, and an enforcing lineage refuses what was signed
-  before the loss. Signers re-resolve their key within 5 minutes and heal in place, so restart the signers
-  and lineage after a non-surge replacement rather than waiting (docs/OPERATORS.md § 6). values.yaml
+  afresh: the old public keys go with the old store, and every enforcing door (the catalog's commit feed and
+  control lane, maintenance's arrival lane) refuses what was signed before the loss. Signers re-resolve their key
+  within 5 minutes and heal in place, so restart the signers after a non-surge replacement rather than waiting (docs/OPERATORS.md § 6). values.yaml
   `signing:` holds the tiers, the rotation and the store-loss cases, and the platform's store is
   refused at render until `signing.provisioned` attests that an operator created them.
 - **The dev OpenBao also mints the NATS trust root** ([[XC-078]], [[XC-199]]): the seed carries `nats-root` and `nats-route`
@@ -405,7 +401,7 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
   egress value, what it reaches, the components that dial it, and when it is required (the API server, OpenFGA, the
   secret store, the telemetry backend, the S3 and STS with `objectStore.enabled` off, the IdP with `dex.enabled` off, the
   Postgres with `postgres.enabled` off (`postgres.egress`: the catalog, its migration Job, and OpenFGA with its migrate
-  Job while the chart runs OpenFGA), and on a real deployment the bus and lineage's graph backend). Under `networkPolicy.enabled` the render refuses every empty
+  Job while the chart runs OpenFGA), and on a real deployment the bus). Under `networkPolicy.enabled` the render refuses every empty
   row in ONE message naming them all, and the same rows render the egress policies, so a new endpoint is a new row, never
   `networkPolicy.extraEgress` (kept for an endpoint no row names). `lance.egressRules` refuses a rule with no `to` peers
   or a `/0` peer. The development stores' ingress admits exactly their callers from the same helpers
@@ -421,7 +417,7 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
   A client reads through the same table from `openbao.externalReaders` (`<app>: {serviceAccount, secrets}`,
   supplied from the client's own repository, empty by default), and it is an allowlist: an external reader `<app>` may hold only
   `nats-user-<app>` (refused when `<app>` is a session user, which has no such secret), names of its own (`<app>-<name>`) and `signing-public-<name>`. The render refuses an app id that is
-  no lowercase name, a lakehouse app (catalog, lineage, maintenance, even disabled), one whose own names would cover a family
+  no lowercase name, a lakehouse app (catalog, maintenance, even disabled), one whose own names would cover a family
   the store issues per identity (`nats-user-<name>` for every static user of the issued table, a client's own included,
   `signing-key-<name>`, `signing-public-<name>`), a name ESO, a lakehouse identity or the dev store's seed holds
   (`nats-root`, `object-store-root`, `postgres`, `*-s3`, …) or another reader's id, or one whose role
@@ -440,7 +436,7 @@ lineage, maintenance, OpenBao and Dex, among others, ran as `default` with a mou
 - **A real deployment is refused what would expose it** ([[XC-184]]): `templates/prod-credentials.yaml`, on
   `rask.isRealDeployment`, refuses a published dev credential, `auth.enabled=false` (the chart would write the services'
   `RASK_INSECURE_ALLOW_UNAUTHENTICATED` itself), and every platform HTTP address it names that is not https: `auth.fgaApiUrl`, `objectStore.externalEndpoint`,
-  `vending.endpoint`, `observability.export.endpoint`, `services.lineage.forward.url`. A new platform address joins
+  `vending.endpoint`, `observability.export.endpoint`. A new platform address joins
   that list with what would cross it. The secret store's and the IdP's https refusals sit in their own helpers.
 - **OpenFGA admits only a projected `rask-openfga` token from a listed ServiceAccount** ([[XC-077]]): OIDC
   against the cluster SA issuer, keys fetched through the issuer mirror in `templates/issuer-mirror.yaml`

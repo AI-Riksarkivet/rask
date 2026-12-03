@@ -27,11 +27,10 @@ import { onMount, untrack } from 'svelte';
  *  - The cursor's ARRIVAL is not a change. `.current` is undefined until the stream delivers its first
  *    value, and treating `undefined → 137` as an advance makes every page load read twice — once
  *    eagerly and once when the stream lands, for no new information. Only a cursor that moves after
- *    that means the estate did something. (Caught by `lakehouse/e2e/lineage/live-refresh.spec.ts`,
- *    which counts reads: it expected 1 and got 2.)
+ *    that means the estate did something.
  *  - The stream is OPENED ON MOUNT, never at component init. A live query touched while a component
  *    renders holds that render until the generator's first value, which for these cursors is a round
- *    trip to the lineage plane on the critical path of every page: a page whose first paint waits on a
+ *    trip to the catalog on the critical path of every page: a page whose first paint waits on a
  *    *liveness probe*. Measured: opening at init took the e2e suite from 2 failures to 9–18, nearly all
  *    of them shell elements simply absent, and opening on mount put the count back.
  *

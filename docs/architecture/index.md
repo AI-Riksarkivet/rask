@@ -12,9 +12,9 @@ live ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)
 [ADR 0211](../adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)); how a project layers
 its data is its own vocabulary, kept as labels it defines. The catalog announces each
 committed write as an OpenLineage event on **NATS JetStream** and serves those announcements at its commit feed
-(`GET /management/v1/commit-events`, ADR 0231); **lineage** records each in a record and a table-level edge list, Lance
-tables in the catalog's provenance namespace, and
-forwards it to a bring-your-own graph backend ([ADR 0158](../adr/0158-provenance-is-a-service-the-lineage-graph-is-bring-your-own.md)).
+(`GET /management/v1/commit-events`). It keeps each commit's run and inputs as **provenance** rows of its own database
+and answers a table's upstream, its downstream and the run behind a version from them; a lineage graph tool is a
+client's, which follows the feed ([ADR 0231](../adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
 The lakehouse runs no notifier: a client that tells people about the events targets them from the fields the events
 name ([the contract](../COMMIT-EVENTS.md#telling-people-the-notifier-contract)).
 **Maintenance** expires versions, purges trash, scans for orphans and reconciles stores. Moving data between tables,
@@ -34,11 +34,11 @@ flowchart TB
     browser["Browser · the console<br/><sub>frontend/console, static files</sub>"] -->|"/api/* with its bearer"| gw["Platform Gateway · HTTPRoutes<br/><sub>chart/templates/route.yaml</sub>"]
     client["A user's pipeline<br/><sub>its own compute</sub>"] -->|"namespace doors"| cat
     gw --> cat["catalog<br/><sub>write governance</sub>"]
-    gw --> lin["lineage<br/><sub>intake · provenance tables</sub>"]
     gw --> web["rask-console<br/><sub>the console's static files, at /</sub>"]
     cat --> fga[("OpenFGA")]
     cat --> s3[("S3 · Lance tables")]
-    cat -->|"lineage.events.v1"| lin
+    cat --> pg[("Postgres · governance records, provenance")]
+    cat -->|"lineage.events.v1"| bus[("NATS JetStream")]
     maint["maintenance"] --> s3
 ```
 
@@ -54,7 +54,8 @@ flowchart TB
 - **Compute is bring-your-own.** The lakehouse imports no `ray` and no client (the import contract
   `the-lakehouse-knows-no-client`). A compute engine, its companions and a workload's model environment are clients
   outside this repository.
-- **State** is the Lance tables on S3 (RustFS in development), lineage's among them, plus Postgres for OpenFGA. The
+- **State** is the Lance tables on S3 (RustFS in development), plus the platform's Postgres, which serves OpenFGA's
+  database and the catalog's own, the provenance rows among them. The
   Helm chart in `chart/` deploys rask's own services; NATS, the object store, the secret store and the
   observability store are prerequisites the platform runs.
 

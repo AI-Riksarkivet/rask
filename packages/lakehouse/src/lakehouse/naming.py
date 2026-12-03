@@ -149,8 +149,7 @@ def is_external_source_namespace(namespace: str, name: str, *, catalog: str) -> 
     namespace and name together (https://openlineage.io/docs/spec/naming).
 
     A STORE LOCATION MAY STILL BE A GOVERNED TABLE: a table lives at one, and a catalog's event names it there in its
-    ``symlinks`` facet, so a graph backend joins the two. Lineage asks the catalog which table a location holds before
-    it exempts one (``lineage.api.fga_deps``); this answers only how the dataset is named.
+    ``symlinks`` facet, so a graph backend joins the two. This answers only how the dataset is named.
 
     THE NAME IS PART OF THE ANSWER for the bare form, and only for it. A declared namespace is a bare
     identifier, which is exactly what a catalog namespace looks like — so an operator who created a

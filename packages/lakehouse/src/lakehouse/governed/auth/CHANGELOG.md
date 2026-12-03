@@ -6,6 +6,31 @@ One entry per change to `model.fga` that a store holding tuples has to know abou
 whether the change writes new tuples into a store. When both are `FALSE`, deploying the model is the whole migration:
 `write_model.py` writes it, and every tuple in the store keeps its name and is read by the new model as it stands.
 
+## 2026-12-03: the decision door's governance probe is removed
+
+```text
+MODIFIES_TUPLES: TRUE
+ADDS_TUPLES:     FALSE
+```
+
+Row LH-630 (#881).
+
+- **Removed:** `estate#governance_prober` and `estate#can_probe_governance`, which opened the decision door's
+  `governed` and `locate` routes. Both routes are deleted: their one caller was the lineage service, which the lakehouse
+  no longer runs, and the published targeting contract offers a notifier `check` and `list-users` only.
+- **Changed, comments only:** `can_read_parked_events` and `can_replay_parked_events` name the catalog's events-owed
+  doors, the doors that ask them.
+- **Tuples:** the release's former lineage ServiceAccount, `<release>-sa-lineage`, held `decider` and
+  `governance_prober` on the estate root from the catalog's declaration. The declaration converge revokes them on its
+  first tick under the new release only where `rask.declared_grants` holds a row for them: a tuple the converge wrote and
+  recorded. It does not revoke a tuple it holds no row for (one written before that ledger existed, or one the store
+  already held when the declaration asked for it), and its sweep of the release's own accounts no longer reaches the
+  departed account, which is not among them. Such a tuple stays, estate-wide, for a ServiceAccount name anyone allowed to
+  create one in the release's namespace could create again. The upgrade step in `docs/OPERATORS.md` § 2 ("Upgrading to a
+  release that runs no lineage service") lists them and revokes `decider` at the raw-tuple door. A `governance_prober`
+  tuple cannot be revoked at any door: the raw-tuple door refuses a relation the model does not define (400), and the
+  current model reads no such relation, so the tuple confers nothing.
+
 ## 2026-11-23: a describer sees without reading, and a modifier runs the lifecycle without granting
 
 ```text

@@ -2,18 +2,13 @@
 
 Every write the catalog commits is announced after the commit, signed with the catalog's own key: its lineage event
 (`catalog.core.lineage_emit`) and its control events (`lakehouse.events.control_emit`). A holder without its key withholds
-both, so a write it took would stay committed and be told to nobody: not the commit feed, not the edge list, not a
-pipeline following them, not a person. While the key is unresolved the catalog therefore refuses every write it would
-announce, ServiceUnavailable before the commit, classifying a write the way the read-only window does
+both, so a write it took would stay committed and be told to nobody: not the commit feed, not a pipeline following it,
+not a person. While the key is unresolved the catalog therefore refuses every write it takes, ServiceUnavailable
+before the commit, classifying a write the way the read-only window does
 (`maintenance_mode.is_mutating`: by the route it matches, never by its path text, and fail-closed). Its readiness says why meanwhile (`signing_ready_check`), and a missing
 key is re-read every 15 s (`lakehouse.governed.signing_key`), so the refusal ends on its own once the store answers.
 The commit id key (`catalog.core.commit_ids`, [[LH-497]]) is held to the same rule: an announcement names its commit by the
 run id derived under it, so a write the catalog cannot name that way is refused before its commit as well.
-
-THE WRITES IT STILL TAKES ARE THE ONES IT NEVER ANNOUNCES: a data write under the provenance namespace, lineage's own
-record of the announcements, which the lineage emitter never announces (`provenance_namespace.is_provenance`). Those four
-data doors announce through the lineage emitter alone; every other write also emits a control event, which needs the key
-whatever namespace it names.
 """
 
 from typing import cast
@@ -27,31 +22,14 @@ from catalog.api.maintenance_mode import GATED_MOUNTS, fault_response, is_mutati
 from catalog.api.route_path import route_path
 from catalog.core.commit_ids import STATE as COMMIT_IDS_STATE
 from catalog.core.commit_ids import CommitIds
-from catalog.core.config import Settings
-from catalog.core.identifiers import parse_identifier
-from catalog.services.provenance_namespace import is_provenance
-from lakehouse.governed import fga_ids
 from lakehouse.governed.signing_key import SIGNING_STATE, SigningKeyHolder
 from lakehouse.problems.envelope import problem_response
 from lakehouse.process.probes import ReadyCheck
 from lakehouse.schemas.health import Readiness, ReadinessStatus
 
 
-#: The data doors that announce through the lineage emitter alone, so a write through one under the provenance namespace
-#: announces nothing at all.
-_LINEAGE_ONLY_DATA_ACTIONS = frozenset({"insert", "merge_insert", "update", "delete"})
 #: How often the holder re-reads a missing key, and so how soon a refused caller may retry.
 RETRY_AFTER_SECONDS = 15
-
-
-def announces(path: str, settings: Settings) -> bool:
-    """Whether the write at ``path`` is one the catalog announces: every write but a lineage-only data write under the
-    provenance namespace. The parent is joined as the emitter joins it."""
-    parts = path.strip("/").split("/")
-    if len(parts) != 4 or parts[:2] != ["v1", "table"] or parts[3] not in _LINEAGE_ONLY_DATA_ACTIONS:
-        return True
-    segments = parse_identifier(parts[2])
-    return not is_provenance(fga_ids.canonical_object_id(segments[:-1]), settings)
 
 
 def unsigned_response() -> JSONResponse:
@@ -95,7 +73,7 @@ def unsigned_refusal(request: Request) -> JSONResponse | None:
     """The refusal of a write the catalog would announce while it holds no signing key or no commit id key, or ``None``
     to let the request through (the signing gate, :class:`catalog.api.refusal_gate.RefusalGate`).
 
-    A catalog whose lifespan wired either holder not at all, or no settings, cannot say whether it could sign, so each
+    A catalog whose lifespan wired either holder not at all cannot say whether it could sign, so each
     such write is refused as the server fault it is (500, the spec's InternalError, with :func:`app_wire`'s ERROR line
     naming the wire), never admitted unsigned and never told to retry: no re-read of a key mends a wire nobody set.
     """
@@ -108,11 +86,6 @@ def unsigned_refusal(request: Request) -> JSONResponse | None:
     path = route_path(request.scope)
     if not (unready and path.startswith(GATED_MOUNTS) and is_mutating(request)):
         return None
-    try:
-        if not announces(path, app_wire(request, "settings", Settings)):
-            return None
-    except InternalError as exc:
-        fault = fault or exc
     return fault_response(fault) if fault is not None else unsigned_response()
 
 

@@ -18,7 +18,7 @@ passes each policy inline (`--policy NAME=JSON` to `scripts/rustfs_admin.py`), s
 
 ## `{{- range $component := include "lance.objectStoreIdentities" . | fromJsonArray }}`
 
-One key per workload that reaches the store (`lance.objectStoreIdentities`): the catalog and lineage always, maintenance
+One key per workload that reaches the store (`lance.objectStoreIdentities`): the catalog always, maintenance
 with `maintenance.enabled`, and each backup CronJob while it is on. A workload not on the list has no policy, so its
 token's exchange is refused and its boot fails closed.
 

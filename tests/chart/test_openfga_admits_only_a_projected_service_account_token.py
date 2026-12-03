@@ -43,8 +43,7 @@ def test_openfga_runs_oidc_against_the_mirrored_cluster_issuer_with_no_playgroun
 
 
 #: The accounts that write to OpenFGA ([[LH-442]], [[XC-011]]): the catalog, which also grants the estate's first tuples
-#: from its declaration, and the hook that publishes the model, whatever else the release runs. Every other governed
-#: service decides through the catalog.
+#: from its declaration, and the hook that publishes the model, whatever else the release runs.
 _WRITERS = {"catalog", "hooks"}
 
 
@@ -60,7 +59,7 @@ def _projected(pod: dict, container: dict, path: str) -> set[tuple[str | None, s
     }
 
 
-def test_only_a_tuple_writer_holds_an_openfga_token_and_every_other_governed_service_decides_through_the_catalog() -> None:
+def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_decides_without_one() -> None:
     docs = render(*DEFAULT_ARGS, "--set", "networkPolicy.enabled=true")
     audience = _openfga(docs)["OPENFGA_AUTHN_OIDC_AUDIENCE"]
     pods = {f"{d['kind']}/{d['metadata']['name']}": d["spec"]["template"]["spec"] for d in docs if d.get("kind") in {"Deployment", "Job"}}
@@ -87,7 +86,7 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_every_other_governed_ser
     reaching = next(d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "rask-openfga")["spec"]["ingress"][0]["from"]
     reachers = {v for peer in reaching for e in peer["podSelector"]["matchExpressions"] for v in e["values"]}
 
-    openfga_clients, deciders, wrong = set(), {}, []
+    openfga_clients, wrong = set(), []
     for workload, name, container in containers(docs):
         env, pod = env_of(container), pods.get(workload, {})
         account = f"system:serviceaccount:default:{pod.get('serviceAccountName')}"
@@ -96,11 +95,7 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_every_other_governed_ser
             if _projected(pod, container, env.get("RASK_FGA_TOKEN_FILE", "/unset")) != {(audience, "token")}:
                 wrong.append(f"{workload}/{name}: no projected {audience!r} token at RASK_FGA_TOKEN_FILE")
         elif env.get("RASK_FGA_ENABLED") == "true":
-            deciders[f"kubernetes~{account}"] = f"{workload}/{name}"
-            if env.get("RASK_FGA_DECIDER_URL") != "http://rask-catalog:2333":
-                wrong.append(f"{workload}/{name}: decides through {env.get('RASK_FGA_DECIDER_URL')!r}, not the catalog")
-            if _projected(pod, container, env.get("RASK_FGA_DECIDER_TOKEN_FILE", "/unset")) != {("rask-catalog", "token")}:
-                wrong.append(f"{workload}/{name}: no projected 'rask-catalog' token at RASK_FGA_DECIDER_TOKEN_FILE")
+            wrong.append(f"{workload}/{name}: turns authorization on with no OpenFGA address to decide at")
         if (
             any(
                 s.get("audience") == audience
@@ -117,8 +112,10 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_every_other_governed_ser
         f"OpenFGA admits {sorted(admitted)}; its clients are {sorted(openfga_clients)}; the writers are {sorted(writers)}; its pod names {named!r}"
     )
     deciding = {subject for subject, roles in seeded.items() if "decider" in roles}
-    assert deciders and set(deciders) == deciding, f"deciders {sorted(deciders)} vs the decision roles the declaration grants {sorted(deciding)}"
-    # The estate roles beside the decision roles are maintenance's, which reaches the store's grants only through the
+    # The release runs no check-only service: a client that decides through the catalog is granted its role at the
+    # catalog's doors as its own identity ([[LH-563]]), so the declaration grants no decision role.
+    assert deciding == set(), f"the declaration grants decision roles to {sorted(deciding)}"
+    # The estate's only roles are maintenance's, which reaches the store's grants only through the
     # catalog: its reclaim of the trash and its drift reconciler ([[XC-084]]).
     assert {subject: roles for subject, roles in seeded.items() if subject not in deciding} == {
         "kubernetes~system:serviceaccount:default:rask-sa-maintenance": ["reclaimer", "reconciler"]

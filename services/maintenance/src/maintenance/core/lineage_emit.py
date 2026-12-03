@@ -1,12 +1,14 @@
-"""Best-effort OpenLineage emission from the maintenance service to lineage's commit feed (#7b).
+"""Maintenance's run reports: one OpenLineage event per dataset a pass reclaimed or failed on, sent once (#7b).
 
-A maintenance pass expires each Lance dataset's superseded versions; when ``lineage_emit_enabled`` is on it records
+A maintenance pass expires each Lance dataset's superseded versions; when ``lineage_emit_enabled`` is on it reports
 each dataset whose versions it reclaimed as an OpenLineage ``RunEvent`` (output = the dataset,
 ``operation=expire_versions``) — and each ``maintain:``-FAILED dataset as a ``FAIL`` event with the standard
 ``errorMessage`` facet (§4 failure visibility; deterministic per-dataset run id as the flood guard) — published on
-the bus, on the SAME topic the catalog publishes to and the lineage service subscribes to, so expiry runs (and
-failures) land in the feed alongside the writes. The publish goes over this process's own connection to the bus
-(``lakehouse.events.bus``), one bounded attempt, with the outbox's relay as its retry.
+the bus, on the SAME topic the catalog announces its commits on, so a reader of that topic sees expiry runs (and
+failures) beside the writes. The publish goes over this process's own connection to the bus
+(``lakehouse.events.bus``), one bounded attempt, and is never tried again (owner, 2026-12-03, ADR 0231): nothing in
+the lakehouse reads these reports, the run itself is recorded on ``lance.audit``, and a report the bus does not take
+is counted lost and logged.
 
 Self-contained: the maintenance service never imports the catalog (zero cross-service imports — the
 mergeability invariant). The only shared code is ``lakehouse.governed.fga_ids`` for the id↔namespace derivation, so the
@@ -16,9 +18,8 @@ object names (ADR 0173 §8, §10).
 Two deliberate choices:
 
 * **Versionless.** Expiry is *maintenance*, not a data write, so the event asserts no data version, and with no
-  inputs it asserts no edge (``lineage.services.provenance.edges_of``): the feed records the run, and the edge list
-  stays the record of what derives from what.
-* **Best-effort.** A bus outage logs and leaves the event staged; auditing must never fail a maintenance pass.
+  inputs it asserts no derivation: the catalog's provenance records only the commits it judged.
+* **Sent once.** A bus outage loses the report, counted and logged; auditing must never fail a maintenance pass.
 
 This layer is **pure** (builders + emitter transports only); the per-pass orchestration that needs the
 :class:`~maintenance.services.expiry.DatasetResult` type lives in ``maintenance.services.table_pass`` so ``core``
@@ -27,12 +28,10 @@ never imports up into ``services``.
 
 import logging
 import uuid
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
-from lakehouse.events import outbox, outbox_metrics
-from lakehouse.events.bus import Bus
+from lakehouse.events.bus import Bus, publish_event  # noqa: TID251 — a run report is sent once, a registered publish site
 from lakehouse.events.cloud_events import lineage_envelope
 from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.events.openlineage import (
@@ -47,7 +46,6 @@ from lakehouse.events.openlineage import (
 from lakehouse.events.signing import CanonError, SigningKey, attach_signature
 from lakehouse.events.undelivered import Undelivered
 from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailableError
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -112,12 +110,12 @@ def build_maintenance_fail_event(
 ) -> dict[str, Any]:
     """The FAIL twin of :func:`build_maintenance_event` — a per-dataset maintenance FAILURE (§4).
 
-    Same job identity and the same BARE output (name only — so the feed holds the failing maintenance next to
-    the writes on the same dataset) but
+    Same job identity and the same BARE output (name only — so a reader of the topic sees the failing maintenance next
+    to the writes on the same dataset) but
     ``eventType=FAIL`` and the standard ``errorMessage`` run facet carrying why. NO version / schema /
     statistics facets and no inputs — a failed maintenance pass must never fabricate lineage. The
-    best-effort ``retryable`` classification rides the facet as a custom extra field (the lineage model
-    parses facets extra-tolerantly) only when the heuristic is confident.
+    best-effort ``retryable`` classification rides the facet as a custom extra field (OpenLineage facets admit extra
+    fields) only when the heuristic is confident.
     """
     error_facet: dict[str, Any] = {
         "_producer": _PRODUCER,
@@ -130,7 +128,7 @@ def build_maintenance_fail_event(
         error_facet["retryable"] = retryable
     # Derive from the COMPLETE builder rather than duplicating the envelope: the two events MUST share the
     # job identity + bare-output key or a dataset's failures and successes split across different jobs and
-    # datasets in the feed and in a forwarded graph backend — building on one core makes that drift impossible.
+    # datasets in any reader's graph — building on one core makes that drift impossible.
     event = build_maintenance_event(
         table_id=table_id,
         namespace=namespace,
@@ -163,22 +161,19 @@ def build_maintenance_event(
     """Build the OpenLineage ``RunEvent`` (wire JSON) for one dataset's expiry pass.
 
     Input-less and versionless: a maintenance pass produces no new logical data and derives from nothing, so the
-    feed records the run next to the data writes and the edge list gains no edge. ``run_id`` / ``event_time`` are injected so the builder is pure and
-    deterministically testable.
+    report names the run next to the data writes and declares no input. ``run_id`` / ``event_time`` are injected so the
+    builder is pure and deterministically testable.
 
-    ``author`` IS THE SERVICE'S OWN IDENTITY, NEVER A PERSON'S. A maintenance pass is nobody's request;
-    signing it as the service is the only claim this emitter is entitled to make, and it is the claim
-    the lineage bus door can later authorize against. Measured on the deployed lineage store 2026-09-08: 664 of
-    5 644 runs carried no author, 518 of them from here — so lineage could not say who maintained a
-    dataset while the CATALOG, which this same service calls through its own service door, could.
+    ``author`` IS THE SERVICE'S OWN IDENTITY, NEVER A PERSON'S. A maintenance pass is nobody's request; signing it as
+    the service is the only claim this emitter is entitled to make, and it is the claim a verifier binds its signature
+    to. Measured on the deployed estate 2026-09-08: 664 of 5 644 recorded runs carried no author, 518 of them from here.
 
-    EMPTY MEANS ABSENT, and that asymmetry is deliberate. An unconfigured identity emits NO author facet
-    rather than a placeholder: `author_sub_from_payload` exists because a producer-supplied author is
-    unverified, and its rule is that anonymous beats misattributed. A fabricated subject would be worse
-    than none — a later bus gate would authorize it.
+    EMPTY MEANS ABSENT, and that asymmetry is deliberate. An unconfigured identity emits NO author facet rather than a
+    placeholder: a producer-supplied author is unverified, and anonymous beats misattributed. A fabricated subject
+    would be worse than none — a verifier would accept it.
 
     ``uuids`` name the output's table and namespace in its ``rask_lance`` facet (ADR 0173 §10): a rename keeps a table's
-    uuid and changes its name, so the feed keys the pass on the table it reclaimed, not on whatever holds the name later.
+    uuid and changes its name, so a reader keys the pass on the table it reclaimed, not on whatever holds the name later.
 
     ``namespace`` is the catalog's dataset namespace, the one the catalog names the table under, so a graph backend holds
     the pass on the catalog's dataset ([[LH-553]]); ``location`` is the dataset the pass opened, named in the output's
@@ -211,7 +206,7 @@ def _output(namespace: str, table_id: str, location: str | None) -> dict[str, An
 
 @runtime_checkable
 class MaintenanceEmitter(Protocol):
-    """Emits expiry maintenance events (success + failure) to the lineage service (best-effort)."""
+    """Emits expiry maintenance events (success + failure) on the commit topic, each sent once."""
 
     async def emit_maintenance(self, *, table_id: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None: ...
 
@@ -219,7 +214,7 @@ class MaintenanceEmitter(Protocol):
 
 
 class NoopEmitter:
-    """The emitter used when lineage emission is disabled (or unwired) — does nothing."""
+    """The emitter used when run reports are disabled (or unwired) — does nothing."""
 
     async def emit_maintenance(self, *, table_id: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None:
         return None
@@ -232,9 +227,9 @@ class BusMaintenanceEmitter:
     """Publishes maintenance events on the bus, NATS JetStream, over this process's own connection (the production path).
 
     One bounded publish per event (`lakehouse.events.bus.publish_event`): the stream's acknowledgement is the delivery, and
-    an event it did not acknowledge stays in the outbox for lineage's relay. Each event rides the envelope derived
-    from it (`lakehouse.events.cloud_events.lineage_envelope`), with the publish's trace context.
-    Best-effort: a bus outage logs and leaves the event staged rather than failing maintenance.
+    an event it did not acknowledge is lost, counted on `maintenance.lineage_emit.failed` and logged with its traceback.
+    Each event rides the envelope derived from it (`lakehouse.events.cloud_events.lineage_envelope`), with the publish's
+    trace context. A bus outage never fails a maintenance pass.
     """
 
     def __init__(
@@ -245,8 +240,6 @@ class BusMaintenanceEmitter:
         job_namespace: str,
         timeout_seconds: float,
         dataset_namespace: str,
-        outbox_uri: str = "",
-        storage_options: Callable[[], StorageOptions] | None = None,
         author: str = "",
         signing: SigningKeyHolder[SigningKey] | None = None,
     ) -> None:
@@ -255,15 +248,14 @@ class BusMaintenanceEmitter:
                 f"this service signs as {signing.identity!r} but stamps {author!r} as its author: a verifier refuses a signer that is not its event's author"
             )
         self._bus = bus
-        outbox_metrics.create_series("lineage")
-        #: The twin of the catalog's `catalog.lineage_emit.failed`: a pass's event describes a committed reclamation, so
-        #: one that is lost leaves the feed under-reporting work that happened, and a log line alone reaches no alert.
+        #: The twin of the catalog's `catalog.lineage_emit.failed`, without its rows: a report is sent once, so every one
+        #: counted here is lost, and a log line alone reaches no alert.
         self._undelivered = Undelivered(
             "maintenance",
             "lineage",
-            description="Lineage events of a maintenance pass that did not reach the bus, by `reason`: `unsigned` (no "
-            "signing key, or no canonical form) or `publish` (the bus refused or did not answer), and by `staged`: whether "
-            "the lineage outbox holds the event for lineage's relay; one no outbox holds is lost.",
+            description="Run reports of a maintenance pass that did not reach the bus and are lost, by `reason`: `unsigned` "
+            "(no signing key, or no canonical form) or `publish` (the bus refused or did not answer). The pass itself "
+            "completed and is recorded on the audit trail.",
         )
         #: This service's OWN signing key ([[LH-064]]). None is a service with no store to sign from, which emits
         #: unsigned as it always did. A holder without a key emits nothing at all, never an unsigned event.
@@ -275,9 +267,6 @@ class BusMaintenanceEmitter:
         self._job_namespace = job_namespace
         self._dataset_namespace = dataset_namespace
         self._timeout_seconds = timeout_seconds
-        self._outbox_uri = outbox_uri
-        #: Read at every stage, never held: the key pair in it rotates while the service runs ([[XC-082]]).
-        self._storage_options = storage_options
 
     async def emit_maintenance(self, *, table_id: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None:
         # A FRESH id ON PURPOSE: each tick that reclaims versions is a distinct successful run (§4 decided —
@@ -297,11 +286,8 @@ class BusMaintenanceEmitter:
 
     async def emit_maintenance_failed(self, *, table_id: str, error: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None:
         # DETERMINISTIC run id — the flood guard: a failed pass is tried again every `retrySeconds`, so a persistently
-        # failing dataset would otherwise mint a fresh run, and a fresh feed row, per try. One id per
-        # dataset → the feed's key for a terminal state (`<run_id>@FAIL`) is the same on every tick, and its
-        # insert-only merge lands the first FAIL row and nothing after. Accepted consequence (§4): across
-        # DISTINCT failure episodes the feed keeps the FIRST FAIL row (its keep-first terminal contract)
-        # until the feed's retention (`eventsRetentionDays`) prunes it; the next failure after that lands anew.
+        # failing dataset would otherwise mint a fresh run per try. One id per dataset gives a reader keying a terminal
+        # state by run (`<run_id>@FAIL`) one record of the failure however often it is tried again.
         event = build_maintenance_fail_event(
             table_id=table_id,
             namespace=self._dataset_namespace,
@@ -336,37 +322,23 @@ class BusMaintenanceEmitter:
             # SIGNED INSIDE THE TRY: an emit is best-effort, so a signature that cannot be made is a withheld event,
             # logged, and never a failed pass.
             event = self._signed(event)
-            # STAGED, then published, then dropped on ack (#4) — the twin of the catalog's emit. A
-            # pass's lineage event describes a committed reclamation, so losing one leaves the feed
-            # under-reporting work that really happened. Degrades to exactly the previous plain publish
-            # when `outbox_uri` is unset, which is the default, and stays bounded either way so a bus that
-            # does not answer cannot stall maintenance.
-            await outbox.publish_with_outbox(
-                self._bus,
-                lineage_envelope(event),
-                outbox_uri=self._outbox_uri,
-                storage_options=self._storage_options() if self._storage_options is not None else StorageOptions(),
-                topic=self._topic,
-                timeout_seconds=self._timeout_seconds,
-                lane="lineage",
-            )
+            # ONE BOUNDED PUBLISH, never tried again: a bus that does not answer cannot stall maintenance, and nothing
+            # in the lakehouse reads the report, so keeping it for a later try would hold a guarantee no reader uses.
+            await publish_event(self._bus, lineage_envelope(event), topic=self._topic, timeout_seconds=self._timeout_seconds)
         except (SigningKeyUnavailableError, CanonError) as exc:
             self._undelivered.withheld("unsigned")
             log.warning("maintenance_event_withheld_unsigned", extra={"table": table_id, "error": str(exc)})
         except Exception as exc:
-            # Best-effort after a committed pass: any failure is a lost announcement, counted and logged with its
-            # traceback, and never a failed pass.
-            staged = outbox.left_staged(exc)
-            self._undelivered.unpublished(staged=staged)
-            log.warning("maintenance_publish_failed", extra={"table": table_id, "error": str(exc), "staged": staged}, exc_info=exc)
+            # Best-effort after a committed pass: any failure is a lost report, counted and logged with its traceback,
+            # and never a failed pass.
+            self._undelivered.unpublished()
+            log.warning("maintenance_publish_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
 
 
 def make_emitter(
     *,
     enabled: bool,
     bus: Bus | None,
-    outbox_uri: str = "",
-    storage_options: Callable[[], StorageOptions] | None = None,
     topic: str,
     job_namespace: str,
     dataset_namespace: str,
@@ -383,8 +355,6 @@ def make_emitter(
             job_namespace=job_namespace,
             dataset_namespace=dataset_namespace,
             timeout_seconds=timeout_seconds,
-            outbox_uri=outbox_uri,
-            storage_options=storage_options,
             author=author,
             signing=signing,
         )

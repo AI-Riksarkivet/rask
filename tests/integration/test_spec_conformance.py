@@ -120,13 +120,11 @@ def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
     return offenders
 
 
-def test_every_error_both_documents_publish_is_the_problem_body(client: TestClient) -> None:
-    """Every door of the catalog and lineage answers a failure in the one body (`install_problem_handlers`), so the
-    published documents say so: a rask-only door's 422 is the problem body with its ``errors``, every operation's
-    ``default`` names it, and every door's 503, the outage a retry may clear, names the ``Retry-After`` it carries."""
-    from lineage.main import app as lineage
+def test_every_error_the_catalogs_document_publishes_is_the_problem_body(client: TestClient) -> None:
+    """Every door of the catalog answers a failure in the one body (`install_problem_handlers`), so the published document
+    says so: a rask-only door's 422 is the problem body with its ``errors``, every operation's ``default`` names it, and
+    every door's 503, the outage a retry may clear, names the ``Retry-After`` it carries."""
+    document = app_of(client).openapi()
 
-    documents = {"catalog": app_of(client).openapi(), "lineage": lineage.openapi()}
-
-    assert {name: _undeclared_problems(schema)[:3] for name, schema in documents.items()} == {"catalog": [], "lineage": []}
-    assert "instance" in documents["lineage"]["components"]["schemas"]["ProblemDetails"]["properties"]
+    assert _undeclared_problems(document)[:3] == []
+    assert "instance" in document["components"]["schemas"]["ProblemDetails"]["properties"]

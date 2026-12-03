@@ -1,8 +1,8 @@
 """Guard against frontend↔backend schema drift (#24).
 
-The console's API client (`frontend/console/src/lib/api`) generates its TypeScript catalog/lineage types from the committed
-``docs/{catalog,lineage}-openapi.json`` specs (``bun run gen:types:catalog``), which ``make openapi`` dumps
-from these FastAPI apps. If a route or response model is added/changed but the committed spec isn't
+The console's API client (`frontend/console/src/lib/api`) generates its TypeScript catalog types from the committed
+``docs/catalog-openapi.json`` spec (``bun run gen:types:catalog``), which ``make openapi`` dumps from the catalog's
+FastAPI app. If a route or response model is added/changed but the committed spec isn't
 regenerated, the generated frontend types silently lie. This test fails when a committed spec no longer
 covers its live app.
 
@@ -40,14 +40,10 @@ def _string_enums(spec: dict) -> dict[str, list[str]]:
     return found
 
 
-# Both specs are swept in ONE test rather than parametrised, because only the catalog carries string
-# enums today — a per-spec vacuity guard would fail on lineage for having nothing to check, and
-# dropping the guard would let the whole thing pass on an empty sweep.
-#
 # THE OTHER HOP IS GATED BY REGENERATION, not here: spec -> generated TypeScript client is `dagger call openapi`
 # (`.dagger/openapi.go`), which regenerates the console's API client from the committed specs and diffs it. This file owns
 # live app -> committed spec.
-_SPECS = [("catalog.main", "catalog-openapi.json", "catalog.ts"), ("lineage.main", "lineage-openapi.json", "lineage.ts")]
+_SPECS = [("catalog.main", "catalog-openapi.json", "catalog.ts")]
 
 
 @pytest.fixture

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -16,29 +15,13 @@ const (
 	fgaPostgresIm = "postgres:16-alpine"
 )
 
-// The identity the lanes' lineage service presents to the catalog, and the namespace the catalog keeps for
-// provenance (ADR 0158), a namespace of the estate's own warehouse `lance_catalog`. In the chart lineage presents its
-// projected service-account token; these lanes run no Kubernetes, so the lane's own Dex mints lineage a token for a user
-// that exists for that purpose alone, and the catalog lists that user's subject in `LANCE_PROVENANCE_WRITERS` exactly as
-// the chart lists the account's.
 const (
-	lineageIdentity     = "lineage@rask.internal"
-	provenanceNamespace = "lance_catalog$provenance"
-	lineageTokenPath    = "/var/run/rask/catalog-token"
 	// laneConnectors is the catalog's `RASK_OIDC_CONNECTORS` in these lanes ([[LH-063]]): the lane Dex's one connector,
 	// its password database `local`, is the idp id `laneIDP`, which also names the lane Dex's clients (`RASK_OIDC_IDP_ID`), as
 	// the chart maps the development Dex's.
 	laneConnectors = `{"local":"dex"}`
 	laneIDP        = "dex"
 )
-
-// lineageDexUser is the static Dex password entry for `lineageIdentity`, appended to `.docker/dex.config.yaml`'s
-// `staticPasswords` (the file's last key), with the hash alice and bob share ("password").
-const lineageDexUser = `  - email: lineage@rask.internal
-    hash: "$2b$10$BP/xHXQM78bAKb09HQLIjuryXCFo72R5DQJITLd5Nql0KCU2zib/."
-    username: lineage
-    userID: lineage
-`
 
 // governedStack is the platform the governance chain's catalog runs on: an object store with the catalog's
 // bucket, the catalog's database, OpenFGA on its own Postgres, and Dex.
@@ -157,7 +140,7 @@ func (m *Rask) governedStack(ctx context.Context, src *dagger.Directory) (*gover
 	}
 	dex := dag.Container().
 		From(dexImage).
-		WithNewFile("/etc/dex/config.yaml", dexConfig+lineageDexUser).
+		WithNewFile("/etc/dex/config.yaml", dexConfig).
 		WithExposedPort(5556).
 		WithDefaultArgs([]string{"dex", "serve", "/etc/dex/config.yaml"}).
 		AsService()
@@ -170,28 +153,19 @@ func (m *Rask) governedStack(ctx context.Context, src *dagger.Directory) (*gover
 	return &governedStack{Store: store, OpenFGA: openfga, Dex: dex, Database: database, StoreToken: identity.CatalogToken}, nil
 }
 
-// provenanceWiring is what a catalog needs to announce its writes to lineage and keep lineage's tables: the bus it
-// publishes each announcement on, and the subjects that may write the provenance namespace.
-type provenanceWiring struct {
-	Bus     *dagger.Service
-	Writers []string
-}
-
-// The lane's bus keeps lineage's events on the stream and hands them to the durable consumer the chart's stream Job
-// declares on the estate (`chart/templates/nats-stream-job.yaml`, `lance.busConsumers`): lineage binds to its consumer
-// and creates none, so the lane declares both before either service starts.
+// The lane's bus keeps the catalog's commit announcements on the LINEAGE stream the chart's stream Job declares on the
+// estate (`chart/templates/nats-stream-job.yaml`), so the lane declares it before the catalog starts.
 const (
-	laneBusURL          = "nats://bus:4222"
-	laneBusTokenPath    = "/var/run/rask/bus-token"
-	laneLineageStream   = `{"name":"LINEAGE","subjects":["lineage.events.>"],"retention":"limits","max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"max_msg_size":-1,"max_age":86400000000000,"storage":"file","discard":"old","num_replicas":1,"duplicate_window":120000000000,"deny_delete":true,"deny_purge":true,"allow_rollup_hdrs":false,"allow_direct":true}`
-	laneLineageConsumer = `{"durable_name":"lineage-ingest","ack_policy":"explicit","ack_wait":300000000000,"max_deliver":-1,"filter_subject":"lineage.events.v1","deliver_policy":"all","replay_policy":"instant","max_ack_pending":64,"max_waiting":512}`
+	laneBusURL        = "nats://bus:4222"
+	laneBusTokenPath  = "/var/run/rask/bus-token"
+	laneLineageStream = `{"name":"LINEAGE","subjects":["lineage.events.>"],"retention":"limits","max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"max_msg_size":-1,"max_age":86400000000000,"storage":"file","discard":"old","num_replicas":1,"duplicate_window":120000000000,"deny_delete":true,"deny_purge":true,"allow_rollup_hdrs":false,"allow_direct":true}`
 )
 
-// laneBus is a NATS JetStream server holding lineage's stream and its durable consumer, started.
+// laneBus is a NATS JetStream server holding the commit topic's stream, started.
 //
 // IT ADMITS EVERY CONNECTION. Which user may publish or pull what, the token a pod presents and the session the signer
-// grants it are the nats-auth lane's claim, on the permission table the chart renders; this lane's claim is that an
-// announcement the catalog publishes is what lineage records.
+// grants it are the nats-auth lane's claim, on the permission table the chart renders; this lane's claim is that the
+// catalog announces what it commits and serves it on its commit feed.
 func (m *Rask) laneBus(ctx context.Context) (*dagger.Service, error) {
 	bus, err := dag.Container().
 		From(natsImage).
@@ -206,9 +180,7 @@ func (m *Rask) laneBus(ctx context.Context) (*dagger.Service, error) {
 		From(natsBoxImage).
 		WithServiceBinding("bus", bus).
 		WithNewFile("/tmp/stream.json", laneLineageStream).
-		WithNewFile("/tmp/consumer.json", laneLineageConsumer).
 		WithExec([]string{"nats", "--server", laneBusURL, "stream", "add", "--config", "/tmp/stream.json"}).
-		WithExec([]string{"nats", "--server", laneBusURL, "consumer", "add", "LINEAGE", "lineage-ingest", "--config", "/tmp/consumer.json"}).
 		Sync(ctx)
 	if err != nil {
 		return nil, err
@@ -228,17 +200,13 @@ func onLaneBus(ctr *dagger.Container, bus *dagger.Service, user string) *dagger.
 }
 
 // catalogService builds the REST catalog from its own dockerfile and points it at a governed stack: its database, OIDC
-// against the stack's Dex, OpenFGA enforced, and every committed write announced on the bus `prov` names.
+// against the stack's Dex, OpenFGA enforced, and every committed write announced on `bus`.
 //
 // THE EMISSION IS ON, as the chart renders it (`LANCE_LINEAGE_EMIT_ENABLED`). Without it the catalog runs perfectly and
-// simply records nothing, so the provenance assertions fail against a healthy service: the emit is the thing under
+// simply announces nothing, so the provenance assertions fail against a healthy service: the emit is the thing under
 // test, not a side effect of it.
-func (m *Rask) catalogService(src *dagger.Directory, stack *governedStack, prov provenanceWiring) (*dagger.Service, error) {
-	writers, err := json.Marshal(prov.Writers)
-	if err != nil {
-		return nil, err
-	}
-	return withLaneStoreSession(stack.Database.attach(onLaneBus(m.Image(src, "rest-catalog", "", "", "", nil, ""), prov.Bus, "catalog")).
+func (m *Rask) catalogService(src *dagger.Directory, stack *governedStack, bus *dagger.Service) *dagger.Service {
+	return withLaneStoreSession(stack.Database.attach(onLaneBus(m.Image(src, "rest-catalog", "", "", "", nil, ""), bus, "catalog")).
 		WithServiceBinding("store", stack.Store), stack.StoreToken, "store").
 		WithEnvVariable("LANCE_REST_IMPL", "dir").
 		WithEnvVariable("LANCE_REST_ROOT", "s3://lance-catalog").
@@ -258,87 +226,15 @@ func (m *Rask) catalogService(src *dagger.Directory, stack *governedStack, prov 
 		WithEnvVariable("RASK_FGA_ENABLED", "true").
 		WithEnvVariable("RASK_FGA_API_URL", "http://openfga:8080").
 		WithEnvVariable("LANCE_LINEAGE_EMIT_ENABLED", "true").
-		WithEnvVariable("LANCE_PROVENANCE_NAMESPACE", provenanceNamespace).
-		WithEnvVariable("LANCE_PROVENANCE_WRITERS", string(writers)).
 		WithExposedPort(2333).
-		AsService(), nil
-}
-
-// lineageToken mints the token lineage presents to the catalog: a password grant for `lineageIdentity` against the
-// lane's Dex. Answers the token file and the principal it proves, which the catalog lists as a provenance writer: the
-// connector's idp id (`laneConnectors`) and the user id Dex reports in `federated_claims`, read from the token because
-// the catalog that would answer `/management/v1/me` boots with this very list.
-//
-// DEX MUST STAY UP FROM THE MINT TO THE LAST CHECK. Its signing keys live in memory, so a Dex that stops when
-// this step drops its last reference comes back with new keys, and the catalog then refuses the minted token
-// as signed by no key it can fetch. The caller starts Dex explicitly before minting.
-func (m *Rask) lineageToken(ctx context.Context, src *dagger.Directory, dex *dagger.Service) (*dagger.File, string, error) {
-	minted := m.base(src).
-		WithServiceBinding("dex", dex).
-		WithExec([]string{"uv", "run", "--no-sync", "python", "-c", `
-import base64, json, pathlib, time, urllib.parse, urllib.request
-form = urllib.parse.urlencode({"grant_type": "password", "client_id": "rask-web", "client_secret": "lance-catalog-secret", "username": "` + lineageIdentity + `", "password": "password", "scope": "openid email federated:id audience:server:client_id:rask-lakehouse"}).encode()
-for _ in range(60):
-    try:
-        body = json.load(urllib.request.urlopen("http://dex:5556/dex/token", form, timeout=5))
-        break
-    except Exception:
-        time.sleep(2)
-else:
-    raise SystemExit("dex never minted lineage's token")
-token = body["id_token"]
-claims = token.split(".")[1]
-claims += "=" * (-len(claims) % 4)
-out = pathlib.Path("/out")
-out.mkdir(exist_ok=True)
-(out / "token").write_text(token)
-(out / "sub").write_text("` + laneIDP + `~" + json.loads(base64.urlsafe_b64decode(claims))["federated_claims"]["user_id"])
-`})
-	sub, err := minted.File("/out/sub").Contents(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	return minted.File("/out/token"), sub, nil
-}
-
-// lineageService is the lineage service, keeping its feed and edge list as tables of `catalog`'s provenance
-// namespace (ADR 0158) and presenting `token` to it, and takes the catalog's announcements from its consumer on `bus`.
-// It answers on the session hostname `host`, where the test reaches it; the caller starts it.
-func (m *Rask) lineageService(src *dagger.Directory, catalog *dagger.Service, bus *dagger.Service, token *dagger.File, host string) *dagger.Service {
-	return onLaneBus(m.Image(src, "rest-catalog", "", "", "", nil, ""), bus, "lineage").
-		WithServiceBinding("catalog", catalog).
-		// Lineage calls `assert_authentication_configured` exactly as the catalog does, and refuses to
-		// boot unless a posture is named. The authorization under test in these lanes is the CATALOG's;
-		// lineage's own doors are open here.
-		WithEnvVariable("RASK_INSECURE_ALLOW_UNAUTHENTICATED", "true").
-		WithEnvVariable("LINEAGE_CATALOG_URL", "http://catalog:2333").
-		WithEnvVariable("LINEAGE_PROVENANCE_NAMESPACE", provenanceNamespace).
-		WithFile(lineageTokenPath, token).
-		WithEnvVariable("RASK_CATALOG_IDENTITY_TOKEN_FILE", lineageTokenPath).
-		WithExposedPort(8000).
-		// The SAME image as the catalog, run with a different command; building it twice would let the
-		// two drift.
-		//
-		// SHARING THE IMAGE MEANS INHERITING ITS HEALTHCHECK, and `.docker/rest-catalog.dockerfile`
-		// bakes one that connects to 127.0.0.1:2333 — the CATALOG's port. Nothing listens on 2333
-		// here, so the probe fails, Dagger refuses to start the service, and the run dies with
-		// `health check errored` plus a `ConnectionRefusedError` naming a port this service was never
-		// supposed to serve. Overridden rather than dropped. The start period covers lineage's lifespan,
-		// which retries creating its tables through the catalog for up to 120 s.
-		WithDockerHealthcheck(
-			[]string{"python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/livez').read()"},
-			dagger.ContainerWithDockerHealthcheckOpts{Interval: "5s", Timeout: "3s", StartPeriod: "150s", Retries: 20},
-		).
-		WithDefaultArgs([]string{"uvicorn", "lineage.main:app", "--host", "0.0.0.0", "--port", "8000"}).
-		AsService().
-		WithHostname(host)
+		AsService()
 }
 
 // GovernanceChain proves the dataops loop end to end: authorization, provenance AUTHORSHIP, and
 // derivation lineage — with real Dex id_tokens and not one hand-written tuple.
 //
-// Everything it needs beyond the governed stack is the lineage service, which keeps its tables in the
-// catalog it is wired to, so it is the governed stack plus one service.
+// Everything it needs beyond the governed stack is a bus the catalog announces its commits on: the authorship and the
+// derivation are the catalog's own record, read at its commit feed and its upstream and downstream doors.
 //
 // The catalog runs with emission ON, as the chart renders it (`catalogService`): authorization alone passes with
 // emission off, so a run without it would prove the authz half and skip the provenance half.
@@ -355,25 +251,17 @@ func (m *Rask) GovernanceChain(
 	if err != nil {
 		return "", err
 	}
+	// DEX MUST STAY UP FROM THE FIRST TOKEN TO THE LAST CHECK. Its signing keys live in memory, so a Dex that stops
+	// between two steps comes back with new keys, and the catalog then refuses a token minted before as signed by no key
+	// it can fetch. Started explicitly, so no step's end drops its last reference.
 	if stack.Dex, err = stack.Dex.Start(ctx); err != nil {
-		return "", err
-	}
-	token, lineageSub, err := m.lineageToken(ctx, src, stack.Dex)
-	if err != nil {
 		return "", err
 	}
 	bus, err := m.laneBus(ctx)
 	if err != nil {
 		return "", err
 	}
-	catalog, err := m.catalogService(src, stack, provenanceWiring{Bus: bus, Writers: []string{lineageSub}})
-	if err != nil {
-		return "", err
-	}
-	// Started rather than bound: the test below reaches it by hostname.
-	if _, err := m.lineageService(src, catalog, bus, token, "lineage-api").Start(ctx); err != nil {
-		return "", err
-	}
+	catalog := m.catalogService(src, stack, bus)
 
 	return m.base(src).
 		WithServiceBinding("catalog", catalog).
@@ -392,19 +280,14 @@ func (m *Rask) GovernanceChain(
 		// The rename leg reads the store itself: a tuple left on a retired name is what the reconciler reports as a
 		// ghost table, and no catalog door lists a store's raw tuples to a tenant.
 		WithEnvVariable("LANCE_E2E_FGA", "http://openfga:8080").
-		// Wait for BOTH, not just the ports: uvicorn accepts before either lifespan is built, and the
-		// lineage service additionally has to create its tables through the catalog. A racing first
-		// request reads as a wrong answer rather than as an unready service.
+		// Wait for the catalog's liveness, not just its port: uvicorn accepts before the lifespan is built, and a racing
+		// first request reads as a wrong answer rather than as an unready service.
 		WithExec([]string{"sh", "-c", `
 for i in $(seq 1 90); do
-  python -c "import urllib.request,sys; urllib.request.urlopen('http://catalog:2333/livez',timeout=2)" 2>/dev/null && break
+  python -c "import urllib.request,sys; urllib.request.urlopen('http://catalog:2333/livez',timeout=2)" 2>/dev/null && exit 0
   sleep 2
 done
-for i in $(seq 1 90); do
-  python -c "import urllib.request,sys; urllib.request.urlopen('http://lineage-api:8000/livez',timeout=2)" 2>/dev/null && exit 0
-  sleep 2
-done
-echo "lineage-api never became ready"; exit 1`}).
+echo "the catalog never became live"; exit 1`}).
 		// The estate's first owner, which the chart's bootstrap hook seeds on a release and nothing seeds here: a
 		// namespace is created by a caller holding can_create_namespace on its warehouse, the estate's own included.
 		// After the wait above, since the store exists once the catalog has booted.

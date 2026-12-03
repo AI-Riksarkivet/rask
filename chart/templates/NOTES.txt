@@ -2,10 +2,10 @@ rask {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}" (namespac
 
 
 {{- $root := . }}
-Event-driven path:  catalog --publishes on its own connection--> [NATS JetStream, stream LINEAGE] --pulled by lineage (consumer lineage-ingest)--> the provenance tables (forwarded as OpenLineage to services.lineage.forward.url)
+Event-driven path:  catalog --publishes on its own connection--> [NATS JetStream, stream LINEAGE]; a follower reads the commit feed at /api/catalog/management/v1/commit-events
 
 Services (ClusterIP):
-{{- range $name := list "catalog" "lineage" }}
+{{- range $name := list "catalog" }}
   - {{ $name }}: {{ include "rask.fullname" $root }}-{{ $name }}:{{ (index $root.Values.services $name).port }}
 {{- end }}
 {{- if .Values.console.enabled }}
@@ -72,25 +72,5 @@ Reminders:
   * NetworkPolicies are ENFORCING (namespace default-deny). A pod that cannot reach a dependency is a
     missing allow, not a crash — and every Job/CronJob pod template needs its component labels or the
     policy blocks it silently. Check the policies before you debug the app.
-{{- end }}
-{{- end }}
-
-{{- with .Values.services.lineage }}
-{{- $relay := .relay.enabled }}
-{{- $outbox := .outbox.enabled }}
-{{- if not (and $relay $outbox) }}
-
-  !! DATA LOSS WINDOW OPEN — the #4 lineage durability chain is broken.
-     Maintenance stages each lineage event to the outbox, publishes it, then drops it; the relay
-     drains whatever a crash left behind. Both halves are ON by default; this install disabled:
-{{- if not $outbox }}
-       - services.lineage.outbox.enabled=false  -> nothing is staged, so a crash between a maintenance
-         pass's commit and the publish loses its event PERMANENTLY.
-{{- end }}
-{{- if not $relay }}
-       - services.lineage.relay.enabled=false -> nothing drains the outbox, prunes the feed or forwards it.
-         A lost event stays lost, and staged events accumulate in s3://{{ $.Values.objectStore.bucket }}/_lineage_outbox forever.
-{{- end }}
-     Re-enable with: helm upgrade ... --set services.lineage.outbox.enabled=true --set services.lineage.relay.enabled=true
 {{- end }}
 {{- end }}

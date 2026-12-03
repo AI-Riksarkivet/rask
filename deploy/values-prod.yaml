@@ -12,7 +12,7 @@
 image:
   pullPolicy: IfNotPresent
 
-# --- Governance ON — Dex OIDC + OpenFGA. auth.enabled governs the catalog + lineage. -----------------
+# --- Governance ON — Dex OIDC + OpenFGA. auth.enabled governs the catalog. -----------------
 auth:
   enabled: true
 
@@ -21,14 +21,6 @@ auth:
 services:
   catalog:
     replicas: 2
-  lineage:
-    replicas: 2
-    # #4's durability ON where it matters: the outbox closes the window between a Lance commit and its publish,
-    # and the relay is what drains it.
-    outbox:
-      enabled: true
-    relay:
-      enabled: true
   # --- Scaled 2026-08-27 (open_fastapi-audit: "No PodDisruptionBudget for any front-door fleet
   # service except the gateway, and values-prod leaves all of them single-replica"). Each of these
   # argues at its own definition site that it scales safely, and prod then left it at one — so a node
@@ -92,8 +84,7 @@ networkPolicy:
   #     ports: [{protocol: TCP, port: 6443}]
   # Every other platform endpoint this overlay names outside the namespace is reached through the egress value beside its
   # address, scoped to the pods that dial it: `objectStore.egress` (S3 and its STS), `nats.egress` (the bus, 4222),
-  # `auth.oidc.egress` (the IdP), `auth.fgaEgress`, `openbao.egress`, `observability.export.egress`, and
-  # `services.lineage.forward.egress` when lineage forwards to a graph backend. The render refuses every one left empty,
+  # `auth.oidc.egress` (the IdP), `auth.fgaEgress`, `openbao.egress` and `observability.export.egress`. The render refuses every one left empty,
   # in one message naming them all ([[XC-202]]). No other egress leaves the namespace, so an endpoint no rule names is
   # unreachable; `extraEgress` takes a rule for an endpoint none of them names (the Postgres, 5432, if OpenFGA ran in the
   # chart).
@@ -110,8 +101,7 @@ catalog:
 
 # Per-workload resource tiers (P2): the shared 1-CPU/512Mi default sizes the stateful stores + the Arrow-
 # IPC-buffering catalog like stateless request pods. Give the memory-heavy workloads a real limit (the rest
-# keep resources.default). Requests reserve scheduler headroom. Lineage stays on default until load data says
-# otherwise. (prod-readiness P2)
+# keep resources.default). Requests reserve scheduler headroom. (prod-readiness P2)
 resources:
   catalog:
     requests: { cpu: 200m, memory: 512Mi }
@@ -182,7 +172,7 @@ observability:
 # externalSecrets:                                   # the platform's ESO role on its store (see `openbao` above)
 #   role: lance
 # nats (the platform's JetStream, REQUIRED):        # a prerequisite rask never installs (ADR 0153); bus down =
-#   url: tls://nats.internal:4222                    # no lineage ingest, no cascade. The stream Job provisions
+#   url: tls://nats.internal:4222                    # no commit announcements, no cascade. The stream Job provisions
 #   streamReplicas: 3                                # rask's streams on it (needs a 3+ node cluster)
 #   egress:                                          # the bus's clients reach it here; refused empty under the
 #     - to: [{ipBlock: {cidr: 10.0.1.50/32}}]        # NetworkPolicy ([[XC-202]])

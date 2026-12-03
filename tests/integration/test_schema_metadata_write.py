@@ -31,7 +31,7 @@ def _create(client: TestClient, table: str, *, stamp_lineage: bool = False) -> N
     assert created.status_code == 200, created.text
     if stamp_lineage:
         # The SAME keys the create endpoint stamps when lineage emission is on (it is off by default in
-        # this fixture, and turning it on would demand a live lineage service), written onto the file by
+        # this fixture, and turning it on would demand a bus), written onto the file by
         # pylance as the platform writes them: a create payload carrying them is refused ([[LH-208]]).
         stamp = build_lineage_metadata(namespace="m1")
         lance.dataset(str(created.json()["location"])).update_schema_metadata(dict(stamp))

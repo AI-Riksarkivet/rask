@@ -38,7 +38,7 @@ _Avoid_: integration, plugin, consumer service
 
 **Console**:
 The lakehouse's own UI, shipped in the product chart: a single-page app that signs a person in to the platform's issuer
-on the lakehouse's own sign-in client and shows the catalog, governance and lineage through the same public doors any
+on the lakehouse's own sign-in client and shows the catalog and its governance through the same public doors any
 client uses. It has no backend of its own.
 _Avoid_: frontend, zone, UI shell, client
 
@@ -81,7 +81,7 @@ _Avoid_: tenant (as a type name), organisation, workspace, realm
 **Warehouse**:
 The storage-and-naming scope inside a project: one bucket and the one directory catalog at its root, whose id is the
 first segment of every name in it. The estate's own warehouse, `lance_catalog`, is served from the catalog's own root,
-has no registry row and belongs to no project; it holds the lakehouse's `provenance` namespace.
+has no registry row and belongs to no project.
 _Avoid_: bucket (for the warehouse), catalog, binding
 
 **Name**:
@@ -141,7 +141,7 @@ _Avoid_: sub, subject id, user name, OIDC sub
 
 **Decision scope**:
 The objects a check-only service may ask the catalog's decision door about on another principal's behalf: every object
-for a service holding `decider` on the estate root (lineage, which serves every tenant), otherwise everything held by the
+for a service holding `decider` on the estate root (one that serves every tenant), otherwise everything held by the
 projects and warehouses its own identity holds `decider` on. A project's security admin holds the scope on the project.
 `decider` is granted at the estate admin's tuple door or a project's or warehouse's access door, never in values, and no
 upgrade revokes it. An object outside the scope is answered refused, as one that does not exist is (ADR 0192).

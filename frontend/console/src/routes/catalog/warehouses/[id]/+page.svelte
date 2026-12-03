@@ -171,9 +171,8 @@
 		<section>
 			<h2>The estate’s own warehouse</h2>
 			<p class="mut" data-testid="estate-warehouse">
-				It holds the lakehouse’s own namespaces (its provenance) and belongs to no project. It has
-				no registry record, so it has no bucket, status or lifecycle of its own, and it cannot be
-				deactivated or deleted.
+				It lies on the catalog’s own root and belongs to no project. It has no registry record, so
+				it has no bucket, status or lifecycle of its own, and it cannot be deactivated or deleted.
 			</p>
 		</section>
 		{@render namespaceList()}

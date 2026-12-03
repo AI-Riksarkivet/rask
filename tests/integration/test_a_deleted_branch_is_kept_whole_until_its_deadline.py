@@ -19,7 +19,7 @@ import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from tests.integration.lineage_app import catalog_tick, live_catalog
+from tests.integration.live_catalog import catalog_tick, live_catalog
 
 
 _ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}

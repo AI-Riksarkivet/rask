@@ -13,7 +13,7 @@ import type { Me } from '#lib/api/index.ts';
  * relation sends them to whoever grants it.
  *
  * This guard only decides what the console OFFERS, and a person can bypass it. What authorizes is the
- * catalog's and lineage's own check on every request behind these pages.
+ * catalog's own check on every request behind these pages.
  */
 export function requireEstateAdmin(me: Me | null, area: string): Me {
 	const title = `You don’t have access to ${area}`;

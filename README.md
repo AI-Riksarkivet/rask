@@ -36,14 +36,13 @@ Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
 
 - `packages/` — reusable Python libraries (uv workspace members, no entrypoints): `lakehouse`, the lakehouse's one
   library (the app factory, the auth plane, the naming, the data plane with `lakehouse.storage`, its S3 client, STS
-  and URI seam, the events, and the OpenLineage emission and Ed25519 signing seam). The three services import it and
+  and URI seam, the events, and the OpenLineage emission and Ed25519 signing seam). The two services import it and
   no client does: a client reaches the lakehouse through its doors and events.
 - `services/` — runnable Python services (uv workspace members):
   - **the lakehouse**: `catalog` (governed Lance REST catalog — projects → warehouses → namespaces →
     tables, and the write governance a pipeline's writes pass through: the opt-in run rule, project-defined labels, a
-    table's data contract), `lineage`
-    (the OpenLineage intake, its record and edge list as Lance tables; the lineage graph is bring-your-own, ADR 0158;
-    the commit feed a pipeline follows is the catalog's, ADR 0231), `maintenance` (version expiry, trash purge, the orphan scan,
+    table's data contract; the provenance of every commit it announces, its lineage doors and the commit feed a pipeline
+    or a client's lineage tool follows, ADR 0231), `maintenance` (version expiry, trash purge, the orphan scan,
     cross-store reconcile, and the list of tables due for a bring-your-own compaction or index optimize; ADR 0162)
   - **the edge** is the platform's Gateway (Kubernetes Gateway API), not a rask process: the chart's HTTPRoutes
     (`chart/templates/route.yaml`) send each public `/api/*` prefix to its service, and every service authenticates
@@ -51,8 +50,8 @@ Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
 - `frontend/` — the JS/TS plane; its own Bun workspace root:
   - `console/` — the console, the lakehouse's own UI: ONE SvelteKit 3 + Svelte 5 single-page app with no backend of
     its own, shipped by the product chart (ADR 0193). The browser signs in to Dex with PKCE on the lakehouse's public
-    client `rask-console`, keeps its tokens in memory under a strict Content Security Policy, and calls the catalog and
-    lineage APIs with its bearer. Its bell lists the reader's own writes, kept in the tab. A small Bun server
+    client `rask-console`, keeps its tokens in memory under a strict Content Security Policy, and calls the catalog's
+    API with its bearer. Its bell lists the reader's own writes, kept in the tab. A small Bun server
     (`serve.ts`) serves the built files and the runtime `config.json`. It is the workspace's one member: its design
     system is `@riksarkivet/ui` (`AI-Riksarkivet/ui`, pinned to a commit, read from source), and it holds its own
     shell (`src/lib/shell`), API client (`src/lib/api`), graph views (`src/lib/flow`) and the workbench's dock
@@ -89,7 +88,7 @@ make dev         # the console with Vite HMR, /config.json from frontend/console
 make dev-k3s     # the same against the in-cluster Gateway and Dex, k3s Traefik on :8080 (reused when it already serves /dex)
 ```
 
-The lakehouse services (catalog, lineage, maintenance) need NATS, OpenFGA and an object store, so they run on
+The lakehouse services (catalog, maintenance) need NATS, OpenFGA and an object store, so they run on
 k3s, and the console reaches them through the cluster's Gateway (`make dev-k3s`).
 
 ## Clusters

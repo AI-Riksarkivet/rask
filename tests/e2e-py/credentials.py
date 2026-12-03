@@ -28,7 +28,7 @@ class Credential(StrEnum):
     DEX_SECRET = "dex-secret"
     #: A `rask-openfga` TokenRequest for the model hook's ServiceAccount; it expires, so its readers re-read the file.
     FGA_TOKEN = "fga-token"
-    #: A TokenRequest for lineage's ServiceAccount at the catalog's own door audience.
+    #: A TokenRequest for the console's ServiceAccount, which no tuple names, at the catalog's own door audience.
     SERVICE_TOKEN = "service-token"
 
 

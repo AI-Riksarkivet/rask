@@ -48,8 +48,6 @@ def test_a_fresh_install_declares_the_bootstrap_admin_over_the_estate_and_its_de
             roles=[
                 DeclaredEstateRole(relation=relation, principal=_account(component))
                 for component, relation in (
-                    ("lineage", "decider"),
-                    ("lineage", "governance_prober"),
                     ("maintenance", "reclaimer"),
                     ("maintenance", "reconciler"),
                 )

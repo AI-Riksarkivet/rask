@@ -6,7 +6,7 @@ templates. Each section is headed by the template line it explains.
 ## `{{- $c := .Values.collector }}`
 
 The development stand-in for the platform's OTLP gateway (ADR 0215). rask's product chart renders no Collector: each
-lakehouse service (catalog, lineage, maintenance-worker) exports OTLP/HTTP straight to `observability.export.endpoint`,
+lakehouse service (catalog, maintenance-worker) exports OTLP/HTTP straight to `observability.export.endpoint`,
 here `http://otel-collector.observability:4318`, presenting its pod's projected ServiceAccount token for
 `observability.identity.audience` (`rask-otlp`) as a bearer. This Collector:
 

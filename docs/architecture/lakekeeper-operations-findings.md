@@ -44,7 +44,7 @@ Lakekeeper paths below are relative to `crates/`; rask paths are relative to the
 5. **Retries after a shared outage go in lockstep.** Lakekeeper shortens each backoff by a per-task jitter; rask's
    redelivery delay is the same for every task with the same delivery count. Add a deterministic jitter.
 6. **For the broker-agnostic publisher (XC-199): keep rask's guarantees, take Lakekeeper's keying.** Lakekeeper's events
-   are at most once with no outbox, which rask's outbox and reconcile already beat; its Kafka backend keys each event by
+   are at most once with no outbox, which rask's rows owed and reconcile already beat; its Kafka backend keys each event by
    table id, which XC-199's interface should carry.
 7. **A deterministic failure burns every delivery.** Lakekeeper lets a queue give up on an attempt at once; rask retries
    any exception to `maxDeliver`. Small residual, since rask parks permanent refusals inside the pass.
@@ -161,9 +161,8 @@ vend door included, with a 503 whose problem slug is `maintenance` and a 60 s `R
 (`services/catalog/src/catalog/api/maintenance_mode.py`). It is switched by the chart's one `readOnlyWindow`
 ([[LH-572]]), rendered as `LANCE_MAINTENANCE_READ_ONLY` on the catalog, which also holds its timers and vends no
 spec-door credential above the read tier, as `MAINTENANCE_READ_ONLY` on maintenance, whose worker then holds without
-connecting to the bus so every task stays queued with its deliveries unspent (`maintenance/worker.py::_held`), and as
-`LINEAGE_READ_ONLY` on lineage, whose relay timer is then held. A window is a commit and its end a revert; each
-flip rolls the three Deployments.
+connecting to the bus so every task stays queued with its deliveries unspent (`maintenance/worker.py::_held`). A window
+is a commit and its end a revert; each flip rolls the two Deployments.
 
 **Proposal.** The window the chart declares is the one above. What is left is a window the chart did not declare
 (another catalog replica, a platform proxy): maintenance reads the `maintenance` slug on a vend's 503 as a pause rather
@@ -186,7 +185,7 @@ and returns a task's attempts (`lakekeeper/src/api/management/v1/tasks.rs`). A p
 
 **What rask does.** A pass's per-dataset outcome is already on the feed: COMPLETE for reclaimed versions, FAIL with the
 standard error facet for a failure (`services/maintenance/src/maintenance/core/lineage_emit.py:1-10`,
-`table_pass.py:573-590`), signed and staged through the outbox. A task the worker ends after `maxDeliver` failures, or
+`table_pass.py:573-590`), signed and published once. A task the worker ends after `maxDeliver` failures, or
 ends unrun because every delivery outlived its worker, is only logged and counted by kind
 (`queue.py:397-409`); nothing says which table, and the alert `MaintenanceTasksEnded` names a kind, not a table
 (`rules.yml:561`).
@@ -194,14 +193,14 @@ ends unrun because every delivery outlived its worker, is only logged and counte
 **Proposal.** Give `Worker` an `on_end` callback and have `running_worker` pass one that, for a `table` or `trash` task,
 emits the same maintenance FAIL run event through the existing emitter, with the deliveries and the last error in the
 error facet. The feed is then the task log, keyed by table uuid and readable at the doors anyone reads the feed through;
-its retention (`services.lineage.eventsRetentionDays`) is the log's pruning. No task listing API is added: the feed and
+its retention (the commit topic's stream, `nats.streamMaxAgeSeconds`) is the log's pruning. No task listing API is added: the feed and
 the counters answer what Lakekeeper's API answers.
 
-**Four facts.** GitOps: neutral. Cloud native: neutral. Lance-idiomatic: meets; the record is a row in a Lance table read
-through the catalog. Zero trust: meets; the event is signed as maintenance, as every event it emits.
+**Four facts.** GitOps: neutral. Cloud native: neutral. Lance-idiomatic: neutral; the record is an event on the commit
+topic, read through the catalog's commit feed. Zero trust: meets; the event is signed as maintenance, as every event it emits.
 
 **Effort and risk.** Small. The FAIL's run id is deterministic per dataset (`lineage_emit.py:274-292`), so a table that
-fails again in a later episode keeps the first FAIL row; the end event should derive its run id from the task and its
+fails again in a later episode carries the first FAIL's run id; the end event should derive its run id from the task and its
 first delivery so a second episode is a second row.
 
 ### 2.5 Retries after a shared outage go in lockstep
@@ -235,7 +234,7 @@ order (`lakekeeper-events-kafka/src/lib.rs:120-149`). Delivery is at most once e
 
 **What rask does.** Better on every guarantee. Each event the catalog announces is a row of its database it owes the
 bus (ADR 0230 §7), written signed after the commit and relayed until the bus takes it; delivery into the feed is at least
-once, lineage records each event once by its key, a crash before the row is closed by the reconcile timer from the
+once, a follower identifies each event by its id, a crash before the row is closed by the reconcile timer from the
 table's version log, and every event's identity is derived, never minted (`docs/COMMIT-EVENTS.md` § Delivery,
 `services/catalog/src/catalog/services/owed_publisher.py`). A pod holds no bus
 credential: it presents its ServiceAccount token to the bus (`lakehouse.events.bus`). Readers order one table's writes by
@@ -289,7 +288,7 @@ recheck a day later.
   has the same with `max_msgs_per_subject: 1`, `discard_new_per_subject` and an expected-last-sequence publish
   (`queue.py:175-191`, `nats-stream-job.yaml:120`).
 - **Enqueueing in the catalog's own transaction** (`lakekeeper/src/service/tasks/mod.rs:1110-1142`): atomic with the
-  drop, at the price of a relational catalog database. rask's announcement, outbox, reconcile timer and hourly audit reach
+  drop, at the price of a relational catalog database. rask's announcement, its rows owed, reconcile timer and hourly audit reach
   the same end without one (ADR 0198, `COMMIT-EVENTS.md:150-170`).
 - **Cancelling a task on undrop or warehouse delete** (`mod.rs:419-436`, `mod.rs:1181-1207`): rask re-reads the record
   when the task runs and acts on what it finds (`trash_task.py:1-9`), which needs no transactional cancel.

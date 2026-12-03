@@ -164,8 +164,7 @@ def commit_stamped_keeping_labels[T](
 
 def _stamped_commit(table: table_claims.DoorTable, so: StorageOptions, properties: dict[str, str], *, branch: str | None) -> _StampedCommit:
     """What every attempt of one commit commits with, on the ref ``branch`` names, its author the one ``properties`` name."""
-    author = properties.get(AUTHOR_PROPERTY) if table.announces(properties.get(OPERATION_PROPERTY, "")) else None
-    return _StampedCommit(table=table, so=so, properties=properties, ref=recorded_branch(branch), author=author)
+    return _StampedCommit(table=table, so=so, properties=properties, ref=recorded_branch(branch), author=properties.get(AUTHOR_PROPERTY))
 
 
 def _land[T](commit: _StampedCommit, plan: Callable[[lance.LanceDataset], tuple[Transaction, T]], *, opened: lance.LanceDataset | None) -> tuple[int, T]:
@@ -293,12 +292,11 @@ def _attempt_once[T](
 
 
 def _file_the_attempt(commit: _StampedCommit) -> None:
-    """File that an attempt the door announces is about to land (:meth:`table_claims.DoorTable.file_pending_commit`,
+    """File that an attempt is about to land (:meth:`table_claims.DoorTable.file_pending_commit`,
     [[XC-204]]). Each attempt files its own entry, once it is judged and before anything records it: an attempt planned
     again after a lost race can land long after the first one's entry was filed, and one the store refuses the entry of is
     discarded whole, as a judge's refusal is."""
-    if commit.table.announces(commit.properties.get(OPERATION_PROPERTY, "")):
-        commit.table.file_pending_commit()
+    commit.table.file_pending_commit()
 
 
 def _discard_an_attempt_refused_before_its_finalize(

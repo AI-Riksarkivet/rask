@@ -11,7 +11,6 @@ resolution-markers = [
 members = [
     "catalog",
     "lakehouse",
-    "lineage",
     "maintenance",
     "rask-workspace",
 ]
@@ -835,6 +834,7 @@ dependencies = [
     { name = "nats-py", extra = ["nkeys"] },
     { name = "openfga-sdk" },
     { name = "opentelemetry-api" },
+    { name = "opentelemetry-distro" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-instrumentation-aiohttp-client" },
     { name = "opentelemetry-instrumentation-botocore" },
@@ -878,6 +878,7 @@ requires-dist = [
     { name = "nats-py", extras = ["nkeys"], specifier = ">=2.16" },
     { name = "openfga-sdk", specifier = ">=0.10.4" },
     { name = "opentelemetry-api", specifier = ">=1.44.0" },
+    { name = "opentelemetry-distro", specifier = ">=0.65b0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.44.0" },
     { name = "opentelemetry-instrumentation-aiohttp-client", specifier = ">=0.65b0" },
     { name = "opentelemetry-instrumentation-botocore", specifier = ">=0.65b0" },
@@ -976,35 +977,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b6/07/1acf68a04a60ab916bce01637f91f051bf1e7dd0e79a5a92b8e1afe8691d/lazy_object_proxy-1.13.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:dd0c8ce17ec708cc81d541697d3746f2dcd8e45d039078aee980f865f2f5d41b", size = 79936, upload-time = "2026-10-20T01:06:18.854Z" },
     { url = "https://files.pythonhosted.org/packages/34/72/da0ef19fd182290d4cc465a9944be676c89529569e2e1bdb158bf0312850/lazy_object_proxy-1.13.0-cp315-cp315t-win_amd64.whl", hash = "sha256:68d6e346300c136dd4714a4772e592521beb1c0744c3f18f797854affeca96b5", size = 26657, upload-time = "2026-10-17T16:37:57.699Z" },
     { url = "https://files.pythonhosted.org/packages/6d/46/e27854a795dc70349a15f30195d62d1ecf53b107d9b4fd80a3834df63b6c/lazy_object_proxy-1.13.0-cp315-cp315t-win_arm64.whl", hash = "sha256:e97aa65f98cc4521f2e366a49dfb6a3c2315dbbf5d84e97d5d1e21b649de72fa", size = 25291, upload-time = "2026-10-17T16:37:58.808Z" },
-]
-
-[[package]]
-name = "lineage"
-version = "0.1.0"
-source = { editable = "services/lineage" }
-dependencies = [
-    { name = "fastapi" },
-    { name = "lakehouse" },
-    { name = "lance-namespace" },
-    { name = "opentelemetry-distro" },
-    { name = "opentelemetry-instrumentation-fastapi" },
-    { name = "opentelemetry-instrumentation-logging" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "lakehouse", editable = "packages/lakehouse" },
-    { name = "lance-namespace", specifier = ">=0.13.0,<0.14" },
-    { name = "opentelemetry-distro", specifier = ">=0.65b0" },
-    { name = "opentelemetry-instrumentation-fastapi", specifier = ">=0.65b0" },
-    { name = "opentelemetry-instrumentation-logging", specifier = ">=0.65b0" },
-    { name = "pydantic", specifier = ">=2.7" },
-    { name = "pydantic-settings", specifier = ">=2.5" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 
 [[package]]

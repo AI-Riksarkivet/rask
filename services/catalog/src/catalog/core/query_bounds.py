@@ -84,7 +84,7 @@ def refuse_an_unbounded_result(dataset: lance.LanceDataset, *, k: int, offset: i
 
     `k` is capped by the projected row width: exact for fixed-width columns, and estimated from
     :data:`_WIDTH_SAMPLE_ROWS` rows of the projection when it carries a variable-width one. `offset` is
-    not, so a reader pages a large read with a bounded `k` (`lineage.services.catalog_reader`): the rows an
+    not, so a reader pages a large read with a bounded `k`: the rows an
     offset skips are streamed past, not held. MEASURED on the same table and process: `k=1000,
     offset=39000` (skipping 156 MB) peaked at 395,256 kB, beside 381,412 kB for `k=4000` with no offset.
 

@@ -14,8 +14,8 @@ nothing reported it; a tenant onboarded that day was silently unmaintainable.
 SO THE GATE READS THE RENDER, not the settings class. A test that constructs `Settings(...)` with a
 list proves the seeding works when told; only the render proves anything ever tells it.
 
-The provenance namespace's retention is filled the same way ([[LH-529]]), from the estate's own values, and so is the list
-of the release's own accounts, the only ones whose `writer` the catalog's boot takes back ([[LH-563]]).
+The list of the release's own accounts is filled the same way, the only ones whose roles the catalog takes back
+([[LH-563]]).
 """
 
 import json
@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from tests.chart.chart_render import DEFAULT_ARGS, REPO, containers, env_of, render
+from tests.chart.chart_render import DEFAULT_ARGS, containers, env_of, render
 from tests.chart.test_invariants import _helm_template
 
 
@@ -57,26 +57,11 @@ def test_the_catalog_seeds_maintenance_no_data_rung() -> None:
     )
 
 
-def test_the_provenance_tables_keep_the_versions_the_estate_declares() -> None:
-    """The estate's catalog is told the provenance tables' retention, so maintenance keeps their history short. Rendered
-    empty, the sweep's seven days of versions apply, and every open of a feed table lists them all."""
-    estate = render("--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml"))
-    catalog = next(
-        env_of(container)
-        for doc in estate
-        if doc.get("kind") == "Deployment" and doc["metadata"]["name"].endswith("-catalog")
-        for container in doc["spec"]["template"]["spec"]["containers"]
-        if container["name"] == "catalog"
-    )
-
-    assert catalog["LANCE_PROVENANCE_RETAIN_VERSIONS"] == "20"
-
-
-def test_the_catalog_takes_back_a_writer_only_from_the_release_s_own_accounts() -> None:
-    """The catalog's boot and its declaration converge take back a role only from the release's own accounts, and every
-    provenance writer the catalog is told is on that list, so a writer the release stops naming is taken back at the next
-    boot. Rendered empty, the boot takes back nothing and the retired writer keeps writing lineage's tables."""
+def test_the_catalog_takes_back_a_role_only_from_the_release_s_own_accounts() -> None:
+    """The catalog's declaration converge takes back a role only from the release's own accounts, and every maintainer the
+    catalog is told is on that list, so a maintainer the release stops naming is taken back at the next converge. Rendered
+    empty, the converge takes back nothing and the retired maintainer keeps its rung."""
     catalog = next(env_of(container) for workload, name, container in containers(render(*DEFAULT_ARGS)) if workload.endswith("-catalog") and name == "catalog")
-    own, writers = json.loads(catalog.get("LANCE_OWN_ACCOUNTS", "[]")), json.loads(catalog["LANCE_PROVENANCE_WRITERS"])
+    own, maintainers = json.loads(catalog.get("LANCE_OWN_ACCOUNTS", "[]")), json.loads(catalog["LANCE_FGA_MAINTAINERS"])
 
-    assert writers and set(writers) <= set(own), f"provenance writers {writers} outside the release's own accounts {own}"
+    assert maintainers and set(maintainers) <= set(own), f"maintainers {maintainers} outside the release's own accounts {own}"

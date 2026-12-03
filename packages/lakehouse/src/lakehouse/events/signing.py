@@ -414,7 +414,7 @@ def _without_signature_value(event: Mapping[str, Any], holder: str) -> dict[str,
     """The event as it was signed: everything except the signature's own VALUE.
 
     A SIGNATURE CANNOT COVER ITSELF, and getting this wrong is subtle rather than loud: signing a body that
-    already holds a previous signature makes every re-emit (a relay republish, an outbox drain) produce a
+    already holds a previous signature makes every re-emit (a relay's republish of an event owed) produce a
     different value, so the producer and the verifier disagree about an event neither has tampered with.
     Only the path to the facet is copied, never the event: the rest is shared and only read.
     """

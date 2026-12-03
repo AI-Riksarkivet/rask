@@ -247,7 +247,7 @@ class MaintenanceQueue(BaseSettings):
     drain_seconds: float = Field(default=50.0, gt=0, alias="MAINTENANCE_DRAIN_SECONDS")
     #: The port the worker's process serves its probes on (:mod:`maintenance.worker`), for the kubelet.
     worker_port: int = Field(default=8001, ge=1, le=65535, alias="MAINTENANCE_WORKER_PORT")
-    #: The lakehouse's read-only window, rendered from the chart's one `readOnlyWindow` with the catalog's and lineage's: the
+    #: The lakehouse's read-only window, rendered from the chart's one `readOnlyWindow` with the catalog's: the
     #: worker takes no task through it, so every task stays queued on the work queue with its deliveries unspent.
     read_only: bool = Field(default=False, alias="MAINTENANCE_READ_ONLY")
     #: The audit's schedule, a NATS message schedule (ADR-51): the drift report without the storage walk, its repairs,
@@ -344,8 +344,8 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
 
     # --- Lineage emission (opt-in, best-effort) — record a maintenance run on each dataset whose versions
     # were reclaimed, on the bus, over this process's own connection (`lakehouse.events.bus`). Publishes on the SAME topic
-    # the catalog publishes to and the lineage service subscribes to, so an expiry run shows up in producers()
-    # next to the writes. Off by default; a publish the bus did not take stays staged and never fails a pass.
+    # the catalog publishes to, so a follower of the topic finds an expiry run next to the writes. Off by default; each
+    # report is sent once, and a publish the bus did not take is counted lost and never fails a pass.
     lineage_emit_enabled: bool = Field(default=False, alias="MAINTENANCE_LINEAGE_EMIT_ENABLED")
     # Bound each publish so a bus that does not answer can't stall a pass (best-effort → the outage is swallowed).
     publish_timeout_seconds: float = Field(default=5.0, ge=0.1, alias="RASK_PUBLISH_TIMEOUT_SECONDS")
@@ -495,11 +495,6 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: (`RASK_SIGNING_IDENTITY`). With a secret store named (`RASK_SECRET_STORE_ADDR`) it decides whether the service signs at all: its private
     #: key is `signing-key-<its key name>` in the store (`signing_key_name`). When it signs, it is also the author the events stamp.
     signing_identity: str = Field(default="", alias="RASK_SIGNING_IDENTITY")
-    #: Stage lineage events here before publishing. EMPTY = today's behaviour exactly, because
-    #: `publish_with_outbox` degrades to a plain publish when unset — so this is inert until a
-    #: deployment opts in. The prefix lineage's relay drains (`LINEAGE_OUTBOX_URI`), of which maintenance is the one
-    #: producer: the catalog's own lineage events are rows of its database.
-    lineage_outbox_uri: str = Field(default="", alias="MAINTENANCE_LINEAGE_OUTBOX_URI")
 
 
 def shared_lance_session() -> lance.Session:

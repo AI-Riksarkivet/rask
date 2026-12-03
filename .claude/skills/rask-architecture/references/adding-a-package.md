@@ -67,7 +67,7 @@ lakehouse = { workspace = true }
 `[tool.hatch.build.targets.wheel] packages = ["src/<import_name>"]` so the
 import name resolves.
 
-A service also declares its layers there, as `lineage` and `maintenance` do (ADR 0224): one `layers` contract under
+A service also declares its layers there, as `maintenance` does (ADR 0224): one `layers` contract under
 `[tool.importlinter]` with `root_package` the service, `containers = ["<import_name>"]` and `exhaustive = true`, its
 order the one its import graph already has. `make lint-imports` runs `.importlinter`, then every member pyproject that
 declares `[tool.importlinter]`, found by grep; the service's import name is also a root package in `.importlinter`.

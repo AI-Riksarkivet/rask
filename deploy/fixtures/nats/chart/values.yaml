@@ -7,7 +7,10 @@
 rask:
   release: rask
   # Refresh interval of the ExternalSecrets that write the server's config, nats-box's credential and the signer's keys.
-  refreshInterval: "1h"
+  # A minute, because a bus grant a rask release adds takes effect only once this refresh rewrites `rask-nats-auth`:
+  # measured 2026-12-03 at helm revision 175, a release that added a bus grant left the commit feed answering 503 for
+  # 17 minutes, until the hourly refresh, and nothing in git said to wait.
+  refreshInterval: "1m"
 
 # The development stand-in for the platform's signer, run only in operator mode (`nats.auth.server`). It answers the
 # server's auth callout: it checks the token a connection presents with a TokenReview for the audience rask's

@@ -82,7 +82,7 @@ const ChildNamesSchema = mirrors<Wire['ListNamespacesResponse']>()(
 
 /** The warehouses the caller may see, as the catalog's ROOT listing answers them (`GET
  *  /v1/namespace/$/list`, every page): each registered warehouse the caller holds `can_get_metadata`
- *  on, and the estate's own warehouse, which holds the lakehouse's own namespaces (`provenance`), has
+ *  on, and the estate's own warehouse, which lies on the catalog's own root, has
  *  no registry record and belongs to no project. The registry (`fetchWarehouses`) lists the registered
  *  ones only, on the same relation, so a warehouse this answers and the registry does not is the
  *  estate's own. */

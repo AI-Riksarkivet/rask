@@ -20,7 +20,7 @@ from tests.chart.chart_render import DEFAULT_ARGS, OBSERVABILITY_ARGS, PROD_ARGS
 
 
 #: The two shapes this chart could mint secret material in: `sha256sum | trunc 40` (hex) and `randAlphaNum 40`. Matching
-#: the value rather than the variable's name keeps `LINEAGE_SERVICE_TOKEN_FILE=/etc/...` (a sanctioned path) out.
+#: the value rather than the variable's name keeps `RASK_BUS_TOKEN_FILE=/etc/...` (a sanctioned path) out.
 _MINTED_MATERIAL = re.compile(r"^(?:[0-9a-f]{40}|[A-Za-z0-9]{40})$")
 
 _OVERLAYS = {

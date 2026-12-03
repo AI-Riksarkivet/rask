@@ -1840,7 +1840,7 @@ tests:
         assertions: { can_accept_moved_table: true }
 
   - name: the sweep may MAINTAIN what it may not WRITE, and that separation runs both ways
-    # Owner ruling 2026-09-08 (zero trust). Gating the lineage bus door on the stamped subject needs the
+    # Owner ruling 2026-09-08 (zero trust). Gating a bus door on the stamped subject needs the
     # sweep to be authorized for what it does; the cheap way was `writer` on every governed table, which
     # is the widest write grant in the estate and would make one compromised maintenance pod equivalent
     # to compromising every table. `can_maintain` is the narrow rung instead: compaction, index
@@ -2088,15 +2088,8 @@ tests:
       - user: user:a-notifier
         relation: event_reader
         object: estate:rask
-      # The estate-wide check-only services ([[LH-442]]): lineage's roles, which the chart's bootstrap hook writes, and
-      # two clients the estate admin grants at the tuple door. Every one is a `decider`, the notifier alone a
-      # `member_expander`, lineage alone a `governance_prober`.
-      - user: user:lineage
-        relation: decider
-        object: estate:rask
-      - user: user:lineage
-        relation: governance_prober
-        object: estate:rask
+      # The estate-wide check-only services ([[LH-442]]): two clients the estate admin grants at the tuple door. Each is
+      # a `decider`, the notifier alone a `member_expander`.
       - user: user:a-notifier
         relation: decider
         object: estate:rask
@@ -2123,34 +2116,26 @@ tests:
           can_reconcile_grants: true
           can_decide_access: false
           can_observe_events: false
-      - user: user:lineage
+      - user: user:a-check-only-service
         object: estate:rask
         assertions:
           can_reclaim_trash: false
           can_reconcile_grants: false
       # EACH CHECK-ONLY SERVICE OPENS THE DECISION ROUTES IT IS GRANTED AND NOTHING ELSE ON THE ROOT ([[LH-442]]).
       # Each flips if a role is folded into another, or into a rung that edits the graph (`can_administer_authz`).
-      - user: user:lineage
-        object: estate:rask
-        assertions:
-          can_decide_access: true
-          can_probe_governance: true
-          can_expand_members: false
-          can_observe_events: false
-          can_read_event_feed: false
       - user: user:a-check-only-service
         object: estate:rask
         assertions:
           can_decide_access: true
           can_expand_members: false
-          can_probe_governance: false
+          can_observe_events: false
+          can_read_event_feed: false
       # The notifier holds `event_reader` too (above); neither of its decision roles reaches the feed's rung or back.
       - user: user:a-notifier
         object: estate:rask
         assertions:
           can_decide_access: true
           can_expand_members: true
-          can_probe_governance: false
           can_observe_events: false
       # Nobody holds one by tier: the estate admin and an operator each flip these if a permission is widened to
       # `owner`, `admin` or `operator`, and a subject holding no tuple at all is refused all three.
@@ -2159,7 +2144,6 @@ tests:
         assertions:
           can_decide_access: false
           can_expand_members: false
-          can_probe_governance: false
           can_reclaim_trash: false
           can_reconcile_grants: false
       - user: user:provisioner
@@ -2167,7 +2151,6 @@ tests:
         assertions:
           can_decide_access: false
           can_expand_members: false
-          can_probe_governance: false
           can_reclaim_trash: false
           can_reconcile_grants: false
       - user: user:unknown
@@ -2175,7 +2158,6 @@ tests:
         assertions:
           can_decide_access: false
           can_expand_members: false
-          can_probe_governance: false
           can_reclaim_trash: false
           can_reconcile_grants: false
       # The machine identity: it may create projects, and it reaches that through `operator` rather
@@ -2274,7 +2256,6 @@ tests:
       - { user: user:svc-research-bucket, relation: decider, object: warehouse:research_bucket }
       - { user: warehouse:research_bucket, relation: parent, object: namespace:research_raw }
       - { user: namespace:research_raw, relation: parent, object: table:research_raw_scans }
-      - { user: user:lineage, relation: decider, object: estate:rask }
     check:
       - user: user:svc-acme
         object: project:acme
@@ -2316,7 +2297,7 @@ tests:
         object: table:acme_silver_features
         assertions: { can_decide_access: false }
       # The estate rung does not reach into a project: the door answers an estate decider by the root alone.
-      - user: user:lineage
+      - user: user:a-check-only-service
         object: table:acme_silver_features
         assertions: { can_decide_access: false }
       # Granting the asking on a warehouse is its grant manager's: its writer may not, its project's admin may.

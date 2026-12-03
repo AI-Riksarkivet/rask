@@ -182,8 +182,8 @@ type estate
         define can_declare_unowned_run_rule: owner
         # Deregistering a table no uuid identifies, which therefore holds no grant of its own ([[LH-534]]).
         define can_deregister_unidentified_table: owner
-        # Lineage's kept parks ([[LH-148]]): reading them, and presenting one to the feed again. Two verbs, since
-        # a replay records provenance and a read does not.
+        # The catalog's refused events owed (`/management/v1/events-owed`): reading them, and asking for one again or
+        # ending it. Two verbs, since a retry publishes an event and a read does not.
         define can_read_parked_events: owner
         define can_replay_parked_events: owner
         # The `estate_admin` flag `/management/v1/me` reports: a display lookup the console offers its admin areas
@@ -209,8 +209,8 @@ type estate
         # catalog every question its gates need. The catalog is the store's only client: every other service asks
         # it through its batch decision door.
         #
-        # ESTATE-WIDE HERE, and only for a service that serves every tenant: lineage, whose roles the catalog's
-        # declaration writes, and a client the estate admin grants at the tuple door. A service serving some
+        # ESTATE-WIDE HERE, and only for a service that serves every tenant: a client the estate admin grants at the
+        # tuple door. A service serving some
         # tenants holds `decider` on their projects or warehouses instead ([[LH-563]]), and the door asks the
         # scope on each object a question names, this rung or that object's own `can_decide_access`.
         #
@@ -220,15 +220,12 @@ type estate
         #
         # ONE ROLE PER ROUTE, each granted only to the service that calls it: `decider` opens `check` (every
         # check-only service), `member_expander` opens `list-users` over a membership userset (a service resolving
-        # a project's members to people), `governance_prober` opens `governed` (lineage, deciding whether a refused
-        # output can ever be granted). A compromised decider then cannot enumerate members, and a compromised
-        # lineage cannot either. These roles grant the asking and nothing else.
+        # a project's members to people). A compromised decider then cannot enumerate members. These roles grant the
+        # asking and nothing else.
         define decider: [user]
         define member_expander: [user]
-        define governance_prober: [user]
         define can_decide_access: decider
         define can_expand_members: member_expander
-        define can_probe_governance: governance_prober
         # MAINTENANCE'S RECLAIM OF THE TRASH ([[XC-084]]). Maintenance holds no write of its own on the store, so the
         # catalog vends it a session for one trash record at a time (`POST /management/v1/trash/{kind}/{uuid}/credentials`),
         # judged on the record. Estate-wide because the trash is: a record keeps its object's location, and a warehouse

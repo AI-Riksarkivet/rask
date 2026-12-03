@@ -71,7 +71,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def _create(table: DoorTable, tag: str) -> int | None:

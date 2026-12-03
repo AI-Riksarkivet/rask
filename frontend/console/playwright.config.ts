@@ -5,8 +5,6 @@ import {
 	AUTH_ON,
 	AUTH_ON_PORT,
 	MOCK_CATALOG_PORT,
-	MOCK_LINEAGE,
-	MOCK_LINEAGE_PORT,
 	MOCK_OIDC_PORT,
 } from './e2e/ports';
 import {
@@ -51,7 +49,6 @@ export default defineConfig({
 				PORT: String(AUTH_OFF_PORT),
 				CONSOLE_CONFIG_FILE: './e2e/console-config.off.json',
 				CATALOG_API: ADMIN_CATALOG,
-				LINEAGE_API: MOCK_LINEAGE,
 			},
 		},
 		{
@@ -64,7 +61,6 @@ export default defineConfig({
 				CONSOLE_CONFIG_FILE: CONFIG,
 				OIDC_MOCK: `http://localhost:${MOCK_OIDC_PORT}`,
 				CATALOG_API: `http://localhost:${MOCK_CATALOG_PORT}`,
-				LINEAGE_API: MOCK_LINEAGE,
 			},
 		},
 		{
@@ -77,18 +73,12 @@ export default defineConfig({
 				CONSOLE_CONFIG_FILE: CONFIG,
 				OIDC_MOCK: `http://localhost:${MOCK_OIDC_PORT}`,
 				CATALOG_API: ADMIN_CATALOG,
-				LINEAGE_API: MOCK_LINEAGE,
 			},
 		},
 		{ command: 'bun e2e/mock-oidc.ts', port: MOCK_OIDC_PORT, reuseExistingServer: !process.env.CI },
 		{
 			command: 'bun e2e/mock-catalog.ts',
 			port: MOCK_CATALOG_PORT,
-			reuseExistingServer: !process.env.CI,
-		},
-		{
-			command: 'bun e2e/lineage/mock-lineage.ts',
-			port: MOCK_LINEAGE_PORT,
 			reuseExistingServer: !process.env.CI,
 		},
 		{

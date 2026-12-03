@@ -1,8 +1,8 @@
 """The live suites' own store identity, as a client outside the catalog's doors reaches the store ([[XC-081]]).
 
 The runner mints a TokenRequest for `rask-e2e-suites` (`Credential.STORE_TOKEN`), and the store's STS exchanges it for a
-session under the policy `deploy/values-e2e-suites.yaml` declares: every bucket's listing, the lineage outbox, and writes
-on the suites' scratch prefixes only. So no suite holds the store's root pair, and the store refuses what that policy does
+session under the policy `deploy/values-e2e-suites.yaml` declares: every bucket's listing, and writes on the suites'
+scratch prefixes only. So no suite holds the store's root pair, and the store refuses what that policy does
 not grant.
 """
 

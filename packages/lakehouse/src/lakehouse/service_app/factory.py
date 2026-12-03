@@ -213,7 +213,7 @@ def build_service_app(
     ``ready_check`` is the service's own readiness answer, run once the lifecycle flags say started and not draining; it
     answers from what the process holds and awaits nothing, since it also runs on the probes' own loop.
     REQUIRED, as ``docs_enabled`` is: every lakehouse service has a dependency or a fact `/readyz` reports (the
-    catalog's namespace and signing key, lineage's feed, maintenance's signing key), so a new one answers it too.
+    catalog's namespace and signing key, maintenance's signing key), so a new one answers it too.
 
     ``live_check`` is for a process whose probes are not served by the loop its work runs on (a worker serving them
     from a thread): what `/livez` then answers, where otherwise it proves only that the serving loop turns.

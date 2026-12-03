@@ -24,7 +24,7 @@ decides authorization — it decides **disclosure**.
    contract all land in the same branch as "not an admin". The console has no server of its own, so this guard runs
    in the browser and is **disclosure, not authorization**: a person who edits the page can render the admin views,
    and every call those views make is still refused by the catalog.
-3. **The backend** — every read and write is a browser call to the catalog or lineage with the signed-in
+3. **The backend** — every read and write is a browser call to the catalog with the signed-in
    person's bearer, and each runs the real FGA check against that bearer. **This is the only layer that cannot be
    bypassed**, and it is the one that actually authorizes.
 
@@ -63,7 +63,7 @@ The console is a single-page app with no backend of its own, as Lakekeeper's con
 | Surface               | Anonymous (auth on)      | Signed in, no estate_admin                                     | estate_admin                     |
 | --------------------- | ------------------------ | -------------------------------------------------------------- | -------------------------------- |
 | `/`, `/projects`      | Sent to sign in.         | Landing + the project gallery, one card per `projects[]` row.    | Same, plus every project.        |
-| `/catalog/…`          | Sent to sign in.         | Catalog, lineage and governance views. Every read and write is FGA-checked per object by the catalog — the danger-zone controls RENDER, and the backend refuses the ones this identity cannot do. | Same; FGA still decides per object. |
+| `/catalog/…`          | Sent to sign in.         | Catalog and governance views. Every read and write is FGA-checked per object by the catalog — the danger-zone controls RENDER, and the backend refuses the ones this identity cannot do. | Same; FGA still decides per object. |
 | `/admin/…`            | Sent to sign in.         | **403 page from the route guard.** No admin nav entries; every admin call is refused by the catalog. | Full access.                     |
 
 ## Known and deliberate

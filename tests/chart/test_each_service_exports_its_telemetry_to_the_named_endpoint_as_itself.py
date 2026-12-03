@@ -53,6 +53,6 @@ def test_every_instrumented_process_exports_to_the_named_endpoint_with_its_own_p
             )
 
     assert found == dict.fromkeys(
-        ("Deployment/rask-catalog/catalog", "Deployment/rask-lineage/lineage", "Deployment/rask-maintenance-worker/worker"),
+        ("Deployment/rask-catalog/catalog", "Deployment/rask-maintenance-worker/worker"),
         (_ENDPOINT, "rask_service_account", [_AUDIENCE], "WARNING"),
     )

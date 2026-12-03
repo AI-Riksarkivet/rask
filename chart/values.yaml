@@ -1,6 +1,6 @@
 # rask umbrella chart values — the MERGED estate (rask 0.2.0 + lance-ns 0.1.0, one release named `rask`).
 #
-# One system installs from this file: the lance-ns lakehouse (catalog + lineage + maintenance), governance (Dex OIDC +
+# One system installs from this file: the lance-ns lakehouse (catalog + maintenance), governance (Dex OIDC +
 # OpenFGA), the NATS event fabric, OpenBao, and the OTel-first observability tier. It renders no client of the
 # lakehouse: each reaches it by reference from its own release (XC-175, XC-188).
 #
@@ -43,14 +43,13 @@ docs:
 # THE LAKEHOUSE'S READ-ONLY WINDOW, for a migration that needs nothing written while it runs (flip on, migrate, flip
 # off). One value, rendered into every service's own setting: the catalog (LANCE_MAINTENANCE_READ_ONLY) refuses every
 # write at its doors with 503 + Retry-After, vends no credential above the read tier and holds its timers, each claiming and running
-# nothing; maintenance's worker (MAINTENANCE_READ_ONLY) takes no task, leaving each queued; lineage (LINEAGE_READ_ONLY)
-# holds its relay's timer. Reads are served throughout. It reaches a pod as env, so flipping it rolls the
-# catalog, lineage and maintenance Deployments.
-# -- Puts the whole lakehouse in a read-only window: the catalog refuses writes and holds its timers, maintenance's worker takes no task, and lineage's relay is held. Flipping it rolls the three services.
+# nothing; maintenance's worker (MAINTENANCE_READ_ONLY) takes no task, leaving each queued. Reads are served throughout.
+# It reaches a pod as env, so flipping it rolls the catalog and maintenance Deployments.
+# -- Puts the whole lakehouse in a read-only window: the catalog refuses writes and holds its timers, and maintenance's worker takes no task. Flipping it rolls both services.
 readOnlyWindow: false
 
-# Per-service definitions: the lakehouse apps (catalog, lineage), rendered by templates/services.yaml, which reads
-# .Values.services.catalog / .Values.services.lineage by NAME.
+# Per-service definitions: the lakehouse's app (catalog), rendered by templates/services.yaml, which reads
+# .Values.services.catalog by NAME.
 # The peers whose `x-forwarded-*` headers uvicorn may believe, for every pod the cluster route reaches
 # (rendered by rask.proxyHeaderArgs alongside --proxy-headers).
 #
@@ -87,113 +86,6 @@ services:
     appId: catalog
     # -- Replica count of the catalog. Not rendered while autoscaling.enabled: the HPA owns the count.
     replicas: 1 # stateless — scale freely in prod (the prod overlay bumps these); HA via podDisruptionBudget
-  lineage:
-    # -- uvicorn import path the lineage Deployment runs (templates/services.yaml).
-    module: lineage.main:app
-    # -- Container and Service port of the lineage service.
-    port: 8000
-    # -- Container port lineage answers the kubelet's `/livez` and `/readyz` on, from a thread of its own, so a probe does not wait behind requests (LINEAGE_PROBES_PORT). On no Service.
-    probesPort: 8002 # @schema type: integer; minimum: 1; maximum: 65535
-    # -- Lineage's app id: its secret-store role (`<release>-<id>`), its bus user and its OTel service.
-    appId: lineage
-    # Safe to scale: every replica pulls the one durable consumer `lineage-ingest`, so each event is delivered to one
-    # of them, and every record is idempotent anyway: an insert-only merge on the event's key in the feed table lands a
-    # redelivery as nothing. MORE REPLICAS ADD AVAILABILITY, NOT THROUGHPUT: lineage records each event through the
-    # catalog's doors, so the catalog bounds its intake. Measured 2026-11-23 on the development estate (XC-204, one
-    # catalog pod at its 1-CPU limit, 16 writers): 1.23, 1.12 and 0.89 events a second at 1, 2 and 4 lineage replicas,
-    # each lineage pod at 0.01 CPU.
-    # -- Replica count of lineage; its replicas share one durable consumer. More replicas add availability, not intake: the catalog bounds it.
-    replicas: 1
-    # -- Maximum request-body bytes on any lineage route (LINEAGE_MAX_BODY_BYTES), one OpenLineage event; larger bodies get 413 before a byte is read.
-    maxBodyBytes: 8388608 # @schema type: integer; minimum: 1
-    # -- Seconds a lineage request may run before its caller is answered 503 (code 17) while it runs on to its end (LINEAGE_REQUEST_DEADLINE_SECONDS, ADR 0203).
-    requestDeadlineSeconds: 300 # @schema type: integer; minimum: 1
-    # LINEAGE'S INGEST LANE. Lineage pulls `lineage.events.v1` from the durable consumer `lineage-ingest`, which the
-    # stream Job declares (templates/nats-stream-job.yaml) and each replica binds to on its own connection to the bus.
-    # A backlog's events are handled together and land in one commit per provenance table (ProvenanceStore.record's
-    # group commit). `deliveriesInFlight` is the bound: the consumer's `max_ack_pending`, so the bus hands out no more
-    # across the replicas, and each replica handles no more at once. An event asked for again counts against it while it
-    # waits out its delay (measured on nats-server 2.15.2, 2026-11-14): one such event holds no other back, and as many
-    # as the bound hold back every event behind them until one is taken or parked. The stream Job edits it onto the
-    # consumer in place.
-    # -- How many of lineage's bus deliveries may be unacknowledged at once (its durable consumer's `max_ack_pending`, and each replica's bound).
-    deliveriesInFlight: 64 # @schema type: integer; minimum: 1
-    # A delivery lineage cannot record (the catalog, OpenFGA or the secret store did not answer) is asked for again
-    # after `retrySeconds`, and on its last attempt is parked: kept in the provenance namespace's refusals table for the
-    # estate admin's replay door, counted and logged, and ended on the bus. 16 attempts 120 s apart ride out an outage
-    # of 30 minutes. That covers the outage of the secret store the estate rides (ADR 0203): a signer keeps its key
-    # for one login lease (`openbao.identity.tokenTtl`, 15m) and one re-read of it (300 s). Lineage reads a producer's
-    # public keys again after 60 s (`lakehouse.events.published_keys`), so about a minute into such an outage it can
-    # verify no event, and every delivery waits. The render refuses numbers that fall short of that outage (LH-605;
-    # measured 2026-11-24 at 5 attempts: two events were parked 9 minutes into a seal the estate rides for 21). The
-    # bus holds no dead-letter topic for a pull consumer, so the park is lineage's own.
-    delivery:
-      # -- Deliveries an event is handled on before lineage parks it (LINEAGE_DELIVERY_ATTEMPTS).
-      attempts: 16 # @schema type: integer; minimum: 1
-      # -- Seconds a delivery lineage asks for again waits before the bus delivers it again (LINEAGE_DELIVERY_RETRY_SECONDS).
-      retrySeconds: 120 # @schema type: integer; minimum: 0
-      # -- The consumer's ack wait, in seconds: how long a delivery a dead replica held waits before another gets it. Lineage cuts a handling 10 s short of it, so the bus never delivers an event beneath a handling still running (LINEAGE_DELIVERY_ACK_WAIT_SECONDS).
-      ackWaitSeconds: 300 # @schema type: integer; minimum: 11
-    # Lineage keeps no database (ADR 0158): its commit feed, table-level edge list and outbox refusals are Lance
-    # tables in this namespace, written and read through the catalog's doors as lineage's own principal. The
-    # catalog creates the namespace at boot, protects it, grants lineage `writer` on it, and never announces a
-    # write under it (each of those rows records an announcement). Rendered into both services, so the two
-    # cannot name different namespaces.
-    # -- Namespace the catalog keeps for lineage's feed and edge list (`LANCE_PROVENANCE_NAMESPACE`, `LINEAGE_PROVENANCE_NAMESPACE`): `lance_catalog$<namespace>`, a namespace of the estate's own warehouse; the render refuses any other.
-    provenanceNamespace: lance_catalog$provenance
-    # Each recorded event is a commit, so every provenance table gains a version and a fragment per event, and Lance
-    # lists a table's `_versions/` on every open ([[LH-529]]). The catalog writes this keep-last-N maintenance policy on
-    # the namespace at boot, and maintenance's expiry reclaims down to it; no lineage read holds a version longer than
-    # one read. Fragments are bounded by a bring-your-own compaction job, granted `reader` and `maintainer` on the
-    # namespace at its access door as its own identity ([[LH-563]]); this chart names no such job.
-    # -- Versions maintenance keeps of each provenance table: the namespace's keep-last-N policy, written by the catalog at boot (`LANCE_PROVENANCE_RETAIN_VERSIONS`). Null declares none.
-    provenanceRetainVersions: 20
-    # The relay tick, on lineage's own timer: a loop in each replica, each window claimed by one conditional write
-    # under the control root (`_timers/lineage-relay.json`), so the tick runs once a window whatever the replica
-    # count. Each tick drains the outbox (records and re-publishes every event maintenance staged but never saw
-    # acknowledged), forwards the feed to the graph backend `forward.url` names, and prunes the feed past
-    # eventsRetentionDays. It needs the object store and the catalog, never the bus: the relay is what records events
-    # while the bus is away. Every 30 s: the forwarder is the graph backend's only feed, so the period bounds how far
-    # behind the graph runs.
-    relay:
-      # -- Runs the relay's timer in each lineage replica: it drains the lineage outbox, forwards the feed and prunes it.
-      enabled: true
-      # -- Seconds between two relay ticks (`LINEAGE_RELAY_PERIOD_SECONDS`); one replica runs each tick.
-      periodSeconds: 30 # @schema type: integer; minimum: 1
-    # The object-store outbox of maintenance's lineage events: the worker stages each to
-    # s3://<objectStore.bucket>/_lineage_outbox BEFORE its publish, and the relay drains any survivor (a crash between
-    # the pass's commit and the publish), recording the FULL event. Staging and draining are one mechanism: the outbox
-    # without the relay stages events nothing ever drains. The cost is one S3 PUT and DELETE per event. The catalog's own
-    # announcements are rows of its database, relayed by the catalog (`catalog.eventsRelay`).
-    outbox:
-      # -- Maintenance stages each of its lineage events to `s3://<objectStore.bucket>/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.
-      enabled: true
-    # Retention of lineage's record of the events it took in, in DAYS of ARRIVAL time (`received_at`, the estate's
-    # clock, never the producer-supplied eventTime). Pruned on the relay tick, and a row the graph backend has not taken
-    # yet is kept. 0 = unbounded. The commit feed a follower reads is the catalog's door
-    # (`GET /management/v1/commit-events`, ADR 0231), whose retention is the commit topic's stream's
-    # (`nats.streamMaxAgeSeconds`), not this one.
-    # -- Days of arrival time lineage keeps a recorded event, pruned on the relay tick once the graph backend took it. 0 is unbounded.
-    eventsRetentionDays: 7
-    # The forwarder (ADR 0158): the lineage graph is bring-your-own, and the relay tick sends every event lineage
-    # records, as standard OpenLineage over the HTTP transport, to the backend `url` names (Marquez, DataHub,
-    # OpenMetadata). At least once and in feed order, from a cursor the catalog keeps. Empty forwards nothing. On a real
-    # deployment the backend is the platform's, reached through `egress`.
-    forward:
-      # -- Base URL of the graph backend the relay forwards every recorded event to (the OpenLineage HTTP transport's `url`). Empty forwards nothing. https on a real deployment: the render refuses an http one.
-      url: ""
-      # -- NetworkPolicy egress rules ({to, ports}) admitting lineage to the graph backend at `url`, at the port a policy sees. Required under networkPolicy.enabled on a real deployment that sets `url`.
-      egress: []
-      # -- Path the events are POSTed to under `url` (the transport's `endpoint`).
-      endpoint: api/v1/lineage
-      # The backend's API key is a secret in the estate's secret store, never a value: lineage reads it on every
-      # tick under its own login, so a rotated key needs no restart, and the store refuses it to every other app's role.
-      authSecret:
-        # -- Secret in the estate's secret store holding the backend's API key, sent as `Authorization: Bearer`: a secret name (lowercase letters, digits and `-`), since it is a path of lineage's store policy. Empty sends none.
-        name: ""
-        # -- Field of that secret the API key is under.
-        key: api-key
-
 # Image registry/tag shared by every first-party container, PLUS the per-image lance-ns block so
 image:
   # A REGISTRY, e.g. ghcr.io/<org>/<repo> or localhost:5000. Required — see `rask.image` in
@@ -231,9 +123,8 @@ image:
   localImages: false
   # -- imagePullPolicy for first-party containers.
   pullPolicy: IfNotPresent
-  # The lakehouse image: catalog (catalog.main:app) + lineage (lineage.main:app) + maintenance all run from this one
-  # image, different entrypoint.
-  # -- Lakehouse image (catalog, lineage, maintenance, and the chart's Jobs and hooks): `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.
+  # The lakehouse image: catalog (catalog.main:app) and maintenance both run from this one image, different entrypoint.
+  # -- Lakehouse image (catalog, maintenance, and the chart's Jobs and hooks): `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.
   catalog: { repository: lance-rest-catalog }
   # The console's image, `.docker/frontend.dockerfile`: the single-page app's static build and its static server.
   # -- Console image: `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.
@@ -251,12 +142,12 @@ resources:
   maintenanceWorker:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { cpu: "1", memory: 512Mi }
-  # THE TWO HPA TARGETS, and they exist because of that: an HPA's `averageUtilization` is a fraction
+  # THE HPA TARGET'S TIER, and it exists because of that: an HPA's `averageUtilization` is a fraction
   # of the REQUEST, so on the `default` tier above (50m request, 1000m limit — 20:1) a 70% target
   # fires at 35 millicores. Any real request load clears that instantly, the HPA slams to
   # maxReplicas, and it oscillates as the burst passes. Requests are raised, limits are NOT, so the
   # burst headroom is unchanged and only the denominator becomes meaningful (4:1).
-  # The catalog's memory is sized from its own measured peak, lineage's is the default tier's. The largest answer the
+  # The catalog's memory is sized from its own measured peak. The largest answer the
   # catalog's read bounds let it serve (an unindexed vector /query over a 164 MB table) peaked at 517,356 kB on aarch64
   # and 555,484 kB on x86_64, which 640Mi holds with 15% to spare; an idle catalog holds about 316 MB (271 MB measured on
   # pylance 12.0.0, plus the 45 MB its database client costs), which the request reserves. Measured 2026-11-28 with that
@@ -267,10 +158,6 @@ resources:
   catalog:
     requests: { cpu: 250m, memory: 384Mi }
     limits: { cpu: "1", memory: 640Mi }
-  # -- CPU/memory requests and limits for lineage; requests sized so the HPA CPU target is meaningful.
-  lineage:
-    requests: { cpu: 250m, memory: 128Mi }
-    limits: { cpu: "1", memory: 512Mi }
 
 # === Graceful rollouts =============================================================================
 # preStop sleep: endpoint removal must propagate to kube-proxy and the Gateway BEFORE the app receives
@@ -289,8 +176,8 @@ resources:
 # bound uvicorn cancels the ASYNC work still running and runs the teardown, which keeps
 # `teardownSeconds` before the kubelet's SIGKILL: 40 - 5 - 10 = 25s for the 40s pods. Maintenance runs no uvicorn: its
 # worker stops pulling at SIGTERM and drains for `maintenance.queue.drainSeconds`, which the render requires to fit in
-# the same remainder of its grace. The catalog and lineage answer every door by `requestDeadlineSeconds`
-# (ADR 0203), so their grace is derived from that deadline (`lance.deadlineGrace`): 5 + 300 + 10 = 315s, a drain as long
+# the same remainder of its grace. The catalog answers every door by `requestDeadlineSeconds`
+# (ADR 0203), so its grace is derived from that deadline (`lance.deadlineGrace`): 5 + 300 + 10 = 315s, a drain as long
 # as the deadline, in which every request in flight at SIGTERM is answered. A door still working past its deadline is
 # ended by SIGKILL at the grace like any other thread. Work in a THREAD (Starlette's run_in_threadpool)
 # is not interrupted by the bound: it ends by returning, or by that
@@ -306,7 +193,7 @@ resources:
 lifecycle:
   # -- Seconds every pod sleeps in preStop before SIGTERM, so endpoint removal propagates first.
   preStopSeconds: 5
-  # -- Grace period in seconds of the pods whose requests answer at no deadline (the console, the issuer mirror); uvicorn's graceful-shutdown bound is this minus preStopSeconds and teardownSeconds. The catalog's and lineage's grace is derived instead: preStopSeconds + their `requestDeadlineSeconds` + teardownSeconds, so every request in flight when the pod is stopped is answered before SIGKILL.
+  # -- Grace period in seconds of the pods whose requests answer at no deadline (the console, the issuer mirror); uvicorn's graceful-shutdown bound is this minus preStopSeconds and teardownSeconds. The catalog's grace is derived instead: preStopSeconds + its `requestDeadlineSeconds` + teardownSeconds, so every request in flight when the pod is stopped is answered before SIGKILL.
   terminationGracePeriodSeconds: 40
   # -- Grace period in seconds for maintenance's worker pods, long enough that a stopping worker's running pass finishes (`maintenance.queue.drainSeconds`) rather than being SIGKILLed.
   maintenanceTerminationGracePeriodSeconds: 120
@@ -389,7 +276,7 @@ networkPolicy:
 auth:
   # THE CLUSTER'S SERVICE-ACCOUNT ISSUER: a service authenticates to a door as the ServiceAccount its pod
   # runs as, never as a name it claims ([[LH-220]], D1). Each caller projects one token per door audience
-  # (`rask-catalog`, `rask-lineage`) at /var/run/secrets/rask/identity/<audience>/token,
+  # (`rask-catalog`) at /var/run/secrets/rask/identity/<audience>/token,
   # 600 s (the Kubernetes minimum; the kubelet rotates it at ~515 s, measured 2026-10-02) and re-read on
   # every request. A door verifies it offline against this issuer's JWKS, and any token that verifies is
   # the subject `kubernetes~system:serviceaccount:<ns>:<sa>`, from whatever namespace (ADR 0156 C5): no
@@ -442,7 +329,7 @@ auth:
   oidc:
     # -- The OIDC issuer every governed door trusts (`RASK_OIDC_ISSUER`; a token is accepted only when its `iss` equals it). Required when `auth.enabled`; https unless `dex.enabled`.
     issuer: ""
-    # -- NetworkPolicy egress rules ({to, ports}) admitting the governed doors that verify a person's token (the catalog, lineage) to the platform's IdP at `issuer` and at each of `providers`, at the port a policy sees. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.
+    # -- NetworkPolicy egress rules ({to, ports}) admitting the governed doors that verify a person's token (the catalog) to the platform's IdP at `issuer` and at each of `providers`, at the port a policy sees. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.
     egress: []
     # THE LAKEHOUSE'S OWN AUDIENCE ([[LH-515]]). Every governed door accepts a person's token only when its `aud` names
     # this, so a token the IdP issued for another client is refused. The IdP issues it to the clients it trusts: the
@@ -493,7 +380,7 @@ auth:
   fgaEgress: []
   # OpenFGA authorizes none of its callers, so only the services that write tuples hold a `rask-openfga` token
   # ([[LH-442]]); every other governed service asks the catalog's decision door (`/management/v1/decisions`) as its own
-  # ServiceAccount. Lineage's decision roles and maintenance's reclaim of the trash are this release's own estate roles
+  # ServiceAccount. Maintenance's reclaim of the trash and its drift reconciler are this release's own estate roles
   # (`lance.fgaEstateRoles`, declared to the catalog in `<release>-catalog-declaration`, which converges them). A
   # client of the lakehouse is granted its roles at the catalog's access doors as its own identity ([[LH-563]]), and
   # this chart names none. OpenFGA reads its own subject list (the writers) only at start, so a change to it needs an
@@ -642,7 +529,7 @@ catalog:
   # EVERY catalog replica follows the topic on that same connection, by reading the stream by sequence, judging and
   # counting each event, and the admin console live-refreshes via GET /management/v1/events, which reads the same
   # stream (ADR 0216). ON declares the CATALOG_CONTROL stream and turns emission on. On by default
-  # (parity with lineage emit) — best-effort + fail-open, so a bus outage degrades to "no live refresh + the audit
+  # (as the catalog's commit announcements are) — best-effort + fail-open, so a bus outage degrades to "no live refresh + the audit
   # trail still records it", never a failed mutation.
   # The poll's cursor is the stream's sequence, the same on every replica, so any replica answers any poller and the
   # catalog Service balances every request across its replicas.
@@ -653,7 +540,7 @@ catalog:
   # timer run by one replica a window: it judges what a door that stopped left filed past its lease, publishes what the
   # bus did not take, in the order the rows were written, under each event's id (the stream stores one message an id
   # within its two-minute duplicate window, so the period stays well under it), keeps what the bus can never take for the
-  # refused events door, and prunes the rows it sent. Rendered whatever `controlEmit` says: a door's lineage markers are
+  # refused events door, and prunes the rows it sent. Rendered whatever `controlEmit` says: a door's lifecycle markers are
   # owed with control emission off.
   eventsRelay:
     # -- Seconds between two ticks of the relay of events owed (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`); bounds how long an event the bus did not take waits once the bus is back.
@@ -734,9 +621,9 @@ catalog:
     # -- Seconds a `__manifest` version is kept before the reclaim removes it (LANCE_MANIFEST_RETAIN_SECONDS); a dropped id stays readable in the history this long, and the catalog rebuilds each namespace connection after a quarter of it.
     retainSeconds: 3600 # @schema type: integer; minimum: 0
 
-# The lineage topic. Every service publishes on its own connection to the bus (lakehouse.events.bus) and takes its deliveries
-# on that connection too, from a durable consumer the stream Job declares with this topic as its filter
-# (templates/nats-stream-job.yaml).
+# The lineage topic: the catalog's commit announcements and maintenance's run reports. Every service publishes on its own
+# connection to the bus (lakehouse.events.bus) and takes its deliveries on that connection too, from a durable consumer
+# the stream Job declares with this topic as its filter (templates/nats-stream-job.yaml).
 pubsub:
   # -- Topic OpenLineage events are published on and each consumer of them is filtered to (RASK_LINEAGE_TOPIC).
   topic: lineage.events.v1
@@ -816,14 +703,14 @@ maintenance:
   olderThanDays: 7 # version GC keeps this much history
   # -- Expiry runs on a table only once it has at least this many reclaimable versions.
   minVersionsToExpire: 20
-  # Emit a maintenance lineage event per materially-compacted dataset (shows GC in producers() next to
-  # writes) AND a FAIL event per maintain:-errored dataset (deterministic per-dataset run id — the flood
-  # guard). On, the worker publishes them on a connection of maintenance's own bus user. NOTE: the compaction FAILURE surface (§4 visibility) exists only when this is ON — left
-  # off, a persistently failing dataset is visible only in OTel spans + the cron response body. When ON,
-  # also consider services.lineage.runRetentionDays > 0: a recovered dataset's FAIL Run node otherwise
-  # persists in /runs indefinitely (the deterministic id means exactly one node per dataset).
-  # ON by default: the events are graph-only by construction, so turning it on adds provenance and cannot
-  # add notification noise. `maintenance/core/lineage_emit.py` stamps a `rask_lance` facet and outputs, and
+  # Emit a maintenance run report per dataset whose versions a pass reclaimed (`expire_versions`, COMPLETE) AND a FAIL
+  # report per maintain:-errored dataset (deterministic per-dataset run id — the flood guard), on the commit topic for
+  # any reader of `lineage.events.v1` outside the lakehouse; nothing in the lakehouse reads them. On, the worker publishes
+  # each once, on a connection of maintenance's own bus user; one the bus does not take is counted lost and logged, and
+  # the pass goes on. NOTE: the compaction FAILURE surface (§4 visibility) exists only when this is ON — left off, a
+  # persistently failing dataset is visible only in OTel spans + the cron response body.
+  # ON by default: turning it on publishes those reports and grants maintenance's bus user the topic, and cannot add
+  # notification noise. `maintenance/core/lineage_emit.py` stamps a `rask_lance` facet and outputs, and
   # NO `rask_author` facet and no `rask_lance.project`; per the events' targeting contract (docs/COMMIT-EVENTS.md), a
   # notifier addresses a run's author by `rask_author.sub` and nothing else, and its project's watchers by
   # `rask_lance.project` — so a pass addresses nobody.
@@ -838,10 +725,6 @@ maintenance:
   # pass names a dataset by the row whose location it is, so the Dataset name is the catalog's table name. A dataset no
   # row names is refused unexpired and emits nothing: an output name that does not match the catalog's table counts every
   # recipient as hidden, so guessing one would be worse than staying quiet.
-  #
-  # The `runRetentionDays` note below still applies and is deliberately NOT changed here: with the
-  # sweep at 0 errors there are no FAIL Run nodes to accumulate, so pruning run history is a separate
-  # decision to make on its own evidence rather than as a side effect of turning provenance on.
   # -- Emit a lineage event per dataset whose versions a pass reclaimed and a FAIL event per errored one; covers every table the catalog's `__manifest` names.
   lineageEmit: true
   # #79 RECLAMATION. When on, the reconcile tick DELETES the bytes of every trash record past its grace
@@ -1068,13 +951,13 @@ autoscaling:
   # to 0.4 CPU. MEASURED 2026-11-24 (XC-204, helm rev 106, after the Service lost its affinity in LH-601): sixteen stock
   # writers through `version/create` landed 1.29, 2.54 and 5.20 commits a second at one, two and four catalog replicas,
   # every pod near its limit at one and two, so replicas now add throughput in proportion and this autoscaler scales it.
-  # -- Renders CPU-based HPAs for catalog and lineage, whose Deployments then render no `replicas` (the HPA owns the count). Needs metrics-server; off by default.
-  enabled: false # opt-in; needs metrics-server. Targets catalog + lineage.
-  # -- HPA minimum replicas for catalog and lineage.
+  # -- Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Needs metrics-server; off by default.
+  enabled: false # opt-in; needs metrics-server. Targets the catalog.
+  # -- HPA minimum replicas for the catalog.
   minReplicas: 2
-  # -- HPA maximum replicas for catalog and lineage.
+  # -- HPA maximum replicas for the catalog.
   maxReplicas: 5
-  # Meaningful only against the pod's CPU REQUEST, never its limit — see resources.catalog/lineage,
+  # Meaningful only against the pod's CPU REQUEST, never its limit — see resources.catalog,
   # which exist because the shared `default` tier made this percentage measure 35 millicores.
   # -- HPA target CPU as a percentage of the pod's CPU request (not its limit).
   targetCPUUtilizationPercentage: 70
@@ -1111,7 +994,7 @@ objectStore:
   # -- Access key id of the store's root account (`rustfsadmin` is RustFS's built-in default id); its secret is `object-store-secret-key` in `<release>-object-store-root`, which only the store and the provisioning hook mount. No workload presents it.
   accessKey: rustfsadmin
   # EVERY LAKEHOUSE WORKLOAD'S STORE IDENTITY IS ITS SERVICEACCOUNT, and none holds a store key ([[XC-083]], [[XC-084]],
-  # ADR 0170): the catalog, lineage, maintenance and each backup CronJob. Each pod projects a token for
+  # ADR 0170): the catalog, maintenance and each backup CronJob. Each pod projects a token for
   # `identity.audience`; the store trusts the cluster's ServiceAccount issuer for that audience and grants a token the
   # canned policy its `sub` names (`system:serviceaccount:<ns>:<release>-sa-<component>`), and STS
   # `AssumeRoleWithWebIdentity` exchanges it for the workload's sessions, and the catalog's for every vend too. Any other
@@ -1129,8 +1012,6 @@ objectStore:
     roleArns:
       # -- The role the catalog's token is exchanged for, for its own IO and every vend.
       catalog: "arn:aws:iam::000000000000:role/lance-vend"
-      # -- The role lineage's token is exchanged for.
-      lineage: "arn:aws:iam::000000000000:role/rask-lineage"
       # -- The role maintenance's token is exchanged for.
       maintenance: "arn:aws:iam::000000000000:role/rask-maintenance"
       # -- The role the control-root backup's token is exchanged for (`backups.controlRoot`).
@@ -1138,8 +1019,8 @@ objectStore:
     # -- Store identities of the release's namespace outside the lakehouse's own workloads, as `{<ServiceAccount name>: [<policy statement>, ...]}`: each ServiceAccount is rendered with no token mounted, and on the development store the provisioning hook writes its statements as the canned policy its token's subject names, beside the workloads' own, so the hook's prune keeps it. Empty: no other identity holds a store session.
     extra: {} # @schema additionalProperties: true
   # The Lance lakehouse ROOT bucket (catalog LANCE_REST_ROOT + the warehouse registry). Referenced by
-  # name in the vending and lineage tests — do not rename casually.
-  # -- The lakehouse root bucket (catalog `LANCE_REST_ROOT`, warehouse registry, lineage outbox).
+  # name in the vending tests — do not rename casually.
+  # -- The lakehouse root bucket (catalog `LANCE_REST_ROOT`, warehouse registry).
   bucket: lance-catalog
   # The PLATFORM buckets no feature owns: buckets the estate makes for itself, which no warehouse record
   # claims. The root is not listed, because it has its own key: the hook adds `objectStore.bucket` itself
@@ -1157,11 +1038,11 @@ objectStore:
   # local one instead of 404ing.
   # -- Extra platform buckets the provisioning hook creates on the dev store and the reconcile exempts from orphan_buckets; governed data only, not the root or feature buckets.
   buckets: []
-  # Externalize: when set, the apps (catalog/lineage/maintenance + vending STS) connect HERE instead of the
+  # Externalize: when set, the apps (catalog/maintenance + vending STS) connect HERE instead of the
   # development store — pair with objectStore.enabled=false to use the platform's S3.
   # -- S3 endpoint the apps use instead of the development store; pair with `objectStore.enabled=false`. Empty uses the development store. https on a real deployment: the render refuses an http one.
   externalEndpoint: "" # e.g. https://s3.us-east-1.amazonaws.com
-  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, lineage, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
   egress: []
   # THE STORE'S CHANGE EVENTS (ADR 0198 §3). The store's event of an object write under a table, on the bus subject
   # `store.events` (the chart's stream Job declares STORE_EVENTS over it), holds that table's pass a few minutes out, and
@@ -1194,8 +1075,8 @@ objectStore:
 
 route:
   # The edge is the platform's Gateway (Gateway API), not a rask process (ADR 0165): these HTTPRoutes name one backend per
-  # public prefix, and each service authenticates every request itself. Only Core matches and the URLRewrite filter are
-  # used, so any conformant implementation serves them (kgateway, Envoy Gateway, Istio, Cilium; on k3s, Traefik's
+  # public prefix, and each service authenticates every request itself. Only Core matches are used, with no filter,
+  # so any conformant implementation serves them (kgateway, Envoy Gateway, Istio, Cilium; on k3s, Traefik's
   # Gateway provider, which `make k3s-install` switches on). What an implementation sizes for itself is the Gateway's
   # policy, not a route's: allow request bodies of 64 MB (Arrow imports).
   #
@@ -1247,7 +1128,7 @@ console:
 # install that uses externally-managed infra. Subchart value overrides live
 # under the same key as the toggle.
 # === NATS — JetStream, the one bus every event rides ===============================================
-# The event fabric (lineage, the catalog's control events, maintenance's work queue) is the chart's default-on data
+# The event fabric (the lineage topic, the catalog's control events, maintenance's work queue) is the chart's default-on data
 # plane: each service publishes on its own connection to the bus and takes its deliveries on that connection too.
 # templates/nats-stream-job.yaml declares the streams and the durable consumers on the bus `nats.url` names (nothing
 # auto-creates them).
@@ -1285,7 +1166,7 @@ nats:
   # decides each connection that presents no user JWT of its own.
   #
   # A SESSION USER is a row with a ServiceAccount: the lakehouse's own rows take theirs from the chart (`catalog`,
-  # `lineage`, `maintenance` and `maintenance-worker` -> `<release>-sa-<component>`, `admin` -> `<release>-sa-jobs`), and
+  # `maintenance` and `maintenance-worker` -> `<release>-sa-<component>`, `admin` -> `<release>-sa-jobs`), and
   # a row supplied by values names its own with `serviceAccount` (a ServiceAccount of this namespace, never one the
   # lakehouse renders or `default`). Its pod holds no bus credential: it presents its projected ServiceAccount token
   # (audience `auth.audience`, 600 s) as the connection's token, over TLS, under its user's name; the server hands the
@@ -1326,7 +1207,7 @@ nats:
   # no user holds a grant no call site uses (the broker lane fails a table broader than its call sites). A user's publish
   # and subscribe lists must not be empty: nsc issues an empty list as unrestricted. A missing allowance fails closed and
   # quietly (a refused pull is asked again for as long as the pod runs while the pod stays Ready: the bus's refusal of the
-  # request is logged once an outage as `bus_error`, and a consumer the bus does not hold as `bus_pull_failed`), so a changed consumer or topic changes this table in the same commit:
+  # request is logged once an outage as `bus_error`, and a consumer the bus does not hold as `maintenance_fetch_failed`), so a changed consumer or topic changes this table in the same commit:
   # tests/chart/test_every_bus_user_may_do_what_its_service_is_configured_to.py fails a render whose declared consumers
   # or configured topics a user does not cover.
   #
@@ -1385,14 +1266,11 @@ nats:
             - catalog.control.v1 # its own connection publishes the topic
             - $JS.API.STREAM.MSG.GET.CATALOG_CONTROL # the read-back of a duplicate acknowledgement, and the stream's last sequence from its leader
             - $JS.API.DIRECT.GET.CATALOG_CONTROL # each replica's follow and the events poll, read in batches
-      services.lineage.outbox.enabled:
-        lineage:
-          publish: [lineage.events.v1, $JS.API.STREAM.MSG.GET.LINEAGE] # recovered signed bytes, republished on its own connection, and their read-back
       # Maintenance's own user exists only while the worker publishes: its events go out on a connection of this user
       # beside the queue's, and with neither flag on no call site opens one.
       maintenance.lineageEmit:
         maintenance:
-          publish: [lineage.events.v1, $JS.API.STREAM.MSG.GET.LINEAGE] # the worker's passes, and their read-back
+          publish: [lineage.events.v1, $JS.API.STREAM.MSG.GET.LINEAGE] # the worker's run reports, sent once, and the read-back of a duplicate acknowledgement
           subscribe: [_INBOX_maintenance.>]
       maintenance.controlEmit:
         maintenance:
@@ -1431,11 +1309,6 @@ nats:
           - $JS.API.STREAM.MSG.GET.LINEAGE # its own connection reads back the stored message a duplicate acknowledgement names (lakehouse.events.bus), and the commit feed the stream's last sequence from its leader
           - $JS.API.DIRECT.GET.LINEAGE # the commit feed's pages, read in batches
         subscribe: [_INBOX_catalog.>]
-      lineage:
-        publish:
-          - $JS.API.CONSUMER.MSG.NEXT.LINEAGE.lineage-ingest # its ingest lane's pulls
-          - $JS.ACK.LINEAGE.lineage-ingest.> # each delivery's settling: taken, again after a delay, ended
-        subscribe: [_INBOX_lineage.>]
       # The maintenance worker's own user (ADR 0198 decision 5). Pull and ack on its durables, tasks and schedules
       # published, the two queue streams' info for the audit's count, and the claim a pass holds on its table in the
       # MAINTENANCE_CLAIMS bucket (created, renewed and released by revision); no stream or consumer is created or changed by
@@ -1855,8 +1728,8 @@ openbao:
   egress: []
 
 # === Event signing keys ([[LH-064]]) ======================================================================
-# Every identity in `lance.signingIdentities` (the catalog and maintenance) signs the lineage it emits with its own Ed25519 key, so lineage holds public keys only and cannot
-# forge what it verifies. The store holds two secrets per identity, never two fields of one, because the store's
+# Every identity in `lance.signingIdentities` (the catalog and maintenance) signs the events it emits with its own Ed25519 key, so a
+# verifier holds public keys only and cannot forge what it verifies. The store holds two secrets per identity, never two fields of one, because the store's
 # policy grants by secret NAME and so can only grant a whole secret. <key> is the signer's ServiceAccount name
 # (`lance.signingKeys`); the identity is that account's subject (`lance.saSubject`), which no secret name can carry:
 #   signing-public-<key>   field `keys`  comma-separated public NKEYs, current first, at most one previous
@@ -1889,9 +1762,6 @@ openbao:
 # THE STORE HOLDS THE SAME LINE ([[XC-165]]): each service logs in as its own ServiceAccount, and its role's policy reads
 # `signing-key-<key>` only for the app that signs with it, so reaching :8200 without that app's login reads no private key.
 signing:
-  # LINEAGE HAS NO SWITCH: wherever auth.enabled is on it carries RASK_EVENT_SIGNERS and RASK_EVENT_DELEGATORS
-  # (lance.signingIdentities, lance.delegatorIdentities) and refuses an unsigned or non-verifying event before it records
-  # it, and it refuses to start with a secret store, authentication and no signer. The bus doors' mode is `doors` below.
   # THE BUS DOORS' MODE ([[XC-078]]): "off", "observe" or "enforce", always quoted, because YAML reads a bare off as false and
   # the render refuses anything but the three strings (as it refuses an unset value under `--reuse-values`).
   #
@@ -1899,25 +1769,24 @@ signing:
   # maintenance's write-event lane (a write refreshes a table's due record) and the catalog's control lane. The
   # maintenance worker runs its lane while `maintenance.arrivalEnabled` is on, and its Deployment then carries the settings.
   #
-  # Wherever the store and auth are on (where lineage can verify), each door's Deployment carries RASK_SIGNATURE_DOORS and
-  # the two sets lineage verifies with, from the same helpers (one narrower set, below): RASK_EVENT_SIGNERS
-  # (lance.signingIdentities) and RASK_EVENT_DELEGATORS (lance.delegatorIdentities), so a door and lineage cannot disagree
-  # about who signs. The apps
+  # Wherever the store and auth are on, each door's Deployment carries RASK_SIGNATURE_DOORS and the two sets it verifies
+  # with, from the same helpers: RASK_EVENT_SIGNERS (lance.signingIdentities) and RASK_EVENT_DELEGATORS
+  # (lance.delegatorIdentities), so no two doors disagree about who signs. The apps
   # whose doors take control events (the catalog under catalog.controlEmit) also carry RASK_CONTROL_SIGNER_ROLES, a JSON object
   # from each service that emits control events to the identities it signs as (lance.signers' `role`): catalog -> the
   # catalog, maintenance -> maintenance (its purge, under maintenance.controlEmit). The keys are
   # exactly lakehouse.events.control_events.ControlSigner, which the services type, so a key they do not know fails their boot;
   # every key is present, and a role whose service is not deployed is an empty list. A door's per-action policy
   # (control_signer_role) resolves every action's allowed signers from it. Without the store or auth nothing is rendered and the doors
-  # verify nothing, as lineage does.
+  # verify nothing.
   #
-  # Maintenance keeps lineage's full sets: every signer's events reach it.
+  # Maintenance keeps the full sets: every signer's events reach it.
   #
   # off verifies nothing. observe acts exactly as off and counts what it would refuse
   # (<service>_signature_would_refuse_total). enforce acknowledges a refused event, so it is never delivered again, counts it
   # (<service>_signature_refused_total) and acts on nothing; while the keys cannot be read the delivery is asked for again
   # (the catalog's lane, whose consumer delivers an event once, judges it again a few times and then gives it up as not
-  # handled). Independent of `enforce`, which is lineage's. observe and enforce fail the render with no signer at all (the services refuse to boot
+  # handled). observe and enforce fail the render with no signer at all (the services refuse to boot
   # on an empty signer set rather than verify against it), and when a deployed control-event service has no identity: its
   # role would hold nobody, and the doors would refuse every event it signs.
   # enforce is the default: the observe soak at helm rev 267 (2026-10-04) counted no would-refuse on genuine traffic at any
@@ -2011,5 +1880,5 @@ observability:
   # and a create line names its file bare (a manifest's by a placeholder), so the record is whole for data files and manifests.
   # -- `LANCE_LOG` on the catalog and maintenance containers: Lance's per-file and per-dataset events, at env_logger's syntax; empty turns them off.
   lanceLog: "warn,lance::events::file_audit=info,lance::events::dataset_events=info"
-  # -- `RASK_LOG_LEVEL` on every lakehouse container (the catalog, lineage, the maintenance worker, the issuer mirror and the OpenFGA model Job): the level the lakehouse's own loggers write at, to stdout and the OTLP log copy alike. A library's records stay at INFO or above, and the audit trail is armed by `auth.audit`, not by this.
+  # -- `RASK_LOG_LEVEL` on every lakehouse container (the catalog, the maintenance worker, the issuer mirror and the OpenFGA model Job): the level the lakehouse's own loggers write at, to stdout and the OTLP log copy alike. A library's records stay at INFO or above, and the audit trail is armed by `auth.audit`, not by this.
   logLevel: INFO # @schema enum: [DEBUG, INFO, WARNING, ERROR, CRITICAL]

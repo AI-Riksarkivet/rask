@@ -19,13 +19,13 @@ itself for the current code; this reference does not restate it. The generic mec
 
 Every service builds `app` at module import. Pick the fixture by how settings reach the app.
 
-**Settings through an `lru_cache`d getter**: `get_settings()` in catalog, lineage and maintenance. Copy
+**Settings through an `lru_cache`d getter**: `get_settings()` in catalog and maintenance. Copy
 `tests/integration/conftest.py::real_ns_client`. The order is load-bearing:
 
 1. `monkeypatch.setenv` every variable the service needs to build and boot. For the catalog that
    includes both S3 keys, even on the `dir` backend: with no projected token
    (`LANCE_S3_WEB_IDENTITY_TOKEN_FILE`), the lifespan refuses to boot without both halves of the pair
-   (`lakehouse.storage.store_session.require_env_pair`, shared by catalog, lineage and maintenance). A service
+   (`lakehouse.storage.store_session.require_env_pair`, shared by catalog and maintenance). A service
    given a projected token signs with sessions exchanged at STS (`*_S3_STS_ENDPOINT`), and a key pair
    beside it is refused. A service that reads a secret (its signing key, a signer's published keys, its
    bus credential) logs in to its secret store itself: request the root conftest's `secret_store`
@@ -85,9 +85,8 @@ only claims about routing, identifier parsing and error mapping.
 - Code in `lakehouse` itself builds a bare `FastAPI()` carrying the piece under test
   (`packages/lakehouse/tests/test_shared_body_cap.py`).
 
-**Authorization.** Each service's security module builds its own `authenticate` on
-`lakehouse.governed.door_caller.caller_of` (`catalog.api.security`, which also names `current_subject`, and
-`lineage.api.security`). Override the function a route depends on, as `app.dependency_overrides[security.authenticate]`.
+**Authorization.** The catalog's security module builds its `authenticate` on
+`lakehouse.governed.door_caller.caller_of` (`catalog.api.security`, which also names `current_subject`). Override the function a route depends on, as `app.dependency_overrides[security.authenticate]`.
 
 **Real OTLP exporters.** No suite builds one. A suite that does caps `OTEL_EXPORTER_OTLP_TIMEOUT` with a
 function-scoped `monkeypatch` from the ambient value (so a developer's own setting still wins): an exporter aimed at an
@@ -156,7 +155,7 @@ module. The catalog is pointed at it with `LANCE_REST_ROOT=s3://<bucket>` and `L
 
 Use one when the claim is about the wire: `tests.live_server.serve(app)` runs `app` under uvicorn on a thread, its
 lifespan run, and yields its base URL once it accepts connections; `loop_of(url)` is that server's event loop, for a
-coroutine run on the app's own loop (`tests/integration/lineage_app.py`'s ticks). Why it matters here: a query-model binding can pass under `TestClient` while a live uvicorn answers 422 on every
+coroutine run on the app's own loop (the catalog's tick, as the shared integration helper `catalog_tick` runs it). Why it matters here: a query-model binding can pass under `TestClient` while a live uvicorn answers 422 on every
 call (measured on fastapi 0.140.13).
 
 ## NATS, locally, through Dagger

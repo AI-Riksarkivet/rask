@@ -3,7 +3,7 @@
 The catalog is the only component that knows the *verified* principal on every write, so it is
 the authoritative source of "who created/changed a table". On a table create it emits an
 OpenLineage ``RunEvent`` (output = the table, ``author`` = the token sub, plus a ``lance`` run
-facet naming the operation + version) on the bus, where the lineage service takes it.
+facet naming the operation + version) on the bus's lineage topic, for whatever follows it.
 
 Emission is **inline-awaited and never fails the write**: the write endpoints ``await`` it (NOT a FastAPI
 BackgroundTasks fire-and-forget, which dies with the worker before the event is held anywhere), and it swallows every
@@ -63,9 +63,8 @@ from lakehouse.naming import is_safe_project
 
 log = logging.getLogger(__name__)
 
-#: Operation markers carried in the OpenLineage ``rask_lance`` run facet. Lineage's ingest authorizer reads them to
-#: pick the relation a write needs and to admit a drop (``lineage.api.fga_deps``), and a notifier renders them, so the
-#: producers and those readers share these contract strings.
+#: Operation markers carried in the OpenLineage ``rask_lance`` run facet. A follower of the topic and a notifier read
+#: them to tell one operation from another, so the producers and those readers share these contract strings.
 CREATE_TABLE = "create_table"
 INSERT = "insert"
 MERGE_INSERT = "merge_insert"
@@ -121,9 +120,9 @@ LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGI
 _PRODUCER = "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py"
 
 #: OpenLineage standard ``DatasetVersionDatasetFacet`` schema URL. The output dataset carries this
-#: facet so the lineage service records the Lance version on every edge the write asserts
-#: (``lineage.services.provenance.edges_of`` reads ``outputs[].facets.version.datasetVersion``) — without it
-#: the edge is versionless (the custom ``rask_lance`` run facet is not read for version).
+#: facet so a graph backend records the Lance version on every edge the write asserts, read from
+#: ``outputs[].facets.version.datasetVersion`` — without it the edge is versionless (a backend reads no version from
+#: the custom ``rask_lance`` run facet).
 _VERSION_FACET_SCHEMA = VERSION_FACET_SCHEMA_URL
 
 #: OpenLineage standard ``DatasourceDatasetFacet`` schema URL. The output dataset carries this facet with
@@ -337,8 +336,8 @@ def build_write_event(
     run_facets = _run_facets_of(write)
     output = _output_dataset_of(write)
     # A DDL change that DERIVED the table from another one keeps its run, and the spec is why: a
-    # `DatasetEvent` has only `dataset` — no `inputs` — and the edge list builds every edge from a run's
-    # inputs (`lineage.services.provenance.edges_of`), so moving it would sever the edge its run declared.
+    # `DatasetEvent` has only `dataset` — no `inputs` — and a graph backend builds every edge from a run's
+    # inputs, so moving it would sever the edge its run declared.
     # A definition change that committed rows keeps its run for the same reason an Overwrite
     # does: those rows are a write at this version, and a follower acting on writes reads them off a run.
     if _is_ddl(operation) and not inputs and not commits_rows:
@@ -598,7 +597,7 @@ class UnsignedMarkerError(Exception):
 
 @runtime_checkable
 class LineageEmitter(Protocol):
-    """Emits catalog write events to the lineage service (best-effort)."""
+    """Announces the catalog's writes on the lineage topic (best-effort)."""
 
     async def project_for(self, warehouse_id: str) -> str | None:
         """The tenant owning warehouse ``warehouse_id``, or ``None`` when it cannot be resolved."""
@@ -783,10 +782,6 @@ class BaseLineageEmitter:
     #: The key every versioned announcement's run id is derived under (`catalog.core.commit_ids`). Set by `make_emitter`;
     #: an emitter built without one derives under the empty key, as a stack with no secret store does.
     _commit_ids: CommitIds | None = None
-    #: Whether a write of an operation under this parent namespace goes unannounced: a row write in the namespace the
-    #: catalog keeps for provenance (`catalog.services.provenance_namespace`), whose rows ARE the announcements lineage
-    #: recorded, so announcing their own commits would record them again, without end. Set by `make_emitter`.
-    _unannounced: Callable[[str, str], bool] | None = None
     #: What this emitter counts of the events it did not get onto the bus.
     _undelivered: Undelivered
 
@@ -838,9 +833,8 @@ class BaseLineageEmitter:
             self._undelivered.withheld("derive")
             log.warning("lineage_emit_withheld_underived", extra={"operation": operation, "table": table_id, "error": str(exc)})
             return
-        if event is not None:
-            commit = provenance_commit(table_id=table_id, author=author, version=version, operation=operation, fields=fields)
-            await self._send(event, operation=operation, table_id=table_id, commit=commit)
+        commit = provenance_commit(table_id=table_id, author=author, version=version, operation=operation, fields=fields)
+        await self._send(event, operation=operation, table_id=table_id, commit=commit)
 
     async def seal_write(
         self,
@@ -852,8 +846,7 @@ class BaseLineageEmitter:
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> CloudEvent | None:
-        event = await self._built(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=fields)
-        return None if event is None else self._sealed(event)
+        return self._sealed(await self._built(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=fields))
 
     async def _built(
         self,
@@ -864,16 +857,14 @@ class BaseLineageEmitter:
         version: int | None,
         operation: str,
         fields: EmitFields,
-    ) -> dict[str, Any] | None:
-        """The OpenLineage event of a write, unsigned; ``None`` where it goes unannounced.
+    ) -> dict[str, Any]:
+        """The OpenLineage event of a write, unsigned.
 
         Raises:
             SigningKeyUnavailableError: Its run id is derived under a key the catalog does not hold.
         """
-        # HERE, the one place every catalog emit passes through, so no door can announce a provenance row.
-        if self._unannounced is not None and self._unannounced(namespace, operation):
-            return None
-        # THE EVENT'S TENANT, resolved once, here, for the same reason: a tenant owns a warehouse, so the key is the
+        # THE EVENT'S TENANT, resolved once, here, the one place every catalog emit passes through: a tenant owns a
+        # warehouse, so the key is the
         # warehouse the table's name begins with however deep the table lies ([[LH-573]], [[LH-593]]). Best-effort: this
         # runs on a committed write, so an unresolvable tenant costs a notification, not a request.
         project = await self.project_for(warehouse_of(namespace))

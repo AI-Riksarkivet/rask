@@ -26,7 +26,6 @@ import threading
 from collections.abc import Awaitable, Callable, Iterator
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Final
 
 import jwt
@@ -44,10 +43,6 @@ from lakehouse.governed.idp_identity import IdpVerifier
 from lakehouse.governed.oidc import OIDCVerifier
 from lakehouse.governed.settings import OidcProvider
 from lakehouse.problems.ns_errors import install_problem_handlers
-from lineage.api import security as lineage_security
-from lineage.core.config import LineageSettings
-from lineage.services.catalog_client import CatalogClients
-from lineage.services.provenance import ProvenanceStore
 from tests.catalog_settings import DATABASE
 
 
@@ -78,15 +73,9 @@ async def _catalog(request: Request, issuer: str, bearer: str) -> object:
     return catalog_security.authenticate(request, settings, _credentials(bearer))
 
 
-async def _lineage(request: Request, issuer: str, bearer: str) -> object:
-    settings = LineageSettings.model_validate(_oidc_on(issuer))
-    return lineage_security.authenticate(request, settings, _credentials(bearer))
-
-
 DOORS: Final[frozendict[str, _Door]] = frozendict(
     {
         "catalog-authenticate": _catalog,
-        "lineage-authenticate": _lineage,
     }
 )
 
@@ -209,23 +198,3 @@ def test_a_provider_the_door_cannot_use_is_a_503_with_the_spec_code(door: _Door,
     assert response.json()["code"] == ErrorCode.SERVICE_UNAVAILABLE, response.text
     assert broken_provider.issuer not in response.text
     assert [record.getMessage() for record in caplog.records if record.name == oidc.__name__] == [LOGGED_AS[broken_provider.fault]]
-
-
-def test_a_lineage_door_whose_catalog_token_cannot_be_read_is_a_503_with_the_spec_code(tmp_path: Path) -> None:
-    """Lineage reads its own token for the catalog on every call; a token it cannot read is the spec's outage, and the
-    body names no path the pod keeps it at."""
-    missing = tmp_path / "catalog-token"
-    settings = LineageSettings.model_validate({"LINEAGE_CATALOG_URL": "http://catalog.invalid", "RASK_CATALOG_IDENTITY_TOKEN_FILE": str(missing)})
-    app = FastAPI()
-    install_problem_handlers(app, logging.getLogger(__name__))
-
-    @app.get("/door")
-    async def _door() -> dict[str, str]:
-        await ProvenanceStore.from_settings(settings, CatalogClients(settings.catalog_url)).ensure()
-        return {"door": "open"}
-
-    response = TestClient(app, raise_server_exceptions=False).get("/door")
-
-    assert (response.status_code, response.headers["content-type"]) == (503, "application/problem+json"), response.text
-    assert (response.json()["code"], response.json()["type"]) == (ErrorCode.SERVICE_UNAVAILABLE, "https://lance.org/problems/identitytokenunavailableerror")
-    assert str(missing) not in response.text

@@ -9,23 +9,21 @@ fixture's) or a user report — not a page.
 
 ## Orientation
 
-- **Services** (FastAPI): `catalog` (REST catalog and write governance), `lineage`
-  (OpenLineage intake into its record and edge list, Lance tables in the catalog's `lance_catalog$provenance` namespace;
-  the relay tick that drains the outbox and forwards to the graph backend), `maintenance` (a NATS work queue its replicas share: each table's pass, the hourly audit with the drift report, the daily scan; and the write-event lane, ADR 0198),
+- **Services** (FastAPI): `catalog` (REST catalog and write governance; it keeps provenance as rows in its database,
+  answers a table's lineage and serves the commit feed, ADR 0231), `maintenance` (a NATS work queue its replicas share: each table's pass, the hourly audit with the drift report, the daily scan; and the write-event lane, ADR 0198),
   and the console's static-file server `rask-console`; public `/api/*` reaches the lakehouse through the platform's Gateway on the chart's HTTPRoutes (`chart/templates/route.yaml`), and `/` reaches the console on the chart's HTTPRoute `rask-console` (`chart/templates/console.yaml`). The lakehouse runs no stage and no pipeline: moving data
   between tables is the user's job on their own compute ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)).
 - **Stores**: OpenFGA's Postgres (the platform's; the `rask-postgres` fixture in development),
-  the object store (RustFS in development: every Lance table, lineage's provenance tables included, and the registries), `openfga` (authz), the secret store (the openbao
+  the object store (RustFS in development: every Lance table and the registries), `openfga` (authz), the secret store (the openbao
   fixture in development; the platform's Vault or OpenBao in production), `greptimedb` (metrics), `dex` (OIDC).
 - **Signals**: Perses panels, `kubectl logs`, and the domain metrics —
-  `lineage_events_processed_total{lance_lineage_outcome}` (incl. `dead_lettered`),
-  `outbox_depth` / `outbox_oldest_age_seconds` by `lance_outbox_lane` (`lineage`), what the catalog owes the bus
+  what the catalog owes the bus
   (`catalog_events_owed_owed`, `catalog_events_owed_oldest_age_seconds`, `catalog_events_owed_refused`,
   `catalog_events_owed_oldest_intended_age_seconds`), the request thread pool
   (`threadpool_busy`, `threadpool_limit`, `threadpool_waiting`), the catalog's bulk writes in flight
   (`catalog_writes_in_flight`), and each bus lane's own: `bus.deliveries` by `lance.bus.consumer` and
-  `lance.bus.outcome` (`taken`, `again`, `parked` for a pulled consumer; `taken`, `failed` for the catalog's followed
-  control topic), `messaging.process.duration`, and `maintenance.arrivals.settled` by `lance.maintenance.outcome`. A consumer's backlog is
+  `lance.bus.outcome` (`taken`, `failed` for the catalog's followed control topic), `messaging.process.duration`, and
+  `maintenance.arrivals.settled` by `lance.maintenance.outcome`. A consumer's backlog is
   the bus's own reading: `nats consumer info <stream> <consumer>` shows its pending messages (`num_pending`), the
   deliveries awaiting an acknowledgement (`num_ack_pending`) and its ack floor.
 - **First move for any pod issue**: `kubectl get pods -o wide`, then `kubectl logs <pod> --all-containers
@@ -38,12 +36,11 @@ fixture's) or a user report — not a page.
 | Everything returns 503 / auth failures across the board | [OpenFGA down](#openfga-down--503-everywhere) |
 | App pods stay `0/1` and restart about every two minutes after a restart/drain | [The secret store sealed](#the-secret-store-sealed--no-app-starts) |
 | A pod `CrashLoopBackOff` shortly after boot | [Slow boot / startupProbe](#crashloop-on-boot) |
-| lineage `/readyz` = 503 with `"catalog": "unavailable"` in `components`, pod `NotReady` | [Lineage not ready](#lineage-not-ready--catalog-unreachable) |
+| `CatalogEstateWarehouseFaulting` or `CatalogEstateWarehouseWaitingOnADependency` firing | [The estate warehouse's row is not made](#the-estate-warehouses-row-is-not-made) |
 | A lakehouse pod restarts with exit code 70, a `background_work_ended` CRITICAL line before it | [A process ended itself](#a-process-ended-itself-exit-70) |
 | `request_deadline_passed` or `request_panicked` ERROR lines; callers answered 503 code 17 or 500 code 18 | [A request ran past its deadline or panicked](#a-request-ran-past-its-deadline-or-panicked) |
-| `lineage_delivery_parked` ERROR logs, or `maintenance_arrival_ended` ERROR logs | [DLQ parking](#dlq-parking--a-delivery-gave-up) |
-| `LineageSignatureRefusedForAListedSigner` firing, `lineage_signature_refused` WARN logs | [Lineage refusing a signer's events](#lineage-refusing-a-signers-events) |
-| `outbox_depth` sustained > 0, `outbox_oldest_age_seconds` climbing | [Outbox not draining](#outbox-not-draining) |
+| `maintenance_arrival_ended` ERROR logs, or `CatalogControlLaneDroppingEvents` firing | [A delivery gave up](#a-delivery-gave-up) |
+| `MaintenanceLineageEventsLost` firing | [Maintenance run reports lost](#maintenance-run-reports-lost) |
 | `CatalogCommitsReannounced`, `CatalogCommitsUnauthored` or `CatalogCommitReconcileBlocked` firing | [Committed versions re-announced](#committed-versions-re-announced) |
 | `CatalogCommitFeedUnreadable` firing, `commit_feed_unreadable` WARN logs, followers of `/management/v1/commit-events` answered 503 | [The commit feed cannot be read](#the-commit-feed-cannot-be-read) |
 | `CatalogManifestReclaimFailing` firing, `manifest_reclaim_failed` WARN logs | [A root's namespace index is not reclaimed](#a-roots-namespace-index-is-not-reclaimed) |
@@ -54,7 +51,7 @@ fixture's) or a user report — not a page.
 | `LanceObjectStoreThrottled` or `LanceObjectStoreRetriesHigh` firing: writes and passes slow, nothing failing yet | [The object store throttles or retries](#the-object-store-throttles-or-retries) |
 | FGA failing across the estate | [Postgres down](#openfgas-postgres-down--fga) |
 | A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted`, `DatabaseCredentialNotRenewed` or `DatabaseCredentialUndated` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
-| `BusConsumerRetrying` or `MaintenanceArrivalLaneRetrying` firing: a service asking for its bus deliveries again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
+| `MaintenanceArrivalLaneRetrying` or `BusConsumerUnreachable` firing: a service asking for its bus deliveries, or reading a followed subject, again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
 | `HttpServerMetricsMissing` firing | [No app reports HTTP metrics](#no-app-reports-http-metrics) |
 | `HttpServerErrorRatioHigh` or `HttpServerLatencyHigh` firing | [A service answers 5xx or slowly](#a-service-answers-5xx-or-slowly) |
 | Any other alert in `deploy/alerting/rules.yml` | [Alerts by name](#alerts-by-name) |
@@ -63,12 +60,11 @@ fixture's) or a user report — not a page.
 
 ## OpenFGA down → 503 everywhere
 
-**Symptom.** Broad 503s: catalog writes and lineage reads all fail at once. Logs show
+**Symptom.** Broad 503s: catalog reads and writes all fail at once. Logs show
 `authorization service is not available` or FGA check timeouts, and `dependency_unavailable` WARN lines naming
 `dependency=openfga`. Within about 10 s every catalog pod goes `NotReady` (its `/readyz` gates on OpenFGA, ADR 0203), so
 the Gateway answers callers its own 503 rather than a problem body; the pods are Ready again within about 20 s of OpenFGA
-answering. Lineage stays Ready and reports `"openfga": "unavailable"` in its `components`, its doors answering 503 and
-its deliveries retrying until OpenFGA answers.
+answering.
 
 **Cause.** OpenFGA is the authz chokepoint — every governed call `fga_reads.check`s it and **fails closed**. A
 single-replica OpenFGA (kind) that is drained/OOMed/rescheduling takes the whole estate down until it
@@ -104,100 +100,54 @@ rides through on the secrets it holds and logs in again by itself.
 **Symptom.** An app pod restarts repeatedly shortly after scheduling; logs show the lifespan never finishing.
 
 **Cause.** The FastAPI lifespan (the secret store login, asked again for about two minutes while the store does not
-admit the pod, + FGA provision; on lineage, creating its
-provenance tables through the catalog, retried until the catalog answers) runs **before** uvicorn serves. The
+admit the pod, + FGA provision) runs **before** uvicorn serves. The
 `startupProbe` gives 300s for this; if boot exceeds it, a dependency is genuinely stuck — usually the secret store sealed
-(above), OpenFGA unreachable, or, for lineage, the catalog (`lineage_provenance_tables_not_ready` WARN lines).
+(above) or OpenFGA unreachable.
 
-**Diagnose.** `kubectl logs <pod> --previous` for where the lifespan stalls; check OpenBao, OpenFGA and the catalog.
+**Diagnose.** `kubectl logs <pod> --previous` for where the lifespan stalls; check OpenBao and OpenFGA.
 
 **Act.** Fix the upstream dependency; the pod recovers on its own once boot can complete.
 
-## Lineage not ready → catalog unreachable
+## The estate warehouse's row is not made
 
-**Symptom.** Lineage's `/readyz` returns 503, `status` `unhealthy` with `"catalog": "unavailable"` among its
-`components`; the pod goes `NotReady` and is pulled from rotation, and a `dependency_unavailable` WARN line names
-`dependency=catalog` (`dependency_answering` follows once it answers again).
+**Symptom.** `CatalogEstateWarehouseFaulting` (warning: every try has failed for 10 minutes on a fault no wait clears)
+or `CatalogEstateWarehouseWaitingOnADependency` (warning: every try has failed for 30 minutes on a dependency that did
+not answer), counted on `catalog_estate_warehouse_failed_total` by `lance_catalog_kind`, with a WARN line from the
+catalog's boot task on every failed try.
 
-**Cause.** Lineage keeps no database: its commit feed and edge list are Lance tables in the catalog's
-`lance_catalog$provenance` namespace, read and written through the catalog's doors as lineage's own principal. A background
-read of the feed table through the catalog, every 5 s within 5 s (`lakehouse.process.health`, ADR 0203), gates
-`/readyz`, which answers from that read's verdict. While it fails, every delivery is asked for again, so the bus keeps the events
-for lineage's 16 attempts, 120 s apart, and a delivery still failing on its last is parked where the estate admin can
-replay it ([DLQ parking](#dlq-parking--a-delivery-gave-up)). The bus, the secret store, OpenFGA and, where the outbox the relay drains is kept on it, the object
-store are reported in `components` the same way and never gate.
+**Cause.** At each replica's start the catalog's boot task gives the estate's own warehouse its row in the directory
+catalog of the estate's own root ([[LH-593]]): every name beneath a warehouse begins with its id, and the directory
+catalog refuses a namespace whose parent has no row. The task retries every failed try with a doubling wait capped at
+60 s and never ends the replica, which is Ready and serving meanwhile (ADR 0203). The task touches the object store
+alone. The kind is `outage` when the store or its credential did not answer, and `fault` for anything else: a store
+refusing the catalog's credential, a missing bucket, a record no reader can parse, a defect.
 
-**Diagnose.** Catalog pod health and logs; whether the catalog created the provenance namespace at boot (it
-retries until it holds, and every failed try is a `provenance_namespace_error` WARN line, with a traceback when the
-failure changes, and a `kind`: `outage` for the store, OpenFGA or the catalog's database not answering, `fault` for
-anything else, such as a store refusing the catalog's credential or a database refusing the write of the namespace's
-retention policy, which a revision missing its grant leaves until the grant is applied; `CatalogEstateNamespacesFaulting` and
-`CatalogEstateNamespacesWaitingOnADependency` page on them); a 403 from the catalog means lineage's subject is not among `LANCE_PROVENANCE_WRITERS`
-or its projected `rask-catalog` token (`RASK_CATALOG_IDENTITY_TOKEN_FILE`) is not mounted.
+**Diagnose.** The task's WARN line carries the error, its type and its `kind`, with a traceback on the first failure and
+on each change of type or kind. For an `outage`, the object store's own section:
+[Object store down](#object-store-down--data-plane).
 
-**Act.** Restore the catalog; lineage returns to Ready on its own and the bus redelivers. Replay what was parked
-meanwhile ([DLQ parking](#dlq-parking--a-delivery-gave-up)).
+**Act.** Restore the dependency or correct the fault; the next try makes the row, and the task ends.
 
-## DLQ parking → a delivery gave up
+## A delivery gave up
 
-**Symptom.** Lineage: `LineageIngestDeadLettering`, with `lineage_delivery_parked` ERROR lines on a lineage pod and
-`lineage_events_processed_total{lance_lineage_door="dead_letter", lance_lineage_outcome="dead_lettered"}` rising. The
-catalog's control lane: `CatalogControlLaneDroppingEvents`, with `bus.deliveries` at outcome `failed` for consumer
-`catalog.control.v1`. The maintenance worker's write-event lane: `MaintenanceArrivalLaneEndingEvents`, with
+**Symptom.** The catalog's control lane: `CatalogControlLaneDroppingEvents`, with `bus.deliveries` at outcome `failed`
+for consumer `catalog.control.v1`. The maintenance worker's write-event lane: `MaintenanceArrivalLaneEndingEvents`, with
 `maintenance.arrivals.settled` at outcome `ended` and `maintenance_arrival_ended` ERROR lines. A specific event was not
 handled after its lane's last attempt.
 
 **Cause.** A pull consumer has no dead letter, so each lane ends a delivery by its own rule:
 
-- Lineage handles a delivery up to 16 times, 120 s apart (`services.lineage.delivery`, 30 minutes: longer than the
-  secret-store outage a signer rides, LH-605), and parks it on its last
-  attempt, or at once when it refuses a named person who lacks a grant. The park keeps the delivery in the provenance
-  namespace's `refusals` table under `dead_letter:<CloudEvent id>` (its feed row's key when its envelope carries no id)
-  and ends it on the bus; one whose row the feed
-  already holds is kept nowhere and logged at WARNING (`already_recorded` true), not ERROR.
 - The catalog's control lane judges an event whose signature keys it cannot read 5 times, 15 s apart, then gives it up;
   for five minutes after such a wait it gives an event whose keys cannot be read up at once.
 - The maintenance worker hands an announcement it cannot settle back with a growing delay, and ends it on its
   `maintenance.queue.maxDeliver`-th delivery (10).
 
-**Diagnose.** Lineage's `lineage_delivery_parked` line carries `event_id`, `run_id`, `author` and `reason`; the
-library's `delivery_parked` WARNING line beside it names the stream, the consumer, the sequence and the attempt. Trace
-the run through lineage's log to the root failure (an authorization service, key store or catalog that did not answer,
-or a missing grant). For the catalog, the `catalog_signature_keys_unavailable` WARNING line names the event; for
-maintenance, the `maintenance_arrival_ended` line names the subject, the deliveries and the last error.
+**Diagnose.** For the catalog, the `catalog_signature_keys_unavailable` WARNING line names the event; for maintenance,
+the `maintenance_arrival_ended` line names the subject, the deliveries and the last error.
 
-**Act.** Fix the root cause, then **replay** lineage's parks: the estate admin lists them with
-`GET /admin/dlq/parked` and records a run's with `POST /admin/dlq/parked/{run_id}/replay`, which re-presents each kept
-delivery through the bus door's own gate and keeps whatever is still refused. Deliberately no auto-requeue:
-re-presenting a poison message blind would loop it through the same failure. The catalog's and maintenance's ends need
-no replay: a control event is a hint the console re-reads past, and the ended write's table is passed anyway on its
-own schedule, at most `maintenance.queue.recheckHours` later. For those two, the alert alone says the lane is failing,
-and the cause is in that service's log.
-
-## Lineage refusing a signer's events
-
-**Symptom.** `LineageSignatureRefusedForAListedSigner` fires, with `lineage_signature_refused_total{lance_lineage_reason}`
-rising for a reason other than `unsigned` or `signer`, and `lineage_signature_refused` WARN lines on the lineage pod.
-
-**Cause.** Where `RASK_EVENT_SIGNERS` is rendered on it, lineage records a bus or staged event only when a listed signer's
-published Ed25519 key verifies its `rask_signature`. A refusal is **acked**: it is not retried, not parked and
-never recorded, so the counter and the log line are the only trace. By reason: `kid` — the signer signed with a key its
-`signing-public-<identity>` secret does not list (a store that was re-minted under signers that kept the old key, or an
-identity that never published); `signature` — the bytes that arrived differ from the bytes signed; `author` / `delegation`
-— stamped as a subject the signer may not act for; `uncanonical` / `encoding` / `error` — the event cannot be put in its
-canonical form or its signature is not canonical base64url. `unsigned` and `signer` are counted but do not page: no
-genuine signer produces either.
-
-**Diagnose.** The log line carries `run_id` (or `dataset` for a catalog change), the claimed `identity` and the `reason`.
-Compare the signer's key id with the keys its identity publishes: the store's `signing-public-<identity>`, field `keys`,
-current key first, read as any verifier's own account (docs/OPERATORS.md § 6, Reading it back). An outage reads differently: the key list could not
-be read, so lineage asks for the delivery again (`lineage_signature_keys_unavailable`) and refuses nothing.
-
-**Act.** A signer whose key is not listed: restart it so it re-resolves its key, and after a store re-mint restart every
-signer. Do not add a public key to a list to make events pass unless you know whose key it is; an identity that is being
-forged is an incident, and the response is to rotate that identity's key. An event already refused was acked and is not
-presented again; it stays on the retained stream (168 h), so a rebuild that re-reads the stream verifies it afresh against
-the keys published by then.
+**Act.** Fix the root cause. Neither end needs a replay: a control event is a hint the console re-reads past, and the
+ended write's table is passed anyway on its own schedule, at most `maintenance.queue.recheckHours` later. The alert
+alone says the lane is failing, and the cause is in that service's log.
 
 ## A bus door refusing events
 
@@ -211,41 +161,49 @@ reads.
 
 **Cause.** With `RASK_SIGNATURE_DOORS=enforce`,
 the catalog's control lane and the maintenance worker's write-event lane act on a bus event only when
-a signer that door allows verifiably signed it: a lineage event against `RASK_EVENT_SIGNERS` and `RASK_EVENT_DELEGATORS`,
+a signer that door allows verifiably signed it with the published Ed25519 key its `rask_signature` names
+([LINEAGE.md](../LINEAGE.md#signed-events-the-rask_signature-facet)): a commit event against `RASK_EVENT_SIGNERS` and `RASK_EVENT_DELEGATORS`,
 a control event against the identities `RASK_CONTROL_SIGNER_ROLES` lists for the role
 `lakehouse.events.control_events.control_signer_role` names for its action. A refusal is **acked**: the event drove nothing,
-is not retried and is not parked. The reasons read as in § Lineage refusing a signer's events, with two differences. At a
-control door, `signer` also means a listed identity signed an action its role does not emit. And here `unsigned` and
-`signer` page: every bus publisher signs and no action is exempt, so an unsigned or unlisted event on the bus is a
-forgery or a producer that stopped signing.
+is not retried and is not parked. By reason: `kid` — the signer signed with a key its `signing-public-<identity>` secret
+does not list (a store that was re-minted under signers that kept the old key, or an identity that never published);
+`signature` — the bytes that arrived differ from the bytes signed; `author` / `delegation` — stamped as a subject the
+signer may not act for; `uncanonical` / `encoding` / `error` — the event cannot be put in its canonical form or its
+signature is not canonical base64url; `signer` — an identity the door's list lacks, or, at a control door, a listed
+identity that signed an action its role does not emit; `unsigned` — no signature at all. Every reason pages: every bus
+publisher signs and no action is exempt, so an unsigned or unlisted event on the bus is a forgery or a producer that
+stopped signing.
 
 **Diagnose.** Read the claimed identity off the log line and compare it with the door's lists in the pod's environment.
-An identity a list lacks after a chart change is a render defect. `kid` or `signature` from a listed identity reads as
-§ Lineage refusing a signer's events. A key list that could not be read is not a refusal: the lane judges the event again
+An identity a list lacks after a chart change is a render defect. For `kid` or `signature` from a listed identity,
+compare the signer's key id with the keys its identity publishes: the store's `signing-public-<identity>`, field `keys`,
+current key first, read as any verifier's own account (docs/OPERATORS.md § 6, Reading it back). A key list that could not be read is not a refusal: the lane judges the event again
 and logs `<service>_signature_keys_unavailable` (the catalog gives the event up after 5 tries 15 s apart, or at once
 when it waited that way in the last five minutes; the worker hands it back to the bus with a growing delay).
 
 **Act.** A forged event is an incident: find the pod that published it, and rotate any identity whose key it presented.
-A signer that broke: restart it so it re-resolves its key. A refused event is not presented again; a write maintenance
-refused to plan is picked up by its table's next scheduled pass.
+A signer that broke: restart it so it re-resolves its key, and after a store re-mint restart every signer. Do not add a
+public key to a list to make events pass unless you know whose key it is. A refused event is not presented again; a write
+maintenance refused to plan is picked up by its table's next scheduled pass.
 
-## Outbox not draining
+## Maintenance run reports lost
 
-**Symptom.** `outbox_depth` sustained > 0 and `outbox_oldest_age_seconds` climbing (the "alertable pair" panel), under
-`lance_outbox_lane="lineage"`: the lineage outbox, where maintenance stages its lineage events and lineage's relay
-drains them. The catalog stages nothing there: its announcements are rows it owes the bus
-([Events owed not sent](#events-owed-not-sent)).
+**Symptom.** `MaintenanceLineageEventsLost` (warning):
+`maintenance_lineage_emit_failed_total` rose, by `lance.maintenance.reason`, with the worker's
+`maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines naming the table.
 
-**Cause.** An outbox stages each event durably before publishing; its relay drains it. A sustained
-non-zero depth means the relay isn't draining — usually the lineage service or NATS is unhealthy. A relay tick that
-cannot list its outbox reports no depth at all and fails its timer's turn (`LakehouseTimerFailing`).
+**Cause.** Maintenance publishes each run report (`expire_versions`, COMPLETE or FAIL) once, signed, on the commit topic
+(owner, 2026-12-03; [ADR 0231](../adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
+A report the bus does not take is lost: `unsigned` means the worker had no signing key or no canonical form for the
+report, `publish` that the bus refused it or did not answer. Nothing is resent and nothing holds a copy, because nothing
+inside the lakehouse reads these reports. The run itself happened and is recorded on `lance.audit`, and a failing pass
+keeps paging on the maintenance metrics (`MaintenanceDatasetsFailing`). The catalog's own announcements are different:
+they are rows it owes the bus ([Events owed not sent](#events-owed-not-sent)).
 
-**Diagnose.** Lineage pod health + logs; NATS health. A healthy relay drives depth back toward 0. `outbox_drop_failed_total`
-rising with the depth means the store refuses a publisher's deletes of events it delivered: nothing is lost, since the
-relay re-delivers and drops each copy, but every staged event is delivered twice until the publisher's delete grant on
-the outbox prefix is mended.
+**Diagnose.** The worker's log lines say which reason. For `unsigned`, the worker's readiness and its signing key; for
+`publish`, the bus.
 
-**Act.** Restore lineage / the bus; the relay re-ingests staged survivors idempotently on recovery.
+**Act.** Restore the signing key or the bus. A lost report is not sent again.
 
 ## Events owed not sent
 
@@ -382,7 +340,7 @@ there, and one made by hand before git declared it is taken over as it stands.
 
 **Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-events-relay`, `catalog-erasure-release`,
 `catalog-commit-reconcile`, `catalog-commit-walk`, `catalog-branch-trash`, `catalog-manifest-reclaim`,
-`catalog-declaration-converge` or `lineage-relay`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
+or `catalog-declaration-converge`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
 the timer took in fifteen minutes found its claim unreadable.
 
 **Cause.** Each timer is a loop in every replica of its service. Once a window, each replica reads the timer's record
@@ -390,12 +348,12 @@ under the control root (`_timers/<timer>.json`) and tries the one conditional wr
 replica whose write lands runs the tick (XC-199). A timer stops when no replica can read or write that record. A
 read-only window holds every timer on purpose and does not page.
 
-**Diagnose.** In the service's log (`kubectl logs deploy/rask-catalog -c catalog`, or `rask-lineage`):
+**Diagnose.** In the catalog's log (`kubectl logs deploy/rask-catalog -c catalog`):
 
 - `timer_claim_unread` WARN, with the error: the object store did not answer, the service's store session was refused
   (see [Object store down](#object-store-down--data-plane)), or the record does not read as a claim.
 - `timer_work_failed` ERROR, with a traceback: the tick itself raises. Its window stays claimed, so this does not page
-  here; the tick's own alert does (the outbox, the reconcile, the reclaim, the converge).
+  here; the tick's own alert does (the events owed, the reconcile, the reclaim, the converge).
 - no line at all: the loop is not running. A loop that ends ends its process (exit 70,
   [A process ended itself](#a-process-ended-itself-exit-70)), so look for restarts.
 
@@ -451,8 +409,7 @@ table is found; fix the claim, the store or the database and the next tick finds
 ## Object store down → data plane
 
 **Symptom.** Catalog reads/writes fail; Lance datasets unreadable. Every catalog pod goes `NotReady` while its read of
-the control root fails (`dependency_unavailable` naming `dependency=store`), and lineage follows, since its feed is read
-through the catalog.
+the control root fails (`dependency_unavailable` naming `dependency=store`).
 
 **Cause.** In development the object store is the `rustfs` fixture (`deploy/fixtures/rustfs`, StatefulSet
 `rask-rustfs`), a data-plane single point of failure. The production answer is the platform's managed S3
@@ -484,8 +441,7 @@ limits. If requests begin to fail, see [Object store down](#object-store-down--d
 
 ## OpenFGA's Postgres down → FGA
 
-**Symptom.** Authz fails across the estate (lineage's ingest gate answers `RETRY`, so events stay on the bus),
-because this Postgres is OpenFGA's datastore.
+**Symptom.** Authz fails across the estate, because this Postgres is OpenFGA's datastore.
 
 **Cause.** In production the Postgres is the platform's (`postgres.externalHost`, or behind the platform's OpenFGA), and
 its availability is the platform's. In development it is the `postgres` fixture: one StatefulSet replica on one
@@ -537,25 +493,26 @@ then raise `postgres.catalog.pool.size` or the catalog's replicas when the load 
 
 ## A subscriber retries without end
 
-**Symptom.** `BusConsumerRetrying` (`bus.deliveries` at outcome `again`, by consumer) or
-`MaintenanceArrivalLaneRetrying` (`maintenance.arrivals.settled` at outcome `retried`): a service keeps asking for its
-bus deliveries again.
+**Symptom.** `MaintenanceArrivalLaneRetrying` (`maintenance.arrivals.settled` at outcome `retried`): the maintenance
+worker keeps asking for its write-event lane's deliveries again. Or `BusConsumerUnreachable` (`bus.pulls.failed`, by the
+subject the alert names): the bus refuses every read of a subject a service follows, which is the catalog's control
+topic, `catalog.control.v1`.
 
-**Cause.** The service's handling answers *again* to every delivery, so the bus delivers each one after its lane's delay
-instead of moving on. Lineage records each event through the catalog's doors, the maintenance worker's write-event lane
-reads each table's claim and puts its pass on the work queue, so a retry this long means a step every message needs is
-failing, not one message. A message that never succeeds is parked or ended on its lane's last attempt
-([DLQ parking](#dlq-parking--a-delivery-gave-up)).
+**Cause.** For the write-event lane, its handling answers *again* to every delivery, so the bus delivers each one after
+the lane's delay instead of moving on. The lane reads each table's claim and puts its pass on the work queue, so a retry
+this long means a step every message needs is failing, not one message. A message that never succeeds is ended on its
+last delivery ([A delivery gave up](#a-delivery-gave-up)). For a followed subject, the stream the chart's stream Job
+declares is not there, the bus does not grant the service the read, or the bus does not answer.
 
-**Diagnose.** The consumer the alert names is the lane: `lineage-ingest` is lineage's, `maintenance-arrival` the
-worker's. `nats consumer info LINEAGE <consumer>` shows the deliveries awaiting an acknowledgement (`num_ack_pending`)
-and what waits behind them (`num_pending`). The service's own log at WARNING or ERROR shows the failing step and what it
-answered (`delivery_handling_failed` for a handling that raised or ran past its bound). Then the dependency it names:
-[OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane),
-[Lineage not ready](#lineage-not-ready--catalog-unreachable).
+**Diagnose.** For the write-event lane, `nats consumer info LINEAGE maintenance-arrival` shows the deliveries awaiting an
+acknowledgement (`num_ack_pending`) and what waits behind them (`num_pending`), and the worker's
+`maintenance_arrival_retried` WARNING lines name the failing step and what it answered. For a followed subject, the
+service's `bus_follow_failed` WARNING line carries the bus's answer, and the stream Job's last run
+(`kubectl get jobs -l app.kubernetes.io/component=nats-streams`) whether the stream was declared. Then the dependency
+named: [OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane).
 
-**Act.** Restore the dependency; the redeliveries then succeed and the retries stop. What was parked meanwhile is under
-[DLQ parking](#dlq-parking--a-delivery-gave-up).
+**Act.** Restore the dependency, or run the stream Job again; the redeliveries or reads then succeed and the retries
+stop. What was ended meanwhile is under [A delivery gave up](#a-delivery-gave-up).
 
 ## No app reports HTTP metrics
 
@@ -578,7 +535,7 @@ a platform, the gateway's own runbook takes over.
 
 ## A process ended itself (exit 70)
 
-**Symptom.** A catalog, lineage or maintenance container restarts with exit code 70 (`kubectl get pod` shows a restart,
+**Symptom.** A catalog or maintenance container restarts with exit code 70 (`kubectl get pod` shows a restart,
 `kubectl describe` the last state's exit code), and its log ends with a `background_work_ended` CRITICAL line naming the
 `loop` and the traceback of what ended it.
 
@@ -626,12 +583,11 @@ maintenance pass that runs long is `MaintenancePassesOverran`, § Alerts by name
 (warning: blocking calls have waited for a thread of one service's request pool for 5 minutes).
 
 **Cause.** A dependency of that service is failing or slow: every governed door asks OpenFGA, every data door reads the
-object store, lineage records through the catalog, and a pod whose secret store is sealed cannot finish booting.
+object store, and a pod whose secret store is sealed cannot finish booting.
 
 **Diagnose.** The alert's `service_name` names the service. Its log at ERROR shows the failing door and the problem+json
 it answered (`status`, `code`). Then its readiness (`kubectl get pods`) and the dependency's section:
 [OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane),
-[Lineage not ready](#lineage-not-ready--catalog-unreachable),
 [The secret store sealed](#the-secret-store-sealed--no-app-starts).
 
 **Act.** Restore the dependency.
@@ -642,24 +598,8 @@ Each alert below is read from its rule in `deploy/alerting/rules.yml`; the rule'
 Every log line named is in the service's container log (`kubectl logs deploy/rask-<service> -c <service>`; maintenance's
 is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 
-**Lineage outbox** (see also [Outbox not draining](#outbox-not-draining)):
+**Events** (see also [Events owed not sent](#events-owed-not-sent)):
 
-- `LineageOutboxNotDraining` (critical): staged events exist and the relay has drained or refused none for 15 minutes.
-  First check: lineage's pod and log, then the bus.
-- `LineageOutboxBacklogAging` (warning): the oldest staged event is older than 300 s while nothing is refused. First
-  check: the relay tick's log on lineage, and whether the `lineage-relay` timer still claims its windows
-  (`LakehouseTimerStopped`, `timer_claim_unread` on lineage).
-- `LineageOutboxEventsRefused` (warning): the relay refused staged events (no grant for their author, no signature a
-  listed signer's key verifies, or nothing a grant could repair) and recorded each in the refusals table before retiring
-  it. Not retryable: the outbox door of `lineage_events_processed_total` gives each one's class; check the producer's
-  grant or key, or whether the event should have been staged.
-- `OutboxStagingFailing` (warning): a lane's outbox stage fails, so events reach the bus with no durable copy. First
-  check: the producer's log for the stage error, then the object store.
-- `OutboxPublishFailing`, `OutboxDropFailing`, `OutboxEventsStranded` (warnings, by `lance_outbox_lane`): a lane's
-  publishes fail and its events wait staged; the store refuses deletes of delivered events, which are delivered again;
-  the relay fails on staged events tick after tick. First check: the bus, then the store, then the relay's log.
-- `OutboxPoisonDropped` (warning): a relay discarded a staged object it can never deliver. First check: the
-  `lineage_outbox_poison_dropped` log for the object and who wrote it.
 - `CatalogEventsOwedAging` (critical), `CatalogEventsRefused` (warning): the catalog has owed an event to the bus for
   five minutes, a control event or a write's announcement, or holds events the bus refused. See
   [Events owed not sent](#events-owed-not-sent).
@@ -672,39 +612,23 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   signing key), the bus, and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
 - `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait as rows of events owed.
   First check: the bus.
-- `MaintenanceLineageEventsLost` (critical): a maintenance pass's lineage event did not reach the bus and no outbox
-  holds it (`lance.maintenance.staged=false`), so the commit feed never serves that pass. First check: the worker's
-  `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log, then the bus.
-- `MaintenanceLineageEmitFailing` (warning): a maintenance pass's lineage event did not reach the bus
-  (`lance.maintenance.reason`: `unsigned` or `publish`; `lance.maintenance.staged`: whether the outbox holds it). First
-  check: the worker's `maintenance_event_withheld_unsigned` or
-  `maintenance_publish_failed` log, then the bus.
+- `MaintenanceLineageEventsLost` (warning): a maintenance run report did not
+  reach the bus and is lost, so the commit feed never serves it (`lance.maintenance.reason`: `unsigned` or `publish`).
+  First check: the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log, then the bus. See
+  [Maintenance run reports lost](#maintenance-run-reports-lost).
 - `LakehouseTimerSlow` (warning): one run of a timer's work has averaged more than half the timer's period over an hour, for 30 minutes. First check: `timer_work_duration_seconds` by timer against `timer_period_seconds`, and the service's CPU; [A timer has stopped](#a-timer-has-stopped) names the series.
 - `LakehouseTimerFailing` (warning): a timer's work has raised on every window a replica claimed, none returning, for 20 minutes. First check: the
   service's `timer_work_failed` log.
-- `LineageForwardStalled`, `LineageForwardRefused` (warnings): the forwarder cannot reach the graph backend, or the
-  backend refused events. First check: the backend, then lineage's `lineage_forward_stalled` and
-  `lineage_forward_event_refused` logs.
 - `CatalogCommitAuthorsUnrecorded` (warning): the catalog could not record who committed a version. First check: the
   `commit_author_unrecorded` log and the control root's store.
-- `BusConsumerUnreachable` (critical): the bus refuses every ask for a consumer or a followed subject, so its lane takes
-  nothing. First check: the chart's stream Job's last run (a consumer or stream it did not converge), then the bus.
+- `BusConsumerUnreachable` (critical): the bus refuses every read of a followed subject, so its follower takes nothing.
+  First check: the chart's stream Job's last run (a stream it did not converge), then the bus.
 - `BusPublishRefused` (warning): an event was built past the bus's claim-check size and refused unsent. First check: the
   publisher's `lineage_publish_failed` or `control_publish_failed` log.
 
-**Lineage ingest** (see also [DLQ parking](#dlq-parking--a-delivery-gave-up)):
-
-- `LineageIngestRefusingProvenance` (warning): a run's author lacks the rung its operation needs on the tables it
-  names; `lance_lineage_door` says whether it came on the bus (parked in the refusals table), at the HTTP door (answered 403) or
-  from the outbox drain (kept in the refusals table). First check: lineage's refusal log lines for the author and the
-  table, then that author's grants.
-- `LineageIngestDiscardingUnrepairable` (warning): events that can never be recorded (no parse, no author, another
-  subject's run, or only ungoverned outputs) are acked on the bus, kept in the refusals table from the outbox, and
-  counted by door. First check: which producer publishes or stages them.
-
 **Timers** (see also [A timer has stopped](#a-timer-has-stopped)):
 
-- `LakehouseTimerStopped` (warning): a timer of the catalog or lineage has claimed no window for three of its periods
+- `LakehouseTimerStopped` (warning): a timer of the catalog has claimed no window for three of its periods
   and no read-only window holds it, so its tick runs on no replica. First check: the service's `timer_claim_unread` WARN
   lines (the object store, or the service's session at it), then `timer_work_failed` for a tick that raises.
 
@@ -717,11 +641,10 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   write load; then scale its replicas or raise `LANCE_MAX_CONCURRENT_WRITES`, watching pod memory.
 - `CatalogListingLoadReachedInteractiveFrequency` (warning): namespace, table or warehouse listing above 1 request/s for
   30 minutes. Nothing is broken: re-read the per-route rates against ADR 0217's parked query store (decision 3).
-- `CatalogEstateNamespacesFaulting` (warning): the catalog's estate-namespaces task has failed every try for 10 minutes
-  on a fault no wait clears; `CatalogEstateNamespacesWaitingOnADependency` (warning): for 30 minutes on the store or
-  OpenFGA not answering. The catalog keeps serving; where the provenance namespace exists nothing else is affected,
-  and on a fresh estate lineage restarts until it exists (its boot waits 120 s for its tables). First check: the
-  catalog's `provenance_namespace_error` lines (see [Lineage not ready](#lineage-not-ready--catalog-unreachable)).
+- `CatalogEstateWarehouseFaulting` (warning): the catalog's estate-warehouse task has failed every try for 10 minutes
+  on a fault no wait clears; `CatalogEstateWarehouseWaitingOnADependency` (warning): for 30 minutes on the store or
+  OpenFGA not answering. The catalog keeps serving. First check: the boot task's WARN lines on the catalog (see
+  [The estate warehouse's row is not made](#the-estate-warehouses-row-is-not-made)).
 - `CommittedFilesUnrecorded` (warning): a one-call commit's added files could not be recorded on the control root, so
   maintenance never checks them. First check: the `committed_files_unrecorded` ERROR line (location, version, the
   store's error), then the object store.

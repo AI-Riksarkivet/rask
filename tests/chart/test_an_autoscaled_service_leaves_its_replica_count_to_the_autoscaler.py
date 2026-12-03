@@ -15,7 +15,7 @@ def test_an_autoscaled_service_takes_its_replica_bounds_from_the_autoscaler() ->
     replicas = {doc["metadata"]["name"]: doc["spec"].get("replicas") for doc in docs if doc.get("kind") == "Deployment"}
     budgets = {doc["metadata"]["name"] for doc in docs if doc.get("kind") == "PodDisruptionBudget" and doc["metadata"]["name"] in scaled}
 
-    assert scaled == {"rask-catalog", "rask-lineage"}
-    assert {name: replicas[name] for name in scaled} == {"rask-catalog": None, "rask-lineage": None}
-    # The autoscaler's floor is two pods of each, so a drain that took both would take the service down.
-    assert budgets == {"rask-catalog", "rask-lineage"}
+    assert scaled == {"rask-catalog"}
+    assert {name: replicas[name] for name in scaled} == {"rask-catalog": None}
+    # The autoscaler's floor is two pods, so a drain that took both would take the service down.
+    assert budgets == {"rask-catalog"}

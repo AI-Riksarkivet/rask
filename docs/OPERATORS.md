@@ -90,6 +90,32 @@ held when the declaration asked for it is not recorded, so a grant made at a doo
 admin is revoked through the members door's own rule, which keeps a project its last administrator: that revoke is
 refused, and counted as a failure on each tick, until another admin is granted.
 
+**Upgrading to a release that runs no lineage service.** The release's former ServiceAccount `<release>-sa-lineage`
+held `decider` and `governance_prober` on the estate root (`estate:rask`) from the declaration.
+The converge revokes them only where `rask.declared_grants` holds a row for them, and the account is no longer among the
+release's own, so a tuple the ledger does not name stays and lets whoever creates a ServiceAccount of that name in the
+release's namespace ask the decision door about every object. Before the upgrade, as an estate administrator
+(`can_administer_authz` on the root), list what the account holds:
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$EDGE/api/catalog/management/v1/access/tuples?object_type=estate&user=kubernetes~system:serviceaccount:<namespace>:<release>-sa-lineage"
+```
+
+and revoke each tuple the answer names (`decider`, then `governance_prober` with the same call), with the `user`
+exactly as the answer gives it:
+
+```sh
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  "$EDGE/api/catalog/management/v1/access/tuples" \
+  -d '{"user": "<user as listed>", "relation": "decider", "object": "estate:rask"}'
+```
+
+The door answers the tuple it removed, and the audit trail records `access_tuple_delete`. Revoke before the upgrade:
+the door refuses a relation the authorization model does not define (400, code 13), and the upgraded model defines no
+`governance_prober`, so a `governance_prober` tuple left until after it stays in the store, where it confers nothing
+(nothing reads the relation) and no door removes it.
+
 **Reading whether it converged.** Until the operator exists there is no per-object status in Kubernetes; read the
 catalog:
 
@@ -134,8 +160,8 @@ catalog converges it within a tick.
 
 **The operator comes later** (XC-210, ADR 0206 § 5) and is thinner than first planned: it would write the same
 declaration from custom resources and add a status per object, which today is read from the catalog's log and doors.
-It is not a prerequisite for GitOps. The state of record stays where it is: catalog and lakehouse state, lineage's
-commit feed and edge list included, lives in **Lance manifests on S3**, and authorization in **OpenFGA**; the
+It is not a prerequisite for GitOps. The state of record stays where it is: catalog and lakehouse state lives in **Lance manifests on S3** and the
+catalog's **Postgres** database (provenance among it, ADR 0231), and authorization in **OpenFGA**; the
 declaration is intent, never a copy of either. The chart's provisioning Jobs (the object store's policies, the bus
 permissions, the signing pairs) stay idempotent Jobs for the development fixtures and the platform's own controllers in
 production (§ 3 for the streams): reconciling them continuously would mean holding the platform store's admin
@@ -200,8 +226,7 @@ Every signing identity (`lance.signingIdentities` in `chart/templates/_helpers.t
 holds two secrets per identity, named by its key (the signer's ServiceAccount name, `lance.signingKeys`; the identity
 itself is that account's subject, `kubernetes~system:serviceaccount:<ns>:<sa>`): `signing-public-<key>` (field `keys`: comma-separated public NKEYs, current
 first, at most one previous) and `signing-key-<key>` (field `seed`: the NKEY user seed). A signer is Ready only
-while the kid of its own seed is in its list, so the list is always written before the seed it belongs to. Lineage
-reads lists only. The store enforces the same split: each service logs in as its own ServiceAccount,
+while the kid of its own seed is in its list, so the list is always written before the seed it belongs to. The store enforces the same split: each service logs in as its own ServiceAccount,
 and its role's policy reads only its own app's secrets (XC-165, ADR 0169, XC-199), so reaching :8200 without that login
 reads nothing.
 
@@ -275,24 +300,24 @@ replacement that mints a new bus root still needs the NATS pods restarted and th
 **Reading it back.** Logged in to the store as an app's own account and role (a token from
 `kubectl create token <release>-sa-<app> --audience rask-openbao`, presented at `auth/kubernetes/login` as
 `<release>-<app>`), `signing-key-<its key>` reads with a `seed` field, every other identity's key is refused 403, and
-`signing-public-<key>` reads for that signer and for every verifier; lineage's role is refused every private key.
+`signing-public-<key>` reads for that signer and for every verifier.
 `tests/e2e-py/test_each_app_reads_only_its_own_secrets.py` asks exactly this of a deployed estate.
 
 ## 7 · Bus users: a session per pod, no stored credential (XC-078, XC-199)
 
 The NATS bus is a prerequisite rask never installs (ADR 0153, XC-129); development runs it from `deploy/fixtures/nats`
 (release `nats`, Service `rask-nats`). It runs in operator mode, and each connection may publish and subscribe only what
-its user's row of `nats.auth.users` (values.yaml) grants. There is one user per connection a service opens: `catalog` and
-`lineage` each publish and take their deliveries on a connection of their own as that user (`lakehouse.events.bus`), whose
+its user's row of `nats.auth.users` (values.yaml) grants. There is one user per connection a service opens: `catalog` publishes and takes its deliveries on a
+connection of its own as that user (`lakehouse.events.bus`), whose
 replies arrive under `_INBOX_<user>`, a prefix the table grants to that user alone; `maintenance-worker` works the queue
 and pulls the write-event lane the same way; and `maintenance` exists only while the worker publishes
-(`maintenance.lineageEmit`, `maintenance.controlEmit`). Each service binds to the durable consumer the stream Job
-declares for it and may create, edit or delete none. Beside them are `admin` (the stream Job) and `monitor` (nats-box,
+(`maintenance.lineageEmit`, `maintenance.controlEmit`). A service that pulls binds to the durable consumer the stream Job
+declares for it, and no service may create, edit or delete one. Beside them are `admin` (the stream Job) and `monitor` (nats-box,
 read-only: stream and consumer state, no messages). A grant only a flag's call site uses sits under `nats.auth.flagged`
 and is issued only while that flag is on.
 
 **A session user holds no credential.** A row with a ServiceAccount is a session user: the lakehouse's own rows take
-theirs from the chart (`catalog` -> `<release>-sa-catalog`, `lineage` -> `<release>-sa-lineage`, `maintenance` and
+theirs from the chart (`catalog` -> `<release>-sa-catalog`, `maintenance` and
 `maintenance-worker` -> `<release>-sa-maintenance`, `admin` -> `<release>-sa-jobs`), and a row supplied by values names
 its own with `serviceAccount` (a ServiceAccount of the release's namespace, never one the lakehouse renders or
 `default`). Its pod projects the ServiceAccount token for the audience `nats.auth.audience` (default `rask-bus`, 600 s,
@@ -365,7 +390,7 @@ a token.
 
 **Switching operator mode on (or after a trust-root change)** takes the bus down for a few minutes, because a reload
 cannot change the operator or the system account and a pod restarted alone into operator mode cannot join the others:
-quiesce (the lineage outbox at depth 0 and `catalog_events_owed_owed` at 0); `kubectl scale statefulset/rask-nats --replicas=0` and wait until no NATS pod exists; run
+quiesce (`catalog_events_owed_owed` at 0); `kubectl scale statefulset/rask-nats --replicas=0` and wait until no NATS pod exists; run
 `make k3s-up`, whose `k3s-fixtures` installs the fixture with `nats.auth.server=true` and restores the three replicas
 together (each waits for ESO's `rask-nats-auth`) and whose stream Job runs as `admin` and recreates the streams and
 their durable consumers empty; each service's own connection opens again by itself, and its consumer is pulled again once
@@ -388,15 +413,17 @@ the servers), the server asks its signer about each open connection again, witho
 the signer refuses (`no token presented`) and the server closes the connection. A service opens a new one in-process the
 same second (`bus_connection_ended`, then `bus_connected`); a maintenance worker ends its process and starts again (ADR
 0198). Measured on the dev estate, 2026-11-15 10:30:59 and 10:31:06 UTC, nats-server 2.15.2: every session user refused
-once per reload and connected again inside the second. ESO refreshes the fixture's Secrets hourly, so a changed row
-reaches the bus and the signer within the hour, or at once with the `force-sync` annotation above.
+once per reload and connected again inside the second. ESO refreshes the fixture's Secrets every minute (`rask.refreshInterval` in
+`deploy/fixtures/nats/chart/values.yaml`), so a changed row reaches the bus and the signer within about two minutes, or
+at once with the `force-sync` annotation above.
 
 **Revoking a service** is a change of the table: remove its row, or its `serviceAccount`, and the signer's key for it goes
 at the next reconcile (the dev seed removes the key of a user that is no session user), which closes every session that
 key signed; a new connect is refused. A deleted pod's token fails its TokenReview, so its next connect is refused, and a
 session it holds ends within `sessionSeconds`.
 
-**A consumer removal** (RESILIENCE.md gap #3, the lineage rebuild) needs `admin`, because nats-box runs as `monitor`.
+**A consumer removal** (a consumer whose start sequence or `max_waiting` changed, which the bus refuses to edit in place:
+RESILIENCE.md gap 5) needs `admin`, because nats-box runs as `monitor`.
 Ask the bus for a session as `admin` the way the stream Job does, with a token for its ServiceAccount, without printing
 it:
 
@@ -469,13 +496,13 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
      rotating root invalidates every outstanding session at once: every workload's own and every vended one. Clients
      re-vend, and a long write in flight fails.
   4. Restart the consumers at once: OpenFGA reads its mounted config file at start, so nothing rolls on its own. Postgres: OpenFGA (its migrate Job reads it at its next run).
-     The root: the catalog, lineage and maintenance, whose store sessions the old root signed and which exchange a new
+     The root: the catalog and maintenance, whose store sessions the old root signed and which exchange a new
      one at boot rather than at half a session's life.
   5. Read it back by refusal: one `ListBuckets` signed with the old root answers 403 `SignatureDoesNotMatch`, and the
      Postgres role refuses the old password over the pod's own IP (`password authentication failed`). The image trusts
      loopback, so a login from 127.0.0.1 succeeds with any password and proves nothing. Measured 2026-11-07, rotating
      the three values XC-164's read-back exposed.
-- **No workload's store identity needs rotation (ADR 0170, ADR 0197).** None holds a key pair: the catalog, lineage,
+- **No workload's store identity needs rotation (ADR 0170, ADR 0197).** None holds a key pair: the catalog,
   maintenance and the control-root backup CronJob project a token for `objectStore.identity.audience`, which the kubelet replaces
   before it expires, and exchange it through STS `AssumeRoleWithWebIdentity` for a session. A service holds an hour's
   session and exchanges again once half of it is used; a backup run asks for one at its start. A service whose session
@@ -569,9 +596,7 @@ upgrade once the listing is empty. After the roll what the prefix holds may be r
 `DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
 list and clears `CatalogEventsRefused`. The catalog reads nothing under `s3://<objectStore.bucket>/_control_outbox/`: what
 an earlier image staged there is never delivered from it, and the prefix may be removed. A write's announcement is a
-row the catalog owes the bus too, written right after its Lance commit, and the catalog stages nothing under
-`_lineage_outbox/`: what an earlier image staged there is drained by lineage's relay, which keeps draining that prefix
-for maintenance's events, so an upgrade needs no step for it. Neither may create or alter anything. Size the server's connection
+row the catalog owes the bus too, written right after its Lance commit. Neither may create or alter anything. Size the server's connection
 limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4,
 20: each write admitted at once announces through the database after its commit, and a pool smaller than the writes
 admitted at once queues them, measured at 16 concurrent inserts as about 80 ms more on the median at 4 connections than at

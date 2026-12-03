@@ -34,7 +34,7 @@ from test_invariants import _rendered_docs  # noqa: E402
 #: OIDC being on, or an explicit acknowledgement that it is deliberately off.
 SATISFIES = ("RASK_OIDC_ENABLED", "RASK_INSECURE_ALLOW_UNAUTHENTICATED")
 #: The services whose boot calls `assert_authentication_configured`.
-REFUSE_TO_BOOT_UNAUTHENTICATED = ("catalog", "lineage")
+REFUSE_TO_BOOT_UNAUTHENTICATED = ("catalog",)
 
 
 def _deployments_of(service: str, docs: list[dict]) -> list[dict]:

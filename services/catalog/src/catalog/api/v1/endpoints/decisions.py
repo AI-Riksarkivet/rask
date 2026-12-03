@@ -2,20 +2,18 @@
 
 OpenFGA authenticates its callers and authorizes none of them, so a service holding an OpenFGA token can write any
 tuple. The services that only CHECK therefore hold no OpenFGA credential and ask here, so the catalog is the store's
-one reader for every service that writes no grant. The wire contract is :mod:`lakehouse.governed.decider`, which the
-client and this door share.
+one reader for every service that writes no grant. The wire contract is :mod:`lakehouse.governed.decider`.
 
 A check is answered inside the caller's scope ([[LH-563]]): every object, for a caller holding ``can_decide_access`` on
-the estate root (lineage, which serves every tenant); otherwise each object on which it holds that relation, which a
+the estate root (a service that serves every tenant); otherwise each object on which it holds that relation, which a
 ``decider`` grant on a project or a warehouse confers on everything beneath. An object outside the scope is answered
 refused without being asked, exactly as an object that does not exist is, so a service scoped to one tenant learns
-nothing about another and a table dropped since an event named it never fails the service's whole question. The other
-routes open on their own estate rung, checked on the root object: ``can_expand_members`` (list-users),
-``can_probe_governance`` (governed, locate), and a caller without it is refused 403 for the whole call.
+nothing about another and a table dropped since an event named it never fails the service's whole question. List-users
+opens on its own estate rung, checked on the root object: ``can_expand_members``, and a caller without it is refused 403
+for the whole call.
 
 What may be asked is closed: a check names a ``can_*`` permission or the ``member`` a gate checks, never a role such
-as ``owner`` or ``writer`` and never a decision rung; list-users expands only a membership userset; governed
-answers only for ``table:`` objects. Anything else is 400.
+as ``owner`` or ``writer`` and never a decision rung; list-users expands only a membership userset. Anything else is 400.
 
 A check may name tables by name as well as objects by id ([[LH-531]]): every grant is held by a table's uuid (ADR 0173
 §8), and a producer's event names its tables only. The catalog is the one resolver of a name, so the door resolves each
@@ -32,7 +30,6 @@ import logging
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends
-from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError, UnauthenticatedError
 from openfga_sdk import OpenFgaClient
 
@@ -41,7 +38,6 @@ from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken
 from catalog.core.identifiers import parse_identifier, require_names
-from catalog.services import table_claims
 from catalog.services.object_uuids import UnidentifiedObjectError
 from lakehouse.governed import fga_ids, fga_model, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -49,19 +45,12 @@ from lakehouse.governed.decider import (
     DECISIONS_PREFIX,
     DecisionCheck,
     DecisionCheckResult,
-    DecisionGoverned,
-    DecisionGovernedResult,
     DecisionListUsers,
     DecisionListUsersResult,
-    DecisionLocate,
-    DecisionLocateResult,
     TableDecision,
 )
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.settings import FgaSettings
-from lakehouse.lancekit.base_refs import names_a_location
-from lakehouse.records import location_claims
-from lakehouse.records.location_claims import ClaimStore
 
 
 log = logging.getLogger(__name__)
@@ -72,7 +61,7 @@ _SCOPE: Final = "can_decide_access"
 
 #: The permissions that open the door's routes and grant its scope, which no route may be asked about: a check-only
 #: service has no business learning which services may decide, or who may make one.
-_DECISION_PERMISSIONS: Final = frozenset({_SCOPE, "can_grant_decider", "can_expand_members", "can_probe_governance"})
+_DECISION_PERMISSIONS: Final = frozenset({_SCOPE, "can_grant_decider", "can_expand_members"})
 
 #: The relation a check may name besides the `can_*` permissions: the `project#member` a notifier re-checks at
 #: delivery. Every other role (`owner`, `writer`, `reader`, `admin`, `operator`, the decision roles) is refused, so a
@@ -82,9 +71,6 @@ _DECIDABLE_ROLES: Final = frozenset({"member"})
 
 #: The usersets list-users may expand: the groups a task or a grant names, resolved to the people in them.
 _EXPANDABLE_USERSETS: Final = frozenset({("role", "assignee"), ("project", "member")})
-
-#: The object types `governed` answers for: the datasets lineage records.
-_PROBEABLE_TYPES: Final = frozenset({"table"})
 
 
 def _is_decidable(relation: str) -> bool:
@@ -118,11 +104,6 @@ async def _require(context: AuthzContext, *, permission: str) -> None:
 async def require_can_expand_members(context: AuthzContextDep) -> None:
     """The list-users route's gate: the caller is a `member_expander`."""
     await _require(context, permission="can_expand_members")
-
-
-async def require_can_probe_governance(context: AuthzContextDep) -> None:
-    """The governed route's gate: the caller is a `governance_prober`."""
-    await _require(context, permission="can_probe_governance")
 
 
 async def _wired_client(client: FgaClientDep) -> OpenFgaClient:
@@ -261,68 +242,3 @@ async def decide_list_users(client: WiredFgaClient, token: CurrentToken, body: D
         raise
     audit(AuditAction.AUTHZ_DECISION, AuditOutcome.SUCCESS, subject=caller, route="list-users", users=",".join(users), delivered=len(users), **asked)
     return DecisionListUsersResult(users=users)
-
-
-@management_router.post("/governed", dependencies=[Depends(require_can_probe_governance)])
-async def decide_governed(client: WiredFgaClient, token: CurrentToken, body: DecisionGoverned) -> DecisionGovernedResult:
-    """Whether any tuple names each ``table:`` object: a refusal on an object nothing governs can never be granted away."""
-    caller = caller_subject(token)
-    asked = {"objects": ",".join(body.objects)}
-    if foreign := sorted(o for o in body.objects if o.partition(":")[0] not in _PROBEABLE_TYPES):
-        raise _refused(caller, "governed", f"governed answers for {', '.join(sorted(_PROBEABLE_TYPES))} objects only, not {', '.join(foreign[:5])}", **asked)
-    try:
-        # A name that is no object id holds no tuple, and reading it would fail the read.
-        governed = {o: fga_ids.is_object_id(o) and bool(await fga_reads.read_object_tuples(client, o)) for o in body.objects}
-    except ServiceUnavailableError:
-        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, route="governed", reason="authz_unavailable", **asked)
-        raise
-    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.SUCCESS, subject=caller, route="governed", governed=",".join(o for o, g in governed.items() if g), **asked)
-    return DecisionGovernedResult(governed=governed)
-
-
-def _table_at(store: ClaimStore, location: str) -> str | None:
-    """The uuid of the table holding ``location``, or ``None`` where none does: a spelling that names no location, one no
-    claim holds, a released claim, and a data directory's claim, which records no uuid.
-
-    A recoverable drop keeps its table's claim (`lakehouse.records.location_claims`), so a trashed table's location still
-    answers the table: its grants decide what may be recorded about it, as they do by its name.
-    """
-    if not names_a_location(location):
-        return None
-    claim = location_claims.holder(store, location)
-    return claim.uuid if claim is not None else None
-
-
-@management_router.post("/locate", dependencies=[Depends(require_can_probe_governance)])
-async def decide_locate(token: CurrentToken, settings: SettingsDep, body: DecisionLocate) -> DecisionLocateResult:
-    """Which governed table each storage location holds, by the location claims every door that makes a table takes.
-
-    For lineage, which records an outside producer's event naming a dataset by its location (``s3://<bucket>`` and the
-    key) as well as by its name ([[LH-553]]): a location a table holds is that table, and its grants decide whether the
-    producer may record it, while one no table holds is the outside world. The fact is structural, like ``governed``'s,
-    so it answers to the same role. A claim that cannot be read (the store's error, a record that is no claim, a root the
-    conditional read does not serve: `lakehouse.storage.conditional_records`) is 503, never "holds none", which would exempt it. The
-    claims are the answer because the ``dir`` backend keeps no location exclusive (``lance_docs/ns_catalog/catalog/dir``
-    § Manifest Table Commits) and the claim store picks one holder (`lakehouse.records.location_claims`).
-    """
-    caller = caller_subject(token)
-    asked = {"locations": ",".join(body.locations)}
-    store = table_claims.claim_store(settings)
-    try:
-        located = {location: await run_in_threadpool(_table_at, store, location) for location in body.locations}
-    except (OSError, ValueError, NotImplementedError) as exc:
-        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, route="locate", reason="claims_unreadable", **asked)
-        log.error("decision_locate_unreadable", exc_info=True)
-        raise ServiceUnavailableError("the location claims cannot be read") from exc
-    audit(
-        AuditAction.AUTHZ_DECISION,
-        AuditOutcome.SUCCESS,
-        subject=caller,
-        route="locate",
-        located=",".join(loc for loc, uuid in located.items() if uuid),
-        **asked,
-    )
-    return DecisionLocateResult(located=located)
-
-
-#: Every route here is a management route; the spec prefix carries none.

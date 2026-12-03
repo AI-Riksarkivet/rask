@@ -2,8 +2,8 @@
 
 FastAPI reads and parses a route's body before it solves any of the route's dependencies (fastapi 0.165.0,
 ``routing.get_request_handler``), so a door whose bearer only a dependency checks buffers the whole body of a caller
-with no token before refusing it: lineage's intake parses a JSON body up to its cap, and an Arrow upload with no token
-holds one of the catalog's write seats for as long as it trickles in. :func:`judge_before_the_body` makes every route
+with no token before refusing it: a JSON door parses a body up to its cap, and an Arrow upload with no token holds one of
+the catalog's write seats for as long as it trickles in. :func:`judge_before_the_body` makes every route
 that depends on a service's authentication ``gate`` run the service's judge (:func:`caller_judge`) on the request
 first: a caller it refuses is answered then, its body never read, and the caller it admits is kept on the request, where
 the gate finds it (:func:`admitted_caller`) rather than judging again.

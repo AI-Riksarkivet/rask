@@ -82,7 +82,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, announces=lambda _operation: True, database=catalog_pool)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing(table: DoorTable, tmp_path: Path) -> None:
@@ -244,7 +244,7 @@ APPENDED_TO = ["db", "appended"]
 
 def _resolved(ns, tmp_path: Path, database: Database) -> DoorTable:  # noqa: ANN001
     """``APPENDED_TO`` as a door acts on it, resolved now."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), APPENDED_TO, announces=lambda _operation: True, database=database)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), APPENDED_TO, database=database)
 
 
 def _row(row: int) -> pa.Table:

@@ -582,7 +582,6 @@ def test_a_production_render_runs_no_store_the_platform_serves_and_dials_the_pla
 #: serves its probes alone, and its app is built with docs off.
 _DOCS_ENV_BY_WORKLOAD: dict[str, str] = {
     "catalog": "LANCE_REST_DOCS",
-    "lineage": "LINEAGE_DOCS",
 }
 
 
@@ -639,15 +638,14 @@ def test_the_chart_turns_docs_off_by_default_and_on_when_asked() -> None:
 #: Every lakehouse workload and the env var its own settings read the read-only window from, one per settings prefix.
 _READ_ONLY_ENV_BY_COMPONENT: dict[str, str] = {
     "catalog": "LANCE_MAINTENANCE_READ_ONLY",
-    "lineage": "LINEAGE_READ_ONLY",
     "maintenance-worker": "MAINTENANCE_READ_ONLY",
 }
 
 
 @pytest.mark.parametrize(("window", "rendered"), [pytest.param((), "false", id="default-off"), pytest.param(("readOnlyWindow=true",), "true", id="on")])
 def test_the_one_read_only_window_reaches_every_lakehouse_service(window: tuple[str, ...], rendered: str) -> None:
-    """One value in git puts the whole lakehouse in a read-only window: the catalog's doors and timers, maintenance's
-    worker and lineage's relay each read it from their own env, so a window set for one alone leaves the others writing."""
+    """One value in git puts the whole lakehouse in a read-only window: the catalog's doors and timers, and maintenance's
+    worker each read it from their own env, so a window set for one alone leaves the other writing."""
     docs = _rendered_docs(*window)
 
     assert {component: _env_by_component(docs, component).get(var) for component, var in _READ_ONLY_ENV_BY_COMPONENT.items()} == dict.fromkeys(
@@ -762,34 +760,6 @@ def _secret_refs(doc: object) -> list[str]:
         for value in doc:
             found.extend(_secret_refs(value))
     return found
-
-
-def test_maintenance_stages_its_lineage_events_into_the_prefix_the_relay_drains() -> None:
-    """Maintenance's lineage outbox is rendered, and names the prefix the lineage relay reads.
-
-    A pass's emit runs after its reclamation commits, so without staging a crash between the commit and the publish loses
-    the event. Staging is only durable because `lineage/api/relay.py` drains `LINEAGE_OUTBOX_URI` and re-publishes what it
-    finds: a worker staging anywhere else would write objects nothing on the estate reads, which looks exactly like
-    durability and is not. The catalog stages nothing there: its announcements are rows of its database (ADR 0230 §7).
-    """
-    docs = _rendered_docs()
-    worker_env = _env_by_component(docs, "maintenance-worker")
-    lineage_env = _env_by_component(docs, "lineage")
-    assert worker_env, "no maintenance worker Deployment rendered"
-
-    staged = worker_env.get("MAINTENANCE_LINEAGE_OUTBOX_URI", "")
-    assert staged, "the maintenance worker renders no MAINTENANCE_LINEAGE_OUTBOX_URI, so a crash between a pass's commit and its publish loses the event"
-    drained = lineage_env.get("LINEAGE_OUTBOX_URI", "")
-    assert staged == drained, (
-        f"maintenance stages to {staged!r} but the lineage relay drains {drained!r} — staged events would "
-        "sit in a prefix nothing re-ingests or re-publishes, which is indistinguishable from durability "
-        "until an outage"
-    )
-
-    # The pair is ONE mechanism behind ONE switch: staging with the drain off leaves objects nothing
-    # collects, so an operator turning the chain off must turn off both halves, not one.
-    off = _env_by_component(_rendered_docs("services.lineage.outbox.enabled=false"), "maintenance-worker")
-    assert "MAINTENANCE_LINEAGE_OUTBOX_URI" not in off, "services.lineage.outbox.enabled=false must also stop maintenance's staging (the drain is off with it)"
 
 
 def test_the_catalogs_pool_holds_a_connection_for_each_write_it_admits_at_once() -> None:

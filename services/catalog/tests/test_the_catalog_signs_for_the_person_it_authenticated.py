@@ -15,10 +15,8 @@ the connection to the bus is a recording stand-in, so what the verifier sees is 
 
 A SIGNER WITHOUT ITS KEY TAKES NO WRITE IT WOULD ANNOUNCE. A write's announcement is signed after its Lance commit, so a
 catalog that cannot sign refuses the write first, ServiceUnavailable, and commits nothing it could not announce
-([[XC-095]], owner 2026-10-17); the pod reports not ready meanwhile. The one write it still takes is one it never
-announces: a data write under the provenance namespace, whose rows are lineage's record of the announcements
-(`catalog.services.provenance_namespace`). An event it cannot sign is owed nowhere either, so the relay finds nothing of
-it to deliver.
+([[XC-095]], owner 2026-10-17); the pod reports not ready meanwhile. An event it cannot sign is owed nowhere either, so
+the relay finds nothing of it to deliver.
 
 A CONTROL EVENT THE BUS DID NOT TAKE IS DELIVERED BY THE RELAY AS THE CATALOG SIGNED IT. Every control event is a row the
 catalog owes the bus, signed when it is written: one whose change is a row of the catalog's database in that change's
@@ -45,7 +43,6 @@ from lance_namespace import (
     CreateNamespaceRequest,
     CreateTableRequest,
     DescribeTableRequest,
-    NamespaceExistsRequest,
     NamespaceNotFoundError,
     TableNotFoundError,
     connect,
@@ -79,8 +76,6 @@ PERSON = "dex~08a8684b-db88-4b73-90a9-3cd1661f5466"
 PERSON_USER = "user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466"
 ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 LINEAGE_TOPIC = "lineage.events.v1"
-#: The namespace the catalog keeps lineage's tables in, as the chart names it (`services.lineage.provenanceNamespace`).
-PROVENANCE = "lance_catalog$provenance"
 
 
 def _person(key: str) -> PersonPrincipal:
@@ -155,7 +150,6 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
         "RASK_BUS_URL": "nats://bus.test:4222",
         "RASK_BUS_USER": "catalog",
         "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
-        "LANCE_PROVENANCE_NAMESPACE": PROVENANCE,
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -479,21 +473,10 @@ def test_the_catalogs_readiness_shows_the_state_of_the_connection_it_publishes_o
 
 
 def _made_natively(root: Path, table: list[str]) -> None:
-    """``table`` made on the `dir` root directly, as nothing that announces would make it. Its namespace is made the same
-    way, except the provenance namespace, which the catalog makes itself at boot (`catalog.services.provenance_namespace`)
-    and which is waited for rather than raced: the `dir` backend answers a concurrent create 409 code 14."""
+    """``table`` made on the `dir` root directly, as nothing that announces would make it, in a namespace made the same
+    way."""
     namespace = connect("dir", {"root": str(root)})
-    if table[:-1] == PROVENANCE.split("$"):
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                namespace.namespace_exists(NamespaceExistsRequest(id=table[:-1]))
-                break
-            except NamespaceNotFoundError:
-                assert time.monotonic() < deadline, "the catalog never made its provenance namespace"
-                time.sleep(0.1)
-    else:
-        namespace.create_namespace(CreateNamespaceRequest(id=table[:-1]))
+    namespace.create_namespace(CreateNamespaceRequest(id=table[:-1]))
     namespace.create_table(CreateTableRequest(id=table), _rows())
     # The claim recording its uuid, which every table the catalog makes holds (ADR 0173 §6) and a write door records under.
     from catalog.core.config import get_settings
@@ -508,7 +491,7 @@ def _version(root: Path, table: list[str]) -> int | None:
 
     A root no write has reached holds no ``__manifest``, and the `dir` backend answers a read of a child namespace there
     NamespaceNotFoundError, so the table does not exist either. The catalog writes the warehouse root's index first from
-    a background boot task (its provenance namespace, `catalog.main._ensure_estate_namespaces`), so after a refused
+    a background boot task (the estate warehouse's row, `catalog.main._ensure_estate_warehouse`), so after a refused
     write the index may or may not exist yet when this reads.
     """
     try:
@@ -530,23 +513,22 @@ def _version(root: Path, table: list[str]) -> int | None:
             id="a-namespace-whose-name-holds-a-question-mark",
         ),
         pytest.param("POST", "/v1/table/lance_catalog$db$t/insert", ["lance_catalog", "db", "t"], (503, 17), 1, id="an-insert-it-would-announce"),
-        pytest.param("POST", f"/v1/table/{PROVENANCE}$feed/insert", [*PROVENANCE.split("$"), "feed"], (200, None), 2, id="an-insert-it-never-announces"),
         # A DELETE is a write whatever it names: a project named like a read action is not read as one.
         pytest.param("DELETE", "/management/v1/projects/list", ["list", "t"], (503, 17), None, id="a-delete-of-an-object-named-like-a-read"),
     ],
 )
-def test_a_catalog_without_its_key_takes_only_the_writes_it_never_announces(  # noqa: PLR0913 — the door and its expected answer, by case
+def test_a_catalog_without_its_key_takes_no_write(  # noqa: PLR0913 — the door and its expected answer, by case
     boot: Boot,
     bus: BusDouble,
     tmp_path: Path,
     method: str,
     door: str,
     table: list[str],
-    answer: tuple[int, int | None],
+    answer: tuple[int, int],
     version: int | None,
 ) -> None:
-    """A write it would announce is refused before it commits, so the table stays at its version and a namespace is never
-    made; lineage's own write under the provenance namespace, which it never announces, is served."""
+    """Every write is one it would announce, and each is refused before it commits, so the table stays at its version and
+    a namespace is never made."""
     client = boot(httpx.Response(500), None, _person(PERSON))
     if version is not None:
         _made_natively(tmp_path / "warehouse", table)
@@ -555,7 +537,7 @@ def test_a_catalog_without_its_key_takes_only_the_writes_it_never_announces(  # 
     readiness = client.get("/readyz")
     _relayed(client)
 
-    assert (written.status_code, written.json().get("code") if written.status_code != 200 else None) == answer, written.text
+    assert (written.status_code, written.json().get("code")) == answer, written.text
     assert _version(tmp_path / "warehouse", table) == version
     # Nothing at the door and nothing from the relay: an event the catalog could not sign is owed nowhere.
     assert bus.sent == [], f"a catalog without its key announced {len(bus.sent)} events"

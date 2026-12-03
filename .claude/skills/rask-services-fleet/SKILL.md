@@ -1,6 +1,6 @@
 ---
 name: rask-services-fleet
-description: The cluster route across rask's services — which service a public `/api/*` prefix reaches through the platform's Gateway (Gateway API HTTPRoutes the product chart renders: `rask.apiRoutes` and the console's `/`), the prefix rewrite, ports, and how the dev loops reach an edge. Use when an `/api/*` call returns a 404, 401, 403 or 5xx through the edge or from the console; when adding or moving an endpoint or a public prefix; when changing a port; or when wiring a service behind the Gateway.
+description: The cluster route across rask's services — which service a public `/api/*` prefix reaches through the platform's Gateway (Gateway API HTTPRoutes the product chart renders: `rask.apiRoutes` and the console's `/`), the public prefix the catalog strips itself, ports, and how the dev loops reach an edge. Use when an `/api/*` call returns a 404, 401, 403 or 5xx through the edge or from the console; when adding or moving an endpoint or a public prefix; when changing a port; or when wiring a service behind the Gateway.
 ---
 
 # rask services fleet (the cluster route + the services behind it)
@@ -25,15 +25,14 @@ For FastAPI app/router/lifespan idioms see `fastapi`. This skill is *only* the t
 
 ## The route table
 
-| Public prefix | Service | Port | Rewritten to (`URLRewrite` `ReplacePrefixMatch`) | Rendered by |
+| Public prefix | Service | Port | Path at the service | Rendered by |
 |---|---|---|---|---|
 | `/api/catalog/v1`, `/api/catalog/management/v1` | `<release>-catalog` | 2333 | unchanged; the catalog strips `/api/catalog` from the bytes as sent (`LANCE_PUBLIC_PATH_PREFIX`), since a rewrite would turn `%2B` and `%2F` into `+` and `/` ([[LH-526]]) | product chart (`rask.catalogPublicPrefix`) |
-| `/api/lineage/api/v1/lineage`, `/api/lineage/admin/dlq` | `<release>-lineage` | 8000 | `/api/v1/lineage`, `/admin/dlq` | product chart |
-| `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json` | each of the two | | as its row | product chart, `docs.enabled` only |
+| `<prefix>/docs`, `<prefix>/redoc`, `<prefix>/openapi.json` | the catalog | | as its row | product chart, `docs.enabled` only |
 | `/dex` | `<release>-dex` | 5556 | unchanged | product chart, dev Dex only |
 | `/` | `<release>-console` (the web pod) | 3000 (`console.port`) | unchanged | product chart (`console.enabled`) |
 
-Only Core `PathPrefix` matches and the `URLRewrite` filter are used, so any conformant implementation serves the
+Only Core `PathPrefix` matches are used, with no filter, so any conformant implementation serves the
 routes: kgateway (the intended production edge), Envoy Gateway, Istio, Cilium. On k3s it is the bundled Traefik
 with its Gateway provider switched on by `deploy/k3s/traefik-gateway.yaml` (a HelmChartConfig that
 `scripts/k3s-install.sh` drops into k3s's manifests dir): GatewayClass `traefik`, Gateway `traefik-gateway` in
@@ -46,8 +45,8 @@ connection to the bus), and no route runs a tick (each periodic tick is a timer 
 `lakehouse.timers`). The pod's port still admits any peer (ADR 0165), so the services guard their doors themselves, and
 only the probes answer a caller with no credential. A docs page (`docs.enabled`) names its schema, and the schema its server, by
 relative URL, so it works under any public prefix. **Adding a
-door at a service's root** is one path in its `rask.apiRoutes` row (`prefix`, `component`, `service`, `port`, `rewrite`
-true to land each path on itself, false to forward unchanged, `paths`); the offline render gate
+door at a service's root** is one path in its `rask.apiRoutes` row (`prefix`, `component`, `service`, `port`, `paths`,
+each forwarded unchanged); the offline render gate
 `tests/chart/test_the_cluster_route_names_one_backend_per_api_prefix.py` boots each app under its rendered env and fails
 until the row lists it. The same row also renders that
 component's `<release>-edge-<component>` NetworkPolicy, so the route and the admission cannot drift apart. The live
@@ -59,19 +58,17 @@ chart names no client.
 
 | Service | Port | Public prefix | What it is |
 |---|---|---|---|
-| **catalog** | 2333 | `/api/catalog` (its `/v1` and `/management/v1` doors) | the Lance Namespace REST catalog and the management doors (`rask-lance-catalog`) |
-| **lineage** | 8000 | `/api/lineage` (its intake and parks doors) | the OpenLineage intake, its record and edge list, and the forwarder (ADR 0158; the commit feed is the catalog's `GET /management/v1/commit-events`, ADR 0231) |
+| **catalog** | 2333 | `/api/catalog` (its `/v1` and `/management/v1` doors) | the Lance Namespace REST catalog and the management doors, among them the commit feed (`GET /management/v1/commit-events`) and a table's lineage (`upstream`, `downstream`, `provenance`, ADR 0231) (`rask-lance-catalog`) |
 | **maintenance** | 8001 (probes only) | none | the work-queue worker (each table's pass, the hourly audit, the daily scan, ADR 0198) and the write-event lane, one process (`python -m maintenance.worker`); it pulls its tasks, its fired schedules, the store's events and the commit announcements from NATS, and is reached by nothing but its probes |
 | **console** | 3000 | `/` | the console's static-file server (`serve.ts`), the lakehouse's own UI; calls no door itself (`rask-frontend`) |
 
 **The kubelet probes a port of the probes' own**, named `probes` on each container: 2334 on the catalog
-(`services.catalog.probesPort`, `LANCE_PROBES_PORT`), 8002 on lineage (`services.lineage.probesPort`,
-`LINEAGE_PROBES_PORT`) and the worker's 8001. `/livez` and `/readyz` are answered there from a thread of their own
+(`services.catalog.probesPort`, `LANCE_PROBES_PORT`) and the worker's 8001. `/livez` and `/readyz` are answered there from a thread of their own
 (`lakehouse.process.probe_server`), so a probe does not wait behind a burst of requests on the serving loop (measured
 2026-11-23, XC-204: 2.2 to 2.5 s on the serving port against under 0.3 s there), and `/livez` there fails once the
 serving loop has marked no beat for 30 s. The serving port answers the same two paths; no Service names the probes port.
 
-The lakehouse rows are `/api/catalog` and `/api/lineage`. There is no ingest row and no medallion row: the lakehouse
+The lakehouse's one row is `/api/catalog`. There is no ingest row and no medallion row: the lakehouse
 runs no ingest service, no stage and no training (ADR 0154, ADR 0155), and data enters through the catalog's
 namespace doors on `/api/catalog`. A user's pipeline that moves data between tables writes through those doors on its
 own compute.
@@ -96,13 +93,12 @@ service directly. See `rask-frontend`.
 
 1. **Only the catalog owns relational state.** The chart runs no database server: the platform's Postgres holds the
    catalog's database (ADR 0230, schema `rask`, applied by the release's migration Job) and OpenFGA's (the `postgres`
-   fixture in development, ADR 0228). Lineage keeps no database: its record,
-   edge list, outbox refusals and forwarder cursors are Lance tables in the catalog's provenance namespace, written and
-   read through the catalog's doors (ADR 0158), and the lineage graph is bring-your-own, fed by its forwarder.
+   fixture in development, ADR 0228). Provenance is rows of the catalog's database (ADR 0231),
+   and a lineage graph is a client's tool, which follows the catalog's commit feed.
 2. **Each service builds only its own `app.state` subset in its own lifespan.** Don't widen a lifespan to grab
    resources the service doesn't use.
 3. **Longest prefix wins, and there is NO `/api` catch-all.** Gateway API resolves overlapping `PathPrefix` matches
-   longest-first and matches path elements, so `/api/lineage` beats the console's `/`, and `/api/catalog` never matches
+   longest-first and matches path elements, so `/api/catalog` beats the console's `/`, and `/api/catalog` never matches
    `/api/catalogx`. An `/api/*` path no row names falls to the console's `/` rule, and the web pod's `serve.ts`
    answers `/api` and `/api/*` 404 `{"detail": "no route serves <path>"}` rather than the SPA, so a wrong prefix is
    visible. A new public prefix needs its own row.
@@ -130,8 +126,7 @@ service directly. See `rask-frontend`.
    namespace, and the service authenticates each request itself. The console's pod is admitted the same way on its one port (`<release>-edge-console`), and every
    egress allow leaves it out: its static server dials nothing.
 8. **No merged `/docs`.** Each service serves its own `/docs`, `/redoc` and `/openapi.json`, and only under
-   `docs.enabled` (off by default). Reached through the edge, a service's docs sit under its public prefix after the
-   row's rewrite.
+   `docs.enabled` (off by default). Reached through the edge, a service's docs sit under its public prefix.
 9. **The Gateway's limits are its policy, not the route's.** The platform's Gateway must allow request bodies of 64 MB
    (Arrow imports). A route cannot set it.
 

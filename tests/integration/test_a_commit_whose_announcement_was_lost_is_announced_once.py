@@ -2,8 +2,7 @@
 
 The catalog announces a write after its commit, as a row it owes the bus written in one transaction with the commit's
 provenance (ADR 0230 §7, ADR 0231), so a commit has both or neither. The reconcile judges a version announced by that
-provenance, the catalog's own rows, and reads no other service's table: here the catalog runs with no lineage service
-and no provenance namespace at all. A version with no provenance (a process that died between its commit and the row,
+provenance, the catalog's own rows, and reads no other service's table. A version with no provenance (a process that died between its commit and the row,
 staged by stopping the door's announcement) is announced by the tick under the run id derived from the commit, the event
 id the commit's row would hold, by that row's state: written owed and sent, audited once, its provenance recorded with
 it. A version whose row the catalog wrote is announced already, whatever the bus did with it since: one still owed is the
@@ -26,7 +25,7 @@ and an append on a branch, each of which would be counted unauthored or announce
 
 Driven over real sockets against the real catalog app on a real ``dir`` namespace and its database. The catalog
 authenticates every caller, alice through the loopback Dex, as a deployment's does. What stands in is the bus
-(:class:`_Bus`), which keeps every publish it took and refuses every one while it is away, the paging counters, recorded
+(:class:`CatalogBus`), which keeps every publish it took and refuses every one while it is away, the paging counters, recorded
 by doubles of their instruments, and three faults, each injected for one step: a door that stops after its commit, the
 store refusing one author record, and one version's transaction reading as none.
 """
@@ -41,7 +40,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final, override
+from typing import Any, Final
 
 import httpx
 import lance
@@ -54,13 +53,11 @@ from lance_namespace import DescribeTableRequest, DescribeTableResponse, Interna
 
 from catalog.services.owed_publisher import Delivery, OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.events.bus import BusUnavailableError
 from lakehouse.lancekit import manifest_wire
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.naming import UUID_PROPERTY
-from tests.bus_double import BusDouble, session_holding
-from tests.integration.lineage_app import catalog_tick, live_catalog
+from tests.integration.live_catalog import CatalogBus, catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
 from tests.traces import trace_id_of
 
@@ -72,32 +69,6 @@ _ALICE: Final = "dex~alice"
 #: The caller's own trace, as W3C Trace Context's example writes one.
 _TRACE: Final = "4bf92f3577b34da6a3ce929d0e0e4736"
 _TRACED: Final = {"traceparent": f"00-{_TRACE}-00f067aa0ba902b7-01"}
-
-
-class _Bus(BusDouble):
-    """The catalog's connection to the bus: while ``away`` every publish is refused, as by a bus that does not answer."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.away = False
-
-    @override
-    async def send(self, topic: str, body: bytes, *, message_id: str, timeout: float) -> None:
-        if self.away:
-            raise BusUnavailableError("this process is not connected to the bus")
-        await super().send(topic, body, message_id=message_id, timeout=timeout)
-
-
-def _catalog_bus(monkeypatch: pytest.MonkeyPatch) -> _Bus:
-    """Name the catalog of this test one :class:`_Bus`, on which it announces every write: called before
-    :func:`live_catalog`, whose lifespan then holds it in place of a connection."""
-    import catalog.main
-
-    bus = _Bus()
-    for name, value in {"LANCE_LINEAGE_EMIT_ENABLED": "true", "RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "catalog"}.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(catalog.main, "bus_session", session_holding(bus))
-    return bus
 
 
 @contextmanager
@@ -113,14 +84,13 @@ def _stopped_after_its_commit(monkeypatch: pytest.MonkeyPatch) -> Generator[None
 
 
 def _env(dex_issuer: Any, *, reconcile_period: str = "86400") -> dict[str, str]:  # noqa: ANN401 — the root conftest's DexIssuer
-    """A catalog alice is signed in to, with no provenance namespace, looking for a version at once (no grace)."""
+    """A catalog alice is signed in to, looking for a version at once (no grace)."""
     return {
         "LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0",
         # The reconciler runs, so doors file their commits; its own timer claims one window at the start and no other.
         "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": reconcile_period,
         # The relay of events owed, ticked here, sends what is owed at once.
         "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
-        "LANCE_PROVENANCE_NAMESPACE": "",
         "RASK_OIDC_ENABLED": "true",
         "RASK_OIDC_ISSUER": dex_issuer.issuer,
         "RASK_OIDC_AUDIENCE": "lance-catalog",
@@ -219,7 +189,7 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
     monkeypatch.setattr(commit_reconcile, "_reannounced", counted)
     monkeypatch.setattr(commit_authors, "_unrecorded", unrecorded)
     alice = {"Authorization": f"Bearer {dex_issuer.mint('alice', connector='local', audience='lance-catalog')}"}
-    bus = _catalog_bus(monkeypatch)
+    bus = catalog_bus(monkeypatch)
     with (
         live_catalog(tmp_path / "catalog", monkeypatch, **_env(dex_issuer)) as catalog_url,
         httpx.Client(base_url=catalog_url, headers=alice, timeout=60) as catalog,
@@ -423,11 +393,10 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
 @contextmanager
 def _governed_estate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, *, reconcile_period: str = "86400"
-) -> Generator[tuple[httpx.Client, str, _Bus]]:
-    """A catalog alice is signed in to, with no lineage service and no provenance namespace: the catalog's client, its url
-    and its bus. The reconciler looks for a version at once (no grace)."""
+) -> Generator[tuple[httpx.Client, str, CatalogBus]]:
+    """A catalog alice is signed in to: the catalog's client, its url and its bus. The reconciler looks for a version at once (no grace)."""
     alice = {"Authorization": f"Bearer {dex_issuer.mint('alice', connector='local', audience='lance-catalog')}"}
-    bus = _catalog_bus(monkeypatch)
+    bus = catalog_bus(monkeypatch)
     env = _env(dex_issuer, reconcile_period=reconcile_period)
     with live_catalog(tmp_path / "catalog", monkeypatch, **env) as catalog_url, httpx.Client(base_url=catalog_url, headers=alice, timeout=60) as catalog:
         yield catalog, catalog_url, bus

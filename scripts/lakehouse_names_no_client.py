@@ -34,12 +34,11 @@ ROOT = Path(__file__).resolve().parent.parent
 #: The lakehouse's workspace members: the root packages `.importlinter` names, by directory.
 LAKEHOUSE_MEMBERS = (
     "services/catalog",
-    "services/lineage",
     "services/maintenance",
     "packages/lakehouse",
 )
 #: The platform's development fixtures: stand-ins for what a platform team runs, none of them a client.
-PLATFORM_FIXTURES = ("dex", "external-secrets", "marquez", "nats", "observability", "openbao", "postgres", "registry", "rustfs")
+PLATFORM_FIXTURES = ("dex", "external-secrets", "nats", "observability", "openbao", "postgres", "registry", "rustfs")
 #: The lakehouse's console: the single-page app, its packages and its image.
 LAKEHOUSE_CONSOLE = ("frontend", ".docker/frontend.dockerfile")
 #: The rest of what the lakehouse deploys with: its chart, its image, the clusters it is installed on and every overlay

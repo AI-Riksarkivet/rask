@@ -103,13 +103,6 @@ nats:
   ca:
     configMap: rask-nats-ca
 
-services:
-  lineage:
-    forward:
-      # The development graph backend, the marquez fixture (deploy/fixtures/marquez): lineage forwards every event it
-      # records there, as it would to a platform's own (ADR 0158).
-      url: http://rask-marquez:5000
-
 # The edge on k3s is Traefik's Gateway provider (`make k3s-install` switches it on; deploy/k3s/traefik-gateway.yaml):
 # its `traefik-gateway` in kube-system, listener `web`, the same entrypoint the node's port 80 serves. uvicorn trusts the
 # forwarded chain from the pod CIDR it runs in.

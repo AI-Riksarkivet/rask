@@ -9,10 +9,9 @@ projected token file (`projected_token`), the OTLP exporters' session (`otlp_ide
 (`secrets`) and its signing key (`signing_key`); the object-store key pair a store credential is carried as is the
 store's (`lakehouse.storage.credential`). What a caller may do: OpenFGA (the six `fga_*` modules, one per
 job: the model as data, ids, resilience, provisioning, reads and writes; the model the chart writes is under `auth/`), the
-decision
-seam (`decider`) and the wiring a service's lifespan runs (`auth_lifespan`). The trail: `audit`.
+decision door's wire contract (`decider`) and the wiring a service's lifespan runs (`auth_lifespan`). The trail: `audit`.
 
-These modules are imported by the catalog, lineage and maintenance alike, and inside the library by the store and the
+These modules are imported by the catalog and maintenance alike, and inside the library by the store and the
 bus where they present the pod's identity; `.importlinter` names each importer. Nothing is exported here: an importer
 names the module that defines what it uses.
 """

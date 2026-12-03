@@ -54,7 +54,6 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
         store,
         ResolvedTable(segments=["db", "t"], location=uri),
         judge=record_judge(store),
-        announces=lambda _operation: True,
         file_commit=None,
         database=catalog_pool,
     )

@@ -67,7 +67,7 @@ from catalog.core.lineage_emit import CREATE_TABLE, OVERWRITE_TABLE, EmitFields,
 from catalog.core.lineage_metadata import build_lineage_metadata, stamp_lineage_metadata
 from catalog.core.modes import CreateMode
 from catalog.core.run_context import RunContext, RunInput
-from catalog.services import provenance, provenance_namespace, table_bases, table_claims
+from catalog.services import provenance, table_bases, table_claims
 from catalog.services.tables import creation, versions
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
@@ -233,7 +233,6 @@ async def create_governed_table(
             table_claims.claim_store(context.settings),
             overwritten,
             judge=declared_base_judge(context.settings, database),
-            announces=provenance_namespace.announcer(segments, context.settings),
             file_commit=door_commit_filer(context.settings),
             database=database,
         )
@@ -265,9 +264,8 @@ async def create_governed_table(
         registry=registry,
         holder=table_id,
         transaction_properties=run_context.commit_properties(run, author=created_by, operation=operation),
-        # The author the reconciler signs a lost announcement of this write for (ADR 0187); none for a write the emitter
-        # never announces, which keeps no record.
-        recorded_author=None if provenance_namespace.is_unannounced(namespace, operation, context.settings) else created_by,
+        # The author the reconciler signs a lost announcement of this write for (ADR 0187).
+        recorded_author=created_by,
         overwriting=overwriting,
         before_commit=before_commit,
         file_commit=door_commit_filer(context.settings),
@@ -284,8 +282,7 @@ async def create_governed_table(
     # it did not keep (a declaration that lost the race to the name) are taken back.
     table_uuid = await run_in_threadpool(table_claims.uuid_at, table_claims.claim_store(context.settings), response.location or "", segments)
     await grants.take_back_unless_kept(table_uuid)
-    # Record provenance authoritatively: the catalog knows the verified principal. Fire-and-forget
-    # (after the response, best-effort) so the lineage service can never block/fail a create. The
+    # Record provenance authoritatively: the catalog knows the verified principal. The
     # canonical id names the lineage Dataset as the catalog names the table, and the event carries the table's uuid,
     # which its OpenFGA object names (ADR 0173 §8, §10); the
     # run id is derived from the commit (`catalog.core.commit_ids`).

@@ -11,10 +11,9 @@ No run id is stamped: every announcement's run id is derived from its commit ([[
 ``catalog.core.commit_ids``), the table's uuid in ``lineage.dataset_id`` among its coordinates, so a stamp
 made before the commit could only name an id no announcement carries.
 
-**THE RESOLVABLE COORDINATE IS ``lineage.dataset_id``**, and the **creator stays recoverable** through
-it: the lineage service's FGA-gated ``/creator`` endpoint takes a DATASET name and reads that CREATED
-edge, which the static-metadata ingest writes exactly as the run-shaped create did. We deliberately do
-**not** stamp the creator's
+**THE RESOLVABLE COORDINATE IS ``lineage.dataset_id``**, the table's uuid, and the **creator stays
+recoverable** through it: the catalog's own record of the table's provenance names who created it, behind its
+grants. We deliberately do **not** stamp the creator's
 principal key into the file: it is identity/PII and the Lance file lives on object storage *outside* the
 OpenFGA boundary, so embedding it would leak the principal to anyone with raw bucket access. (#22 audit)
 """
@@ -22,8 +21,8 @@ OpenFGA boundary, so embedding it would leak the principal to anyone with raw bu
 import pyarrow as pa
 
 
-#: Schema-metadata keys; the lineage service / a consumer reads these straight off the Lance table. Only
-#: opaque coordinates — no identity/PII (the creator is resolved via the gated /creator endpoint).
+#: Schema-metadata keys; a consumer reads these straight off the Lance table. Only
+#: opaque coordinates — no identity/PII (the creator is resolved through the catalog's gated provenance).
 #: ``lineage.dataset_id`` is the table's uuid, which only the write that brings the table into being knows, so
 #: ``catalog.services.tables.creation.create_table`` stamps it there (ADR 0173 §10).
 _KEY_NAMESPACE = "lineage.namespace"

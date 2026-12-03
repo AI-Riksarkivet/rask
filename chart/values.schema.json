@@ -75,7 +75,7 @@
                             "additionalProperties": true
                         },
                         "egress": {
-                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the governed doors that verify a person's token (the catalog, lineage) to the platform's IdP at `issuer` and at each of `providers`, at the port a policy sees. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.",
+                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the governed doors that verify a person's token (the catalog) to the platform's IdP at `issuer` and at each of `providers`, at the port a policy sees. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.",
                             "type": "array"
                         },
                         "idpId": {
@@ -112,15 +112,15 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Renders CPU-based HPAs for catalog and lineage, whose Deployments then render no `replicas` (the HPA owns the count). Needs metrics-server; off by default.",
+                    "description": "Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Needs metrics-server; off by default.",
                     "type": "boolean"
                 },
                 "maxReplicas": {
-                    "description": "HPA maximum replicas for catalog and lineage.",
+                    "description": "HPA maximum replicas for the catalog.",
                     "type": "integer"
                 },
                 "minReplicas": {
-                    "description": "HPA minimum replicas for catalog and lineage.",
+                    "description": "HPA minimum replicas for the catalog.",
                     "type": "integer"
                 },
                 "scaleDownStabilizationSeconds": {
@@ -531,7 +531,7 @@
             "type": "object",
             "properties": {
                 "catalog": {
-                    "description": "Lakehouse image (catalog, lineage, maintenance, and the chart's Jobs and hooks): `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.",
+                    "description": "Lakehouse image (catalog, maintenance, and the chart's Jobs and hooks): `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.",
                     "type": "object",
                     "properties": {
                         "repository": {
@@ -613,7 +613,7 @@
                     "type": "integer"
                 },
                 "terminationGracePeriodSeconds": {
-                    "description": "Grace period in seconds of the pods whose requests answer at no deadline (the console, the issuer mirror); uvicorn's graceful-shutdown bound is this minus preStopSeconds and teardownSeconds. The catalog's and lineage's grace is derived instead: preStopSeconds + their `requestDeadlineSeconds` + teardownSeconds, so every request in flight when the pod is stopped is answered before SIGKILL.",
+                    "description": "Grace period in seconds of the pods whose requests answer at no deadline (the console, the issuer mirror); uvicorn's graceful-shutdown bound is this minus preStopSeconds and teardownSeconds. The catalog's grace is derived instead: preStopSeconds + its `requestDeadlineSeconds` + teardownSeconds, so every request in flight when the pod is stopped is answered before SIGKILL.",
                     "type": "integer"
                 }
             },
@@ -935,24 +935,6 @@
                                         }
                                     },
                                     "additionalProperties": false
-                                },
-                                "services.lineage.outbox.enabled": {
-                                    "type": "object",
-                                    "properties": {
-                                        "lineage": {
-                                            "type": "object",
-                                            "properties": {
-                                                "publish": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "string"
-                                                    }
-                                                }
-                                            },
-                                            "additionalProperties": false
-                                        }
-                                    },
-                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": true
@@ -1067,7 +1049,7 @@
                     "type": "string"
                 },
                 "bucket": {
-                    "description": "The lakehouse root bucket (catalog `LANCE_REST_ROOT`, warehouse registry, lineage outbox).",
+                    "description": "The lakehouse root bucket (catalog `LANCE_REST_ROOT`, warehouse registry).",
                     "type": "string"
                 },
                 "buckets": {
@@ -1075,7 +1057,7 @@
                     "type": "array"
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, lineage, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {
@@ -1117,10 +1099,6 @@
                                 },
                                 "catalog": {
                                     "description": "The role the catalog's token is exchanged for, for its own IO and every vend.",
-                                    "type": "string"
-                                },
-                                "lineage": {
-                                    "description": "The role lineage's token is exchanged for.",
                                     "type": "string"
                                 },
                                 "maintenance": {
@@ -1184,7 +1162,7 @@
                     "type": "string"
                 },
                 "logLevel": {
-                    "description": "`RASK_LOG_LEVEL` on every lakehouse container (the catalog, lineage, the maintenance worker, the issuer mirror and the OpenFGA model Job): the level the lakehouse's own loggers write at, to stdout and the OTLP log copy alike. A library's records stay at INFO or above, and the audit trail is armed by `auth.audit`, not by this.",
+                    "description": "`RASK_LOG_LEVEL` on every lakehouse container (the catalog, the maintenance worker, the issuer mirror and the OpenFGA model Job): the level the lakehouse's own loggers write at, to stdout and the OTLP log copy alike. A library's records stay at INFO or above, and the audit trail is armed by `auth.audit`, not by this.",
                     "type": "string",
                     "enum": [
                         "DEBUG",
@@ -1430,7 +1408,7 @@
             "additionalProperties": false
         },
         "readOnlyWindow": {
-            "description": "Puts the whole lakehouse in a read-only window: the catalog refuses writes and holds its timers, maintenance's worker takes no task, and lineage's relay is held. Flipping it rolls the three services.",
+            "description": "Puts the whole lakehouse in a read-only window: the catalog refuses writes and holds its timers, and maintenance's worker takes no task. Flipping it rolls both services.",
             "type": "boolean"
         },
         "resources": {
@@ -1469,37 +1447,6 @@
                 },
                 "default": {
                     "description": "CPU/memory requests and limits for every lakehouse app container that names no tier of its own (lance.resources).",
-                    "type": "object",
-                    "properties": {
-                        "limits": {
-                            "type": "object",
-                            "properties": {
-                                "cpu": {
-                                    "type": "string"
-                                },
-                                "memory": {
-                                    "type": "string"
-                                }
-                            },
-                            "additionalProperties": false
-                        },
-                        "requests": {
-                            "type": "object",
-                            "properties": {
-                                "cpu": {
-                                    "type": "string"
-                                },
-                                "memory": {
-                                    "type": "string"
-                                }
-                            },
-                            "additionalProperties": false
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "lineage": {
-                    "description": "CPU/memory requests and limits for lineage; requests sized so the HPA CPU target is meaningful.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -1628,139 +1575,6 @@
                             "type": "integer",
                             "maximum": 256,
                             "minimum": 6
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "lineage": {
-                    "type": "object",
-                    "properties": {
-                        "appId": {
-                            "description": "Lineage's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), its bus user and its OTel service.",
-                            "type": "string"
-                        },
-                        "deliveriesInFlight": {
-                            "description": "How many of lineage's bus deliveries may be unacknowledged at once (its durable consumer's `max_ack_pending`, and each replica's bound).",
-                            "type": "integer",
-                            "minimum": 1
-                        },
-                        "delivery": {
-                            "type": "object",
-                            "properties": {
-                                "ackWaitSeconds": {
-                                    "description": "The consumer's ack wait, in seconds: how long a delivery a dead replica held waits before another gets it. Lineage cuts a handling 10 s short of it, so the bus never delivers an event beneath a handling still running (LINEAGE_DELIVERY_ACK_WAIT_SECONDS).",
-                                    "type": "integer",
-                                    "minimum": 11
-                                },
-                                "attempts": {
-                                    "description": "Deliveries an event is handled on before lineage parks it (LINEAGE_DELIVERY_ATTEMPTS).",
-                                    "type": "integer",
-                                    "minimum": 1
-                                },
-                                "retrySeconds": {
-                                    "description": "Seconds a delivery lineage asks for again waits before the bus delivers it again (LINEAGE_DELIVERY_RETRY_SECONDS).",
-                                    "type": "integer",
-                                    "minimum": 0
-                                }
-                            },
-                            "additionalProperties": false
-                        },
-                        "eventsRetentionDays": {
-                            "description": "Days of arrival time lineage keeps a recorded event, pruned on the relay tick once the graph backend took it. 0 is unbounded.",
-                            "type": "integer"
-                        },
-                        "forward": {
-                            "type": "object",
-                            "properties": {
-                                "authSecret": {
-                                    "type": "object",
-                                    "properties": {
-                                        "key": {
-                                            "description": "Field of that secret the API key is under.",
-                                            "type": "string"
-                                        },
-                                        "name": {
-                                            "description": "Secret in the estate's secret store holding the backend's API key, sent as `Authorization: Bearer`: a secret name (lowercase letters, digits and `-`), since it is a path of lineage's store policy. Empty sends none.",
-                                            "type": "string"
-                                        }
-                                    },
-                                    "additionalProperties": false
-                                },
-                                "egress": {
-                                    "description": "NetworkPolicy egress rules ({to, ports}) admitting lineage to the graph backend at `url`, at the port a policy sees. Required under networkPolicy.enabled on a real deployment that sets `url`.",
-                                    "type": "array"
-                                },
-                                "endpoint": {
-                                    "description": "Path the events are POSTed to under `url` (the transport's `endpoint`).",
-                                    "type": "string"
-                                },
-                                "url": {
-                                    "description": "Base URL of the graph backend the relay forwards every recorded event to (the OpenLineage HTTP transport's `url`). Empty forwards nothing. https on a real deployment: the render refuses an http one.",
-                                    "type": "string"
-                                }
-                            },
-                            "additionalProperties": false
-                        },
-                        "maxBodyBytes": {
-                            "description": "Maximum request-body bytes on any lineage route (LINEAGE_MAX_BODY_BYTES), one OpenLineage event; larger bodies get 413 before a byte is read.",
-                            "type": "integer",
-                            "minimum": 1
-                        },
-                        "module": {
-                            "description": "uvicorn import path the lineage Deployment runs (templates/services.yaml).",
-                            "type": "string"
-                        },
-                        "outbox": {
-                            "type": "object",
-                            "properties": {
-                                "enabled": {
-                                    "description": "Maintenance stages each of its lineage events to `s3://\u003cobjectStore.bucket\u003e/_lineage_outbox` before publishing, drained by the relay. Requires relay.enabled.",
-                                    "type": "boolean"
-                                }
-                            },
-                            "additionalProperties": false
-                        },
-                        "port": {
-                            "description": "Container and Service port of the lineage service.",
-                            "type": "integer"
-                        },
-                        "probesPort": {
-                            "description": "Container port lineage answers the kubelet's `/livez` and `/readyz` on, from a thread of its own, so a probe does not wait behind requests (LINEAGE_PROBES_PORT). On no Service.",
-                            "type": "integer",
-                            "maximum": 65535,
-                            "minimum": 1
-                        },
-                        "provenanceNamespace": {
-                            "description": "Namespace the catalog keeps for lineage's feed and edge list (`LANCE_PROVENANCE_NAMESPACE`, `LINEAGE_PROVENANCE_NAMESPACE`): `lance_catalog$\u003cnamespace\u003e`, a namespace of the estate's own warehouse; the render refuses any other.",
-                            "type": "string"
-                        },
-                        "provenanceRetainVersions": {
-                            "description": "Versions maintenance keeps of each provenance table: the namespace's keep-last-N policy, written by the catalog at boot (`LANCE_PROVENANCE_RETAIN_VERSIONS`). Null declares none.",
-                            "type": "integer"
-                        },
-                        "relay": {
-                            "type": "object",
-                            "properties": {
-                                "enabled": {
-                                    "description": "Runs the relay's timer in each lineage replica: it drains the lineage outbox, forwards the feed and prunes it.",
-                                    "type": "boolean"
-                                },
-                                "periodSeconds": {
-                                    "description": "Seconds between two relay ticks (`LINEAGE_RELAY_PERIOD_SECONDS`); one replica runs each tick.",
-                                    "type": "integer",
-                                    "minimum": 1
-                                }
-                            },
-                            "additionalProperties": false
-                        },
-                        "replicas": {
-                            "description": "Replica count of lineage; its replicas share one durable consumer. More replicas add availability, not intake: the catalog bounds it.",
-                            "type": "integer"
-                        },
-                        "requestDeadlineSeconds": {
-                            "description": "Seconds a lineage request may run before its caller is answered 503 (code 17) while it runs on to its end (LINEAGE_REQUEST_DEADLINE_SECONDS, ADR 0203).",
-                            "type": "integer",
-                            "minimum": 1
                         }
                     },
                     "additionalProperties": false

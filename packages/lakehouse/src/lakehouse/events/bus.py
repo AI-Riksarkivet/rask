@@ -1,16 +1,14 @@
 """The lakehouse's one seam to the bus: a process's own connection to NATS JetStream, each event published on it once,
-whole, sized, traced and under a tight timeout, and each delivery taken on it and settled ([[XC-199]]).
+whole, sized, traced and under a tight timeout, and each stream it reads read on it by sequence ([[XC-199]]).
 
 EVERY PUBLISH SITE GOES THROUGH :func:`publish_event`, and no other lakehouse module publishes an event. nats-py is
 the client (maintenance's work queue, `maintenance.services.queue`, is the one other place that holds it, ADR 0198).
 
-A SERVICE TAKES ITS DELIVERIES ON THE SAME CONNECTION, by pulling. :meth:`Bus.consume` pulls a durable consumer the
-chart's stream Job declares, which the service binds to and never creates, and settles each message by the one rule
-`lakehouse.events.bus_delivery` states: acknowledged, asked for again after the lane's delay, or parked and ended. A pull
-consumer has no dead letter, so that rule is what ends a message. :meth:`Bus.follow` hands a process every message of
-a subject in the stream's order, read by sequence with no consumer on the bus: what each replica must see, and none
-may take from another. Both wait for a connection, and take up again on the next one when
-the bus ends theirs.
+A SERVICE READS ON THE SAME CONNECTION. :meth:`Bus.follow` hands a process every message of a subject in the stream's
+order, read by sequence with no consumer on the bus: what each replica must see, and none may take from another.
+:meth:`Bus.read` answers one page of a stream the same way. :func:`pull` asks a durable consumer the chart's stream Job
+declares for its next message, for the one caller that holds its own consumer (maintenance's work queue). The follow
+waits for a connection, and takes up again on the next one when the bus ends its own.
 
 A PROCESS CONNECTS AS ITS OWN BUS USER AND HOLDS NO BUS CREDENTIAL. The chart names the user (``RASK_BUS_USER``) and
 the file the kubelet writes the pod's ServiceAccount token to, for the bus's audience (``RASK_BUS_TOKEN_FILE``). Each
@@ -35,8 +33,8 @@ the messages it holds unsettled carried over, under the token the file holds the
 away then costs the rest of the session.
 
 THE CONNECTION IS KEPT BY A LOOP, NEVER AWAITED BY A START (:meth:`Bus.keep_connected`). A service must start, serve and
-stage its events while the bus is away, so nothing waits on the first connection: a publish with no connection fails at
-once, and its event stays in its outbox for the relay. The one wait is for a session being asked for again: a publish
+owe its events while the bus is away, so nothing waits on the first connection: a publish with no connection fails at
+once, and an event the catalog owes stays its row for the relay. The one wait is for a session being asked for again: a publish
 that meets it waits up to ``_RENEWED_WITHIN_SECONDS`` for the connection to be back. nats-py reconnects by itself through a short outage. Past that,
 or when the bus ends the session (its time ran out unasked, or the signer's key for the user was withdrawn: the client
 then closes for good), the loop opens a new client. So a process is never left with a closed client and a healthy face.
@@ -79,7 +77,7 @@ from opentelemetry.trace import Link, Span, SpanKind, StatusCode
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from lakehouse.events.bus_delivery import Delivery, Handle, Lane, Outcome, Park, Settlement, being_cancelled, envelope_of, judged
+from lakehouse.events.bus_delivery import Delivery, being_cancelled, envelope_of
 from lakehouse.events.bus_metrics import create_delivery_series, record_delivery, record_processing, record_publish, record_pull_failed, record_refusal
 from lakehouse.events.cloud_events import STRUCTURED_CONTENT_TYPE, TRACE_ATTRIBUTES, CloudEvent, trace_context
 from lakehouse.governed.projected_token import read_token_file
@@ -149,9 +147,9 @@ _PROCESSING: Final = frozendict({"messaging.system": "nats", "messaging.operatio
 #: The most of an envelope's id a span carries: the id is its publisher's own text.
 _MAX_ID_CHARS: Final = 200
 
-#: How long one pull waits on a consumer that holds nothing, and how long a pull the bus refused waits before the next.
+#: How long a follow the bus refused a read to waits before it reads again.
 _PULL_SECONDS: Final = 5.0
-#: How often a connection the keeper has not yet let go of is looked at again by a consumer waiting for the next.
+#: How often a connection the keeper has not yet let go of is looked at again by a follow waiting for the next.
 _NEXT_CONNECTION_SECONDS: Final = 0.5
 #: How long a readiness read waits for the first connection of a process that has held none, well inside the watch's
 #: own five-second budget for a read (`lakehouse.process.health`).
@@ -422,7 +420,7 @@ class Bus:
         self._reported = False
         #: What the bus itself has said during that outage, each fault once.
         self._said: set[str] = set()
-        #: Set while a connection is held, for the consumers waiting for one.
+        #: Set while a connection is held, for the follows waiting for one.
         self._held = asyncio.Event()
         #: Until when, on the loop's clock, a publish waits for the connection a renewal is bringing back.
         self._renewed_by = 0.0
@@ -581,27 +579,6 @@ class Bus:
             raise BusUnavailableError(f"the bus did not answer the read of {subject}: {type(exc).__name__}: {exc}"[:500]) from exc
         return StreamPage.of(after, end, messages)
 
-    async def consume(self, lane: Lane, handle: Handle, *, park: Park) -> None:
-        """Hand every message of ``lane``'s consumer to ``handle`` until cancelled, at most ``lane.in_flight`` at once,
-        and tell the bus what became of each (`lakehouse.events.bus_delivery.judged`).
-
-        The consumer is the chart's: this binds to it and creates nothing, and a consumer the bus does not hold yet is
-        asked for again until it does. A pull the bus refuses or drops is said once and asked again, and a connection
-        the bus ended is waited out: the consumer is pulled again on the next one, where it keeps every message this
-        process had not settled. Cancelled, it hands back at once what it was still handling, for another replica or
-        this one's next start.
-
-        Args:
-            lane: The consumer, and the numbers its deliveries are settled by.
-            handle: The service's handling of one delivery.
-            park: The lane's keeping of a delivery that is ended unhandled or refused.
-        """
-        create_delivery_series(lane.consumer, [Outcome.TAKEN, Outcome.AGAIN, Outcome.PARKED])
-        client: Client | None = None
-        while True:
-            client = await self._connection(after=client)
-            await self._pulled(client, lane, handle, park=park)
-
     async def follow(self, stream: str, subject: str, handle: Follow) -> None:
         """Hand every message published on ``subject`` from now on to ``handle``, one at a time and in the stream's
         order, until cancelled.
@@ -629,25 +606,6 @@ class Bus:
             if client is not None and client is not after and not client.is_closed:
                 return client
             await asyncio.sleep(_NEXT_CONNECTION_SECONDS)
-
-    async def _pulled(self, client: Client, lane: Lane, handle: Handle, *, park: Park) -> None:
-        """Pull ``lane``'s consumer on ``client`` until that connection has closed for good."""
-        handling: set[asyncio.Task[None]] = set()
-        consumer = _Pull(client, lane)
-        try:
-            while not client.is_closed:
-                _reaped(handling)
-                if len(handling) >= lane.in_flight:
-                    await asyncio.wait(handling, return_when=asyncio.FIRST_COMPLETED)
-                    continue
-                msg = await consumer.next()
-                if msg is not None:
-                    handling.add(asyncio.create_task(_settled(msg, lane, handle, park=park), name=f"bus-delivery-{lane.consumer}"))
-        finally:
-            for task in handling:
-                task.cancel()
-            # Waited for, so each has handed its message back before the connection its caller closes next is gone.
-            await asyncio.gather(*handling, return_exceptions=True)
 
     async def _followed(self, client: Client, following: _Followed, handle: Follow) -> int | None:
         """Follow on ``client`` until that connection has closed for good; the sequence of the last message handed on,
@@ -783,54 +741,12 @@ async def pull(client: Client, stream: str, consumer: str, *, wait: float, answe
     raise PullEndedError(f"the bus ended a pull on {stream}/{consumer} with {said}"[:300])
 
 
-class _Pull:
-    """One connection's pulls on a lane's consumer, one message at a time."""
-
-    def __init__(self, client: Client, lane: Lane) -> None:
-        self._client = client
-        self._lane = lane
-        #: The fault the outage in course was told of: a consumer the bus does not hold is asked for every few seconds.
-        self._said = ""
-
-    async def next(self) -> Msg | None:
-        """The next message, or None: an empty wait, or a pull the bus refused or dropped, which is said once and
-        waited out."""
-        lane = self._lane
-        try:
-            msg = await pull(self._client, lane.stream, lane.consumer, wait=_PULL_SECONDS)
-        except NatsError as exc:
-            self._said = _said_once(self._said, exc, "bus_pull_failed", stream=lane.stream, consumer=lane.consumer)
-            record_pull_failed(lane.consumer)
-            await asyncio.sleep(_PULL_SECONDS)
-            return None
-        if msg is not None:
-            self._said = ""
-        return msg
-
-
 def _said_once(said: str, exc: NatsError, event: str, **named: str) -> str:
     """Log ``exc`` under ``event`` unless it is the fault ``said`` already; the fault's text, to pass as ``said`` next."""
     text = f"{type(exc).__name__}: {exc}"[:300]
     if text != said:
         log.warning(event, extra={**named, "error": text})
     return text
-
-
-def _reaped(handling: set[asyncio.Task[None]]) -> None:
-    """Forget each handling that has ended. One that ended by what no settle answers (a native library's panic, or a
-    cancellation nobody asked of it) raises here, which ends the loop, and the loop's end the process
-    (`lakehouse.process.supervision`)."""
-    for task in [task for task in handling if task.done()]:
-        handling.discard(task)
-        if task.cancelled():
-            # Its result would raise CancelledError into the loop, whose end a supervisor would then read as a stop it
-            # asked for.
-            raise RuntimeError(f"a handling of {task.get_name()} was cancelled while its lane runs")
-        task.result()
-
-
-def _delivery_of(msg: Msg) -> Delivery:
-    return Delivery(subject=msg.subject, body=msg.data, sequence=msg.metadata.sequence.stream, attempt=msg.metadata.num_delivered or 1)
 
 
 @contextmanager
@@ -868,46 +784,6 @@ def processing(subject: str, envelope: Mapping[str, object], *, consumer: str | 
             yield span
         finally:
             record_processing(attributes, perf_counter() - started)
-
-
-async def _settled(msg: Msg, lane: Lane, handle: Handle, *, park: Park) -> None:
-    """Handle one message of ``lane`` as a span of the trace it was published under, and tell the bus how it was
-    settled. A settle the bus does not take is said, and the message comes again after the consumer's ack wait.
-    Cancelled, the message is handed back at once."""
-    delivery = _delivery_of(msg)
-    with processing(delivery.subject, delivery.envelope() or {}, consumer=lane.consumer) as span:
-        try:
-            settlement = await judged(delivery, lane, handle, park=park)
-        except asyncio.CancelledError:
-            await _handed_back(msg)
-            raise
-        if settlement.outcome is Outcome.PARKED:
-            span.set_status(StatusCode.ERROR, "the delivery was parked")
-    try:
-        await _tell(msg, settlement)
-    except NatsError as exc:
-        log.warning("bus_delivery_unsettled", extra={"consumer": lane.consumer, "sequence": delivery.sequence, "error": f"{type(exc).__name__}: {exc}"[:300]})
-        return
-    record_delivery(lane.consumer, settlement.outcome)
-
-
-async def _tell(msg: Msg, settlement: Settlement) -> None:
-    """Tell the bus what became of ``msg``: acknowledged, to be delivered again after a delay, or ended."""
-    match settlement.outcome:
-        case Outcome.TAKEN:
-            await msg.ack()
-        case Outcome.AGAIN:
-            await msg.nak(delay=settlement.delay_seconds)
-        case Outcome.PARKED:
-            await msg.term()
-
-
-async def _handed_back(msg: Msg) -> None:
-    """Ask for ``msg`` again at once, as its handling is cut by the process stopping; a bus that does not take the ask
-    delivers it again after the consumer's ack wait."""
-    with suppress(NatsError, TimeoutError):
-        async with asyncio.timeout(_CLOSE_SECONDS):
-            await msg.nak()
 
 
 async def _handed_on(delivery: Delivery, handle: Follow) -> None:
@@ -1121,8 +997,8 @@ async def bus_session(loops: Supervisor, settings: BusSettings | None = None) ->
 
 
 def bus_dependency(bus: Bus | None) -> list[Dependency]:
-    """The bus the chart names this process, reported and never gating, since every announcement it carries is staged
-    in an outbox first and the bus keeps what a consumer could not take; nothing for a process named no bus.
+    """The bus the chart names this process, reported and never gating, since every announcement the catalog owes is a
+    row of its database first and the bus keeps what a consumer could not take; nothing for a process named no bus.
 
     The verdict is the state of this process's own connection: a closed or reconnecting client is the bus being away
     for this process, whatever a fresh connection would be told.

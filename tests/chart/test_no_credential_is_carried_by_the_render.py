@@ -90,11 +90,6 @@ def test_a_credential_passed_as_a_value_is_refused_naming_it() -> None:
             id="the-platforms-telemetry-backend-over-http",
         ),
         pytest.param(
-            ("--set-string", "services.lineage.forward.url=http://graph.example.com"),
-            "services.lineage.forward.url=http://graph.example.com is not https",
-            id="the-platforms-graph-backend-over-http",
-        ),
-        pytest.param(
             ("--set-string", "openbao.externalAddr=http://vault.example.com:8200"),
             'openbao.externalAddr is "http://vault.example.com:8200": every service sends its ServiceAccount token',
             id="the-platforms-secret-store-over-http",

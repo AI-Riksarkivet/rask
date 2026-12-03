@@ -43,8 +43,8 @@ _DATA_CONTENT_TYPE: Final = "application/json"
 #: attribute is required, and a relay must be able to deliver whatever its feed recorded.
 _LINEAGE_SOURCE: Final = "rask/lineage"
 _LINEAGE_DATASET_TYPE: Final = "rask.lineage.dataset.v1"
-#: The state a dataset change is identified under. It has happened by the time it is announced, and lineage's feed keeps
-#: its row under this state (`docs/COMMIT-EVENTS.md` § A dataset change).
+#: The state a dataset change is identified under. It has happened by the time it is announced, and a follower keys it
+#: under this state (`docs/COMMIT-EVENTS.md` § A dataset change).
 _DATASET_STATE: Final = "COMPLETE"
 #: OpenLineage's own state for a run event that declares no other transition.
 _UNDECLARED_STATE: Final = "OTHER"
@@ -96,14 +96,9 @@ class CloudEvent(BaseModel):
         return value
 
     def under_current_trace(self) -> CloudEvent:
-        """This envelope carrying the caller's trace context, the copy an outbox stages."""
+        """This envelope carrying the caller's trace context, the copy a row of events owed holds."""
         current = current_trace_context()
         return self.model_copy(update={"traceparent": current.get("traceparent"), "tracestate": current.get("tracestate")})
-
-    def with_trace_of(self, staged: CloudEvent) -> CloudEvent:
-        """This envelope carrying ``staged``'s trace context: a relay's envelope, derived from a staged event, kept in
-        the trace the event was staged under."""
-        return self.model_copy(update={"traceparent": staged.traceparent, "tracestate": staged.tracestate})
 
     def as_wire(self) -> dict[str, Any]:
         """The JSON object the bus carries: each attribute that is set, and ``data`` as it was given.
@@ -124,13 +119,13 @@ def trace_context(envelope: Mapping[str, object]) -> Context:
 def lineage_envelope(event: Mapping[str, Any]) -> CloudEvent:
     """The envelope of one OpenLineage event, a run's or a dataset change's, on the lineage topic.
 
-    Total over every event lineage's doors parse, since its relay delivers whatever a producer staged.
+    Total over every OpenLineage event, run or dataset change, whatever its producer built.
 
     Args:
         event: The event as its producer signed it.
 
     Returns:
-        The event under its identity and state (the key lineage's feed keeps a run's row under), from its ``producer``,
+        The event under its identity and state (the key a follower keeps a run's event under), from its ``producer``,
         about the one governed table it writes where it writes exactly one.
     """
     return CloudEvent(
@@ -168,7 +163,8 @@ def control_envelope(event: Mapping[str, Any]) -> CloudEvent:
 
 
 def _is_dataset_change(event: Mapping[str, Any]) -> bool:
-    """Whether lineage's doors read ``event`` as a dataset change rather than a run's event (`lineage.models.parse_event`)."""
+    """Whether ``event`` is a dataset change rather than a run's event: it names a dataset and no run, as OpenLineage's
+    `DatasetEvent` does."""
     return "dataset" in event and "run" not in event
 
 

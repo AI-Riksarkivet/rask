@@ -1,6 +1,6 @@
 """What a lakehouse service mounts when it boots with the environment the chart renders for its pod.
 
-Each app is built at import from its settings (`catalog.main`, `lineage.main`), so which cron ticks and docs routes it
+Each app is built at import from its settings (`catalog.main`), so which cron ticks and docs routes it
 mounts follows the env its Deployment names. The app is imported in a fresh interpreter under exactly that env: a
 worker that already imported the module under another env would answer with that one's routes.
 

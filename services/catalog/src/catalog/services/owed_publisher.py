@@ -157,7 +157,7 @@ class OwedPublisher:
         self._lineage_topic = lineage_topic
         #: The lineage lane's count of what did not reach the bus, which the lane's emitter and this publisher's sends of
         #: filed markers both count on.
-        self.lineage_undelivered = Undelivered("catalog", "lineage", description=_LINEAGE_UNDELIVERED, withheld=("unsigned", "derive", "unbuilt"), unowed=True)
+        self.lineage_undelivered = Undelivered("catalog", "lineage", description=_LINEAGE_UNDELIVERED, withheld=("unsigned", "derive", "unbuilt"), owed=True)
 
     async def publish(self, owed: OwedEvent) -> Exception | None:
         """Publish the row ``owed`` once; what kept the bus from taking it, ``None`` where it took it. Never raises."""

@@ -36,7 +36,7 @@ def test_every_door_trusts_the_named_issuer_and_only_the_dev_dex_is_reached_over
         for where, env in found
         if env.get("RASK_OIDC_ENABLED") == "true"
     }
-    assert {"Deployment/rask-catalog/catalog", "Deployment/rask-lineage/lineage"} <= doors.keys(), f"{overlay}: no governed door rendered: {sorted(doors)}"
+    assert {"Deployment/rask-catalog/catalog"} <= doors.keys(), f"{overlay}: no governed door rendered: {sorted(doors)}"
     assert set(doors.values()) == {door}, f"{overlay}: a door trusts something other than the named issuer: {doors}"
 
     if door[2] is None:

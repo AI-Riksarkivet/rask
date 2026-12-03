@@ -128,7 +128,7 @@ async def project_of(session: AsyncSession, warehouse_id: str) -> str | None:
     """The tenant owning warehouse ``warehouse_id``, or ``None`` for the estate's own warehouse or an id no warehouse holds.
 
     A name's project is its first segment's warehouse's ([[LH-593]]). Its consumers are the run rule's admin, a label's
-    project, a role grant's tenant, and lineage's ``rask_lance.project`` facet, where ``None`` costs an event its watchers
+    project, a role grant's tenant, and a lineage event's ``rask_lance.project`` facet, where ``None`` costs an event its watchers
     and never its author.
     """
     record = await get_warehouse(session, warehouse_id)

@@ -32,9 +32,9 @@ feed, `GET /management/v1/commit-events`, which a pipeline follows forward with 
 the contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md). The NATS topics the announcement travels on are internal to the
 estate.
 
-A pipeline emits its own OpenLineage run events (`POST /api/lineage/api/v1/lineage`, the OpenLineage HTTP transport's
-default path) for the work it does, and a notifier, a client the lakehouse does not run, targets a person from
-those events' `rask_author.sub` (the contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md#telling-people-the-notifier-contract)).
+A pipeline reports its own OpenLineage run events to a lineage tool of its own, which the lakehouse does not run and
+takes nothing from; what the lakehouse records of the pipeline's work is the run and inputs its commits name. A
+notifier, a client the lakehouse does not run, targets a person from the catalog's announcements' `rask_author.sub` (the contract is [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md#telling-people-the-notifier-contract)).
 
 ## What the catalog enforces
 

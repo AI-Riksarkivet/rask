@@ -1,9 +1,7 @@
 """Unit tests for catalog → lineage emission (P0 #3, ``catalog.core.lineage_emit``).
 
-Infra-free: the pure event builder is checked directly, the emitter's own building through a transport that keeps
-what it is handed, and a round-trip pins the wire contract
-the lineage service ingests (``RunEvent`` parses the emitted event; the ``create_table``
-operation string is shared by both sides).
+Infra-free: the pure event builder is checked directly, and the emitter's own building through a transport that keeps
+what it is handed. The wire is held to the OpenLineage schema by `tests/unit/test_openlineage_spec_conformance.py`.
 """
 
 import asyncio
@@ -29,7 +27,6 @@ from catalog.core.provenance_commits import Commit
 from catalog.core.run_context import RunContext
 from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids
 from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE
-from lineage.models import RunEvent
 from tests.catalog_settings import DATABASE
 from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
@@ -37,17 +34,6 @@ from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 #: The run a writer's pipeline names in its Context, a UUID as the spec's ``ParentRunFacet`` requires.
 _PIPELINE_RUN = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a42"
-
-
-def _parsed(event: dict):
-    """The event through lineage's own models, whichever shape it is.
-
-    A DDL change validates as `DatasetEvent` and a data write as `RunEvent`; a test that pins the
-    round trip is pinning that the CONSUMER can read what the producer emits, not which class it got.
-    """
-    from lineage.models import DatasetEvent
-
-    return DatasetEvent.model_validate(event) if "dataset" in event else RunEvent.model_validate(event)
 
 
 def _written(event: dict) -> dict:
@@ -144,10 +130,10 @@ def test_build_write_event_without_schema_omits_facet() -> None:
     assert "schema" not in _written(event).get("facets", {})
 
 
-def test_emitted_event_round_trips_into_lineage_model() -> None:
-    """The event the catalog emits must parse in the lineage service's RunEvent model, and its run carries no facet
-    beyond rask's own and the engine's: a catalog write is triggered by its caller and has no schedule time, so it
-    carries no ``nominalTime`` (ADR 0180)."""
+def test_a_write_event_names_its_operation_author_and_output_and_carries_no_schedule() -> None:
+    """The event the catalog emits names its operation and author on its run and the table it wrote as its output, and
+    its run carries no facet beyond rask's own and the engine's: a catalog write is triggered by its caller and has no
+    schedule time, so it carries no ``nominalTime`` (ADR 0180)."""
     event = build_write_event(
         table_id="alpha$raw$images",
         namespace="alpha$raw",
@@ -159,10 +145,9 @@ def test_emitted_event_round_trips_into_lineage_model() -> None:
         job_namespace="lance-catalog",
         commits_rows=True,
     )
-    parsed = _parsed(event)
-    assert parsed.operation == "create_table"
-    assert parsed.author == "alice"
-    assert parsed.outputs[0].name == "alpha$raw$images"
+    facets = event["run"]["facets"]
+    assert (facets["rask_lance"]["operation"], facets["rask_author"]["sub"]) == ("create_table", "alice")
+    assert [output["name"] for output in event["outputs"]] == ["alpha$raw$images"]
     assert set(event["run"]["facets"]) == {"rask_author", "rask_lance", "processing_engine"}
 
 
@@ -208,11 +193,10 @@ def test_emit_write_event_maps_segments_to_canonical_ids_and_awaits_inline() -> 
 
 
 def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_the_writers_run() -> None:
-    # A write derived from inputs names each at the version it consumed (the standard DatasetVersionDatasetFacet,
-    # which lineage records on the edge), and an input read off a branch names that branch, because a branch
-    # numbers its versions apart from main. The run the writer named is the event's standard `parent` run, and lineage
-    # records it on every edge as the run the writer's own tooling answers to: the event's own run id is the catalog's,
-    # derived from the commit.
+    # A write derived from inputs names each at the version it consumed (the standard DatasetVersionDatasetFacet), and an
+    # input read off a branch names that branch, because a branch numbers its versions apart from main. The run the
+    # writer named is the event's standard `parent` run, the run the writer's own tooling answers to: the event's own run
+    # id is the catalog's, derived from the commit.
     event = build_write_event(
         table_id="db$served",
         namespace="db",
@@ -233,15 +217,6 @@ def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_t
     on_main, on_branch = event["inputs"]
     assert (on_main["facets"]["version"]["datasetVersion"], "rask_lance" in on_main["facets"]) == ("4", False)
     assert (on_branch["facets"]["version"]["datasetVersion"], on_branch["facets"]["rask_lance"]["ref"]) == ("2", "draft")
-    from datetime import UTC, datetime
-
-    from lineage.services.provenance import edges_of
-
-    edges = edges_of(_parsed(event), received_at=datetime.now(UTC))
-    assert sorted((e["in_table"], e["in_version"], e["in_branch"], e["out_table"], e["out_version"], e["writer_run_id"]) for e in edges) == [
-        ("db$cleaned", 4, None, "db$served", 7, _PIPELINE_RUN),
-        ("db$review", 2, "draft", "db$served", 7, _PIPELINE_RUN),
-    ]
 
 
 def test_emit_write_event_carries_the_pinned_source_version_through() -> None:
@@ -272,7 +247,7 @@ def test_emit_write_event_root_table_has_empty_namespace() -> None:
 
 def test_build_write_event_drop_is_versionless_and_named_drop_table() -> None:
     # #7a: a drop records a VERSIONLESS run named drop_table — the dataset node persists as history
-    # (Marquez keeps dropped datasets too), so a reader can tell it was deleted, not just last-written.
+    # (an OpenLineage graph keeps dropped datasets too), so a reader can tell it was deleted, not just last-written.
     event = build_write_event(
         table_id="db$t",
         namespace="db",

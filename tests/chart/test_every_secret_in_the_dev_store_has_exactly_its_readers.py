@@ -65,8 +65,8 @@ _CREDS_PATH: Final = re.compile(r"^database/creds/[^/*]+$")
 #: The development Postgres's own provisioning Job, which sets each catalog role's password as the server's superuser.
 _PROVISION: Final = "Job/rask-postgres-provision-r1"
 _POSTGRES_CLIENTS: Final = frozenset({"StatefulSet/rask-postgres", "Deployment/rask-openfga", "Job/rask-openfga-migrate-<digest>", _PROVISION})
-_CATALOG_VERIFIERS: Final = frozenset({"catalog", "lineage", "maintenance"})
-_MAINTENANCE_VERIFIERS: Final = frozenset({"catalog", "lineage", "maintenance"})
+_CATALOG_VERIFIERS: Final = frozenset({"catalog", "maintenance"})
+_MAINTENANCE_VERIFIERS: Final = frozenset({"catalog", "maintenance"})
 
 #: secret -> {"store": identities whose login reads it, "pods": workloads given it by ESO}.
 EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
@@ -433,7 +433,7 @@ def test_each_services_store_token_may_ask_the_store_about_itself() -> None:
     policy grants that question: the roles carry no `default` policy, so the rendered one is what grants it."""
     chart = render(*DEFAULT_ARGS)
 
-    services = ("rask-catalog", "rask-lineage", "rask-maintenance")
+    services = ("rask-catalog", "rask-maintenance")
     policies, roles = _documents(chart, "policy-"), _documents(chart, "role-")
     about_itself = {name: {path: grant for path, grant in policies[name]["path"].items() if path.startswith("auth/")} for name in services}
     # Nothing else under `auth/`: a service logs in again and never renews, so its policy grants no renewal.
@@ -459,9 +459,7 @@ def test_a_private_ca_named_for_the_platform_store_reaches_every_reader_of_it() 
             )
     mounted = ("/etc/rask/secret-store-ca/ca.crt", ["/etc/rask/secret-store-ca"], [{"name": "platform-ca", "items": [{"key": "bundle.pem", "path": "ca.crt"}]}])
 
-    assert readers == dict.fromkeys(
-        ("Deployment/rask-catalog", "Deployment/rask-lineage", "Deployment/rask-maintenance-worker", "Job/rask-catalog-migrate-r1"), mounted
-    )
+    assert readers == dict.fromkeys(("Deployment/rask-catalog", "Deployment/rask-maintenance-worker", "Job/rask-catalog-migrate-r1"), mounted)
     assert secret_store["spec"]["provider"]["vault"].get("caProvider") == {"type": "ConfigMap", "name": "platform-ca", "key": "bundle.pem"}
 
 
@@ -511,14 +509,6 @@ def test_a_store_token_lifetime_a_service_would_refuse_fails_the_render(value: s
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_chart_text(REPO / "chart", *DEV_ESTATE, "--set-string", value)
     assert refusal in refused.value.stderr
-
-
-def test_a_forwarder_key_name_that_is_no_secret_name_is_refused() -> None:
-    """The one secret name an operator supplies is a path of lineage's store policy and a segment of the path lineage
-    reads: a wildcard there would hand lineage every secret in the store, so the render refuses what is no secret name."""
-    with pytest.raises(subprocess.CalledProcessError) as refused:
-        render_chart_text(REPO / "chart", *DEV_ESTATE, "--set-string", "services.lineage.forward.authSecret.name=*")
-    assert 'services.lineage.forward.authSecret.name: "*" is no secret name' in refused.value.stderr
 
 
 #: A client's store reader as a client's own values supply it (`openbao.externalReaders`): its bus user, a name of its

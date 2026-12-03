@@ -42,7 +42,6 @@ tested version of each from `deploy/fixtures/<name>` (each fixture's `fixture.en
 | **The IdP** | An https OIDC issuer; issues tokens with audience `auth.oidc.audience` (`rask-lakehouse`) to the clients it trusts, through `auth.oidc.audienceScope`; registers the console's public client (`console.oidc.clientId`, `rask-console`: PKCE, no secret, redirect `https://<host>/auth/callback`) | `auth.oidc.issuer`, `auth.oidc.idpId`, `auth.oidc.egress` (and `connectors`/`subjectClaims`/`providers` as its shape needs) | deployment.md § Development stand-ins, Dex fixture |
 | **OTLP gateway** | OTLP/HTTP, https; admits a token of `observability.identity.audience` (`rask-otlp`) signed by the cluster's issuer; routes the `lance.audit` instrumentation scope to a store that refuses unauthenticated writes and deletes | `observability.export.endpoint`, `observability.export.egress` | [ADR 0215](../adr/0215-each-service-exports-its-telemetry-to-the-platforms-gateway-as-itself.md); `deploy/fixtures/observability` |
 | **Alert evaluator** | Loads `deploy/alerting/rules.yml` (Prometheus rule-file format) | — | Prove the file with `make alert-rules-check` before loading |
-| **Lineage graph backend** (optional) | An OpenLineage HTTP endpoint, https | `services.lineage.forward.url`, `services.lineage.forward.egress` | Marquez in development (`deploy/fixtures/marquez`) |
 | **Argo CD** | Can read the chart registry and the platform's git | — | `scripts/gitops_from_empty.sh` pins v3.5.7 for its proof |
 
 Verify each by its own procedure before step 2. rask's own reading of each comes in step 7.
@@ -70,8 +69,8 @@ ConfigMap `rask-openfga-authn`, key `subjects` (deployment.md; on the prod overl
 
 | Document | Keys | Who provisions from it |
 |---|---|---|
-| `rask-secret-store-identities` | `role-<name>.json`, `policy-<name>.json` for `rask-catalog`, `rask-lineage`, `rask-maintenance` and ESO's `lance-infra` (`externalSecrets.role`) | The secret store's operator |
-| `rask-object-store-identities` | `rask-sa-catalog.json`, `rask-sa-lineage.json`, `rask-sa-maintenance.json` (one canned policy per workload) | The object store's operator |
+| `rask-secret-store-identities` | `role-<name>.json`, `policy-<name>.json` for `rask-catalog`, `rask-maintenance` and ESO's `lance-infra` (`externalSecrets.role`) | The secret store's operator |
+| `rask-object-store-identities` | `rask-sa-catalog.json`, `rask-sa-maintenance.json` (one canned policy per workload) | The object store's operator |
 | `rask-nats-permissions` | `permissions.json`: the audience, `sessionSeconds`, each session user's ServiceAccount, publish and subscribe lists | The bus signer's operator |
 | `rask-openfga-authn` | `subjects` | The OpenFGA operator |
 
@@ -86,7 +85,7 @@ Every row is the platform's procedure; the "Applied as" column gives the form th
 | 3.2 | For each signing identity (`rask-sa-catalog`, `rask-sa-maintenance`): `signing-public-<key>` (field `keys`: its public NKEY) **before** `signing-key-<key>` (field `seed`: its NKEY user seed). `nk -gen user -pubout` prints a pair | `bao kv put secret/signing-public-<key> keys=<public>`, then `bao kv put secret/signing-key-<key> seed=<seed>` | Both read back under the store's admin login | `signing-provisioned.yaml`: `EVENT SIGNING KEYS NOT PROVISIONED …` (lists the names) |
 | 3.3 | `commit-id-key` (field `key`): the catalog's key for deriving each announcement's run id; the dev seed writes 32 random bytes as 64 hex characters | `bao kv put secret/commit-id-key key=<64 hex>` | It reads back; the catalog's policy in 3.1 names `secret/data/commit-id-key` | None at render; the catalog's read fails at runtime |
 | 3.4 | `postgres` (field `password`): read by ESO into Secret `rask-infra-credentials` | `bao kv put secret/postgres password=<…>` | ExternalSecret `rask-infra-credentials` Ready after step 6 | None at render; the ExternalSecret stays not Ready |
-| 3.5 | `nats-user-monitor` and `nats-user-object-store` (fields `jwt`, `seed`), each issued by the bus's operator with its row of `nats.auth.users`; the signer admits each session user (`admin`, `catalog`, `lineage`, `maintenance`, `maintenance-worker`) by `rask-nats-permissions` | The platform's procedure (OPERATORS.md § 7 "Production") | The bus's `/connz?auth=true` in step 7 | `nats-provisioned.yaml`: `NATS USERS NOT PROVISIONED …` (lists the users) |
+| 3.5 | `nats-user-monitor` and `nats-user-object-store` (fields `jwt`, `seed`), each issued by the bus's operator with its row of `nats.auth.users`; the signer admits each session user (`admin`, `catalog`, `maintenance`, `maintenance-worker`) by `rask-nats-permissions` | The platform's procedure (OPERATORS.md § 7 "Production") | The bus's `/connz?auth=true` in step 7 | `nats-provisioned.yaml`: `NATS USERS NOT PROVISIONED …` (lists the users) |
 | 3.6 | The object store: the root bucket `objectStore.bucket` (`lance-catalog`) and any `objectStore.buckets`; the issuer trust for `objectStore.identity.audience`; each `rask-sa-<component>.json` as the policy for subject `system:serviceaccount:<ns>:rask-sa-<component>` (on AWS: an IAM OIDC provider and one role per account, named in `objectStore.identity.roleArns.<component>`) | The platform's procedure | After step 6, no `store_session_renewal_failed` in the catalog's log | None at render; every store session is refused |
 | 3.7 | Store events: every rask bucket delivers `s3:ObjectCreated:*` to `store.events` as the bus user `object-store`. Warehouse buckets the catalog creates later need the same (step 7 reads it) | The platform's procedure | Maintenance's hourly audit (step 7) | `object-store-events-provisioned.yaml`: `OBJECT STORE EVENTS NOT PROVISIONED …` |
 | 3.8 | OpenFGA admits the subjects from step 2, audience `rask-openfga`, issuer `auth.serviceAccountIssuer`; its datastore holds the `openfga` database | The platform's procedure | The `rask-openfga-model` Job's log in step 7 | None at render; the Job exits 1 on a 401/403 |
@@ -121,7 +120,7 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 | `observability.identity.audience` | default `rask-otlp`; match the gateway | `lance.otlpAudience` (required) |
 | `route.parentRefs` | `[{name: edge, namespace: kgateway-system, sectionName: https}]` | `route.yaml` |
 | `route.hostnames` | `[lance.example.com]` | `route.yaml` (real deployment) |
-| The egress of each platform endpoint (`lance.platformEgress`): `networkPolicy.apiServerEgress`, `auth.fgaEgress`, `openbao.egress`, `observability.export.egress`, `objectStore.egress`, `auth.oidc.egress`, `nats.egress`, and `services.lineage.forward.egress` when `forward.url` is set | `[{to: [{ipBlock: {cidr: <addr>/32}}], ports: [{protocol: TCP, port: <port>}]}]`, at the port a policy sees; the API server's endpoints from `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes` | `network-policy.yaml`: one message naming every empty one; `_helpers.tpl` refuses a rule with no `to` peers or a peer that admits everything |
+| The egress of each platform endpoint (`lance.platformEgress`): `networkPolicy.apiServerEgress`, `auth.fgaEgress`, `openbao.egress`, `observability.export.egress`, `objectStore.egress`, `auth.oidc.egress`, and `nats.egress` | `[{to: [{ipBlock: {cidr: <addr>/32}}], ports: [{protocol: TCP, port: <port>}]}]`, at the port a policy sees; the API server's endpoints from `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes` | `network-policy.yaml`: one message naming every empty one; `_helpers.tpl` refuses a rule with no `to` peers or a peer that admits everything |
 | The three attestations | step 3 | `signing-provisioned.yaml`, `nats-provisioned.yaml`, `object-store-events-provisioned.yaml` |
 | Images | none: the released chart pins `image.repository` and each image's digest (`scripts/pin_chart_release.py`); set `image.tags`/`image.digests` only to run another build, never `dev` | `_helpers.tpl` (`image.repository must be set`); `prod-credentials.yaml` refuses a `:dev` first-party image |
 
@@ -136,7 +135,6 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 | `forwardedAllowIps` | The Gateway data plane's pod CIDR (`*` is refused) |
 | `auth.serviceAccountIssuer` | The cluster's issuer from step 0, when not the default |
 | `console.oidc.clientId` | The console's public client at the IdP |
-| `services.lineage.forward.url` | The graph backend, https, if lineage forwards |
 | `backups.volumeSnapshot.enabled` | `false` with the platform's S3: values-prod sets `true`, and the CronJob it renders snapshots the development store's claim, which a production estate has none of (`chart/templates/backup-snapshot.yaml`) |
 | `externalSecrets.role` | ESO's role name, if the store's operator names it other than `lance-infra` |
 
@@ -151,8 +149,8 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
    ```
 
    It exits 0 only with every guard in the table at the end satisfied.
-2. Read the render: no `rask-openbao`, `rask-postgres`, `rask-openfga` or `rask-rustfs` object, and no `rask-infra-credentials` ExternalSecret; four Deployments
-   (`rask-catalog`, `rask-lineage`, `rask-maintenance-worker`, `rask-console`); the SecretStore `rask-vault` at your
+2. Read the render: no `rask-openbao`, `rask-postgres`, `rask-openfga` or `rask-rustfs` object, and no `rask-infra-credentials` ExternalSecret; three Deployments
+   (`rask-catalog`, `rask-maintenance-worker`, `rask-console`); the SecretStore `rask-vault` at your
    `openbao.externalAddr`; `deployment.environment.name=prod` on every service; a `rask-allow-*-egress` policy per
    platform endpoint carrying your addresses.
 3. `make prod-render-check` (`scripts/prod_render_check.sh`) asserts the overlay's posture (NetworkPolicy, PDBs,
@@ -215,18 +213,17 @@ The install is done when each row is observed, not when Argo CD reports Synced.
 
 | # | Read | Expect |
 |---|---|---|
-| 7.1 | The Application | `Synced` and `Healthy`; `kubectl -n <ns> get deploy` shows `rask-catalog` 2/2, `rask-lineage` 2/2, `rask-console` 2/2, `rask-maintenance-worker` Ready; `kubectl -n <ns> get externalsecret` Ready |
+| 7.1 | The Application | `Synced` and `Healthy`; `kubectl -n <ns> get deploy` shows `rask-catalog` 2/2, `rask-console` 2/2, `rask-maintenance-worker` Ready; `kubectl -n <ns> get externalsecret` Ready |
 | 7.2 | Secret store logins | Each service's log has `secret_store_logged_in`; repeat 3.1's per-role read-back now that the ServiceAccounts exist. A signer (catalog, maintenance) is Ready only while its own key is in its public list |
 | 7.3 | The bus | On the bus's monitoring port, `/connz?auth=true` lists each rask connection named by its bus user and none anonymous; the stream Job succeeded; the signer's own log names each decision |
 | 7.4 | OpenFGA | `rask-openfga-model`'s log says `wrote authorization model …` or `… already holds this image's model …` (or, on an empty store, that the catalog writes it at boot) |
 | 7.5 | The declaration converged | The catalog logs `declaration_converged` naming `project:default` and each declared object; `catalog.declaration_converge.failed` stays at 0; `GET /api/catalog/management/v1/projects/default` and `GET /api/catalog/management/v1/warehouses/<id>` answer `managed_by: "git"` (OPERATORS.md § 2) |
 | 7.6 | A governed write end to end | Signed in as `auth.bootstrapAdmin` with a token for `auth.oidc.audience`: create a namespace in a declared warehouse (`POST /api/catalog/v1/namespace/<warehouse>$<ns>/create`) and a table in it (`POST /api/catalog/v1/table/<warehouse>$<ns>$<table>/create`, Arrow IPC body; `docs/catalog-openapi.json`); `GET /api/catalog/management/v1/commit-events?table=<warehouse>$<ns>$<table>` then serves its announcement. The same create with no bearer is refused 401. Drop the scratch table and namespace afterwards |
-| 7.7 | Telemetry at the gateway | The gateway's store holds traces and metrics with `service.namespace=rask` and `deployment.environment.name=prod` from catalog, lineage and maintenance-worker; no export refused at the gateway |
+| 7.7 | Telemetry at the gateway | The gateway's store holds traces and metrics with `service.namespace=rask` and `deployment.environment.name=prod` from catalog and maintenance-worker; no export refused at the gateway |
 | 7.8 | The audit trail | The audit store holds `lance.audit` records for the declaration's grants (`access_tuple_write`, subject `system:declaration`); an unauthenticated write to that store is refused |
-| 7.9 | Lineage forwarding (if `forward.url`) | The graph backend shows 7.6's event; `LineageForwardStalled` and `LineageForwardRefused` stay quiet |
-| 7.10 | Store events | After maintenance's first hourly audit, `MaintenanceBucketWithoutStoreEvents` and `MaintenanceBucketStoreEventsUnknown` stay quiet; a warehouse bucket the catalog created in 7.5 that fires one is configured by 3.7's procedure |
-| 7.11 | Network isolation | From a pod in `<ns>` outside the secret store's client list, a request to the store's address times out (the negative probe `chart/templates/network-policy.yaml` names); from `rask-catalog` the same request answers |
-| 7.12 | Alerts | The evaluator has loaded `deploy/alerting/rules.yml` and none fires |
+| 7.9 | Store events | After maintenance's first hourly audit, `MaintenanceBucketWithoutStoreEvents` and `MaintenanceBucketStoreEventsUnknown` stay quiet; a warehouse bucket the catalog created in 7.5 that fires one is configured by 3.7's procedure |
+| 7.10 | Network isolation | From a pod in `<ns>` outside the secret store's client list, a request to the store's address times out (the negative probe `chart/templates/network-policy.yaml` names); from `rask-catalog` the same request answers |
+| 7.11 | Alerts | The evaluator has loaded `deploy/alerting/rules.yml` and none fires |
 
 ## 8 · After the install
 
@@ -253,5 +250,5 @@ refuses each of these, in the order a fresh `<env>.yaml` meets them:
 | `object-store-events-provisioned.yaml` | `objectStore.events.provisioned` false with the platform's S3 | Step 3.7 |
 | `_helpers.tpl` | Empty `observability.export.endpoint`, `observability.identity.audience`, `objectStore.externalEndpoint`, `openbao.externalAddr` (or http), `nats.url`, `auth.fgaApiUrl`, `auth.oidc.issuer` (or http), `auth.oidc.idpId`, `image.repository` | Step 4 |
 | `route.yaml` | Empty `route.parentRefs`; empty `route.hostnames` | Step 4 |
-| `prod-credentials.yaml` | The dev store, dev S3 or Dex on; auth off; a `:dev` first-party image; an http FGA, S3, vending, OTLP or lineage-forward address; a `nats.url` that is not `tls://` | Steps 4 and 5 |
+| `prod-credentials.yaml` | The dev store, dev S3 or Dex on; auth off; a `:dev` first-party image; an http FGA, S3, vending or OTLP address; a `nats.url` that is not `tls://` | Steps 4 and 5 |
 | `network-policy.yaml` | Any `lance.platformEgress` value left empty under `networkPolicy.enabled` | Step 4 |

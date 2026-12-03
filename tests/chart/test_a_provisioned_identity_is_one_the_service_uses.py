@@ -24,7 +24,6 @@ REPO = Path(__file__).resolve().parents[2]
 #: reaches the object store, with the control-root backup on as the development estate runs it.
 STORE_CLIENTS = {
     "Deployment/rask-catalog": ("catalog", "LANCE"),
-    "Deployment/rask-lineage": ("lineage", "LINEAGE"),
     "Deployment/rask-maintenance-worker": ("worker", "MAINTENANCE"),
     "CronJob/rask-control-root-backup": ("backup", "RASK"),
 }
@@ -92,7 +91,7 @@ def test_each_workload_presents_the_store_identity_the_chart_provisions_for_its_
 
 #: The lakehouse services whose doors verify a person's token. Maintenance has no human door: its worker serves only its
 #: probes.
-_LAKEHOUSE_DOORS = ("rask-catalog", "rask-lineage")
+_LAKEHOUSE_DOORS = ("rask-catalog",)
 
 
 def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it_trusts(tmp_path: Path) -> None:

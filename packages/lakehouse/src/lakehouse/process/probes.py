@@ -11,7 +11,7 @@ handler, which puts liveness on the blocking threadpool where it queues behind h
 work and fails exactly when the pod is busiest. One home, one shape, ``async def``.
 
 :func:`make_probes_router` takes the service's ``ready_check``: the verdicts the process keeps of its hard dependencies
-(lineage's feed, as its health watch last found it) or a fact worth reporting (the catalog's resolved namespace id),
+(its database, as its health watch last found it) or a fact worth reporting (the catalog's resolved namespace id),
 asked once the lifecycle gates pass.
 """
 

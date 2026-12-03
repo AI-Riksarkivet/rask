@@ -68,7 +68,7 @@ def ns(tmp_path: Path):
 
 def _door(ns, tmp_path: Path, table_id: list[str], database: Database) -> DoorTable:  # noqa: ANN001
     """``table_id`` as the blob door resolves it on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), table_id, announces=lambda _operation: True, database=database)
+    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), table_id, database=database)
 
 
 @pytest.fixture

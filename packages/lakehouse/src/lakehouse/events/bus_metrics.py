@@ -1,5 +1,5 @@
 """The bus instruments the lakehouse owns: how long each publish took and how it ended, each publish refused before
-anything was sent, and how each delivery a process took was settled and how long its handling took.
+anything was sent, and how each message a process followed was handled and how long its handling took.
 
 A PUBLISH IS MEASURED WHERE IT IS MADE (`lakehouse.events.bus.publish_event`). The process publishes on its own connection, so
 nothing else counts it. One histogram carries what an operator reads for a boundary: its count is the traffic, its
@@ -9,15 +9,15 @@ conventions (`messaging.client.operation.duration`), so a backend's stock messag
 A PUBLISH REFUSED BEFORE ANYTHING IS SENT is counted on its own as well (`bus.publish.refused`), by the rule that
 refused it: the claim-check guard is a contract an alert names, where the histogram would show only a `ValueError`.
 
-A DELIVERY IS COUNTED BY HOW IT WAS SETTLED (`bus.deliveries`), under the consumer it was taken from: taken, asked for
-again, parked, or, on a followed subject, failed. Each series is created at 0 when its consumer starts
+A DELIVERY IS COUNTED BY HOW ITS HANDLING ENDED (`bus.deliveries`), under the subject a process follows: taken, or
+failed. Each series is created at 0 when the follow starts
 (:func:`create_delivery_series`), since an alert over a counter reads its increase, and a series whose first sample is
 1 shows none. How long each handling took is its own histogram, under the messaging conventions' name for it
 (`messaging.process.duration`).
 
-AN ASK THE BUS REFUSED IS COUNTED (`bus.pulls.failed`), under the consumer asked for. A lane binds to a consumer the
-chart's stream Job declares and creates none, so a consumer or a stream the Job did not converge shows only here: the
-lane asks again without end and takes nothing.
+A READ THE BUS REFUSED IS COUNTED (`bus.pulls.failed`), under the followed subject. A follow reads a stream the chart's
+stream Job declares and creates none, so a stream the Job did not converge, or a permission the bus does not grant,
+shows only here: the follow asks again without end and takes nothing.
 
 NAMED `bus.*`: the instruments say what the lakehouse did, whichever client and broker carry it.
 """
@@ -51,13 +51,13 @@ _duration = _meter.create_histogram(
 _deliveries = _meter.create_counter(
     "bus.deliveries",
     unit="{message}",
-    description="Deliveries this process took from the bus, by the consumer they came from and how each was settled.",
+    description="Messages this process took from a followed subject, by the subject and how each one's handling ended.",
 )
 
 _pulls_failed = _meter.create_counter(
     "bus.pulls.failed",
     unit="{pull}",
-    description="Asks for a consumer's next message, or a followed subject's, that the bus refused or dropped, by consumer.",
+    description="Reads of a followed subject that the bus refused or dropped, by subject.",
 )
 
 _processing = _meter.create_histogram(
@@ -69,27 +69,25 @@ _processing = _meter.create_histogram(
 
 
 def create_delivery_series(consumer: str, outcomes: Iterable[str]) -> None:
-    """Create ``consumer``'s series of `bus.deliveries` at 0, one per outcome it can settle a delivery with, and its
-    series of `bus.pulls.failed`."""
+    """Create ``consumer``'s series of `bus.deliveries` at 0, one per outcome its handling can end with, and its series
+    of `bus.pulls.failed`."""
     for outcome in outcomes:
         _deliveries.add(0, {"lance.bus.consumer": consumer, "lance.bus.outcome": outcome})
     _pulls_failed.add(0, {"lance.bus.consumer": consumer})
 
 
 def record_pull_failed(consumer: str) -> None:
-    """Count one ask the bus refused or dropped: a consumer or stream it does not hold as the chart declares it, a
-    permission it does not grant, or a bus that did not answer. ``consumer`` as :func:`record_delivery` takes it."""
+    """Count one read the bus refused or dropped: a stream it does not hold as the chart declares it, a permission it
+    does not grant, or a bus that did not answer. ``consumer`` as :func:`record_delivery` takes it."""
     _pulls_failed.add(1, {"lance.bus.consumer": consumer})
 
 
 def record_delivery(consumer: str, outcome: str) -> None:
-    """Count one delivery settled.
+    """Count one followed message handled.
 
     Args:
-        consumer: The durable consumer it was taken from, or the subject a process follows: a chart value or a
-            constant, never a value off a message.
-        outcome: How it was settled, a closed set: `lakehouse.events.bus_delivery.Outcome`, or ``failed`` for a followed
-            message whose handling raised.
+        consumer: The subject a process follows: a chart value or a constant, never a value off a message.
+        outcome: How its handling ended, a closed set: ``taken``, or ``failed`` for one whose handling raised.
     """
     _deliveries.add(1, {"lance.bus.consumer": consumer, "lance.bus.outcome": outcome})
 

@@ -11,7 +11,7 @@ Postgres behind OpenFGA and the observability store are prerequisites (ADR 0153)
 The FastAPI services and the event plumbing hold no durable state; they can be killed, scaled, or
 re-imaged at any time with no data loss.
 
-- `catalog`, `lineage`, `maintenance` and the console's static-file server
+- `catalog`, `maintenance` and the console's static-file server
 - Dex (a prerequisite)
 
 These read their config from env / OpenBao and their data from the durable tier below. Rolling them is a
@@ -20,9 +20,9 @@ no-op for data.
 ### 2. Durable data — must persist + be backed up
 | Store | Holds | Persistence | Lifecycle |
 |-------|-------|-------------|-----------|
-| **Object store (S3)** | the **lakehouse** (Lance datasets), lineage's provenance tables (the commit feed and edge list, in the catalog's `lance_catalog$provenance` namespace), the lineage outbox, trash and the registries | the RustFS fixture's PVC in development; the platform's S3 in production | the permanent data asset — lives for months/years |
-| **Postgres** | OpenFGA's authz store | the platform's Postgres; in development the `postgres` fixture's PVC, with no backup | grows with history; permanent |
-| **NATS JetStream** | the catalog→lineage event buffer | PVC (`fileStore`) | transient (replay window); survives restart so no event is lost across a roll |
+| **Object store (S3)** | the **lakehouse** (Lance datasets), trash and the registries | the RustFS fixture's PVC in development; the platform's S3 in production | the permanent data asset — lives for months/years |
+| **Postgres** | OpenFGA's authz store, and the catalog's database: its governance records and the provenance of every announced commit (ADR 0230, ADR 0231) | the platform's Postgres; in development the `postgres` fixture's PVC, with no backup | grows with history; permanent |
+| **NATS JetStream** | the commit topic's stream (the commit feed a follower reads at the catalog) and the control and maintenance streams | PVC (`fileStore`) | transient (replay window); survives restart so no event is lost across a roll |
 | **Secret store** | secrets | none in the chart ([[XC-149]]): the platform's Vault or OpenBao in production (tier 3); the dev OpenBao fixture is in memory and its seed writes it again | permanent, the platform's |
 
 #### Object-store commit safety (conditional writes / CAS) — VALIDATED ✅
@@ -53,7 +53,7 @@ the apps at the external endpoint:
 
 | Service | Why external in prod | How (wired) |
 |---------|----------------------|-----|
-| **S3 lakehouse** | the permanent system of record; you want a managed, replicated, lifecycle-policied object store (AWS S3 / a multi-node RustFS or Ceph cluster) | `objectStore.enabled=false` + `objectStore.externalEndpoint=…` → catalog/lineage/maintenance + vending connect there |
+| **S3 lakehouse** | the permanent system of record; you want a managed, replicated, lifecycle-policied object store (AWS S3 / a multi-node RustFS or Ceph cluster) | `objectStore.enabled=false` + `objectStore.externalEndpoint=…` → catalog/maintenance + vending connect there |
 | **Postgres** | a managed DB for backups, HA, PITR | the chart runs none. With the platform's OpenFGA (`openfga.enabled=false`) it names none; with the chart's OpenFGA, `postgres.enabled=false` + `postgres.externalHost=…` (+ `postgres.user`/`postgres.database`) → OpenFGA's config file names it |
 | **OpenBao / secrets — app tier** | a hardened external Vault / cloud KMS | `openbao.enabled=false` + `openbao.externalAddr=…` → each service logs in to the external Vault itself, as its own ServiceAccount, and reads its secrets there (`RASK_SECRET_STORE_ADDR`, `lakehouse.governed.secrets`), and there is **no** plaintext-env fallback; the chart renders no store in any mode, and `openbao.egress` admits only the store's readers to it |
 | **infra-tier Secret** | the `infra-credentials` Secret (OpenFGA's config file, carrying the Postgres password OpenFGA and its migrate Job read; rendered only while the chart runs OpenFGA) and, on the dev store, `object-store-root` must come from the secret store, never from chart values | always synced from the store by the External Secrets Operator, a prerequisite (the render refuses a cluster without `external-secrets.io/v1`): `<release>-infra-credentials` from the store's `postgres` key (with `openfga.enabled`), with the OpenFGA DSN assembled from the fetched password; `<release>-object-store-root` with `objectStore.enabled` (`chart/templates/external-secrets.yaml`) |
@@ -80,9 +80,10 @@ The S3 store is permanent **infrastructure**; the *data within it* has a lifecyc
   purge, the orphan scan and cross-store reconcile in its hourly audit and daily scan, honouring protection. It rewrites no
   data: compaction and index builds are a bring-your-own job's, committed through `version/create` (ADR 0162).
 - **`gold` + the catalog's registered tables** are what downstream consumers are anchored to.
-- **The commit feed** is the commit topic's stream, kept `nats.streamMaxAgeSeconds` (default seven days); lineage's
-  record keeps `services.lineage.eventsRetentionDays` (default 7) of arrivals, pruned on the relay tick; the long-lived
-  lineage graph is the forwarded backend's (`services.lineage.forward.url`).
+- **The commit feed** is the commit topic's stream, kept `nats.streamMaxAgeSeconds` (default seven days). Provenance
+  is kept for good as rows of the catalog's database (a declared input is never deleted, ADR 0231), and answered at the
+  catalog's `upstream`, `downstream` and `provenance` doors; a lineage tool is a client's, which reads the feed with an
+  account of its own.
 
 So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that keeps history bounded.
 
@@ -95,8 +96,8 @@ So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that 
   principals, and each kind ADR 0230 moves) are in no control-root backup.
 - **The secret store** — the platform's own backup; secrets are also re-derivable from the source of truth the
   operator populates from. The dev OpenBao fixture holds nothing its seed cannot write again.
-- **NATS** — transient; no backup needed (lineage's insert-only merges mean a replayed event lands no second
-  row).
+- **NATS** — transient; no backup needed (a follower identifies an event by its id, so a replayed event is read
+  once).
 
 **Known open gaps in the in-cluster path** (accept the loss window or externalize — see
 [docs/adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md "P4/P7"](adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md) and [RUNBOOK-restore.md](runbooks/RUNBOOK-restore.md)):

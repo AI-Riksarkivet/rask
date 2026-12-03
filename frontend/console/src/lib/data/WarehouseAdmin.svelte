@@ -39,8 +39,8 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
-	/** The estate's own warehouse, which the root listing answers and the registry does not: it holds
-	 *  the lakehouse's own namespaces, belongs to no project and has no row, so it carries its id alone. */
+	/** The estate's own warehouse, which the root listing answers and the registry does not: it lies on
+	 *  the catalog's own root, belongs to no project and has no row, so it carries its id alone. */
 	type EstateRow = { id: string; estate: true };
 	/** A registered warehouse, or the estate's own. */
 	type Row = (Warehouse & { estate?: false }) | EstateRow;
@@ -74,10 +74,10 @@
 		}
 	}
 
-	// The CONTROL cursor, not the lineage one, and this is the surface that shows why the distinction is
-	// real: provisioning or deactivating a warehouse writes no dataset and
-	// therefore emits no lineage event — the lineage cursor would never move for any of it. Warehouse
-	// lifecycle is a catalog control-plane change, so that is the feed that reports it.
+	// The CONTROL cursor, not the commit one, and this is the surface that shows why the distinction is
+	// real: provisioning or deactivating a warehouse writes no dataset and therefore announces no commit,
+	// so the commit cursor would never move for any of it. Warehouse lifecycle is a catalog
+	// control-plane change, so that is the feed that reports it.
 	//
 	// The control feed is estate-admin gated (`can_observe_events` on the FGA root) while these READS are
 	// open to any signed-in user, so a non-admin simply never ticks: they get the initial read plus the
@@ -366,9 +366,9 @@
 >
 	{#if drawerRow?.estate}
 		<p class="mut">
-			The estate’s own warehouse holds the lakehouse’s own namespaces (its provenance). It belongs
-			to no project and has no registry record, so it has no bucket, status or lifecycle to show
-			here, and it cannot be deactivated or deleted.
+			The estate’s own warehouse lies on the catalog’s own root. It belongs to no project and has no
+			registry record, so it has no bucket, status or lifecycle to show here, and it cannot be
+			deactivated or deleted.
 		</p>
 		<div class="jumps">
 			<Button

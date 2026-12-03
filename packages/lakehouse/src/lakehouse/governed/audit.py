@@ -102,8 +102,6 @@ class AuditAction(StrEnum):
     ERASURE_HIDDEN_BRANCH_PURGED = "erasure_hidden_branch_purged"
     ERASURE_OBLIGATION_VERIFIED = "erasure_obligation_verified"
     EXPIRE_VERSIONS = "expire_versions"
-    DLQ_REPLAY = "dlq_replay"
-    DLQ_PARKED_REPLAY = "dlq_parked_replay"
     CLONE_ENDING_FINISH = "clone_ending_finish"
     TRASH_RELEASE = "trash_release"
     TRASH_END = "trash_end"

@@ -9,7 +9,7 @@ TWO DEFECTS, and the second is the one that made the first survive.
 `docs_url`/`openapi_url` at all, so FastAPI's defaults stand and `/docs`, `/redoc` and `/openapi.json`
 are served.
 
-**The default.** Catalog, lineage, medallion and maintenance DO carry a `docs_enabled` flag — and it
+**The default.** Catalog, medallion and maintenance DO carry a `docs_enabled` flag — and it
 defaults to `True`, with no deployment path setting it: `grep -rn DOCS chart/ .docker/ scripts/`
 matches nothing but an unrelated `_DOCS = _ROOT / "docs"`. A flag nobody sets is the default, and a
 security default that every deployment must remember to turn OFF is one nobody turns off.
@@ -39,13 +39,12 @@ REPO = Path(__file__).resolve().parents[2]
 #: three of them stayed ungated while four siblings carried a flag. A client's app is its own suite's to gate.
 ENTRYPOINTS: list[tuple[str, str]] = [
     ("catalog.main", "app"),
-    ("lineage.main", "app"),
     ("maintenance.worker", "app"),
 ]
 
 #: The setting that opts each entrypoint's docs in, as its chart value `docs.enabled` renders it. Maintenance's worker
 #: serves its probes alone and has no such setting.
-DOCS_FLAGS = {"catalog.main": "LANCE_REST_DOCS", "lineage.main": "LINEAGE_DOCS"}
+DOCS_FLAGS = {"catalog.main": "LANCE_REST_DOCS"}
 
 _PROBE = """
 import importlib, json, re

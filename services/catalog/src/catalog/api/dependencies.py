@@ -25,7 +25,7 @@ from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, is
 from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
 from catalog.core.run_context import RunContext
 from catalog.core.vending import CredentialVendor
-from catalog.services import object_uuids, provenance_namespace, table_claims, warehouses
+from catalog.services import object_uuids, table_claims, warehouses
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable, ResolvedTable
@@ -515,14 +515,12 @@ async def get_door_table(ns: NamespaceDep, settings: SettingsDep, resolved: Reso
 
 
 def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable, *, database: Database) -> DoorTable:
-    """A door's table, answering whether a write of an operation on it is announced as the emitter judges it
-    (`catalog.services.provenance_namespace`), which decides whether its author is recorded (ADR 0187)."""
+    """A door's table, which records the author of each write it commits (ADR 0187)."""
     return DoorTable(
         ns,
         table_claims.claim_store(settings),
         resolved,
         judge=declared_base_judge(settings, database),
-        announces=provenance_namespace.announcer(resolved.segments, settings),
         file_commit=door_commit_filer(settings),
         database=database,
     )

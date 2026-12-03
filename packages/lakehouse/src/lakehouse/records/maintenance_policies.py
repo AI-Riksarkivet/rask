@@ -1,5 +1,5 @@
 """Maintenance policies (#50, ADR 0230): the catalog↔maintenance contract, so it lives in lakehouse. The catalog writes a
-policy (its owner-gated doors, and its provenance namespace's boot step) and maintenance reads the one that governs a
+policy (its owner-gated doors) and maintenance reads the one that governs a
 table, each in the catalog's database under a role of its own.
 
 Each policy is a row of ``rask.maintenance_policies`` (:class:`PolicyRow`), keyed by its kind and its key:

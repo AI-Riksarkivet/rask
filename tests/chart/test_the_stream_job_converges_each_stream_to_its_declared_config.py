@@ -99,23 +99,6 @@ def _run_declare(tmp_path: Path, *render_args: str) -> tuple[subprocess.Complete
 
 
 @pytest.mark.parametrize(
-    ("held", "begins"),
-    [pytest.param(None, 1, id="a-new-consumer-begins-at-the-first-message"), pytest.param(7, 7, id="a-held-consumer-keeps-its-start")],
-)
-def test_lineages_consumer_is_declared_at_the_start_it_holds_or_at_the_streams_first_message(tmp_path: Path, held: int | None, begins: int) -> None:
-    """JetStream refuses to change a consumer's start in place, so the Job declares `lineage-ingest` back at the start
-    the bus holds for it, and a consumer the bus does not hold yet begins at the stream's first message."""
-    if held is not None:
-        (tmp_path / "nats" / "held").mkdir(parents=True)
-        (tmp_path / "nats" / "held" / "LINEAGE-lineage-ingest.json").write_text(json.dumps({"durable_name": "lineage-ingest", "opt_start_seq": held}))
-
-    done, state = _run_declare(tmp_path)
-
-    declared = json.loads((state / "declared-LINEAGE-lineage-ingest.json").read_text()) if (state / "declared-LINEAGE-lineage-ingest.json").exists() else {}
-    assert (done.returncode, declared.get("opt_start_seq"), declared.get("deliver_policy")) == (0, begins, "by_start_sequence"), f"{done.stdout}{done.stderr}"
-
-
-@pytest.mark.parametrize(
     ("refusal", "exit_code", "reported"),
     [
         pytest.param("", 0, "stream LINEAGE: converged to the declared config", id="edited-in-place"),

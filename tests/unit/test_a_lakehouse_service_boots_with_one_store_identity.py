@@ -8,7 +8,6 @@ import pytest
 
 from catalog.core.config import Settings
 from lakehouse.storage.credential import StoreCredentialUnavailableError
-from lineage.core.config import LineageSettings
 from maintenance.core.config import MaintenanceSettings
 from tests.catalog_settings import DATABASE
 
@@ -18,12 +17,11 @@ from tests.catalog_settings import DATABASE
     ("settings", "required"),
     [
         pytest.param(Settings, DATABASE, id="catalog"),
-        pytest.param(LineageSettings, {}, id="lineage"),
         pytest.param(MaintenanceSettings, {}, id="maintenance"),
     ],
 )
 def test_a_service_the_chart_named_a_secret_store_is_handed_no_key_pair(
-    settings: type[Settings] | type[LineageSettings] | type[MaintenanceSettings], required: Mapping[str, object]
+    settings: type[Settings] | type[MaintenanceSettings], required: Mapping[str, object]
 ) -> None:
     """On the estate every service has a secret store, and its store identity is then its ServiceAccount token: a key
     pair in its environment signs nothing, whatever acknowledgement stands beside it."""

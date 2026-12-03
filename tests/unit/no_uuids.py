@@ -1,8 +1,8 @@
-"""Uuid readers that resolve nothing, for a test that calls a door's function directly rather than through a request.
+"""A uuid reader that resolves nothing, for a test that calls a door's function directly rather than through a request.
 
 A door names its objects by the uuids the catalog minted (ADR 0173 §10). Through a request the catalog reads them with
-``catalog.api.dependencies.ObjectUuids`` and lineage with ``lineage.services.names.CatalogNames``; a test driving a door
-whose claim is not about the uuids passes these, so its events name no uuid but one the door resolved itself.
+``catalog.api.dependencies.ObjectUuids``; a test driving a door whose claim is not about the uuids passes this, so its
+events name no uuid but one the door resolved itself.
 """
 
 from typing import cast
@@ -10,7 +10,6 @@ from typing import cast
 from catalog.api.dependencies import ObjectUuids
 from lakehouse.events.control_events import ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
-from lineage.services.names import CatalogNames
 
 
 class _NoObjectUuids:
@@ -29,15 +28,4 @@ class _NoObjectUuids:
         return None
 
 
-class _NoCatalogNames:
-    """``CatalogNames``' whole signature: every name resolves to no uuid."""
-
-    async def table(self, name: str, *, bearer: str | None) -> DatasetUuids:
-        return DatasetUuids()
-
-    async def namespace(self, name: str, *, bearer: str | None) -> str | None:
-        return None
-
-
 NO_OBJECT_UUIDS = cast(ObjectUuids, _NoObjectUuids())
-NO_CATALOG_NAMES = cast(CatalogNames, _NoCatalogNames())

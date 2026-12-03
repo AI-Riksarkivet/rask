@@ -134,7 +134,7 @@ class OwedControlEmitter:
                 "change ITSELF happened and is audited. An event no row holds is LOST if its publish failed, and an "
                 "`unsigned` one is never written."
             ),
-            unowed=True,
+            owed=True,
         )
 
     async def emit(self, event: CatalogControlEvent) -> None:

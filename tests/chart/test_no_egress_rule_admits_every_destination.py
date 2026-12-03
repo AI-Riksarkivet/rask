@@ -7,7 +7,7 @@ so one such rule on `podSelector: {}` hands every pod a path to any host on 443.
 same rule spelled out.
 
 [[XC-202]]. The endpoints the platform serves outside the namespace (the API server, and on a real deployment its S3,
-its NATS bus, its IdP and the graph backend lineage forwards to) cannot be derived from a URL, so the platform states
+its NATS bus and its IdP) cannot be derived from a URL, so the platform states
 each as rules. A pod that dials one the layer names no rule for reaches nothing, so the render refuses a real deployment
 that leaves one unstated, in one message naming every missing value, and admits the stated peer to exactly the pods that
 dial it.
@@ -49,7 +49,7 @@ _FIRST_PARTY_SOURCE = "rask/templates/"
 _STATED_RULES: Final[frozendict[str, tuple[str, ...]]] = frozendict(
     {
         "default": ("networkPolicy.apiServerEgress", "networkPolicy.extraEgress", "observability.export.egress"),
-        "prod": ("auth.fgaEgress", "openbao.egress", "objectStore.egress", "nats.egress", "auth.oidc.egress", "services.lineage.forward.egress"),
+        "prod": ("auth.fgaEgress", "openbao.egress", "objectStore.egress", "nats.egress", "auth.oidc.egress"),
     }
 )
 
@@ -78,7 +78,6 @@ _DIALS: Final[frozendict[str, Callable[[_Pod], bool]]] = frozendict(
         "object store": lambda pod: chart_render.OBJECT_STORE_URL in pod.env,
         "issuer": lambda pod: chart_render.ISSUER_URL in pod.env,
         "bus": lambda pod: chart_render.NATS_URL in pod.env or chart_render.NATS_URL in pod.commands,
-        "graph backend": lambda pod: chart_render.GRAPH_URL in pod.env,
     }
 )
 
@@ -101,7 +100,6 @@ _ENDPOINTS: Final[frozendict[str, _Endpoint]] = frozendict(
         "object store": _Endpoint(cidr=chart_render.OBJECT_STORE_CIDR, overlays=("prod",), known_caller="Deployment/rask-catalog"),
         "bus": _Endpoint(cidr=chart_render.BUS_CIDR, overlays=("prod",), known_caller="Job/rask-nats-stream-r1"),
         "issuer": _Endpoint(cidr=chart_render.ISSUER_CIDR, overlays=("prod",), known_caller="Deployment/rask-catalog"),
-        "graph backend": _Endpoint(cidr=chart_render.GRAPH_CIDR, overlays=("prod",), known_caller="Deployment/rask-lineage"),
     }
 )
 

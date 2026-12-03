@@ -69,14 +69,6 @@ strategy:
 {{- if or (not .Values.openbao.enabled) (not $sideloaded) -}}true{{- end -}}
 {{- end -}}
 
-{{- define "lance.provenanceNamespace" -}}
-{{- $ns := .Values.services.lineage.provenanceNamespace | default "" -}}
-{{- if or (not (hasPrefix "lance_catalog$" $ns)) (eq $ns "lance_catalog$") -}}
-{{- fail (printf "services.lineage.provenanceNamespace %q must be a namespace of the estate's own warehouse, lance_catalog$<namespace>: the first segment of every name is its warehouse, and the catalog refuses to boot on any other" $ns) -}}
-{{- end -}}
-{{- $ns -}}
-{{- end -}}
-
 {{- define "lance.labels" -}}
 app.kubernetes.io/name: lance-ns
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -252,7 +244,7 @@ spec:
 {{- end -}}
 
 {{- define "lance.otlpExporters" -}}
-{{- $c := list "catalog" "lineage" -}}
+{{- $c := list "catalog" -}}
 {{- if .Values.maintenance.enabled }}{{- $c = append $c "maintenance-worker" }}{{- end -}}
 {{- toJson $c -}}
 {{- end -}}
@@ -280,7 +272,7 @@ spec:
 {{- end -}}
 
 {{- define "lance.tokenVerifiers" -}}
-{{- if .Values.auth.enabled }}{{- list "catalog" "lineage" | toJson }}{{- else }}[]{{- end -}}
+{{- if .Values.auth.enabled }}{{- list "catalog" | toJson }}{{- else }}[]{{- end -}}
 {{- end -}}
 
 {{- define "lance.objectStoreClients" -}}
@@ -293,7 +285,7 @@ spec:
 {{- end -}}
 
 {{- define "lance.busClients" -}}
-{{- $clients := list "catalog" "lineage" -}}
+{{- $clients := list "catalog" -}}
 {{- if .Values.maintenance.enabled }}{{- $clients = append $clients "maintenance-worker" }}{{- end -}}
 {{- range $app, $_ := (.Values.openbao.externalReaders | default dict) }}{{- $clients = append $clients $app }}{{- end -}}
 {{- toJson (append ($clients | uniq) "nats-stream") -}}
@@ -333,9 +325,6 @@ spec:
 {{- end -}}
 {{- if include "rask.isRealDeployment" . -}}
 {{- $rows = append $rows (dict "name" "bus" "value" "nats.egress" "rules" $v.nats.egress "reaches" "the platform's NATS bus at nats.url" "components" (include "lance.busClients" . | fromJsonArray)) -}}
-{{- if $v.services.lineage.forward.url -}}
-{{- $rows = append $rows (dict "name" "lineage-graph" "value" "services.lineage.forward.egress" "rules" $v.services.lineage.forward.egress "reaches" "the graph backend at services.lineage.forward.url" "components" (list "lineage")) -}}
-{{- end -}}
 {{- end -}}
 {{- toJson $rows -}}
 {{- end -}}
@@ -467,7 +456,7 @@ spec:
 
 {{- define "lance.natsOwnAccounts" -}}
 {{- $v := .Values -}}
-{{- toJson (dict $v.services.catalog.appId "catalog" $v.services.lineage.appId "lineage" $v.maintenance.appId "maintenance" "maintenance-worker" "maintenance" "admin" "jobs") -}}
+{{- toJson (dict $v.services.catalog.appId "catalog" $v.maintenance.appId "maintenance" "maintenance-worker" "maintenance" "admin" "jobs") -}}
 {{- end -}}
 
 {{- define "lance.natsSessions" -}}
@@ -516,11 +505,7 @@ spec:
 {{- define "lance.busConsumers" -}}
 {{- $v := .Values -}}
 {{- $mark := dict "rask.dev/release" .Release.Name -}}
-{{- $delivery := required "services.lineage.delivery is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $v.services.lineage.delivery -}}
-{{- $out := list (dict "stream" "LINEAGE" "name" "lineage-ingest" "start" "position" "config" (dict
-  "durable_name" "lineage-ingest" "ack_policy" "explicit" "ack_wait" (mul (int (required "services.lineage.delivery.ackWaitSeconds is required" $delivery.ackWaitSeconds)) 1000000000)
-  "max_deliver" -1 "filter_subject" $v.pubsub.topic "deliver_policy" "by_start_sequence" "replay_policy" "instant"
-  "max_ack_pending" (int (required "services.lineage.deliveriesInFlight is required" $v.services.lineage.deliveriesInFlight)) "max_waiting" 512 "metadata" $mark)) -}}
+{{- $out := list -}}
 {{- if $v.maintenance.enabled -}}
 {{- $queue := required "maintenance.queue is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $v.maintenance.queue -}}
 {{- $ackWait := mul (int (required "maintenance.queue.ackWaitSeconds is required" $queue.ackWaitSeconds)) 1000000000 -}}
@@ -795,7 +780,7 @@ securityContext:
 {{- end -}}
 
 {{- define "lance.saComponents" -}}
-{{- $components := list "catalog" "catalog-migrate" "lineage" "maintenance" "jobs" "issuer-mirror" "hooks" -}}
+{{- $components := list "catalog" "catalog-migrate" "maintenance" "jobs" "issuer-mirror" "hooks" -}}
 {{- if .Values.backups.controlRoot.enabled }}{{- $components = append $components "backup-control-root" }}{{- end -}}
 {{- toJson $components -}}
 {{- end -}}
@@ -804,7 +789,7 @@ securityContext:
 {{- $root := . -}}
 {{- $identities := list -}}
 {{- range (include "lance.saComponents" . | fromJsonArray) }}
-{{- if and (has . (list "catalog" "lineage" "maintenance" "backup-control-root")) (or (ne . "maintenance") $root.Values.maintenance.enabled) }}{{- $identities = append $identities . }}{{- end }}
+{{- if and (has . (list "catalog" "maintenance" "backup-control-root")) (or (ne . "maintenance") $root.Values.maintenance.enabled) }}{{- $identities = append $identities . }}{{- end }}
 {{- end -}}
 {{- toJson $identities -}}
 {{- end -}}
@@ -818,27 +803,15 @@ securityContext:
 {{- toJson (list (dict "Sid" "TheWholeDataPlaneItGoverns" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation" "s3:ListAllMyBuckets" "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:CreateBucket" "s3:DeleteBucket") "Resource" (list "arn:aws:s3:::*" "arn:aws:s3:::*/*"))) -}}
 {{- end -}}
 
-{{- define "lance.objectStorePolicy.lineage" -}}
-{{- $control := .Values.objectStore.bucket -}}
-{{- $statements := list
-  (dict "Sid" "FindTheBucket" "Effect" "Allow" "Action" (list "s3:GetBucketLocation") "Resource" (list (printf "arn:aws:s3:::%s" $control)))
-  (dict "Sid" "ListItsOwnOutbox" "Effect" "Allow" "Action" (list "s3:ListBucket") "Resource" (list (printf "arn:aws:s3:::%s" $control)) "Condition" (dict "StringLike" (dict "s3:prefix" (list "_lineage_outbox" "_lineage_outbox/" "_lineage_outbox/*"))))
-  (dict "Sid" "DrainItsOwnOutboxAndNothingElse" "Effect" "Allow" "Action" (list "s3:GetObject" "s3:DeleteObject") "Resource" (list (printf "arn:aws:s3:::%s/_lineage_outbox" $control) (printf "arn:aws:s3:::%s/_lineage_outbox/*" $control))) -}}
-{{- if .Values.services.lineage.relay.enabled -}}
-{{- $statements = append $statements (dict "Sid" "ClaimItsOwnTimersWindows" "Effect" "Allow" "Action" (list "s3:GetObject" "s3:PutObject") "Resource" (list (printf "arn:aws:s3:::%s/_timers/lineage-relay.json" $control))) -}}
-{{- end -}}
-{{- toJson $statements -}}
-{{- end -}}
-
 {{- /* Each governed bucket's event configuration is read by the hourly audit (`maintenance.services.bucket_events`): the
 action RustFS 1.0.3 checks is `s3:GetBucketNotification`, on the bucket's own resource (measured 2026-11-10). The governed
 buckets include every warehouse bucket the catalog creates at runtime, which no render can name, so it is granted on the
 buckets as the estate's reads already are. */ -}}
 {{- define "lance.objectStorePolicy.maintenance" -}}
 {{- $control := .Values.objectStore.bucket -}}
-{{- $own := list (printf "arn:aws:s3:::%s/_maintenance_due/*" $control) (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) (printf "arn:aws:s3:::%s/_policies/state/*" $control) (printf "arn:aws:s3:::%s/_lineage_outbox/*" $control) -}}
+{{- $own := list (printf "arn:aws:s3:::%s/_maintenance_due/*" $control) (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) (printf "arn:aws:s3:::%s/_policies/state/*" $control) -}}
 {{- $judged := list -}}
-{{- range (list "_locations" "_trash" "_policies" "_bases" "_file_identities" "_maintenance_due" "_maintenance_files" "_lineage_outbox") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
+{{- range (list "_locations" "_trash" "_policies" "_bases" "_file_identities" "_maintenance_due" "_maintenance_files") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
 {{- toJson (list
   (dict "Sid" "ListAccountForReconcileDriftReport" "Effect" "Allow" "Action" (list "s3:ListAllMyBuckets") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ListEveryBucketItSweeps" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation") "Resource" (list "arn:aws:s3:::*"))
@@ -1144,7 +1117,6 @@ catalog
 {{- define "lance.fgaEstateRoles" -}}
 {{- $out := dict -}}
 {{- if .Values.auth.enabled -}}
-{{- $_ := set $out (include "lance.saSubject" (list . "lineage")) (list "decider" "governance_prober") -}}
 {{- if .Values.maintenance.enabled }}{{- $_ := set $out (include "lance.saSubject" (list . "maintenance")) (list "reclaimer" "reconciler") -}}{{- end -}}
 {{- end -}}
 {{- toJson $out -}}
@@ -1157,19 +1129,10 @@ catalog
 {{- toJson $out -}}
 {{- end -}}
 
-{{- define "lance.catalogUrl" -}}
-{{- printf "http://%s-catalog:%v" (include "lance.fullname" .) .Values.services.catalog.port -}}
-{{- end -}}
-
 {{- define "lance.fgaCredential" -}}
 {{- $root := index . 0 -}}{{- $part := index . 1 -}}{{- $name := index . 2 -}}
 {{- if include "lance.isFgaWriter" (list $root $name) }}
 {{- include "lance.fgaToken" (list $part) }}
-{{- else if eq $part "env" }}
-- { name: RASK_FGA_DECIDER_URL, value: {{ include "lance.catalogUrl" $root | quote }} }
-- { name: RASK_FGA_DECIDER_TOKEN_FILE, value: /var/run/secrets/rask/identity/rask-catalog/token }
-{{- else if not (and (gt (len .) 3) (index . 3)) }}
-{{- include "lance.identityTokens" (list $part "rask-catalog") }}
 {{- end }}
 {{- end -}}
 
@@ -1211,7 +1174,6 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 {{- define "lance.storeReads" -}}
 {{- $v := .Values -}}{{- $root := . -}}
 {{- $reads := dict -}}
-{{- with $v.services.lineage.forward.authSecret.name }}{{- if not (regexMatch (include "lance.secretNamePattern" $root) (toString .)) }}{{- fail (printf "services.lineage.forward.authSecret.name: %q is no secret name (a path or a wildcard would widen lineage's store policy)" (toString .)) }}{{- end }}{{- end -}}
 {{- $sa := printf "%s-sa-" (include "lance.fullname" .) -}}
 {{- $doors := ne (($v.signing).doors | toString) "off" -}}
 {{- $everySigner := list -}}
@@ -1219,8 +1181,7 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 {{- $own := dict -}}
 {{- range (include "lance.signers" . | fromJsonArray) }}{{- $_ := set $own .app (concat (get $own .app | default list) (list (printf "signing-key-%s" .key) (printf "signing-public-%s" .key))) }}{{- end -}}
 {{- $apps := list
-  (dict "app" $v.services.catalog.appId "sa" "catalog" "api" (concat (list "commit-id-key") (ternary $everySigner list (and $v.auth.enabled $doors $v.catalog.controlEmit))))
-  (dict "app" $v.services.lineage.appId "sa" "lineage" "api" (concat (compact (list $v.services.lineage.forward.authSecret.name)) (ternary $everySigner list $v.auth.enabled))) -}}
+  (dict "app" $v.services.catalog.appId "sa" "catalog" "api" (concat (list "commit-id-key") (ternary $everySigner list (and $v.auth.enabled $doors $v.catalog.controlEmit)))) -}}
 {{- if $v.maintenance.enabled -}}
 {{- $apps = append $apps (dict "app" $v.maintenance.appId "sa" "maintenance" "api" (ternary $everySigner list (and $v.auth.enabled $doors $v.maintenance.arrivalEnabled))) -}}
 {{- end -}}
@@ -1232,7 +1193,7 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 {{- end -}}
 {{- $held := concat (include "lance.esoReads" . | fromJsonArray) (list "nats-root" "nats-route" "nats-server" "nats-callout" "openbao-seeded" "commit-id-key" "object-store-root" "postgres" .Values.postgres.catalog.issuer.secret) -}}
 {{- range $reads }}{{- $held = concat $held .api }}{{- end -}}
-{{- $lakehouseApps := list $v.services.catalog.appId $v.services.lineage.appId $v.maintenance.appId -}}
+{{- $lakehouseApps := list $v.services.catalog.appId $v.maintenance.appId -}}
 {{- range $consumer, $_ := include "lance.databaseConsumers" . | fromJson }}{{- $lakehouseApps = append $lakehouseApps (printf "database-%s" $consumer) }}{{- end -}}
 {{- $external := $v.openbao.externalReaders | default dict -}}
 {{- $sessions := include "lance.natsSessions" . | fromJson -}}
@@ -1474,7 +1435,6 @@ keys_shaped() { case "$1" in *,) return 1 ;; *,*) pub_shaped "${1%%,*}" && pub_s
 {{- $root := . -}}
 {{- $rows := list -}}
 {{- $docs := ternary (list "/docs" "/redoc" "/openapi.json") (list) .Values.docs.enabled -}}
-{{- $rows = append $rows (dict "prefix" (include "rask.catalogPublicPrefix" $root) "component" "catalog" "service" (printf "%s-catalog" (include "lance.fullname" $root)) "port" .Values.services.catalog.port "rewrite" false "paths" (concat (list "/v1" "/management/v1") $docs)) -}}
-{{- $rows = append $rows (dict "prefix" "/api/lineage" "component" "lineage" "service" (printf "%s-lineage" (include "lance.fullname" $root)) "port" .Values.services.lineage.port "rewrite" true "paths" (concat (list "/api/v1/lineage" "/admin/dlq") $docs)) -}}
+{{- $rows = append $rows (dict "prefix" (include "rask.catalogPublicPrefix" $root) "component" "catalog" "service" (printf "%s-catalog" (include "lance.fullname" $root)) "port" .Values.services.catalog.port "paths" (concat (list "/v1" "/management/v1") $docs)) -}}
 {{- toJson $rows -}}
 {{- end -}}

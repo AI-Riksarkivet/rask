@@ -4,7 +4,7 @@ The doc to read first. Plain-language map of **what we're building, how the piec
 where we are right now, and what's next**. Skim the diagrams; read the section you need.
 
 > 🧭 **Want what happens to a write, in order — a client writes through the catalog → the catalog announces it →
-> lineage records it → the user's pipeline moves it on → maintenance?** Read **[`FLOW.md`](FLOW.md)**.
+> the catalog keeps its provenance → the user's pipeline moves it on → maintenance?** Read **[`FLOW.md`](FLOW.md)**.
 >
 > 🔬 **Are we correct against the spec?** See the HTTP surface in [`API.md`](API.md) and the recorded spec deviations in
 > **[`docs/adr/0020-feature-gap-minor-deviations-1-7-the-spec-deviation-register.md`](adr/0020-feature-gap-minor-deviations-1-7-the-spec-deviation-register.md)**.
@@ -101,7 +101,7 @@ Code layout (where each concern lives). The catalog service is a uv workspace me
 package sits under `services/catalog/src/catalog/`, layered into `api/` (routes/deps/security),
 `core/` (config + infra), and `services/` (business logic). The cross-service modules
 (`secrets`, `fga`, `oidc`, `audit`, `problems`, `timers`) live in the **`lakehouse`** library, and every service
-imports them as `from lakehouse.X` (the governed subset under `lakehouse.governed`); only catalog, lineage and
+imports them as `from lakehouse.X` (the governed subset under `lakehouse.governed`); only catalog and
 maintenance import it:
 
 | Path | Responsibility |
@@ -240,8 +240,8 @@ catalog's**, applied in its write path so no writer can bypass them
 ([ADR 0155](adr/0155-the-medallion-is-tier-governance-in-the-catalog.md),
 [ADR 0156](adr/0156-the-audit-grilling-amends-0155.md)). A pipeline authenticates → `describe`s its input
 [authz `can_read_data` + location/creds] → reads → transforms → `create`/`insert`s the next table
-[authz `can_create_table`/`can_write_data`] → a new Lance version is committed and the catalog announces it on
-lineage. A write under the run rule must name its run and its inputs, and a commit keeps the columns the table's
+[authz `can_create_table`/`can_write_data`] → a new Lance version is committed, the catalog records its run and inputs as
+provenance and announces it on the commit topic. A write under the run rule must name its run and its inputs, and a commit keeps the columns the table's
 data contract names. A pipeline marks the version it vetted with a tag of its own. What the catalog enforces is in
 [`WRITE-GOVERNANCE.md`](WRITE-GOVERNANCE.md).
 
@@ -260,8 +260,8 @@ data contract names. A pipeline marks the version it vetted with a tag of its ow
 | Authorization model + tests (persona roles, the tagger rung) | ✅ done (model + `model.fga.yaml`) |
 | Data movement between tables | the user's pipeline, on its own compute ([ADR 0155](adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)); the catalog judges every write (the run rule where a namespace declares it, and the table's data contract) ([`WRITE-GOVERNANCE.md`](WRITE-GOVERNANCE.md)) |
 | `project` type + governance (teams × projects × namespaces) | ✅ modeled (`model.fga`: project/warehouse/team) + fga-tested |
-| Orchestration | the lakehouse runs none ([ADR 0154](adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)); maintenance runs a NATS work queue with message schedules (each table's pass, the hourly audit, the daily scan; ADR 0198), lineage's relay tick and the catalog's five ticks are fixed timers in each service's own process, each window claimed by one conditional write on the control root (`lakehouse.timers`), and NATS JetStream, the one bus (ADR 0199), carries the internal events |
-| Lineage (authenticated OpenLineage intake, the commit feed and table-level edges as catalog-governed Lance tables, a forwarder to a bring-your-own graph backend; producer-side emitter) | ✅ service built & deployed; read-side authz implemented (see §9, `docs/LINEAGE.md`) |
+| Orchestration | the lakehouse runs none ([ADR 0154](adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)); maintenance runs a NATS work queue with message schedules (each table's pass, the hourly audit, the daily scan; ADR 0198), the catalog's seven ticks are fixed timers in its own process, each window claimed by one conditional write on the control root (`lakehouse.timers`), and NATS JetStream, the one bus (ADR 0199), carries the internal events |
+| Lineage (the catalog's provenance rows, its upstream, downstream and version-provenance doors, the commit feed; the graph tool is a client's) | ✅ built & deployed, every answer judged per table (see §9, `docs/LINEAGE.md`, ADR 0231) |
 | OTel observability (OTel Collector + GreptimeDB + Perses) | ✅ built, deployed, `make e2e-observability`-verified |
 
 ---
@@ -276,7 +276,7 @@ client's `CreateTableVersion`). In a governed catalog you want a commit to be **
 |---|---|---|---|
 | **(a) Authorization** | "May this caller commit to this table?" | **OpenFGA** — `authorize` checks `can_write_data` (or `can_commit`) on the table before the handler runs | ✅ already wired |
 | **(b) Audit trail** | "What versions exist; what changed?" | **Lance versioning** — every commit is an immutable, time-travelable version | ✅ free from the format |
-| **(c) Lineage** | "Where did this data come from?" | **OpenLineage** (emit on commit) → lineage's commit feed and edge list, forwarded to a bring-your-own graph backend | ✅ built & deployed (see §9 + `docs/LINEAGE.md`) |
+| **(c) Lineage** | "Where did this data come from?" | **OpenLineage** (emit on commit) → the catalog's provenance rows and commit feed; a client's graph tool follows the feed | ✅ built & deployed (see §9 + `docs/LINEAGE.md`) |
 
 So **commit auth already exists**: committing goes through the same `authorize` dependency that gates every write,
 checking `can_write_data` on `table:<uuid>`. A stock client commits through the spec's `CreateTableVersion`: the
@@ -284,7 +284,8 @@ catalog answers `managed_versioning=true`, judges the staged version (the operat
 footers, the primary key, protected columns) and finalizes it (ADR 0157, LH-471 #597). Under the run rule a commit
 names its run and its inputs, in the spec `Context` headers on the catalog's own write doors or as `rask.*` transaction
 properties in a stock client's staged manifest; the catalog checks `can_read_data` on each input, stamps the run into
-the commit, and its announcement names the inputs, from which lineage records the edges (ADR 0156 C2, LH-225 #180;
+the commit, and records the inputs as provenance rows in the transaction that owes the commit's announcement (ADR 0156 C2,
+LH-225 #180, ADR 0231;
 `catalog/core/run_context.py`, `catalog/core/write_judge.py`). `docs/WRITE-GOVERNANCE.md` tracks each rule.
 
 ---
@@ -297,9 +298,9 @@ about — and it's **provenance/observability, not access control**:
 - **OpenLineage** = an open standard for emitting "a job *run* read inputs X, wrote outputs Y" events. A user's
   pipeline emits its own runs; the catalog emits an event for every write it commits, and under the run rule ADR 0156
   makes naming the run and inputs mandatory.
-- **Backend** = where events land. rask's lineage service keeps provenance (ADR 0158, LH-468 #592): an authenticated
-  intake, the durable commit feed and the table-level edge list. The full lineage graph is bring-your-own (Marquez,
-  DataHub, OpenMetadata), fed every recorded event by lineage's forwarder.
+- **Backend** = where events land. The catalog keeps provenance as rows of its own database and serves the commit feed
+  (ADR 0231). The full lineage graph is bring-your-own (Marquez, DataHub, OpenMetadata): a client's tool, which follows
+  the commit feed with an account of its own; the lakehouse holds no credential to it.
 
 How it relates to commit auth: **complementary, not the same.** On a governed commit: OpenFGA says *may you*
 (authz), Lance records *a new version* (audit), OpenLineage records *derived-from bronze@v3* (lineage).
@@ -310,13 +311,13 @@ commit  ──▶  OpenFGA check (may you?)        ← access control      [done
         ──▶  OpenLineage event (from where?) ← provenance feed     [built]
 ```
 
-**Provenance as a service, the graph bring-your-own.** `services/lineage/` is a small FastAPI app that keeps no
-database. It ingests OpenLineage events at the standard `POST /api/v1/lineage` path (and from the bus and the outbox),
-and records each as a row of `lance_catalog$provenance$events` and its table-level edges in `lance_catalog$provenance$edges`: Lance tables in the
-catalog's provenance namespace, written through the catalog's `merge_insert` door as lineage's own principal, so every
-write is authorized, judged and audited like any writer's. A table's upstream and downstream are the catalog's doors,
-answered from the provenance it keeps with each commit (ADR 0231), and a relay tick forwards every recorded event as standard OpenLineage to the
-configured graph backend (Marquez in development). The lakehouse's own emitters build the standard wire form without
+**The catalog keeps provenance, the graph is bring-your-own** ([ADR 0231](adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
+With each commit it announces, the catalog writes the run, job, author, table, ref and version, and each input table at
+its version, as rows of its database (`rask.provenance`, `rask.provenance_links`), and keeps every input a door declared
+before a commit (`rask.provenance_declared`), which erasure walks. A table's upstream and downstream
+(`GET /management/v1/table/{id}/upstream`, `/downstream`) and the run behind one version (`/provenance`) are answered
+from those rows, every table judged on `can_get_metadata`. The lakehouse takes no lineage claim from outside and
+forwards nothing: a client's lineage tool follows the commit feed. The lakehouse's own emitters build the standard wire form without
 the official `openlineage-python` client, which the image's import gate refuses; `tests/unit/test_openlineage_spec_conformance.py`
 holds what they emit to the vendored 2-0-2 schema and to the client's facet versions. A client's producer uses any OpenLineage client.
 Full design + API in [`docs/LINEAGE.md`](LINEAGE.md).
@@ -330,8 +331,8 @@ Full design + API in [`docs/LINEAGE.md`](LINEAGE.md).
 uv run pytest -q
 uvx ruff check . && uvx ty check
 
-# the governed stack end-to-end (Dagger services: catalog + lineage + Dex + OpenFGA + Postgres + RustFS)
-make governance-chain           # = dagger call governance-chain: anon 401 → alice's creates seed her tuples → an outsider is refused → lineage names alice
+# the governed stack end-to-end (Dagger services: catalog + Dex + OpenFGA + Postgres + RustFS)
+make governance-chain           # = dagger call governance-chain: anon 401 → alice's creates seed her tuples → an outsider is refused
 ```
 
 Config is env-driven and estate-wide — ONE name per setting, declared once in

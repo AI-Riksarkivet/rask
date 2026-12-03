@@ -176,10 +176,9 @@ async def _acked(stream: str, consumers: Iterable[str], seq: int, deadline: floa
 def wait_until_acked(stream: str, consumers: Iterable[str], seq: int, *, within: float) -> None:
     """Block until each durable consumer of ``stream`` has settled every message up to ``seq``.
 
-    A service acknowledges a delivery once its handling has answered it, and ends one it parks, and either moves the
-    consumer's ack floor past it; a delivery handed back keeps the floor below it until it is settled. So past this point
-    each service has decided what to do with the message at ``seq``: recorded it, refused it, parked it, or found it
-    already recorded.
+    A service acknowledges a delivery once its handling has answered it, which moves the consumer's ack floor past it; a
+    delivery handed back keeps the floor below it until it is settled. So past this point each service has decided what
+    to do with the message at ``seq``.
     """
     floors = asyncio.run(_acked(stream, list(consumers), seq, time.monotonic() + within))
     assert all(floor >= seq for floor in floors.values()), f"{stream} message {seq} was not acknowledged within {within:.0f} s: ack floors {floors}"

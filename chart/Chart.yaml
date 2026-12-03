@@ -2,8 +2,8 @@ apiVersion: v2
 name: rask
 description: >-
   rask — an agnostic multimodal Lance lakehouse as one chart (one `helm install`, one release named
-  `rask`): the Lance Namespace REST catalog with write governance, lineage (its provenance feed,
-  forwarded as OpenLineage), maintenance, authorization on OpenFGA, the console (the lakehouse's own UI),
+  `rask`): the Lance Namespace REST catalog with write governance and the provenance
+  it keeps with every commit (its commit feed, announced as OpenLineage), maintenance, authorization on OpenFGA, the console (the lakehouse's own UI),
   NATS stream definitions and bus users; each service exports its telemetry as itself to the OTLP
   gateway the operator names. It renders no client of the lakehouse: a client reaches it by reference
   from its own release. The NATS bus and the External Secrets Operator are prerequisites, and the

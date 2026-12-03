@@ -26,9 +26,6 @@
 - { name: RASK_LINEAGE_TOPIC, value: {{ .Values.pubsub.topic | quote }} }
 - { name: MAINTENANCE_LINEAGE_EMIT_ENABLED, value: "true" }
 - { name: MAINTENANCE_LINEAGE_DATASET_NAMESPACE, value: {{ include "rask.lineageDatasetNamespace" $root | quote }} }
-{{- if .Values.services.lineage.outbox.enabled }}
-- { name: MAINTENANCE_LINEAGE_OUTBOX_URI, value: "s3://{{ .Values.objectStore.bucket }}/_lineage_outbox" }
-{{- end }}
 {{- end }}
 - { name: MAINTENANCE_TRASH_PURGE_ENABLED, value: {{ hasKey .Values.maintenance "trashPurge" | ternary .Values.maintenance.trashPurge false | quote }} }
 - { name: MAINTENANCE_TRASH_PURGE_DRY_RUN, value: {{ hasKey .Values.maintenance "trashPurgeDryRun" | ternary .Values.maintenance.trashPurgeDryRun false | quote }} }

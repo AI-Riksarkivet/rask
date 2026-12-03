@@ -10,10 +10,11 @@ lakehouse governs, records and announces it.
  a client (the user's pipeline, on its own compute)
    │  namespace doors: CreateTable / InsertIntoTable / MergeInsertIntoTable / DeclareTable / RegisterTable
    ▼
- catalog ── authorizes (OpenFGA), commits the Lance write, announces it ──pub(lineage.events.v1)──▶ lineage ─▶ commit feed + edge list
-                                                                                                      └─▶ forwarded to a graph backend
- the user's pipeline (on its own compute) reads one table, writes the next through the catalog, emits its own
-   │  OpenLineage run; and again for each table it derives
+ catalog ── authorizes (OpenFGA), commits the Lance write, records its run and inputs as provenance rows,
+   │        announces it ──pub(lineage.events.v1)──▶ the commit feed (GET /management/v1/commit-events)
+   │        and answers a table's upstream, downstream and a version's run
+ the user's pipeline (on its own compute) reads one table, writes the next through the catalog naming its run and
+   │  inputs; and again for each table it derives
    ▼
  maintenance ── per-table passes on a work queue: expires versions, lists due work; audit, orphan scan, purge ── emits maintenance lineage
 ```
@@ -39,22 +40,23 @@ landed on, the project and the verified author, and it is signed with the catalo
 
 → [`LINEAGE.md`](LINEAGE.md#signed-events-the-rask_signature-facet) · code: `services/catalog/src/catalog/core/lineage_emit.py`
 
-## 3. Lineage records it — feed and edge list
+## 3. The catalog keeps its provenance
 
-The lineage service consumes the topic and records each event once, as a row of the commit feed
-(`lance_catalog$provenance$events`) and, for a successful run, one edge per (input, output) pair at their versions
-(`lance_catalog$provenance$edges`). Both are Lance tables in the catalog's provenance namespace, written through the catalog's
-`merge_insert` door as lineage's own principal; an insert-only merge on each row's key makes a redelivery land
-nothing. The relay tick forwards every recorded event, as standard OpenLineage, to the graph backend the operator
-configured (Marquez in development), which answers upstream, downstream and run-history questions.
+With the event each commit owes, in the same transaction, the catalog writes the commit's run, job, author, table,
+ref and version, and each input table at its version, as rows of its own database (`rask.provenance`,
+`rask.provenance_links`); the inputs a door declared before the commit are kept for good (`rask.provenance_declared`).
+A table's upstream and downstream (`GET /management/v1/table/{id}/upstream`, `/downstream`) and the run behind one
+version (`/provenance`) are answered from those rows, each table judged on `can_get_metadata`
+([ADR 0231](adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)). A full lineage graph
+(run history, column lineage) is a client's tool, which follows the commit feed.
 
-→ [`LINEAGE.md`](LINEAGE.md) · code: `services/lineage/{services/consumer.py,services/provenance.py,services/forward.py}`
+→ [`LINEAGE.md`](LINEAGE.md) · code: `services/catalog/src/catalog/services/provenance.py`,
+`services/catalog/src/catalog/api/v1/endpoints/table_lineage.py`
 
 ## 4. The user's pipeline moves the data on
 
 The user's pipeline reads a table, transforms on its own compute, writes the next table through the catalog's doors
-(step 1 again) and emits its own OpenLineage run for the transform (`POST /api/lineage/api/v1/lineage`), naming its
-inputs so the edge list records what the output derives from. A pipeline outside the estate learns of a committed
+(step 1 again), naming its run and inputs so the catalog records what the output derives from. A pipeline outside the estate learns of a committed
 write by following the catalog's commit feed (`GET /management/v1/commit-events`) forward with its own token; the NATS
 topics are internal. Under
 the run rule the write itself carries the run and its inputs (the spec `Context` headers, stamped by the catalog as
@@ -71,7 +73,8 @@ JetStream work queue that holds one task per table (ADR 0198): a commit holds it
 (`MAINTENANCE_MIN_VERSIONS_TO_EXPIRE`), checks the files its commits recorded, and records whether a compaction or an
 index optimize is due (`GET /management/v1/maintenance/due`). The hourly audit runs the cross-store drift report and its
 repairs, and the daily scan adds the orphan scan, the listing floors and the trash purge. Each expiry that reclaims
-versions gets a versionless `expire_versions` maintenance run, so the work shows up in the feed and the graph backend.
+versions gets a versionless `expire_versions` maintenance run report, published once on the commit topic, so the work
+shows up in the feed; a report the bus does not take is lost and counted, and the run stays on the `lance.audit` trail.
 Compaction and index builds are a bring-your-own job's, on its own compute, committed through `version/create`, which
 judges them.
 

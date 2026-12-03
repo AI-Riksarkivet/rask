@@ -2,7 +2,7 @@
 //
 // The console is a single-page app with no backend of its own: every call leaves the browser for the
 // same origin's `/api/*`, which the platform's Gateway routes to the service that owns the prefix
-// (`/api/catalog` → the catalog, `/api/lineage` → lineage). The signed-in person's access token rides
+// (`/api/catalog` → the catalog). The signed-in person's access token rides
 // as a bearer, so each service verifies the caller and decides for itself; nothing in between holds a
 // credential.
 //
@@ -210,7 +210,7 @@ function detailFrom(body: unknown, fallback: string): string {
 export interface UpstreamRequest {
 	/** The fetch to use; `authorizedFetch` by default, so the person's bearer rides along. */
 	fetch?: typeof globalThis.fetch | undefined;
-	/** The upstream's same-origin base (`/api/catalog`, `/api/lineage`, …). */
+	/** The upstream's same-origin base (`/api/catalog`). */
 	base: string;
 	path: string;
 	init?: RequestInit | undefined;
@@ -293,7 +293,7 @@ export function parsed<T>(
  *  hand-written shape calls the transport bare (`T = unknown`) and parses at its boundary. */
 const declaredAs = <T>(body: unknown): T => body as T;
 
-/** Status-aware JSON request against a same-origin API base (`/api/catalog`, `/api/lineage`). */
+/** Status-aware JSON request against a same-origin API base (`/api/catalog`). */
 export async function requestJSON<T = unknown>(
 	apiBase: string,
 	path: string,

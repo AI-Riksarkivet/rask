@@ -37,8 +37,8 @@ class SignatureDoorSettings(EventSignerSettings):
     `event_delegators`. A role this code does not know is a boot error, so a chart and an image that disagree on the
     role names fail at startup instead of refusing every event of the role.
 
-    A DOOR THAT VERIFIES NAMES ITS SIGNERS. OBSERVE or ENFORCE with no `event_signers` is a boot error, as lineage's
-    chart guard is a render error: an empty set verifies nothing and refuses everything, so an enforcing door would
+    A DOOR THAT VERIFIES NAMES ITS SIGNERS. OBSERVE or ENFORCE with no `event_signers` is a boot error: an empty set
+    verifies nothing and refuses everything, so an enforcing door would
     acknowledge every honest event away and an observing one would report every event as one it would refuse.
     """
 

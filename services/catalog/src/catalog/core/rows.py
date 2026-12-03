@@ -88,7 +88,7 @@ class DeclaredGrantRow(SQLModel, table=True):
     grantee: str = Field(sa_column=Column(Text, primary_key=True))
 
 
-#: Where an event owed is published: the control topic's lane, or lineage's.
+#: Where an event owed is published: the control topic, or the lineage topic.
 type EventTopic = Literal["control", "lineage"]
 #: Where an event owed stands: written with a change still to be made (``intended``), owed to the bus, taken by it
 #: (``sent``), or one the bus can never take (``refused``).

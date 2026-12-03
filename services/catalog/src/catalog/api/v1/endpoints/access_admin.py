@@ -731,7 +731,7 @@ def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTup
     naming anyone else was made at a door ([[LH-563]]), so it is revoked like any grant. Judging the tuples rather than a
     list the chart renders keeps the catalog naming no client.
     """
-    if key in {*settings.fga_maintainers, *settings.provenance_writers}:
+    if key in settings.fga_maintainers:
         raise InvalidInputError(f"{key} is an account the catalog grants from its settings at boot: remove it from the values that name it")
     machine = fga_model.machine_relations(settings.fga_root_object.partition(":")[0])
     declared = (t for t in naming if (t.object == settings.fga_root_object and t.relation not in machine) or t.relation == _MAINTENANCE)

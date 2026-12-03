@@ -362,9 +362,9 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
 
 
 async def _record_the_staged_author(commit: _StagedCommit) -> bool:
-    """Record the staged version's author where its table announces it; whether this request created the record."""
+    """Record the staged version's author; whether this request created the record."""
     created = False
-    author = commit.caller if commit.caller is not None and commit.table.announces(managed_versions.lineage_operation(commit.staged)) else None
+    author = commit.caller
     if author is not None:
         # BEFORE THE FINALIZE: the reconciler signs a re-announcement only for the author the catalog recorded (ADR 0187).
         try:

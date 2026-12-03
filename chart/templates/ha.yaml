@@ -1,7 +1,7 @@
 
 {{- if .Values.podDisruptionBudget.enabled }}
 {{/**/}}
-{{- range $name := list "catalog" "lineage" }}
+{{- range $name := list "catalog" }}
 {{- $svc := index $.Values.services $name }}
 {{- $bounds := include "lance.replicaBounds" (list $ $svc) | fromJson }}
 {{- if gt (int $bounds.min) 1 }}
@@ -16,7 +16,7 @@
 {{- end }}
 {{- if .Values.openfga.enabled }}
 ---
-# OpenFGA is the authz chokepoint — every governed catalog write and lineage read fails
+# OpenFGA is the authz chokepoint — every governed catalog read and write fails
 # CLOSED through it, so a drain that evicts the quorum 503s the whole estate. Separate block: the subchart's
 # pods carry name/instance labels, not our component label. (prod-readiness P2)
 apiVersion: policy/v1
@@ -33,7 +33,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- if .Values.autoscaling.enabled }}
-{{- range $c := list "catalog" "lineage" }}
+{{- range $c := list "catalog" }}
 ---
 # HPA on CPU for the request-serving services. Needs metrics-server. The PDB minAvailable bounds disruption
 # during scale-down; the Deployment renders no replicas while this exists, so the HPA alone owns the count.

@@ -18,6 +18,8 @@ from typing import Any, Protocol
 import requests
 from pydantic import BaseModel
 
+from lakehouse.events.lineage_events import AUTHOR_FACET
+
 
 CATALOG = os.environ.get("LANCE_E2E_CATALOG_URL", "").rstrip("/")
 #: The feed's path below the catalog.
@@ -84,6 +86,24 @@ def lance_facet(row: dict[str, Any]) -> dict[str, Any]:
     event = lineage_event(row)
     carrier = event.get("run") or event.get("dataset") or {}
     return (carrier.get("facets") or {}).get("rask_lance") or {}
+
+
+def author_sub(event: object) -> str | None:
+    """The ``sub`` of the verified author an event's `rask_author` facet names, on its run or, for a definition change, on
+    its dataset; ``None`` when it names none.
+
+    ``sub`` alone: the facet's ``name`` and the standard ``ownership`` facet are a producer's claim, and a reader holding
+    the catalog to whom it verified reads only what the catalog stamped.
+    """
+    if not isinstance(event, dict):
+        return None
+    for holder in (event.get("run"), event.get("dataset")):
+        facets = holder.get("facets") if isinstance(holder, dict) else None
+        author = facets.get(AUTHOR_FACET) if isinstance(facets, dict) else None
+        sub = author.get("sub") if isinstance(author, dict) else None
+        if isinstance(sub, str) and sub.strip():
+            return sub
+    return None
 
 
 def written(event: dict[str, Any]) -> list[dict[str, Any]]:

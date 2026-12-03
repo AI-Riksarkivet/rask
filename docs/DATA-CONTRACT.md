@@ -136,10 +136,8 @@ NATS and the lakehouse's bus seam do **not** enforce the data contract — they 
 makes the data contract *checkable*:
 
 - **NATS JetStream** guarantees at-least-once delivery on durable streams. `LINEAGE`, `CATALOG_CONTROL` and `DLQ` keep
-  Limits retention for `nats.streamMaxAgeSeconds` (604,800 s, 168 h). Lineage pulls the durable consumer
-  `lineage-ingest`, which the stream Job declares with a 300 s ack wait (`services.lineage.delivery.ackWaitSeconds`);
-  a delivery lineage cannot record is delivered again up to 16 times, 120 s apart, then parked in the provenance
-  namespace's `refusals` table (`lakehouse.events.bus_delivery`, `lineage.api.ingest_lane`). Nothing of the lakehouse's is
+  Limits retention for `nats.streamMaxAgeSeconds` (604,800 s, 168 h). The catalog's commit feed reads `LINEAGE` by
+  sequence, and the maintenance worker pulls its durable consumer `maintenance-arrival` on it. Nothing of the lakehouse's is
   published on `DLQ`: it holds what a subscriber outside the release parks on `dlq.<its own name>`. Maintenance's streams are work queues it reads with
   nats-py (ADR 0198): `MAINTENANCE_TASKS` holds one task per table for at most 24 h, delivered up to
   `maintenance.queue.maxDeliver` + 1 (11) times on a `maintenance.queue.ackWaitSeconds` (60 s) ack wait kept alive by
@@ -147,11 +145,11 @@ makes the data contract *checkable*:
   `maintenance.queue.storeEventsMaxBytes` (128 MiB), dropping its oldest (`chart/templates/nats-stream-job.yaml`). Its ~1 MB
   message bound is *why* the claim-check rule exists: the bus physically cannot carry data, so
   events must be pointers — a contract enforced by constraint.
-- **The bus seam** (`lakehouse.events.bus`) supplies the consuming side: each service publishes and takes its deliveries on a
-  connection of its own, as its own bus user, and the bus lets each user pull only its own consumer. Every delivery is
-  settled by one rule (`lakehouse.events.bus_delivery.judged`): a handling answers taken (acknowledged), again (delivered
-  again after its lane's delay) or park (kept by the lane, then ended), and a handling is cut 10 s before its
-  consumer's ack wait. Who wrote an event is proven by its `rask_signature`, which each lane verifies, not by the bus.
+- **The bus seam** (`lakehouse.events.bus`) supplies the consuming side: each service publishes and reads on a
+  connection of its own, as its own bus user, and the bus lets each user pull only its own consumer. The catalog follows
+  its control topic by sequence (`Bus.follow`), and maintenance's work queue and write-event lane settle their own
+  deliveries (`maintenance.services.queue_worker`). Who wrote an event is proven by its `rask_signature`, which each lane
+  verifies, not by the bus.
 - The **data** contract itself is enforced by Lance (manifest schema + CAS commit) and by the
   catalog where a commit lands (§ 3). The bus's job is narrower: an event arrives at least once, and because every
   handler is idempotent (deterministic run ids, feed dedup), at-least-once is as good as exactly-once. The bus is
@@ -166,7 +164,7 @@ No — related species, different format and bigger scope on our side:
 | What it is | Apache **Iceberg** REST catalog (Rust) | **Lance** REST catalog + lineage + governance, with opt-in write governance (the run rule, labels) in the catalog |
 | The "contract" | the Iceberg spec: snapshots, schema evolution via column IDs, hidden partitioning — metadata JSON managed by the catalog | the Lance manifest + immutable versions (§2) — self-describing storage, catalog is a thin adapter |
 | AuthZ | OpenFGA (same choice — we studied theirs) | OpenFGA, threaded through the SAME table uuid as lineage (`table:<uuid>`) |
-| Lineage | none | OpenLineage intake, a durable commit feed and a table-level edge list as catalog-governed Lance tables, every event forwarded to a bring-your-own graph backend |
+| Lineage | none | the catalog keeps each commit's run and inputs as rows of its database and answers a table's upstream, downstream and a version's run, judged per table; the graph tool is a client's, which follows the commit feed (ADR 0231) |
 | Change events | CloudEvents emitted on every change | OpenLineage events in CloudEvents envelopes, served at the catalog's commit feed |
 | Change approval | a `ContractVerification` trait inside the catalog that can refuse a table change that would break a data contract; the open-source binary installs no verifier | the same idea on the Lance write path, shipped: a table's ODCS contract is checked on every commit, beside the run rule (ADR 0155, ADR 0156, ADR 0211) |
 | Data movement | none (catalog only) | none either: moving data between tables is the user's pipeline (ADR 0155) |
@@ -193,9 +191,9 @@ takes the event in its envelope and sends it on the process's own connection in 
 (`packages/lakehouse/src/lakehouse/events/cloud_events.py`; its attributes are `docs/COMMIT-EVENTS.md` § The envelope on
 the bus), so a relay's copy of an event carries the `id` its first publish carried, the message id a stream
 deduplicates on. Its `traceparent` and `tracestate` are the publish's own, made in the trace of the request that caused
-the event, which an outbox stages with the envelope (ADR 0209). Consumers
+the event, which a row the catalog owes keeps with the envelope (ADR 0209). Consumers
 read the envelope from the delivery (`Delivery.envelope()` in `lakehouse.events.bus_delivery`, None for a body that is no
-JSON object) and read its `data`: `handle_cloud_event` in `services/lineage/services/consumer.py` and
+JSON object) and read its `data`: `Arrivals.hold_task` in `services/maintenance/services/arrival.py` and
 `ControlLane.handle` in `services/catalog/api/control_lane.py` treat it as untrusted and guard with `isinstance` before
 touching `data`.
 
@@ -203,30 +201,32 @@ touching `data`.
 
 | Topic | Producer → consumer | Schema (the pydantic model) | Where the name lives |
 |---|---|---|---|
-| `lineage.events.v1` | catalog (`catalog/core/lineage_emit.py`), maintenance (`maintenance/core/lineage_emit.py`) → lineage (consumer `lineage-ingest`) and, under `maintenance.arrivalEnabled`, the maintenance worker's write-event lane (consumer `maintenance-arrival`), each a durable pull consumer the stream Job declares | `lineage.models.RunEvent` (OpenLineage) | defaults on `RASK_LINEAGE_TOPIC` in each service's `core/config.py` |
+| `lineage.events.v1` | catalog (`catalog/core/lineage_emit.py`), maintenance (`maintenance/core/lineage_emit.py`) → the catalog's commit feed, reading the stream by sequence, and, under `maintenance.arrivalEnabled`, the maintenance worker's write-event lane (consumer `maintenance-arrival`, a durable pull consumer the stream Job declares) | the OpenLineage `RunEvent` and `DatasetEvent` (spec 2-0-2, the envelope's `dataschema`), built through `lakehouse.events.openlineage` | defaults on `RASK_LINEAGE_TOPIC` in each service's `core/config.py` |
 | `catalog.control.v1` | the catalog and maintenance through `packages/lakehouse/src/lakehouse/events/control_emit.py`, each signed as `control_signer_role` names → every catalog replica, each following the topic by reading its stream by sequence (`lakehouse.events.bus.Bus.follow`), each verifying the signature | `lakehouse.events.control_events.CatalogControlEvent`, whose model ignores the top-level `rask_signature` member | `CONTROL_TOPIC` in `packages/lakehouse/src/lakehouse/events/control_events.py`, imported by every producer and by the catalog subscriber |
 | `dlq.*` | a subscriber outside the release, on `dlq.<its own name>` | what that subscriber parks; nothing of the lakehouse's | the `DLQ` stream binds `dlq.>` in `nats-stream-job.yaml` |
 
 The two **cross-plane** topics carry an explicit `.v1`: the version in the NAME is the compatibility
-unit — a consumer subscribed to `lineage.events.v1` is entitled to `RunEvent`-shaped payloads
+unit — a consumer subscribed to `lineage.events.v1` is entitled to OpenLineage-shaped payloads
 forever. All of these are internal to the estate.
 
 ### 7.3 Schema = the pydantic model, validated on consume; invalid → taken, never crash
 
-There is no schema artifact besides the model class the consumer validates with. The rule at every
-consumer: a payload that fails validation is **acknowledged and counted** (redelivery cannot fix deterministic
+There is no schema artifact besides the model a consumer validates with (OpenLineage's own schema for
+`lineage.events.v1`, `CatalogControlEvent` for the control topic). The rule at every consumer: a payload that fails validation is **acknowledged and counted** (redelivery cannot fix deterministic
 garbage), and a handler never raises on malformed input — a raise would be read as *again* and delivered back.
 
-- lineage: `parse_event(data)` → on `ValidationError`, `TypeError` or `ValueError` log `lineage_event_invalid` +
-  `record_outcome(UNREPAIRABLE)` + return `Verdict.TAKEN` (`services/lineage/services/consumer.py`).
+- maintenance's write-event lane: an event it cannot map to a table's task is acknowledged untouched and counted
+  `ignored` (`services/maintenance/services/arrival.py`).
+- the catalog's commit feed: a message that is no OpenLineage run or dataset event in a CloudEvent is passed over and
+  counted `unparseable` (`services/catalog/api/v1/endpoints/commit_events.py`).
 - catalog control: `CatalogControlEvent.model_validate(data)` → on failure log `control_event_invalid` and return, so
   the event is taken (events are refresh hints; the audit trail is the durable record —
   `services/catalog/api/control_lane.py`).
 
 ### 7.4 Evolution: additive-only within a topic; breaking = a new `.vN` topic
 
-Within `*.v1` a producer may **add optional fields**: the consuming models tolerate them —
-`lineage/models.py` sets `ConfigDict(extra="allow", ...)` explicitly, `CatalogControlEvent` rides
+Within `*.v1` a producer may **add optional fields**: the consumers tolerate them — the readers of
+`lineage.events.v1` read the fields they need from the event's JSON and ignore the rest, `CatalogControlEvent` rides
 pydantic's default (unknown fields ignored) — and defaulted fields tolerate absence, so old and new
 payloads coexist mid-rollout.
 It may never rename/remove a field, change a type, or make an optional field required. A breaking
@@ -238,8 +238,8 @@ already support (subjects `lineage.events.*` style bindings cost nothing).
 
 A registry earns its keep when producers and consumers ship independently. Here they cannot drift:
 **one repo, one CI** — producers and consumers import the same model classes
-(`lakehouse.events.control_events`, `lineage.models.RunEvent`), so `ty` type-checks both sides of every topic
-in the same run. A registry would add an operand and a failure mode to re-prove a property CI already
+(`lakehouse.events.control_events`, `lakehouse.events.lineage_events`, `lakehouse.events.openlineage`), so `ty`
+type-checks both sides of every topic in the same run. A registry would add an operand and a failure mode to re-prove a property CI already
 proves. **Revisit trigger:** the moment a consumer is deployed from OUTSIDE
 this repo's CI — an independently-released service, or tenant-authored consumers on the bus — the
 structural guarantee dissolves and a registry (or published JSON-schema artifacts per topic

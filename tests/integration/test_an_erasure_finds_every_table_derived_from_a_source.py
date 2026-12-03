@@ -43,7 +43,7 @@ from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.governed_catalog import GovernedCatalog
-from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog
+from tests.integration.live_catalog import catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
 
 
@@ -157,7 +157,7 @@ def test_an_erasure_is_held_until_every_table_derived_from_its_source_has_an_obl
 ) -> None:
     """Raw feeds cleaned, which feeds served; ``other`` is written from a source raw never fed, and is never named. With
     authorization off, so a table no grant shows any more (dropped, deregistered) is named with its outcome."""
-    joined_bus(monkeypatch)
+    catalog_bus(monkeypatch)
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post("/v1/namespace/lance_catalog$acme/create", json={}).status_code == 200
         for table, headers in (
@@ -234,7 +234,7 @@ def test_a_table_written_from_the_source_while_nothing_else_runs_holds_the_erasu
 ) -> None:
     """The catalog alone, announcing on a bus nothing consumes: the verification right after the write names cleaned from
     what that write declared, through each door a write declares its inputs at."""
-    joined_bus(monkeypatch)
+    catalog_bus(monkeypatch)
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post("/v1/namespace/lance_catalog$acme/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$acme$raw/create", content=_rows(), headers=_ARROW).status_code == 200
@@ -367,7 +367,7 @@ def test_a_commit_that_failed_after_declaring_confirms_no_link_and_holds_the_era
     reconcile passes have read cleaned since."""
     from catalog.api import commit_reconcile
 
-    joined_bus(monkeypatch)
+    catalog_bus(monkeypatch)
     env = {"LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0", "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": "86400"}
     with (
         live_catalog(tmp_path / "catalog", monkeypatch, **env) as catalog_url,

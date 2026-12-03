@@ -2,7 +2,7 @@
 
 Delivery durability is proven elsewhere (the events-owed tests and the chaos drills); that an event arrives says nothing about
 whether what arrived is right. This module captures every event the scenario causes, as the bus stored it and as the
-catalog's commit feed serves it, and holds them to six claims:
+catalog's commit feed serves it, and holds them to five claims:
 
 1. each is the shape its contract writes: an OpenLineage event validates against the 2-0-2 schema, its
    `rask_signature` facet against `spec/facets/rask/RaskSignatureRunFacet.json`, and each `rask_lance` and `rask_author`
@@ -22,24 +22,19 @@ catalog's commit feed serves it, and holds them to six claims:
    (`docs/COMMIT-EVENTS.md` § Delivery);
 5. a forged copy with its signature dropped, on either lane, is served by neither of the catalog's feeds: its commit
    feed passes the forged run over, and the catalog, which subscribes to its own control lane, keeps the forged control
-   event out of the feed it serves (`GET /management/v1/events`, [[CTL-32]]);
-6. nothing the scenario caused, nor the redelivery and forgeries above, was parked by lineage's ingest lane or stayed
-   staged in the outbox.
+   event out of the feed it serves (`GET /management/v1/events`, [[CTL-32]]).
 
 WHAT IS NOT CLAIMED, and why. (4) reads the commit feed, which serves every message of the stream the caller may see. Refusing a publish from a client the bus does not admit is the bus's own work (operator mode,
 proven by `test_nats_admits_each_client_only_to_its_own_subjects.py`), and both targets run the bus with it off
-(XC-159, #650, parked), so (5) rests on the signature alone. The dead-letter counter counts what the lane keeps in the
-provenance namespace's `refusals` table, in a telemetry store the kind lane does not run, so (6) reads the table
-(`correctness.parked_since`). Whether a person is told is a notifier's claim, and a notifier is a client the lakehouse
+(XC-159, #650, parked), so (5) rests on the signature alone. Whether a person is told is a notifier's claim, and a notifier is a client the lakehouse
 does not run (XC-188), so (3) holds the events to what a notifier targets by and reads no notifier.
 
-The module talks to the bus as an outside client (`bus`): it reads by sequence and publishes as a forger would. A
-publish on the lineage lane waits until lineage's durable consumer, the one that records it, has acknowledged it, so an
-absence asserted afterwards is lineage's decision, never a delivery still in flight. The control lane has no durable
-consumer: each catalog replica follows it by reading the stream by sequence, so the forged control event is
-judged by the catalog's control feed once that feed holds an event published after the forgery. The redelivery and the
-forgeries are module fixtures: each acts once, after the capture that (1) to (3) read, and (6) depends on both, so its
-window holds them whichever tests run and in whatever order.
+The module talks to the bus as an outside client (`bus`): it reads by sequence and publishes as a forger would. The
+commit feed reads the commit topic's stream by sequence, so a message the stream has taken is within reach of a read of
+the feed up to its head, and an absence asserted afterwards is the feed's decision, never a delivery still in flight. The
+control lane has no durable consumer: each catalog replica follows it by reading the stream by sequence, so the forged
+control event is judged by the catalog's control feed once that feed holds an event published after the forgery. The
+redelivery and the forgeries are module fixtures: each acts once, after the capture that (1) to (3) read.
 
 Run with `bash scripts/e2e_live.sh -m phase1 --require-live` against the deployed estate, `make e2e-phase1` with the
 addresses set, or the e2e-stack lane, which runs it on every push.
@@ -61,7 +56,7 @@ import pytest
 from bus import BusMessage
 from byo_scenario import Identity, ScenarioRun, Tenant
 from commit_feed import head, lance_facet, lineage_event, read_forward, written
-from correctness import feed_of, parked_since, settled_outbox_depth, uuids_of
+from correctness import feed_of, uuids_of
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, ValidationError
 from referencing import Registry, Resource
@@ -70,8 +65,6 @@ from referencing.jsonschema import DRAFT202012
 from lakehouse.events.control_events import CatalogControlEvent, control_signer_role
 from lakehouse.events.lineage_events import dataset_uuids, event_identity
 from lakehouse.governed.fga_ids import user_object
-from lineage.api.ingest_lane import CONSUMER as INGEST_CONSUMER
-from lineage.api.ingest_lane import STREAM as INGEST_STREAM
 from tests.unit.rask_facets import rask_facet_errors
 
 
@@ -269,8 +262,7 @@ def captured(byo_tenant: Tenant, byo_run: ScenarioRun) -> Captured:
 def redelivery(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> Redelivery:
     """Cleaned's insert, published again as the bus stored it: signature and CloudEvent id intact, without the
     `Nats-Msg-Id` the stream would drop it on, so the stream holds it a second time. That is the at-least-once path
-    every follower takes when a relay re-publishes or a reconcile announces a commit again. Lineage's lane takes it too,
-    so the parks (6) read is held to it."""
+    every follower takes when a relay re-publishes or a reconcile announces a commit again."""
     pipeline = byo_tenant.pipeline
     insert = [row for row in captured.feed if _commit(row) == (byo_run.cleaned_table, "insert", 2)]
     assert len(insert) == 1, f"the feed holds {len(insert)} rows for cleaned's insert"
@@ -279,8 +271,7 @@ def redelivery(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> 
     assert len(stored) == 1, f"the bus holds {len(stored)} messages for cleaned's insert"
 
     cursor = head(pipeline)
-    seq = bus.publish(LINEAGE_TOPIC, stored[0].envelope, msg_id=None)
-    bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), seq, within=scenario.SETTLE_SECONDS)
+    bus.publish(LINEAGE_TOPIC, stored[0].envelope, msg_id=None)
     landed = read_forward(pipeline, since=cursor, table=byo_run.cleaned_table)
     return Redelivery(
         served=[str(row["event"]["id"]) for row in landed if event_identity(lineage_event(row)) == identity], stored_id=str(stored[0].envelope["id"])
@@ -311,9 +302,8 @@ def forgeries(captured: Captured, byo_tenant: Tenant, byo_run: ScenarioRun) -> F
     cursor = head(pipeline)
     lineage_envelope, lineage_id = _forged(insert[0], run_event)
     control_envelope, control_id = _forged(grant, control_event)
-    lineage_seq = bus.publish(LINEAGE_TOPIC, lineage_envelope, msg_id=lineage_id)
+    bus.publish(LINEAGE_TOPIC, lineage_envelope, msg_id=lineage_id)
     bus.publish(CONTROL_TOPIC, control_envelope, msg_id=control_id)
-    bus.wait_until_acked(INGEST_STREAM, (INGEST_CONSUMER,), lineage_seq, within=scenario.SETTLE_SECONDS)
     # A namespace the tenant's teardown removes with its warehouse.
     marker = f"{byo_tenant.project}$marker"
     scenario.ok(byo_tenant.admin.http.post(f"{scenario.CATALOG}/v1/namespace/{marker}/create", json={}))
@@ -426,14 +416,3 @@ def test_each_event_is_served_once_and_a_redelivery_is_served_under_its_own_id(c
 
 def test_a_forged_copy_with_its_signature_dropped_is_served_by_neither_of_the_catalogs_feeds(forgeries: Forgeries) -> None:
     assert (forgeries.recorded, forgeries.kept) == ([], [])
-
-
-@pytest.mark.usefixtures("byo_run", "redelivery", "forgeries")
-def test_nothing_the_scenario_caused_parked_and_the_outbox_drained(byo_tenant: Tenant) -> None:
-    """The window opens at the tenant's creation and holds the drive, the redelivery and the forgeries, which this
-    test depends on. The parks and the outbox depth are the estate's: every delivery lineage's lane parked in the window,
-    and the set the relay drains, each a committed write not yet confirmed delivered."""
-    parked = parked_since(byo_tenant.admin, byo_tenant.created_at)
-    depth = settled_outbox_depth(byo_tenant.admin)
-
-    assert (parked, depth) == ([], 0)

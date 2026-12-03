@@ -20,7 +20,6 @@ from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
 from starlette.middleware import Middleware
 
-from catalog.api.authz import decisions
 from catalog.api.commit_feed_verdicts import Verdicts
 from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
@@ -43,7 +42,7 @@ from catalog.core.control_signing import control_sign
 from catalog.core.namespace import NamespaceConnections
 from catalog.core.schema import require_schema
 from catalog.core.vending import EncryptionAtRest, make_vendor
-from catalog.services import owed_publisher, provenance_namespace, warehouses
+from catalog.services import owed_publisher, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
@@ -72,12 +71,12 @@ from lakehouse.storage.store_session import require_env_pair, start_store_sessio
 
 log = logging.getLogger(__name__)
 
-#: The backoff of the provenance namespace's boot task: doubling from the first delay, capped at the second.
-_PROVENANCE_RETRY_FIRST_SECONDS = 1.0
-_PROVENANCE_RETRY_MAX_SECONDS = 60.0
-#: What the boot task reads as an OUTAGE by type alone, a dependency that did not answer: an unanswered OpenFGA, a store
-#: credential not yet confirmed and a store that did not take the connection are ``ServiceUnavailableError``
-#: (`fga_resilience.guarded`, `StoreCredentialUnavailableError`, `namespace._connected`); a record another replica changed
+#: The backoff of the estate warehouse's boot task: doubling from the first delay, capped at the second.
+_ESTATE_RETRY_FIRST_SECONDS = 1.0
+_ESTATE_RETRY_MAX_SECONDS = 60.0
+#: What the boot task reads as an OUTAGE by type alone, a dependency that did not answer: a store credential not yet
+#: confirmed and a store that did not take the connection are ``ServiceUnavailableError``
+#: (`StoreCredentialUnavailableError`, `namespace._connected`); a record another replica changed
 #: meanwhile is ``RecordChangedError``; a socket refused or timed out is Python's ``ConnectionError`` or ``TimeoutError``.
 #: Any other failure is an outage only where it SAYS the store did not answer (`reads_as_store_outage`: no response, a
 #: 5xx or a 429, in the native backend's, pylance's, pyarrow's or botocore's words, read through ``__cause__`` where a
@@ -89,13 +88,13 @@ _OUTAGE_TYPES: Final = (ServiceUnavailableError, RecordChangedError, ConnectionE
 _ERROR_TEXT_CHARS: Final = 300
 
 _failed_tries = metrics.get_meter("lance.catalog").create_counter(
-    "catalog.estate_namespaces.failed",
+    "catalog.estate_warehouse.failed",
     unit="{try}",
-    description="Failed tries of the catalog's estate-namespaces boot task (the estate warehouse's row and the provenance "
-    "namespace), each retried, by kind: `outage` (the store or OpenFGA did not answer) or `fault` (anything else: an "
-    "answer refusing the call, a record no reader can parse, a defect).",
+    description="Failed tries of the catalog's estate-warehouse boot task (the estate warehouse's row in the root), each "
+    "retried, by kind: `outage` (the store did not answer) or `fault` (anything else: an answer refusing the call, a "
+    "record no reader can parse, a defect).",
 )
-#: The kind of a failed try, each a series of `catalog.estate_namespaces.failed`.
+#: The kind of a failed try, each a series of `catalog.estate_warehouse.failed`.
 type _TryFailure = Literal["outage", "fault"]
 
 
@@ -106,33 +105,26 @@ def _failure_kind(exc: Exception) -> _TryFailure:
     return "fault"
 
 
-async def _ensure_estate_namespaces(app: FastAPI) -> None:
-    """Keep the estate warehouse's row and the provenance namespace, retrying every failed try until both hold (ADR 0203).
+async def _ensure_estate_warehouse(app: FastAPI) -> None:
+    """Keep the estate warehouse's row, retrying every failed try until it holds (ADR 0203).
 
     Raises:
-        InternalError: The lifespan wired no settings, no connections or no authorization client, not even its ``None``.
+        InternalError: The lifespan wired no settings or no connections.
     """
-    from catalog.services.provenance_namespace import ensure_provenance_namespace
-
     # A wire the lifespan did not set is no failure a retry outlasts: read once, it ends the task, and the supervisor the
-    # process (`app_wire`). A missing authorization client where authorization is on is retried as the outage it may be
-    # (`decisions.wired`), never read as off: a namespace made with no grant would leave lineage unable to write its feed.
+    # process (`app_wire`).
     settings = app_wire(app, "settings", Settings)
     connections = app_wire(app, "connections", NamespaceConnections)
-    client = app_wire(app, "fga", OpenFgaClient, none_is_off=True)
-    database = app_wire(app, "database", Database)
     for kind in get_args(_TryFailure.__value__):
         # Each kind's series exists at 0 from the task's start, so the first failed try is an increase a rule reads.
         _failed_tries.add(0, {"lance.catalog.kind": kind})
-    delay = _PROVENANCE_RETRY_FIRST_SECONDS
+    delay = _ESTATE_RETRY_FIRST_SECONDS
     previous: tuple[type[Exception], _TryFailure] | None = None
     while True:
         try:
-            # The row first ([[LH-593]]): every name served from the estate's own root, the provenance namespace's
-            # among them, begins with the estate warehouse's id. Every step is idempotent.
+            # Every name served from the estate's own root begins with the estate warehouse's id ([[LH-593]]). Idempotent.
             namespace = await run_in_threadpool(connections.connection, settings)
             await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
-            await ensure_provenance_namespace(namespace, settings, decisions.wired(settings, client), database=database)
             return
         # THE TASK HOLDS on every failure of converging and never ends the replica, which is Ready and serving and whose
         # readiness does not wait on it: ending it would take away a serving replica, and for a fault every replica
@@ -146,12 +138,12 @@ async def _ensure_estate_namespaces(app: FastAPI) -> None:
             changed = (type(exc), kind) != previous
             previous = (type(exc), kind)
             log.warning(
-                "provenance_namespace_error",
+                "estate_warehouse_error",
                 extra={"error": str(exc)[:_ERROR_TEXT_CHARS], "error_type": type(exc).__name__, "kind": kind, "retry_in_seconds": delay},
                 exc_info=exc if changed else None,
             )
         await asyncio.sleep(delay)
-        delay = min(delay * 2, _PROVENANCE_RETRY_MAX_SECONDS)
+        delay = min(delay * 2, _ESTATE_RETRY_MAX_SECONDS)
 
 
 async def _backfill_warehouse_grants(app: FastAPI) -> None:
@@ -274,10 +266,9 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     #   * Per-replica repetition is harmless: every write is idempotent (`write_tuples` retries
     #     one-by-one past a duplicate), so replicas racing land the same tuples.
     loops.start("warehouse-grant-backfill", partial(_backfill_warehouse_grants, app))
-    # The estate's own warehouse row and the namespace lineage keeps its tables in, in the background for the
-    # backfill's reasons: lineage retries its tables until the namespace exists, so a slow OpenFGA or store must not
-    # delay this catalog's readiness. A name under the estate's warehouse is absent until the row is there.
-    loops.start("estate-namespaces", partial(_ensure_estate_namespaces, app))
+    # The estate's own warehouse row, in the background for the backfill's reasons: a slow store must not delay this
+    # catalog's readiness. A name under the estate's warehouse is absent until the row is there.
+    loops.start("estate-warehouse", partial(_ensure_estate_warehouse, app))
     _follow_control_events(app, settings, bus, loops=loops)
     # What `/readyz` answers, read in the background so the probe never waits on a dependency or a request thread
     # (`lakehouse.process.health`, ADR 0203). The store and OpenFGA gate: no door serves without them. The bus is reported
@@ -336,7 +327,7 @@ async def _open_the_store(app: FastAPI, settings: Settings, *, stack: AsyncExitS
     app.state.connections = NamespaceConnections()
     namespace = app.state.connections.connection(settings)  # fail fast if storage misconfigured
     # The estate's own warehouse row before the first request is served: every name on the estate's root begins with
-    # it, and the estate-namespaces loop below writes it only once its task first runs. A store that is still starting
+    # it, and the estate-warehouse loop below writes it only once its task first runs. A store that is still starting
     # is that loop's to retry, and must not fail this boot.
     try:
         await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
@@ -415,8 +406,6 @@ def _attach_emitters(app: FastAPI, settings: Settings, *, bus: Bus | None, signi
             job_namespace=settings.lineage_job_namespace,
             dataset_namespace=settings.lineage_dataset_namespace,
             project_resolver=_resolve_project,
-            # The provenance namespace's own rows are never announced (`services.provenance_namespace`).
-            unannounced=lambda namespace, operation: provenance_namespace.is_unannounced(namespace, operation, settings),
             # The catalog's self-description for the standard `catalog` facet ([[LIN-002]]): the Lance
             # Namespace implementation it is reached through, and where the data it governs physically
             # lives. Both are read from the SAME settings the catalog serves from, so the facet cannot

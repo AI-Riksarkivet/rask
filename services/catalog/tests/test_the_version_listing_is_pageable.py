@@ -53,7 +53,6 @@ def _table_with(version_count: int, database: Database) -> table_claims.DoorTabl
         ln.connect("dir", {"root": root}),
         ClaimStore(control_root=str(pathlib.Path(root) / "control")),
         ["t"],
-        announces=lambda _operation: True,
         database=database,
     )
 

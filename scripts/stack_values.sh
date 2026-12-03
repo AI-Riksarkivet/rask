@@ -25,8 +25,6 @@ HELM_SET=(
   --set-string auth.oidc.issuer=http://rask-dex:5556/dex
   --set-string "auth.bootstrapAdmin=$ADMIN_PRINCIPAL"
   --set-json "catalog.multibase.dataBases=[\"$BASE_A\",\"$BASE_B\"]"
-  --set services.lineage.outbox.enabled=true
-  --set services.lineage.relay.enabled=true
   --set observability.enabled=false
   # Maintenance is a lakehouse component: the e2e lane drives a commit's pass on its deployed queue (tests/e2e-py/test_maintenance_e2e.py).
   --set maintenance.enabled=true

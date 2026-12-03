@@ -151,7 +151,6 @@ class DoorTable:
         resolved: ResolvedTable,
         *,
         judge: BaseJudge,
-        announces: Callable[[str], bool],
         file_commit: CommitFiler | None,
         database: Database,
     ) -> None:
@@ -159,7 +158,6 @@ class DoorTable:
         self._claims = claims
         self._resolved = resolved
         self._judge = judge
-        self._announces = announces
         self._file_commit = file_commit
         self._database = database
         #: The inputs the door's commit declares, written just before each pending entry it files (ADR 0231).
@@ -506,12 +504,6 @@ class DoorTable:
             OSError: The store refused the delete.
         """
         file_identities.forget(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), transaction_uuid=transaction_uuid)
-
-    def announces(self, operation: str) -> bool:
-        """Whether the emitter announces a write of ``operation`` on this table: every one but a row write in the provenance
-        namespace (`catalog.services.provenance_namespace`), which is announced to nobody by design and so keeps no
-        author record (ADR 0187)."""
-        return self._announces(operation)
 
     def declares(self, declaration: provenance.Declaration) -> None:
         """Have every pending entry this door files declare ``declaration``'s inputs first (:meth:`file_pending_commit`)."""

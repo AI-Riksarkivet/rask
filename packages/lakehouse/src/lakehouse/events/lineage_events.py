@@ -1,8 +1,8 @@
 """The lineage lane's published contract: rask's own OpenLineage facets, the uuids a dataset carries in them, and the
 identity of an event.
 
-What every reader of the lakehouse's lineage events in the lakehouse needs: lineage's durable feed and the catalog's
-outbox. The lakehouse's emitters build their events with `lakehouse.events.openlineage`, which builds on these names, so a
+What every reader of the lakehouse's lineage events in the lakehouse needs: the catalog's commit feed and its events
+owed, and maintenance's commit lane. The lakehouse's emitters build their events with `lakehouse.events.openlineage`, which builds on these names, so a
 reader and a writer cannot disagree about a facet key, a uuid's place or an event's identity. A client reads the same
 events by their published contract (`docs/COMMIT-EVENTS.md`, `spec/facets/rask/`), with no import from the lakehouse.
 """
@@ -100,15 +100,14 @@ _STATIC_EVENT_NAMESPACE: Final = uuid.UUID("6f0d9bb2-3c47-5f1a-9b8e-4a2d1c7e5f30
 def static_event_id(*, producer: str, namespace: str, name: str, operation: str, event_time: str) -> str:
     """The identity of a ``DatasetEvent`` — derived from its content, never minted.
 
-    A static metadata event carries no run id, and two things downstream need one anyway: the durable
-    feed keys a static change's row on this id (``lineage.services.provenance.feed_key``), so a minted id
-    would land the row again on every at-least-once redelivery; and a notifier keys what it delivers by an
-    event's identity and state, so a minted id would tell one change twice.
+    A static metadata event carries no run id, and two things downstream need one anyway: the bus stores an event once
+    inside its duplicate window by this id, so a minted id would store it again on every relay of a row owed; and a
+    notifier keys what it delivers by an event's identity and state, so a minted id would tell one change twice.
 
-    DERIVED HERE BECAUSE IT HAS TWO INDEPENDENT READERS SEEING DIFFERENT COPIES. A notifier reading the
-    bus reads the catalog's raw publish, while one walking the feed reads what lineage stored, and the two
-    must agree exactly or one change lands twice. A shared function is the only thing that makes that
-    true by construction rather than by two implementations happening to match.
+    DERIVED HERE BECAUSE IT HAS INDEPENDENT READERS SEEING DIFFERENT COPIES. A notifier following the bus reads the
+    catalog's first publish, while one that pages the commit feed may read the relay's copy of the same row, and the
+    two must agree exactly or one change lands twice. A shared function is the only thing that makes that true by
+    construction rather than by two implementations happening to match.
 
     ``event_time`` IS PART OF THE IDENTITY, and both directions matter: a redelivery carries the same
     instant and so collapses onto one id, while a genuine repeat — a table dropped and created again —
@@ -120,12 +119,10 @@ def static_event_id(*, producer: str, namespace: str, name: str, operation: str,
 def event_identity(event: Mapping[str, Any]) -> str:
     """The identity of one OpenLineage event on the wire, whichever shape it is.
 
-    A run event IS its run id. A ``DatasetEvent`` has none, and three hops need one anyway — the bus
-    and the outbox name the event by it and its state (`lakehouse.events.cloud_events.lineage_envelope`; a
-    wrong name stages the event where the relay cannot find it, which is the provenance loss the
-    outbox exists to prevent), lineage's durable feed dedups on it, and a notifier keys what it
-    delivers by it. One derivation, so a single change cannot acquire three identities and be staged,
-    fed and delivered as three different facts.
+    A run event IS its run id. A ``DatasetEvent`` has none, and two hops need one anyway — the bus names the event by
+    it and its state (`lakehouse.events.cloud_events.lineage_envelope`) and stores it once by that name, and a notifier
+    keys what it delivers by it. One derivation, so a single change cannot acquire two identities and be stored and
+    delivered as two different facts.
     """
     run = event.get("run")
     if isinstance(run, dict) and run.get("runId"):

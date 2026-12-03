@@ -15,11 +15,8 @@ WHAT THIS PINS IS THE RESTORE, not the copy. A backup that runs is not a backup 
 difference is the whole point of the row: the tool writes a manifest of ETags and the restore compares
 the bytes that landed against it, so "the loop finished" can never pass for "the records are back".
 
-THE OUTBOX EXCLUSION IS THE ONE JUDGEMENT WORTH A TEST OF ITS OWN. `_lineage_outbox/` is a queue, not
-records: restoring it re-publishes events the estate has already acted on — a replayed announcement —
-which is worse than losing them. A queue's
-correct recovery is to be empty, and a future reader "completing" the prefix list would undo that
-silently.
+THE BACKUP IS HELD TO THE REGISTRY'S RECORDS. A lease restored would hold a turn or a window whose time has passed, so a
+future reader "completing" the prefix list would undo that silently.
 """
 
 import json
@@ -51,7 +48,7 @@ def crb(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 BUCKET = "lance-catalog"
 ROOT = f"s3://{BUCKET}"
 
-#: One record per governed prefix, plus an outbox entry that must NOT travel — and the ZERO-BYTE
+#: One record per governed prefix — and the ZERO-BYTE
 #: DIRECTORY MARKERS a real S3 store can keep. Measured on the live estate 2026-09-14: its store held a record prefix's
 #: marker as an object; moto does not, and that difference is not cosmetic: it broke the first version of this tool on
 #: the live estate while every test here passed. The path join stripped the trailing slash, so the marker became the key
@@ -68,9 +65,8 @@ SEED: Final = frozendict(
         # [[LH-279]] The catalog's base record: without it every table declaring a recorded foreign base is
         # refused by the vend and read doors, and a restored clone source loses its protection.
         "_bases/0123456789abcdef01234567.json": b'{"location": "acme-bucket/cleaned", "entries": []}',
-        "_lineage_outbox/pending-0002.json": b'{"eventType": "COMPLETE"}',
         # One object under every prefix the registry names, so the backup is held to the registry's records and to nothing
-        # under its queues, leases and the rest.
+        # under its leases and the rest.
         **{f"{prefix}/seeded.json": b"{}" for prefix in CONTROL_PREFIXES},
     }
 )

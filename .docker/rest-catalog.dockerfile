@@ -3,8 +3,9 @@
 # (src-layout services installed as wheels; no PYTHONPATH, no raw source COPY in the final stage).
 # The chart runs every lakehouse container from this image with a different command
 # (see chart/templates/{services,maintenance}.yaml → include "lance.catalogImage"):
-#   catalog.main:app (:2333) · lineage.main:app (:8000) · python -m maintenance.worker (its probes on :8001)
-# — optionally wrapped in `opentelemetry-instrument` (shipped via lineage's opentelemetry-distro).
+#   catalog.main:app (:2333) · python -m maintenance.worker (its probes on :8001)
+# — optionally wrapped in `opentelemetry-instrument`, whose configurator is the `opentelemetry-distro` the `lakehouse`
+# library declares.
 # It installs and import-gates the lakehouse's services and nothing else: the console is its own image
 # (.docker/frontend.dockerfile), and a client builds its own in its own repository, so no client changes what this image
 # builds or installs ([[XC-177]]).
@@ -33,7 +34,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=packages,target=packages \
     --mount=type=bind,source=services,target=services \
     uv sync --frozen --no-dev --no-install-workspace --no-editable \
-        --package catalog --package lineage --package maintenance
+        --package catalog --package maintenance
 
 # Step 2: COPY real sources and install the workspace members as wheels (--no-editable →
 # they land in site-packages; the final stage needs only the venv).
@@ -42,7 +43,7 @@ COPY packages packages
 COPY services services
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable \
-        --package catalog --package lineage --package maintenance
+        --package catalog --package maintenance
 
 # Strip residual setuid/setgid bits before the venv leaves the builder.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
@@ -54,7 +55,7 @@ ARG BUILD_DATE
 ARG VCS_REF
 ARG VERSION
 LABEL org.opencontainers.image.title="lance-rest-catalog" \
-      org.opencontainers.image.description="Lance lakehouse image — REST catalog + lineage + maintenance worker; one image, a command per container" \
+      org.opencontainers.image.description="Lance lakehouse image — REST catalog + maintenance worker; one image, a command per container" \
       org.opencontainers.image.source="https://github.com/AI-Riksarkivet/rask" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.revision="${VCS_REF}" \
@@ -126,13 +127,13 @@ COPY --link scripts/rustfs_admin.py /srv/rustfs_admin.py
 # Import every module this image serves, against the venv the runtime stage ships. A missing
 # DECLARED dependency is invisible to the workspace venv (a sibling member resolves it) and can
 # only be seen here, where the deployable's own closure is the only one present. See the script.
-# `lakehouse` is gated beside the three services because the chart runs modules of it directly (the issuer mirror,
+# `lakehouse` is gated beside the two services because the chart runs modules of it directly (the issuer mirror,
 # the authorization model's writer), so a module no service imports still has to import here.
 # `--absent`: lancedb (a client's dataset reader) never ships in the lakehouse image ([[XC-178]]), nor does the
 # official OpenLineage client: the services hand-build their events, and the client is the dev-only authority
 # `tests/unit/test_openlineage_spec_conformance.py` checks them against ([[XC-219]]).
 COPY .docker/import-gate.py /tmp/import-gate.py
-RUN --network=none /opt/venv/bin/python /tmp/import-gate.py catalog lineage maintenance lakehouse --absent lancedb openlineage && rm /tmp/import-gate.py
+RUN --network=none /opt/venv/bin/python /tmp/import-gate.py catalog maintenance lakehouse --absent lancedb openlineage && rm /tmp/import-gate.py
 
 # ── the pool gate ────────────────────────────────────────────────────────────
 # Measure the pools OMP_NUM_THREADS bounds, under the environment this stage ships: a pool wider than it fails the build.
@@ -149,8 +150,8 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + || true
 # admission when the image user is numeric; a name ("app") makes the kubelet reject the pod
 # (CreateContainerConfigError). The chart's lance.securityContext relies on this.
 USER 10001
-# 2333 catalog · 8000 lineage.
-EXPOSE 2333 8000
+# 2333 catalog.
+EXPOSE 2333
 
 # Cheap socket-connect probe against the default CMD's port (avoids urllib's ssl/http.client
 # cold-import cost). k8s owns real readiness via /readyz; this HEALTHCHECK is what a Dagger lane waits on

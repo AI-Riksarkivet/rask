@@ -34,7 +34,7 @@ from typing import Final
 import pyarrow as pa
 import requests
 
-from lineage.models import author_sub_from_payload
+from lakehouse.events.lineage_events import AUTHOR_FACET
 
 
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:2333").rstrip("/")
@@ -93,7 +93,7 @@ def ipc(table: pa.Table) -> bytes:
 def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
     """GET + parse JSON, degrading to ``{}`` on any transport/non-JSON error (clean poll failure).
 
-    Lineage's reads are governed per table where its auth is on, so a caller forwards the reader's bearer.
+    The catalog's reads are governed per table where its auth is on, so a caller forwards the reader's bearer.
     """
     try:
         return requests.get(url, headers=headers, timeout=10).json()
@@ -102,7 +102,7 @@ def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
 
 
 def poll(fn: Callable[[], object], want: object, *, tries: int = 20, delay: float = 0.5) -> object:
-    """Poll ``fn`` until it equals ``want`` (lineage emission is async) or give up."""
+    """Poll ``fn`` until it equals ``want`` (the commit feed is written after the commit) or give up."""
     last: object = None
     for _ in range(tries):
         last = fn()
@@ -160,13 +160,30 @@ def _only_the_owner_reads_raw(raw: str, ah: dict[str, str], bh: dict[str, str]) 
     check(r.status_code == 200, f"alice describe {raw} -> {r.status_code} (want 200, cascade from owner)")
 
 
+def _author_sub(event: object) -> str | None:
+    """The verified author's ``sub`` an event's ``rask_author`` facet carries, on its run or on its dataset, or ``None``.
+
+    ``sub`` alone: the facet's ``name`` and the standard ``ownership`` facet are a producer's claim, and the demo checks
+    the author the catalog verified.
+    """
+    if not isinstance(event, dict):
+        return None
+    for holder in (event.get("run"), event.get("dataset")):
+        facets = holder.get("facets") if isinstance(holder, dict) else None
+        author = facets.get(AUTHOR_FACET) if isinstance(facets, dict) else None
+        sub = author.get("sub") if isinstance(author, dict) else None
+        if isinstance(sub, str) and sub.strip():
+            return sub
+    return None
+
+
 def _the_create_is_authored_by_alice(raw: str, ah: dict[str, str], alice_sub: str) -> None:
     """The catalog's commit feed names alice, whose token the catalog verified, as an author of the create."""
     step("how/who: the catalog (which verified alice's token) announced her as the author of the create")
 
     def raw_authors() -> set[str | None]:
         rows = get_json(f"{CATALOG}/management/v1/commit-events?table={raw}&limit=500", ah).get("events", [])
-        return {author_sub_from_payload(row["event"].get("data")) for row in rows}
+        return {_author_sub(row["event"].get("data")) for row in rows}
 
     recorded = poll(lambda: alice_sub in raw_authors(), True)
     check(recorded is True, f"commit feed authors of {raw} = {raw_authors()} (want {alice_sub} among them)")

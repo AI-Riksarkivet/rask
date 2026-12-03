@@ -29,7 +29,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.governed_catalog import GovernedCatalog
-from tests.integration.lineage_app import catalog_tick, joined_bus, live_catalog
+from tests.integration.live_catalog import catalog_bus, catalog_tick, live_catalog
 
 
 _ARROW: Final = {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
@@ -292,7 +292,7 @@ def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit
 def test_a_commit_whose_door_stopped_before_announcing_it_is_recorded_by_the_reconcile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from catalog.api import commit_reconcile
 
-    joined_bus(monkeypatch)
+    catalog_bus(monkeypatch)
     env = {"LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0", "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": "86400"}
     with live_catalog(tmp_path / "catalog", monkeypatch, **env) as catalog_url, httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200

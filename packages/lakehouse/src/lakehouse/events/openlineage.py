@@ -195,7 +195,7 @@ def lifecycle_facet(producer: str, operation: str, *, renamed_from: tuple[str, s
 #: has more than one write path: the catalog commits through pylance in-process, a user's pipeline
 #: writes through its own engine, and a query engine is a stated direction. Without this facet every one of
 #: them is an anonymous producer, and the question "what wrote this, and can I reproduce it" has no
-#: answer in lineage's feed or the graph backend it is forwarded to. ``version`` is the only REQUIRED field in the spec.
+#: answer in the commit feed or a graph backend a follower forwards it to. ``version`` is the only REQUIRED field in the spec.
 PROCESSING_ENGINE_FACET_SCHEMA_URL = "https://openlineage.io/spec/facets/1-1-1/ProcessingEngineRunFacet.json#/$defs/ProcessingEngineRunFacet"
 
 
@@ -308,7 +308,7 @@ def symlinks_facet(producer: str, *, location: str) -> dict[str, object]:
     location sends (:func:`lakehouse.naming.location_identifier`), so a graph backend holds the two as one dataset
     ([[LH-553]]). The dataset itself keeps the catalog's name, as OpenLineage's S3 Tables handler keeps the catalog's
     table and links its bucket (``S3TablesCatalogTypeHandler``), because the catalog's name is the one its grants and
-    lineage's feed are read by."""
+    its commit feed are read by."""
     namespace, name = location_identifier(location)
     return {
         "_producer": producer,

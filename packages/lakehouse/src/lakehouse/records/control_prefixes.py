@@ -3,15 +3,14 @@
 One set, read by every plane that judges a path: the catalog's destructive drop refuses a location crossing one
 (``catalog.services.tables.destroy``), the maintenance purge refuses a trash record whose location crosses one
 (``maintenance.services.purge``), and discovery never descends into one (``maintenance.services.discovery``). A
-location crossing a control prefix names a record store, an outbox, a staging area or a backup, so a delete there
+location crossing a control prefix names a record store, a lease, a staging area or a backup, so a delete there
 destroys the estate's own registries, and a walk into one costs round trips and records coverage gaps that block the
 purge's clean-report gate.
 
 Every store that keeps state under a control root takes its prefix from here rather than spelling it, so a store the set
-does not name cannot exist. The set is in four classes, which a control-root backup reads
-(``scripts/control_root_backup.py``): the records it copies and a restore brings back, the queues it skips because a
-restore would publish their events again, the leases and caches it skips because each lapses on the store's clock, and
-the three that are not control-root records at all.
+does not name cannot exist. The set is in three classes, which a control-root backup reads
+(``scripts/control_root_backup.py``): the records it copies and a restore brings back, the leases and caches it skips
+because each lapses on the store's clock, and the three that are not control-root records at all.
 """
 
 from typing import Final
@@ -35,14 +34,12 @@ __all__ = [
     "LABELS",
     "LABEL_DEFINITIONS",
     "LEASE_PREFIXES",
-    "LINEAGE_OUTBOX",
     "LOCATIONS",
     "MAINTENANCE_DUE",
     "MAINTENANCE_FILES",
     "NAMESPACE_INDEX",
     "POLICIES",
     "PROTECTION",
-    "QUEUE_PREFIXES",
     "RECORD_PREFIXES",
     "STAGING",
     "TIMERS",
@@ -70,9 +67,6 @@ ERASURE_RELEASES: Final = "_erasure_releases"
 #: A project's label definitions, and the labels attached to each table or namespace (ADR 0211).
 LABEL_DEFINITIONS: Final = "_label_definitions"
 LABELS: Final = "_labels"
-
-# The queues: events staged before they are published.
-LINEAGE_OUTBOX: Final = "_lineage_outbox"
 
 # The leases and caches: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
@@ -113,13 +107,9 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
 )
 """The records a control-root backup copies and a restore brings back."""
 
-QUEUE_PREFIXES: Final[frozenset[str]] = frozenset({LINEAGE_OUTBOX})
-"""The outboxes: a restore would publish events the estate already acted on, so a
-queue's recovery is to be empty."""
-
 LEASE_PREFIXES: Final[frozenset[str]] = frozenset({COMMIT_TURNS, COMMIT_PENDING, HISTORY_FENCES, IDEMPOTENCY, TIMERS})
 """The records that lapse: a restored one would hold a turn, a pending commit, a fence, an answer or a timer's window whose
 time has passed."""
 
-CONTROL_PREFIXES: Final[frozenset[str]] = RECORD_PREFIXES | QUEUE_PREFIXES | LEASE_PREFIXES | {NAMESPACE_INDEX, STAGING, BACKUPS}
+CONTROL_PREFIXES: Final[frozenset[str]] = RECORD_PREFIXES | LEASE_PREFIXES | {NAMESPACE_INDEX, STAGING, BACKUPS}
 """Every segment that holds the estate's own state, which no table's location crosses."""

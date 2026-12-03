@@ -112,7 +112,7 @@ def test_no_connection_is_no_answer() -> None:
 
 
 def test_a_missing_object_is_caught_as_a_file_not_found() -> None:
-    """What the catchers written for an absent file on a filesystem already name, the outbox's drop among them."""
+    """What the catchers written for an absent file on a filesystem already name."""
     with pytest.raises(FileNotFoundError) as caught, store_call("reading b/k"):
         raise answered(404, "NoSuchKey")
 

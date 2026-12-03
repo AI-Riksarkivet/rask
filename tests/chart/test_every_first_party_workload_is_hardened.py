@@ -7,8 +7,8 @@ workload:
 - **Jobs and StatefulSets.** Six Jobs and the AGE StatefulSet render with none of the baseline. A Job
   runs with the same reach as a Deployment and several of these hold credentials — the OpenBao seed and
   the object store's user-provisioning Jobs by definition.
-- **initContainers.** `rask-lineage` hardens its app container while its `wait-age` init container
-  carries nothing. An init container shares the pod and runs FIRST.
+- **initContainers.** A Deployment can harden its app container while its init container carries
+  nothing. An init container shares the pod and runs FIRST.
 - **Workloads the exemption list calls subcharts and we actually template.** `_UNCOVERED_DEPLOYMENTS`
   lumps "not ours to template" together with OpenBao and Dex — both rendered from
   `rask/templates/`. The row's title names the first two as the ones that most need it: the secret
@@ -143,8 +143,8 @@ def _key(kind: str, name: str, container: str) -> str:
 def test_no_new_first_party_container_renders_without_the_baseline(slot: str) -> None:
     """The ratchet. Parametrised over the SLOT, because walking only `containers` is how an init hid.
 
-    `rask-lineage` passes the older Deployments-only gate on its app container while its `wait-age` init
-    container carries nothing — an init container shares the pod and runs FIRST.
+    A Deployment passes the older Deployments-only gate on its app container while its init container
+    carries nothing — an init container shares the pod and runs FIRST.
     """
     tag = "init" if slot == "initContainers" else "containers"
     unexpected: dict[str, list[str]] = {}

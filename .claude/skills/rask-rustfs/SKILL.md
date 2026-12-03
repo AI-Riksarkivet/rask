@@ -61,15 +61,15 @@ on RustFS", git history at `64ef118a9`; `scripts/rustfs_sts_measure.py`): 26 che
 ## 3. The zero-trust model rask relies on
 
 - **Every workload's store identity is its ServiceAccount token, and none holds a key** (ADR 0170, [[XC-084]]): the
-  catalog, lineage, maintenance and the control-root backup CronJob (`<release>-sa-backup-control-root`),
+  catalog, maintenance and the control-root backup CronJob (`<release>-sa-backup-control-root`),
   each with the env `lance.objectStoreSessionEnv` renders. The catalog's pod projects a token
   for `objectStore.identity.audience` (`rask-object-store`), and unsigned STS `AssumeRoleWithWebIdentity` exchanges it
   for every session the catalog signs with: its own IO's (an hour, renewed at half life,
   `lakehouse.storage.store_session`) and each vend's (900 s, narrowed by the per-table session policy, named for the
   caller). The fixture's provider (§5) sets `CLAIM_NAME=sub` and no role policy, so a verified token is granted the
   canned policy its `sub` names (`rustfs@1.0.3:crates/iam/src/federation/mapper.rs:257-298`), and the hook writes each
-  identity's under `system:serviceaccount:<ns>:<release>-sa-<component>` with no user bound to it. Lineage, maintenance
-  and the backups exchange the same way (the backups once per run, `scripts/_backup_store.py`'s `job_client`); the policies
+  identity's under `system:serviceaccount:<ns>:<release>-sa-<component>` with no user bound to it. Maintenance and the
+  backups exchange the same way (the backups once per run, `scripts/_backup_store.py`'s `job_client`); the policies
   render in every mode in the ConfigMap `<release>-object-store-identities` (`lance.objectStorePolicy`). A `sub` naming no
   policy is refused 400 `InvalidRequest` (`rustfs@1.0.3:rustfs/src/admin/service/federated_identity.rs:322-440`), so
   another pod's token for the same audience gets nothing; a token failing verification is refused 403. A session is
@@ -116,7 +116,7 @@ on RustFS", git history at `64ef118a9`; `scripts/rustfs_sts_measure.py`): 26 che
   revision 51, 2026-11-12: a data file of a tenant table and of a control-bucket table refused `AccessDenied`, their
   manifests and transactions answered). It writes only
   `<control bucket>/_maintenance_due/*`, `_maintenance_files/*` (its copy of the commit records it has read,
-  `lakehouse.records.file_identities`, which no erasure or hold reads), `_policies/state/*` and `_lineage_outbox/*` (owner,
+  `lakehouse.records.file_identities`, which no erasure or hold reads) and `_policies/state/*` (owner,
   2026-11-03: a compromised
   maintenance pod must not be able to defeat an erasure or a hold). A cleanup's deletes sign with the table's
   `maintain`-tier vend, which gets and deletes and puts nothing of the table (a pass's two commits are the catalog's,

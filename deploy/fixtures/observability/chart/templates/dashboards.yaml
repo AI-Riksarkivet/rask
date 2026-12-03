@@ -76,71 +76,6 @@ data:
         ]
       }
     }
-  lineage.json: |
-    {
-      "kind": "Dashboard",
-      "metadata": { "name": "lineage", "project": "rask" },
-      "spec": {
-        "display": { "name": "Lance Lineage — ingest + RED", "description": "Domain signal (events ingested/dropped/retried, ingest latency) + OTLP HTTP RED, all from GreptimeDB." },
-        "duration": "1h",
-        "panels": {
-          "eventsByOutcome": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "Lineage events /s by outcome" },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
-              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "sum by (lance_lineage_outcome) (rate(lineage_events_processed_total[5m]))",
-                "seriesNameFormat": {{ "{{lance_lineage_outcome}}" | quote }} } } } } ]
-            }
-          },
-          "ingestP95": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "Ingest p95 (s)" },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
-              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "histogram_quantile(0.95, sum by (le) (rate(lineage_ingest_duration_seconds_bucket[5m])))",
-                "seriesNameFormat": "p95" } } } } ]
-            }
-          },
-          "httpRate": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "HTTP request rate (req/s)" },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
-              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "sum by (service_name) (rate(http_server_request_duration_seconds_count[5m]))",
-                "seriesNameFormat": {{ "{{service_name}}" | quote }} } } } } ]
-            }
-          },
-          "httpP95": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "HTTP p95 latency (ms)" },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" }, "yAxis": { "format": { "unit": "seconds" } } } },
-              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "histogram_quantile(0.95, sum by (service_name, le) (rate(http_server_request_duration_seconds_bucket[5m])))",
-                "seriesNameFormat": {{ "{{service_name}}" | quote }} } } } } ]
-            }
-          }
-        },
-        "layouts": [
-          {
-            "kind": "Grid",
-            "spec": {
-              "display": { "title": "Lineage ingest + RED" },
-              "items": [
-                { "x": 0, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/eventsByOutcome" } },
-                { "x": 12, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/ingestP95" } },
-                { "x": 0, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/httpRate" } },
-                { "x": 12, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/httpP95" } }
-              ]
-            }
-          }
-        ]
-      }
-    }
   service-flow.json: |
     {
       "kind": "Dashboard",
@@ -157,16 +92,6 @@ data:
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (service_name) (rate(http_server_request_duration_seconds_count[5m]))",
                 "seriesNameFormat": {{ "{{service_name}}" | quote }} } } } } ]
-            }
-          },
-          "lineageOutcomes": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "Lineage ingest /s by outcome" },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
-              "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                "query": "sum by (lance_lineage_outcome) (rate(lineage_events_processed_total[5m]))",
-                "seriesNameFormat": {{ "{{lance_lineage_outcome}}" | quote }} } } } } ]
             }
           },
           "compactionSweeps": {
@@ -188,31 +113,29 @@ data:
                 "seriesNameFormat": {{ "{{service_name}}" | quote }} } } } } ]
             }
           },
-          "outboxDurability": {
+          "eventsOwed": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Outbox durability — depth + oldest age (alertable pair; sustained > 0 = relay not draining)" },
+              "display": { "name": "Events the catalog owes the bus — how many + the oldest's age (sustained > 0 = the relay is not sending)" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "max by (lance_outbox_lane) (outbox_depth)", "seriesNameFormat": "{{`{{lance_outbox_lane}}`}} depth (events)" } } } },
+                  "query": "max(catalog_events_owed_owed)", "seriesNameFormat": "owed (events)" } } } },
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "max by (lance_outbox_lane) (outbox_oldest_age_seconds)", "seriesNameFormat": "{{`{{lance_outbox_lane}}`}} oldest age (s)" } } } },
-                { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "sum by (lance_outbox_lane) (rate(outbox_publish_failed_total[5m]))", "seriesNameFormat": "{{`{{lance_outbox_lane}}`}} publish failed /s" } } } }
+                  "query": "max(catalog_events_owed_oldest_age_seconds)", "seriesNameFormat": "oldest owed (s)" } } } }
               ]
             }
           },
-          "governanceGates": {
+          "emitFailures": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Blocked at the gates — dead-letters + catalog emit failures" },
+              "display": { "name": "Events not reaching the bus when announced — catalog announcements + maintenance run reports" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "sum(rate(lineage_events_processed_total{lance_lineage_outcome=\"dead_lettered\"}[5m]))", "seriesNameFormat": "dead-lettered /s" } } } },
+                  "query": "sum(rate(catalog_lineage_emit_failed_total[5m]))", "seriesNameFormat": "catalog emit failed /s" } } } },
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "sum(rate(catalog_lineage_emit_failed_total[5m]))", "seriesNameFormat": "catalog emit failed /s" } } } }
+                  "query": "sum(rate(maintenance_lineage_emit_failed_total[5m]))", "seriesNameFormat": "maintenance report lost /s" } } } }
               ]
             }
           },
@@ -242,11 +165,10 @@ data:
               "display": { "title": "Service flow" },
               "items": [
                 { "x": 0, "y": 0, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/activeServices" } },
-                { "x": 0, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/lineageOutcomes" } },
-                { "x": 12, "y": 8, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/compactionSweeps" } },
+                { "x": 0, "y": 8, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/compactionSweeps" } },
                 { "x": 0, "y": 16, "width": 8, "height": 8, "content": { "$ref": "#/spec/panels/errorRate" } },
-                { "x": 8, "y": 16, "width": 8, "height": 8, "content": { "$ref": "#/spec/panels/outboxDurability" } },
-                { "x": 16, "y": 16, "width": 8, "height": 8, "content": { "$ref": "#/spec/panels/governanceGates" } },
+                { "x": 8, "y": 16, "width": 8, "height": 8, "content": { "$ref": "#/spec/panels/eventsOwed" } },
+                { "x": 16, "y": 16, "width": 8, "height": 8, "content": { "$ref": "#/spec/panels/emitFailures" } },
                 { "x": 0, "y": 24, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/authzLatency" } }
               ]
             }
@@ -354,7 +276,7 @@ data:
           "latency": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Request latency p95", "description": "The bucket series is `..._bucket_total`, NOT `..._bucket` \u2014 the exporter appends _total here. A panel on the conventional name finds nothing, which is the same class of defect as the outbox phantom." },
+              "display": { "name": "Request latency p95", "description": "The bucket series is `..._bucket_total`, NOT `..._bucket` \u2014 the exporter appends _total here. A panel on the conventional name finds nothing, which is the same class of defect as a counter named without its `_total`." },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "histogram_quantile(0.95, sum by (le, operation) (rate(lance_object_store_request_duration_seconds_bucket_total[5m])))", "seriesNameFormat": {{ "{{operation}}" | quote }} } } } } ]
@@ -391,13 +313,13 @@ data:
       "kind": "Dashboard",
       "metadata": { "name": "messaging", "project": "rask" },
       "spec": {
-        "display": { "name": "rask Messaging \u2014 the bus and the timers", "description": "Publish failures, undeliverable drops and each fixed timer's turns." },
+        "display": { "name": "rask Messaging \u2014 the bus and the timers", "description": "Publishes, deliveries and each fixed timer's turns." },
         "duration": "6h",
         "panels": {
           "egress": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Publishes by topic and outcome", "description": "Each service's publishes on its own connection to the bus, counted where they are made. A series with an error_type is a publish the bus did not take, named by what it raised; its event stays staged where the lane has an outbox. A failing producer shows here before anyone notices its consumer has gone quiet." },
+              "display": { "name": "Publishes by topic and outcome", "description": "Each service's publishes on its own connection to the bus, counted where they are made. A series with an error_type is a publish the bus did not take, named by what it raised; the catalog's relay sends its own again from the events it owes, and any other is lost. A failing producer shows here before anyone notices its consumer has gone quiet." },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (messaging_destination_name, error_type) (rate(messaging_client_operation_duration_seconds_count[5m]))", "seriesNameFormat": {{ "{{messaging_destination_name}} {{error_type}}" | quote }} } } } } ]
@@ -406,7 +328,7 @@ data:
           "ingress": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Deliveries by consumer and outcome", "description": "Each service's deliveries from its consumer on the bus, counted where they are settled: taken, asked for again, parked, and, on a subject a service follows, failed. A lane that books `again` with no `taken` beside it is not draining its consumer. The maintenance worker counts its own lanes' settlings (`maintenance_arrivals_settled_total`, `maintenance_store_events_settled_total`)." },
+              "display": { "name": "Followed messages by subject and outcome", "description": "Each message a service took from a subject it follows on the bus, counted where it is handled: taken, or failed when its handling raised. The maintenance worker counts its own lanes' settlings (`maintenance_arrivals_settled_total`, `maintenance_store_events_settled_total`)." },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (lance_bus_consumer, lance_bus_outcome) (rate(bus_deliveries_total[5m]))", "seriesNameFormat": {{ "{{lance_bus_consumer}} {{lance_bus_outcome}}" | quote }} } } } } ]
@@ -420,17 +342,6 @@ data:
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (timer, outcome) (rate(timer_turns_total[15m]))", "seriesNameFormat": {{ "{{timer}} {{outcome}}" | quote }} } } } } ]
             }
-          },
-          "silentLoss": {
-            "kind": "Panel",
-            "spec": {
-              "display": { "name": "Silent data loss", "description": "A counter that records UNRECOVERABLE loss and is read by no alert and no other panel. It carries `or vector(0)`: it only ever increments on loss, so without it a healthy estate renders NO DATA \u2014 and a silent-loss counter that is itself silent reads as coverage." },
-              "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
-              "queries": [
-                { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
-                  "query": "sum(increase(outbox_events_poison_dropped_total[1h])) or vector(0)", "seriesNameFormat": {{ "outbox poison dropped" | quote }} } } } }
-              ]
-            }
           }
         },
         "layouts": [
@@ -441,8 +352,7 @@ data:
               "items": [
                 { "x": 0, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/egress" } },
                 { "x": 12, "y": 0, "width": 12, "height": 8, "content": { "$ref": "#/spec/panels/ingress" } },
-                { "x": 0, "y": 8, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/timers" } },
-                { "x": 0, "y": 16, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/silentLoss" } }
+                { "x": 0, "y": 8, "width": 24, "height": 8, "content": { "$ref": "#/spec/panels/timers" } }
               ]
             }
           }

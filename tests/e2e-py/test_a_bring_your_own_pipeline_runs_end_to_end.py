@@ -7,7 +7,7 @@ this module and every `phase1` criterion module read one run of it. This module 
 reader of the pipeline's tag keeps the version it names while a newer one lands on main, until the pipeline moves the
 tag; the insert's feed row names the raw input and the job the pipeline named in the spec
 Context; and a follower reads cleaned's rows in seq order up to a cursor that answers itself. What each commit carries
-and the edges lineage records for it are criterion 1's claims (`test_provenance_is_correct.py`); which commits the feed
+and the edges the catalog records for it are criterion 1's claims (`test_provenance_is_correct.py`); which commits the feed
 holds, and whom each event names, are criterion 4's (`test_events_are_correct.py`).
 
 A second leg holds the write tier's vended credential and tries to forge a tag in the store itself.

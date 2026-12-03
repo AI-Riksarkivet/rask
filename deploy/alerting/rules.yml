@@ -6,172 +6,8 @@
 # GreptimeDB engine by `make alert-rules-drill` (docs/adr/0032-p3b-alerting-rule-logic-proven-hermetically-the-live.md).
 # The point: these turn SILENT failures (data quietly stops flowing) into a page. See docs/runbooks/RUNBOOK-oncall.md.
 groups:
-  - name: lance-lineage
+  - name: lance-events
     rules:
-      # DEPTH ALONE IS NOT A RELAY FAULT, and this rule asserted that it was. A governance refusal leaves
-      # the event staged FOREVER by design — the graph's answer is deterministic and destroying the only
-      # durable copy of a committed write's provenance is the wrong response to "you may not record this"
-      # — so depth has a permanent floor equal to the number of refused events. Measured 2026-09-16 on the
-      # `rask-lineage` lane: depth 6, oldest 179206s (2.1 days), while the relay was healthy (it drained
-      # `drained=1 stranded=0` the moment ingest's credential landed). This rule would therefore have fired
-      # CRITICAL continuously from the moment alerting was enabled, with a description that is false — and
-      # a permanently-firing critical makes a genuinely stuck relay indistinguishable from a settled one,
-      # neutralising the very alert this file exists to provide.
-      #
-      # THE GUARD IS "NOTHING IS MOVING", not "something is staged": page when the relay is neither
-      # draining nor refusing, which is the condition that actually means stuck. `_total` is not optional
-      # — the OTLP->Prometheus exporter suffixes counters, and the live information_schema carries
-      # `outbox_events_drained_total` / `outbox_events_refused_total`. A rule naming the bare form matches
-      # nothing and can never fire, which is the identical defect recorded below for `outbox_oldest_age`.
-      #
-      # `or vector(0)` IS LOAD-BEARING, not defensive noise. An `and` against an EMPTY vector yields
-      # empty, so a guard naming a series that does not exist yet silently disables the whole alert —
-      # turning a fix for a false page into a permanent no-page, which is strictly worse. Caught by
-      # `make alert-rules-check`: without it, promtool replayed the existing depth-only fixture and the
-      # critical did not fire at all. The counters are emitted on EVERY tick including zero
-      # (`outbox_metrics.record_refused`), so in a running estate the series exists — this covers the
-      # first tick after a fresh deploy, and a backend that drops an all-zero counter series.
-      #
-      # EVERY OUTBOX SERIES NAMES ITS LANE (`lance_outbox_lane`: `lineage`), which the rules select; maintenance is the one
-      # producer that stages there. The catalog's control events and write announcements are rows of its database,
-      # measured by its relay of events owed (the `catalog_events_owed_*` rules below).
-      # A depth is reported only by the replica that measured it on the relay's last window, and not at all by a tick that
-      # could not list the outbox, which `LakehouseTimerFailing` says.
-      - alert: LineageOutboxNotDraining
-        expr: >-
-          max(outbox_depth{lance_outbox_lane="lineage"}) > 0
-          and (sum(rate(outbox_events_drained_total{lance_outbox_lane="lineage"}[15m])) or vector(0)) == 0
-          and (sum(rate(outbox_events_refused_total{lance_outbox_lane="lineage"}[15m])) or vector(0)) == 0
-        for: 10m
-        labels:
-          severity: critical
-          service: lineage
-        annotations:
-          summary: "Lineage outbox not draining (depth > 0, nothing drained or refused for 15m)"
-          description: >-
-            Durable lineage events are staged and the relay is moving none of them — neither ingesting nor
-            being refused. Provenance is not reaching the commit feed and the relay, lineage, or the NATS bus
-            is unhealthy. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # VISIBLE WITHOUT PAGING. The estate should know that N events need a human; it should not be woken
-      # for a condition that no retry changes and that has been true for days. Severity is the whole point
-      # of splitting this out of the critical above.
-      - alert: LineageOutboxEventsRefused
-        expr: sum(rate(outbox_events_refused_total{lance_outbox_lane="lineage"}[30m])) > 0
-        for: 30m
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "Lineage outbox holds events the graph refuses to record"
-          description: >-
-            A producer staged provenance the bus door's gate refuses: its author holds no grant to record it,
-            no listed signer's key verifies it, or no grant could ever repair it. The relay records each in the
-            refusals table and retires its staged object, and the outbox door of
-            `lineage_events_processed_total` says which class. Not a relay fault and not retryable: either the
-            producer's grant or key is wrong or the event should never have been staged.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # `_seconds`, and the suffix is the whole rule. The instrument declares `unit="s"`, and the
-      # OTLP->Prometheus exporter APPENDS the unit — so the series is `outbox_oldest_age_seconds` and a
-      # rule naming the bare form matches nothing and can never fire. Verified against the live store's
-      # information_schema: `outbox_oldest_age_seconds` exists, `outbox_oldest_age` does not. The gate
-      # could not have caught it either, because it read only the service's own metrics.py while this
-      # instrument lives in the library's shared outbox module (`lakehouse.events.outbox_metrics`) — both halves fixed together.
-      # SAME GUARD, same reason: a refused event ages forever, so without this the warning would also
-      # never clear. Aging only means "the relay is lagging" when the relay is supposed to be moving it.
-      - alert: LineageOutboxBacklogAging
-        expr: >-
-          max(outbox_oldest_age_seconds{lance_outbox_lane="lineage"}) > 300
-          and (sum(rate(outbox_events_refused_total{lance_outbox_lane="lineage"}[15m])) or vector(0)) == 0
-        for: 5m
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "Lineage outbox oldest staged event > 5 min old"
-          description: >-
-            The outbox relay is lagging; the oldest undrained event exceeds 300s. If `outbox_drop_failed_total` rises
-            with it, the store refuses a publisher's deletes of what it delivered.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # Each outbox counter below exists at 0 from the start of what stages into its lane or drains it
-      # (`lakehouse.events.outbox_metrics.create_series`), so the first count is an increase.
-      - alert: OutboxStagingFailing
-        expr: sum by (lance_outbox_lane) (rate(outbox_stage_failed_total[5m])) > 0
-        for: 5m
-        labels:
-          severity: warning
-          service: lakehouse
-        annotations:
-          summary: "{{ $labels.lance_outbox_lane }} events are publishing without a durable copy"
-          description: >-
-            The {{ $labels.lance_outbox_lane }} outbox's stage is failing, so events reach the bus with the crash window
-            OPEN: if the publish then fails the event is gone, and no other outbox signal can see it — depth and oldest-age
-            describe staged objects, and publish_failed only counts a publish that HAD been staged.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # A publish that fails after its stage leaves the event staged for its relay, which is the outbox working. Failing
-      # for fifteen minutes is a bus that takes nothing from this lane's publishers.
-      - alert: OutboxPublishFailing
-        expr: sum by (lance_outbox_lane) (rate(outbox_publish_failed_total[5m])) > 0
-        for: 15m
-        labels:
-          severity: warning
-          service: lakehouse
-        annotations:
-          summary: "{{ $labels.lance_outbox_lane }} events have failed to publish for 15m and wait in the outbox"
-          description: >-
-            Publishes on the {{ $labels.lance_outbox_lane }} lane have failed for 15m. Each event is staged and its relay
-            delivers it once the bus takes it, so nothing is lost while the outbox is written; every consumer of the lane
-            hears late. Read maintenance's `maintenance_publish_failed` log for the bus's answer
-            and `messaging_client_operation_duration_seconds_count` by `error_type`.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # A published event whose staged copy the store will not delete is delivered again on every relay tick.
-      - alert: OutboxDropFailing
-        expr: sum by (lance_outbox_lane) (rate(outbox_drop_failed_total[5m])) > 0
-        for: 15m
-        labels:
-          severity: warning
-          service: lakehouse
-        annotations:
-          summary: "The store refuses deletes of delivered {{ $labels.lance_outbox_lane }} events"
-          description: >-
-            For 15m the object store has refused the delete of staged {{ $labels.lance_outbox_lane }} events that were
-            delivered, so each stays staged and its relay delivers it again on every tick. Nothing is lost; consumers
-            see duplicates, and the outbox grows. Read the `outbox_drop_failed` log for the store's error. Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # An event a relay tick failed on is left staged and tried again. Stranded on every tick for half an hour is an
-      # event the feed cannot take, or a dependency of the relay that is down.
-      - alert: OutboxEventsStranded
-        expr: sum by (lance_outbox_lane) (rate(outbox_events_stranded_total[15m])) > 0
-        for: 30m
-        labels:
-          severity: warning
-          service: lakehouse
-        annotations:
-          summary: "The {{ $labels.lance_outbox_lane }} relay has left staged events it failed on for 30m"
-          description: >-
-            Every tick for 30m the {{ $labels.lance_outbox_lane }} relay failed on staged events and left them for the
-            next: the feed or the catalog did not take them. They are intact and retried. Read the relay's
-            `lineage_outbox_event_stranded` log for the run and the error.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # A staged object a relay discarded: one no parser reads.
-      # No `for:`: a discard is final, and its log line is the only copy of what it was.
-      - alert: OutboxPoisonDropped
-        expr: sum by (lance_outbox_lane) (increase(outbox_events_poison_dropped_total[1h])) > 0
-        labels:
-          severity: warning
-          service: lakehouse
-        annotations:
-          summary: "A relay discarded staged {{ $labels.lance_outbox_lane }} objects it can never deliver"
-          description: >-
-            The {{ $labels.lance_outbox_lane }} relay dropped staged objects in the last hour: a producer staged an event
-            that does not parse. Read the `lineage_outbox_poison_dropped` log for the object and its author.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
       # The events the catalog owes the bus (ADR 0230 §7): a change happened and its event has not reached the bus. The
       # relay publishes what is owed every few seconds, so an event owed for five minutes is a bus that takes nothing, a
       # relay that does not run, or keys it cannot verify with. Reported by the replica that ran the relay's last window.
@@ -245,13 +81,14 @@ groups:
             docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
       # A control emit that did not reach the bus when it was announced (`<service>_control_emit_failed_total`, by
-      # `reason` and by `staged`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an
-      # event withheld unsigned is never written, maintenance keeps no row of its emits, and a catalog event whose row could
-      # not be written either is published once and no more. One a row holds (`staged="true"`) waits for the relay.
+      # `reason`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an event withheld
+      # unsigned is never written, maintenance sends each of its control events once and keeps no row of them (so its
+      # counter carries no `staged`, and every count on it is lost), and a catalog event whose row could not be written
+      # either is published once and no more. A catalog event a row holds (`staged="true"`) waits for the relay.
       - alert: ControlEventsLost
         expr: >-
           (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false",lance_catalog_reason!="no_row"}[15m])) or vector(0))
-          + (sum(increase(maintenance_control_emit_failed_total{lance_maintenance_staged="false"}[15m])) or vector(0)) > 0
+          + (sum(increase(maintenance_control_emit_failed_total[15m])) or vector(0)) > 0
         labels:
           severity: critical
           service: lakehouse
@@ -265,10 +102,9 @@ groups:
             service's readiness, which reports its signing key.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
 
+      # Only the catalog's control events wait as rows: a failed maintenance control emit is lost (ControlEventsLost).
       - alert: ControlEmitFailing
-        expr: >-
-          (sum(rate(catalog_control_emit_failed_total{lance_catalog_staged="true"}[5m])) or vector(0))
-          + (sum(rate(maintenance_control_emit_failed_total{lance_maintenance_staged="true"}[5m])) or vector(0)) > 0
+        expr: sum(rate(catalog_control_emit_failed_total{lance_catalog_staged="true"}[5m])) > 0
         for: 15m
         labels:
           severity: warning
@@ -328,42 +164,25 @@ groups:
             `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit
             reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # THE MAINTENANCE TWIN OF THE RULE ABOVE: a pass's lineage event describes a committed reclamation, so one that did
-      # not reach the bus leaves the feed under-reporting work that happened, and its log line alone reaches no alert.
-      # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first
-      # failure is an increase the rate reads; the `for:` is the catalog twin's, for the same reason.
-      - alert: MaintenanceLineageEmitFailing
-        expr: sum(rate(maintenance_lineage_emit_failed_total[5m])) > 0
-        for: 5m
+      # A MAINTENANCE RUN REPORT IS SENT ONCE (`maintenance.core.lineage_emit`): no row or relay holds it, so every count
+      # on `maintenance_lineage_emit_failed_total` is a report lost, and its counter carries `reason` alone. Any warns;
+      # not a page, because the pass itself is recorded on `lance.audit` and nothing in the lakehouse reads the report.
+      # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first loss
+      # is an increase.
+      - alert: MaintenanceLineageEventsLost
+        expr: sum(increase(maintenance_lineage_emit_failed_total[15m])) > 0
         labels:
           severity: warning
           service: maintenance
         annotations:
-          summary: "Maintenance pass events are not reaching the bus when announced"
+          summary: "Maintenance run reports did not reach the bus and are lost"
           description: >-
-            A maintenance pass committed its reclamation and its lineage event did not reach the bus, so the commit feed
-            does not serve the pass. Read `lance.maintenance.reason` — `unsigned` means the worker had no
-            signing key or no canonical form for the event, `publish` that the bus refused or did not answer — and
-            `lance.maintenance.staged`, `true` when the outbox holds the event for lineage's relay, `false` when it is lost,
-            and the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
-
-      # A MAINTENANCE LINEAGE EVENT NO OUTBOX HOLDS IS LOST, and pages at once as a lost control event does
-      # (ControlEventsLost): the rule above warns on any sustained failure, staged or not; this one reads `staged`.
-      - alert: MaintenanceLineageEventsLost
-        expr: >-
-          sum(increase(maintenance_lineage_emit_failed_total{lance_maintenance_staged="false"}[15m])) > 0
-        labels:
-          severity: critical
-          service: maintenance
-        annotations:
-          summary: "Maintenance lineage events were not published and no outbox holds them"
-          description: >-
-            In the last 15 minutes a maintenance pass's lineage event did not reach the bus and no outbox holds it: the
-            worker could not sign it, or the bus refused it before the outbox took it. The reclamation happened and is
-            audited (`expire_versions`), and the commit feed never serves it. Read the worker's
+            In the last 15 minutes a maintenance pass's run report did not reach the bus, and it is never sent again. Read
+            `lance.maintenance.reason`: `unsigned` means the worker had no signing key or no canonical form for the
+            report, `publish` that the bus refused or did not answer. The pass happened and is recorded on the
+            `lance.audit` trail; a reader of the lineage topic misses its report. Read the worker's
             `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#outbox-not-draining
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#maintenance-run-reports-lost
 
       # LH-497: the commit is the outbox. A find is a write whose own announcement was lost between its commit and its
       # row of events owed (the row and the commit's provenance are one transaction), or one published with no row, which
@@ -477,7 +296,7 @@ groups:
           description: >-
             The catalog's declaration converge tick could not make or correct {{ $labels.lance_catalog_object }} on three ticks within fifteen minutes, so the estate is not what git declares: a declared project, warehouse or service grant is missing or drifted, or the declaration itself cannot be read. Read the catalog's `declaration_converge_failed` and `declaration_unreadable` logs for the object and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-is-not-what-git-declares
 
-      # Each fixed timer of the catalog and of lineage is a loop in every replica that claims each window with one
+      # Each fixed timer of the catalog is a loop in every replica that claims each window with one
       # conditional write under the control root (XC-199), and each replica reports when the window it last saw claimed
       # began. A timer whose newest window began three periods ago runs on no replica. A read-only window holds every
       # timer on purpose, which the held turns say. A timer that has never read its claim reports no window at all, so
@@ -509,8 +328,8 @@ groups:
 
       # A timer whose work raises on every window it claims: the window is claimed, so `LakehouseTimerStopped` stays
       # quiet, and what the tick does (a relay's drain, the reconcile, the converge) does not happen. A relay tick that
-      # cannot list its outbox raises and reports no backlog, so this is also what says an outbox is unmeasured. Failed
-      # turns and none that ran, over a window that holds three turns of the timer: one failed turn between turns that
+      # cannot read the events owed raises and reports no backlog, so this is also what says that backlog is unmeasured.
+      # Failed turns and none that ran, over a window that holds three turns of the timer: one failed turn between turns that
       # ran pages nothing. A range is fixed in a rule, so the timers are judged in two classes by the period each
       # reports: half an hour for one of ten minutes a turn or less, three hours for a slower one (the commit walk, an
       # hour a turn). Every outcome's series exists at 0 from the loop's start.
@@ -589,34 +408,6 @@ groups:
             `erasure_late_derived_unread` logs for the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-table-derived-from-an-erased-table-found-after-the-release
 
-      # The forwarder sends each recorded event to the graph backend the estate names (`services.lineage.forward.url`).
-      # A tick that stops short of the feed's head is counted, at 0 too, on every tick a backend is set.
-      - alert: LineageForwardStalled
-        expr: sum(rate(lineage_forward_stalled_total[10m])) > 0
-        for: 30m
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "Lineage has not reached its graph backend for 30m"
-          description: >-
-            Every relay tick for 30 minutes stopped forwarding short of the feed's head: the graph backend is down or
-            refuses the forwarder. The feed and the edge list are complete; the backend's graph falls behind until it
-            answers, and the forwarder resumes from its cursor. Read lineage's `lineage_forward_stalled` log for the
-            backend's answer.
-
-      - alert: LineageForwardRefused
-        expr: sum(increase(lineage_forward_events_total{lance_lineage_outcome="refused"}[1h])) > 0
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "The graph backend refused events lineage forwarded"
-          description: >-
-            The graph backend answered events lineage forwarded with a refusal no retry changes, so the forwarder passed
-            over them: the backend's graph lacks them, and the feed holds them. Read lineage's
-            `lineage_forward_event_refused` log for the event and the backend's answer.
-
       # A write Lance committed whose author the catalog could not record: the reconciler cannot announce it on anyone's
       # behalf, and finds it unauthored (`CatalogCommitsUnauthored`) once it is past the grace. The series exists at 0
       # from the catalog's first commit record.
@@ -633,86 +424,8 @@ groups:
             `commit_author_unrecorded` ERROR log names the location, the version and the store's error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
-      - alert: LineageIngestDeadLettering
-        expr: sum(rate(lineage_events_processed_total{lance_lineage_outcome="dead_lettered"}[5m])) > 0
-        for: 5m
-        labels:
-          severity: critical
-          service: lineage
-        annotations:
-          summary: "Lineage ingest dead-lettering — provenance is being LOST"
-          description: >-
-            Lineage parked an event the feed does not hold: a bus delivery that could not be recorded on any of its
-            deliveries, or an event, delivered or staged in the outbox, whose author lacks a grant. The event is kept in the refusals table for the estate admin's
-            replay, and the feed lacks its row until then. Runbook:
-            docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
-
-      - alert: LineageIngestDiscardingUnrepairable
-        expr: sum(rate(lineage_events_processed_total{lance_lineage_outcome="unrepairable"}[5m])) > 0
-        # 10m for the same reason `LineageIngestRefusingProvenance` uses it: a bounded burst keeps a 5m rate
-        # positive for a full window after its last increment (measured 2026-09-18: 70 of these in one burst, then
-        # silence), and a 5m `for` cannot tell that from a producer emitting unparseable or unauthored events
-        # continuously. Lineage pulls the durable consumer `lineage-ingest`, so a roll re-presents nothing.
-        for: 10m
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "Lineage is DISCARDING events it can never record — a producer is emitting garbage"
-          description: >-
-            An event did not parse, carried no author at all, extended a run another subject founded, or
-            named only outputs that carry no authorization tuple — so no tuple, redelivery or restart could
-            ever make it recordable. On the bus it is ACKED rather than parked, deliberately — a DROP on this
-            subscription writes a dead-letter duplicate of the same event on every roll — so there THIS COUNT
-            IS THE ONLY TRACE IT LEFT; drained from the outbox it is kept in the refusals table too, and
-            `lance_lineage_door` says which. A rising line here is a producer regression: something is
-            publishing or staging events without a verified author, with a body that is not an OpenLineage
-            RunEvent, or naming an output the estate does not govern. Distinct from `refused`, which is a
-            named person lacking a grant on a table that EXISTS and is repairable by writing the tuple.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
-
-      - alert: LineageIngestRefusingProvenance
-        expr: sum(rate(lineage_events_processed_total{lance_lineage_outcome="refused"}[5m])) > 0
-        # 10m, not 5m: a bounded burst of refusals (measured 2026-09-09: 7 refused inside 90 seconds, then
-        # silence) keeps the rate positive for a full 5m window after its last increment, so a 5m `for` cannot
-        # tell it from a producer being refused continuously, and an alert that pages on a burst is one an
-        # operator learns to ignore. Lineage pulls the durable consumer `lineage-ingest`, so a roll re-presents
-        # nothing.
-        for: 10m
-        labels:
-          severity: warning
-          service: lineage
-        annotations:
-          summary: "Lineage ingest is REFUSING events — a producer's provenance is being dropped"
-          description: >-
-            A run was refused because its stamped author does not hold the rung its operation demands on the
-            datasets it claims to have written, and `lance_lineage_door` says where: a bus delivery is parked
-            in lineage's refusals table, the HTTP door answers its producer 403, and the outbox drain records it in
-            the refusals table. The feed lacks the run until the grant is written. Either a producer is
-            claiming an identity it has no grant for (the case the gate exists to catch) or a legitimate
-            producer lost a grant it needs (a broken cascade wearing an authorization costume). Distinct from
-            `unrepairable`, which no grant can repair.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
-
-      # [[LH-064]] A refused signature is ACKED, so this counter is the only trace. `unsigned` and `signer` cannot be a listed
-      # signer's genuine event and are not counted; `!=` twice because `!~` appears nowhere else in this file. What each reason
-      # means: docs/runbooks/RUNBOOK-oncall.md#lineage-refusing-a-signers-events
-      - alert: LineageSignatureRefusedForAListedSigner
-        expr: sum by (lance_lineage_reason) (rate(lineage_signature_refused_total{lance_lineage_reason!="unsigned", lance_lineage_reason!="signer"}[5m])) > 0
-        for: 2m
-        labels:
-          severity: critical
-          service: lineage
-        annotations:
-          summary: "Lineage is REFUSING events that claim a listed signer ({{ $labels.lance_lineage_reason }}) — their provenance is dropped"
-          description: >-
-            An event naming a chart-listed signer failed signature verification and was ACKED, so it is neither retried nor
-            parked and only this alert and the `lineage_signature_refused` log line (identity, run id, reason) record it. A
-            signer is broken or someone is forging a listed identity.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#lineage-refusing-a-signers-events
-
-      # [[XC-078]] A bus door's refusal is ACKED, so its counter is the only trace. Every reason pages, unlike lineage's door:
-      # every bus publisher signs, so any refusal is a forgery or a signer that broke.
+      # [[XC-078]] A bus door's refusal is ACKED, so its counter is the only trace. Every reason pages: every bus publisher
+      # signs, so any refusal is a forgery or a signer that broke.
       # Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
       - alert: MaintenanceArrivalRefusingEvents
         expr: sum by (lance_maintenance_door, lance_maintenance_reason) (rate(maintenance_signature_refused_total[5m])) > 0
@@ -759,7 +472,7 @@ groups:
             A catalog replica could not judge a control event it followed: the keys its signature is checked against
             could not be read, or its handling raised. A forged event among them was not counted in
             catalog_signature_refused. The change-event feed is unaffected: it serves the event once its keys are read. Read the replica's `bus_followed_message_not_handled` log for
-            the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
+            the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-delivery-gave-up
 
       - alert: CatalogWritesShedSustained
         expr: sum(rate(catalog_writes_shed_total[5m])) > 0
@@ -842,51 +555,45 @@ groups:
             chart's ExternalSecret <release>-database-<consumer> writes the stamp and the pod's credential volume projects it.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
 
-      # THE CATALOG'S ESTATE-NAMESPACES TASK HOLDS INSTEAD OF ENDING THE REPLICA (ADR 0203, 2026-11-22): it keeps the
-      # estate warehouse's row and the provenance namespace from the replica's start, retrying every failed try with a
+      # THE CATALOG'S ESTATE-WAREHOUSE TASK HOLDS INSTEAD OF ENDING THE REPLICA (ADR 0203, 2026-11-22): it keeps the
+      # estate warehouse's row in the root's namespace index from the replica's start, retrying every failed try with a
       # doubling wait capped at 60 s, so a held task fails at least once a minute and the 5m rate stays above 0 while it
       # holds. Every try is counted by `lance_catalog_kind`, each series at 0 from the task's start, so the first failure
-      # is an increase. A `fault` is one no wait clears (a record no reader can parse, a refused credential, a defect):
-      # the 10m `for:` outlasts the 5m window, so a try that failed once and then held does not page, and a fault still
-      # failing after it is one a person clears. An `outage` is a dependency not answering (the store, its key pair or
-      # OpenFGA), which shows first as NotReady catalog pods and the store's own rules (`LanceObjectStore*`) and which a
-      # starting estate waits out, so it waits the 30m its neighbours give a blocked reconcile.
-      - alert: CatalogEstateNamespacesFaulting
-        expr: sum(rate(catalog_estate_namespaces_failed_total{lance_catalog_kind="fault"}[5m])) > 0
+      # is an increase. A `fault` is one no wait clears (an answer refusing the call, a record no reader can parse, a
+      # defect): the 10m `for:` outlasts the 5m window, so a try that failed once and then held does not page, and a fault
+      # still failing after it is one a person clears. An `outage` is the object store not answering, which shows first as
+      # NotReady catalog pods and the store's own rules (`LanceObjectStore*`) and which a starting estate waits out, so it
+      # waits the 30m its neighbours give a blocked reconcile. The task touches the object store alone.
+      - alert: CatalogEstateWarehouseFaulting
+        expr: sum(rate(catalog_estate_warehouse_failed_total{lance_catalog_kind="fault"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
           service: catalog
         annotations:
-          summary: "The catalog cannot keep the provenance namespace: a fault no wait clears"
+          summary: "The catalog cannot keep the estate warehouse's row: a fault no wait clears"
           description: >-
-            The catalog's estate-namespaces task has failed every try for 10m on a fault no wait clears: a
-            store that answered with a refusal (a refused or expired credential, a missing bucket), a
-            record it cannot read (the provenance namespace's maintenance policy among them), or a defect.
-            The catalog keeps serving. Where the provenance namespace already exists, what the task keeps
-            on it (its protection, declared retention and writers' grants) is not reasserted and nothing
-            else is affected; on a fresh estate lineage's boot gives up waiting for its tables after 120
-            s, so lineage restarts until the namespace exists. Read the catalog's
-            `provenance_namespace_error` WARN lines with `kind=fault` for the error and its traceback.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#lineage-not-ready--catalog-unreachable
+            The catalog's estate-warehouse task has failed every try for 10m on a fault no wait clears: a store that
+            answered with a refusal (a refused or expired credential, a missing bucket), a record it cannot read, or a
+            defect. The catalog keeps serving. Where the row already exists nothing is affected; on a fresh estate no
+            namespace can be made in the estate's own warehouse until it does. Read the catalog's `estate_warehouse_error`
+            WARN lines with `kind=fault` for the error and its traceback.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-warehouses-row-is-not-made
 
-      - alert: CatalogEstateNamespacesWaitingOnADependency
-        expr: sum(rate(catalog_estate_namespaces_failed_total{lance_catalog_kind="outage"}[5m])) > 0
+      - alert: CatalogEstateWarehouseWaitingOnADependency
+        expr: sum(rate(catalog_estate_warehouse_failed_total{lance_catalog_kind="outage"}[5m])) > 0
         for: 30m
         labels:
           severity: warning
           service: catalog
         annotations:
-          summary: "The catalog has waited 30m on the store or OpenFGA to keep the provenance namespace"
+          summary: "The catalog has waited 30m on the object store to keep the estate warehouse's row"
           description: >-
-            The catalog's estate-namespaces task has failed every try for 30m because a dependency did not
-            answer: the object store (no response, a 5xx or its rate limit), its credential not yet
-            confirmed, or OpenFGA. The catalog keeps serving. Where the provenance namespace already
-            exists, what the task keeps on it is not reasserted and nothing else is affected; on a fresh
-            estate lineage restarts until the namespace exists. Read the catalog's
-            `provenance_namespace_error` WARN lines with `kind=outage` for which dependency, then that
-            dependency's own alerts. Runbook:
-            docs/runbooks/RUNBOOK-oncall.md#lineage-not-ready--catalog-unreachable
+            The catalog's estate-warehouse task has failed every try for 30m because the object store did not answer (no
+            response, a 5xx or its rate limit). The catalog keeps serving. Where the row already exists nothing is
+            affected; on a fresh estate no namespace can be made in the estate's own warehouse until it does. Read the
+            catalog's `estate_warehouse_error` WARN lines with `kind=outage` for the error, then the store's own alerts.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-warehouses-row-is-not-made
 
       # THE TRIPWIRE FOR ADR 0217 (decision 3), so the threshold re-reads itself. That decision parks a query store on a
       # NUMBER rather than a ruling: no listing cache exists because listing load is nowhere near
@@ -961,30 +668,11 @@ groups:
 
   - name: lance-infra
     rules:
-      # The infra-tier signal: a lane that cannot settle its deliveries. A service counts each delivery it took from
-      # its consumer by how it settled it (`bus.deliveries`): a healthy lane books `taken`; one whose handling keeps
-      # failing (a dependency does not answer) books `again` on every redelivery, and parks on its last attempt. A
-      # transient error is asked again and then taken, so the 15m `for` rides out a blip, and a sustained rate of `again`
-      # is a lane that is not draining its consumer. The series is created at 0 when the lane starts.
-      - alert: BusConsumerRetrying
-        expr: sum by (lance_bus_consumer) (rate(bus_deliveries_total{lance_bus_outcome="again"}[5m])) > 0
-        for: 15m
-        labels:
-          severity: critical
-          service: fleet
-        annotations:
-          summary: "{{ $labels.lance_bus_consumer }}: deliveries asked for again for 15m — the lane is not draining"
-          description: >-
-            The service that pulls {{ $labels.lance_bus_consumer }} has asked for its deliveries again for 15m without
-            clearing: its handling keeps failing, so the consumer is not draining and what the lane records has
-            stopped. A transient error clears in minutes. Read the service's `delivery_handling_failed` log for the
-            error and check what it depends on (the catalog, OpenFGA, the secret store). Runbook:
-            docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
-
-      # A lane binds to a consumer the chart's stream Job declares and creates none, and a follower reads a stream the
-      # Job declares. One the Job did not converge, a permission the bus does not grant, or a bus that does not answer
-      # shows as asks the bus refuses (`bus.pulls.failed`, created at 0 when the lane starts): the lane asks again
-      # without end and takes nothing, with no delivery to count.
+      # The infra-tier signal: a follower that cannot read its subject. A follower reads a stream the chart's stream Job
+      # declares and creates none. One the Job did not converge, a permission the bus does not grant, or a bus that does
+      # not answer shows as reads the bus refuses (`bus.pulls.failed`, created at 0 when the follow starts): the follower
+      # asks again without end and takes nothing, with no message to count. Maintenance's own pulls are its queue's, read
+      # by `MaintenanceQueueUnsampled` and `MaintenanceQueueStalled`.
       - alert: BusConsumerUnreachable
         expr: sum by (lance_bus_consumer) (rate(bus_pulls_failed_total[5m])) > 0
         for: 10m
@@ -992,12 +680,12 @@ groups:
           severity: critical
           service: fleet
         annotations:
-          summary: "{{ $labels.lance_bus_consumer }}: the bus has refused every ask for 10m — the lane takes nothing"
+          summary: "{{ $labels.lance_bus_consumer }}: the bus has refused every read for 10m — the follower takes nothing"
           description: >-
-            For 10 minutes the bus has refused or dropped the asks for {{ $labels.lance_bus_consumer }}: the consumer or
-            its stream does not exist as the chart's stream Job declares it (the Job failed, or has not run), the bus
-            does not grant the service the ask, or the bus does not answer. What the lane records has stopped. Read the
-            service's `bus_pull_failed` or `bus_follow_failed` log for the bus's answer, and the stream Job's last run
+            For 10 minutes the bus has refused or dropped the reads of {{ $labels.lance_bus_consumer }}: its stream does
+            not exist as the chart's stream Job declares it (the Job failed, or has not run), the bus does not grant the
+            service the read, or the bus does not answer. What the follower acts on has stopped. Read the service's
+            `bus_follow_failed` log for the bus's answer, and the stream Job's last run
             (`kubectl get jobs -l app.kubernetes.io/component=nats-streams`).
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
 
@@ -1087,7 +775,7 @@ groups:
             `maintenance.queue.recheckHours`, reads it, and the hourly audit queues one for a table no schedule holds.
             A lane that ends every announcement cannot reach the work queue or read a table's claim: read the worker's
             `maintenance_arrival_ended` log for the error. Runbook:
-            docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
+            docs/runbooks/RUNBOOK-oncall.md#a-delivery-gave-up
 
       - alert: MaintenanceArrivalLaneRetrying
         expr: sum(rate(maintenance_arrivals_settled_total{lance_maintenance_outcome="retried"}[5m])) > 0
@@ -1108,8 +796,7 @@ groups:
       # storage state understood". It reached a log line and nothing else until `maintenance.drift.items`
       # landed, so nothing here could name it.
       #
-      # THE DELTA IS THE INCIDENT, not the level, for the reason the lineage rules above already give:
-      # this estate carries a KNOWN backlog — 989 orphaned trash records measured 2026-09-20, residue
+      # THE DELTA IS THE INCIDENT, not the level: this estate carries a KNOWN backlog — 989 orphaned trash records measured 2026-09-20, residue
       # from warehouse deletes that predate the fix clearing them — and a `> 0` on the level would fire
       # on the first tick after deploy and stay firing on something no on-call window can clear. That is
       # how an alert becomes one people route to a muted channel. Drift that appeared TODAY is a
@@ -1134,7 +821,7 @@ groups:
             until it clears. Find the named objects in the `reconcile_drift` log line for the
             matching category; `orphaned_trash` and the other non-gating categories are counted and
             reported but never block the purge.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#dlq-parking--a-delivery-gave-up
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name
 
       # A failing dataset's pass is retried every `maintenance.queue.retrySeconds` (15 minutes) and counted once each
       # time, so the 1h window holds four, and a narrower one would drop to 0 between retries and reset the `for:`. The
@@ -1239,8 +926,8 @@ groups:
             commit's pass of its table can start.
 
       # The queue as the worker samples it every 15 s (`maintenance.services.queue_sampler.sample_queue`). The gauge's
-      # instrument is `maintenance.queue.oldest` with unit `s`, which the exporter appends, as for `outbox_oldest_age_seconds`
-      # above. Every replica samples the same streams, so `max` reads one value. MAINTENANCE_TASKS drops a message at its
+      # instrument is `maintenance.queue.oldest` with unit `s`, which the exporter appends, as for
+      # `catalog_events_owed_oldest_age_seconds` above. Every replica samples the same streams, so `max` reads one value. MAINTENANCE_TASKS drops a message at its
       # 24 h max age (`chart/templates/nats-stream-job.yaml`) with no consumer told, so a task waiting 6 h is the warning
       # while 18 h are left to act.
       - alert: MaintenanceTaskAging
@@ -1553,8 +1240,8 @@ groups:
 
       # THE LOAD-BEARING ONE. A ratio, not a count: absolute 5xx tells you nothing without traffic,
       # and a service that serves ten requests an hour would never cross a count threshold however
-      # broken it is. `service_name` is the instrumentor's own label (verified live: catalog, gateway,
-      # lineage and maintenance all report it).
+      # broken it is. `service_name` is the instrumentor's own label (verified live: the catalog and
+      # maintenance report it).
       - alert: HttpServerErrorRatioHigh
         expr: sum by (service_name) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) / sum by (service_name) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
         for: 10m
@@ -1570,7 +1257,7 @@ groups:
             docs/runbooks/RUNBOOK-oncall.md#a-service-answers-5xx-or-slowly
 
       # LATENCY, and the threshold is deliberately far above the observed estate rather than tuned to
-      # it. Measured over a 10m window on 2026-08-26: lineage 500ms. A latency rule that cries wolf is
+      # it. Measured over a 10m window on 2026-08-26: one service's p95 at 500ms. A latency rule that cries wolf is
       # one people mute, and a muted rule is worse than none.
       #
       # THE THRESHOLD IS A BUCKET BOUNDARY BELOW THE LAST. The instrument's boundaries end at 10 s (0.005 ... 5, 7.5,

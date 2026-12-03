@@ -14,7 +14,7 @@ holds the render to it in the default, local and production modes.
 
 | Need | Met by | Where |
 | --- | --- | --- |
-| Publishing an event, taking a delivery | each service's own NATS JetStream connection as its own bus user, presenting its pod's ServiceAccount token over TLS (no stored bus credential; the bus's signer grants a session of at most `nats.auth.sessionSeconds`) | `lakehouse.events.bus` (`Bus.consume`, `Bus.follow`), settled by `lakehouse.events.bus_delivery.judged`; the permission table is `nats.auth.users`, rendered for the signer as ConfigMap `<release>-nats-permissions` |
+| Publishing an event, taking a delivery | each service's own NATS JetStream connection as its own bus user, presenting its pod's ServiceAccount token over TLS (no stored bus credential; the bus's signer grants a session of at most `nats.auth.sessionSeconds`) | `lakehouse.events.bus` (`publish_event`, `Bus.follow`, `Bus.read`; maintenance's queue settles its own deliveries); the permission table is `nats.auth.users`, rendered for the signer as ConfigMap `<release>-nats-permissions` |
 | Reading a secret | each service's own store login (Kubernetes auth as `<release>-<app>`, its pod's projected token) | `lakehouse.governed.secrets`; who reads what is `lance.storeReads` in `chart/templates/_helpers.tpl` |
 | A fixed estate tick (once a window, whatever the replica count) | a loop in each replica that claims the window with one conditional write of `_timers/<timer>.json` | `lakehouse.timers` |
 | A time per object (a table's next maintenance pass) | a NATS message schedule on the worker's own queue | ADR 0198 decisions 5 and 6, `maintenance/services/queue.py` |

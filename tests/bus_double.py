@@ -1,13 +1,12 @@
 """A process's connection to the bus, for a test: each publish is taken as the stream would take it, and kept, and a
-delivery is handed to the service as the bus would hand it.
+followed message is handed to the service as the bus would hand it.
 
 A publish under test goes through the seam's own `lakehouse.events.bus.publish_event` (its size guard, its trace context, its
-timeout) and ends here, where the real `Bus` hands the message to nats-py. A delivery under test starts here, where the
-real `Bus` takes a message from nats-py: the service's own handling is handed it and the seam's own rule settles it
-(`lakehouse.events.bus_delivery.judged`), so a test reads what the bus would be told. What a real broker does with a
-connection (its permission table, a session it ends, a duplicate it stores once, a message it delivers again after a
-delay) is driven on the seam's own tests and the nats-auth lane; a test that takes this double is about what a
-publisher sends and what a consumer does with what it is handed.
+timeout) and ends here, where the real `Bus` hands the message to nats-py. A followed message under test starts here,
+where the real `Bus` reads it from nats-py, and is handed to the service's own handling. What a real broker does with a
+connection (its permission table, a session it ends, a duplicate it stores once) is driven on the seam's own tests and
+the nats-auth lane; a test that takes this double is about what a publisher sends and what a follower does with what it
+is handed.
 
 What was taken is also the stream a reader reads by sequence (`read`): the n-th message taken, on any topic, is sequence
 n, and `expire_through` drops the front as a stream's retention does.
@@ -22,12 +21,12 @@ from typing import Any, Final, override
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events.bus import MAX_PAYLOAD_BYTES, Bus, BusSettings, BusUnavailableError, Follow, StreamPage
-from lakehouse.events.bus_delivery import Delivery, Handle, Lane, Park, Settlement, judged
+from lakehouse.events.bus_delivery import Delivery
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import Supervisor
 
 
-#: How long a delivery waits for the service's lifespan to have started the consumer it is for.
+#: How long a followed message waits for the service's lifespan to have started the follow it is for.
 _STARTED_WITHIN_SECONDS: Final = 5.0
 
 #: A body nested as deep as the lakehouse's own payload cap allows (`MAX_PAYLOAD_BYTES`, just under JetStream's default
@@ -66,7 +65,6 @@ class BusDouble(Bus):
         self.down = False
         # The double stands for a process that holds its connection, so a readiness read judges it at once.
         self._held.set()
-        self._consumers: dict[str, tuple[Lane, Handle, Park]] = {}
         self._follows: dict[str, Follow] = {}
         self._handed_count = 0
         self._expired_through = 0
@@ -114,35 +112,10 @@ class BusDouble(Bus):
         return not self.down
 
     @override
-    async def consume(self, lane: Lane, handle: Handle, *, park: Park) -> None:
-        """Hold the service's handling of ``lane`` for :meth:`deliver`, until cancelled as the real loop is."""
-        self._consumers[lane.consumer] = (lane, handle, park)
-        await asyncio.Event().wait()
-
-    @override
     async def follow(self, stream: str, subject: str, handle: Follow) -> None:
         """Hold the service's handling of ``subject`` for :meth:`broadcast`, until cancelled as the real loop is."""
         self._follows[subject] = handle
         await asyncio.Event().wait()
-
-    async def deliver(self, consumer: str, envelope: Mapping[str, Any] | bytes, *, attempt: int = 1, subject: str = "") -> Settlement:
-        """Hand ``envelope`` to the service's handling of ``consumer`` as that message's ``attempt``-th delivery, and
-        answer what the bus would be told about it. Run on the service's own loop: `client.portal.call(bus.deliver, ...)`
-        under a `TestClient`.
-
-        Raises:
-            TimeoutError: The service started no consumer of that name.
-        """
-        lane, handle, park = self._consumers[await self._started(self._consumers, consumer)]
-        return await judged(self._delivery(envelope, subject=subject, attempt=attempt), lane, handle, park=park)
-
-    async def lane_of(self, consumer: str) -> Lane:
-        """The lane the service consumes ``consumer`` with: the numbers it asked the bus to settle its deliveries by.
-
-        Raises:
-            TimeoutError: The service started no consumer of that name.
-        """
-        return self._consumers[await self._started(self._consumers, consumer)][0]
 
     async def broadcast(self, subject: str, envelope: Mapping[str, Any] | bytes) -> None:
         """Hand ``envelope`` to the service's handling of the followed ``subject``; what that handling raises is raised
@@ -152,12 +125,12 @@ class BusDouble(Bus):
             TimeoutError: The service follows no such subject.
         """
         handle = self._follows[await self._started(self._follows, subject)]
-        await handle(self._delivery(envelope, subject=subject, attempt=1))
+        await handle(self._delivery(envelope, subject=subject))
 
-    def _delivery(self, envelope: Mapping[str, Any] | bytes, *, subject: str, attempt: int) -> Delivery:
+    def _delivery(self, envelope: Mapping[str, Any] | bytes, *, subject: str) -> Delivery:
         self._handed_count += 1
         body = envelope if isinstance(envelope, bytes) else json.dumps(envelope).encode()
-        return Delivery(subject=subject, body=body, sequence=self._handed_count, attempt=attempt)
+        return Delivery(subject=subject, body=body, sequence=self._handed_count, attempt=1)
 
     @staticmethod
     async def _started(held: Mapping[str, object], name: str) -> str:

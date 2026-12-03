@@ -26,9 +26,9 @@ frontend/
     src/lib/activity.svelte.ts # the activity log the bell lists: sessionStorage under the principal,
                               #   100 entries, 24 h, forgotten at sign-out
     src/lib/**/*.api.ts       # each surface's reads and writes against its upstream
-    src/lib/upstreams.ts      # where each upstream answers: /api/catalog, /api/lineage
-    src/lib/api/              # the browser transport (`client.ts`), the /management/v1/me contract, the
-                              #   lineage client, the generated OpenAPI types (`generated/`)
+    src/lib/upstreams.ts      # where each upstream answers: /api/catalog
+    src/lib/api/              # the browser transport (`client.ts`), the /management/v1/me contract and
+                              #   the generated OpenAPI types (`generated/`)
     src/lib/shell/            # the shell every page renders in: the sidebar, the top bar, the bell
                               #   (`activity-center.svelte`), the account menu and its theme toggle
     src/lib/flow/             # the Svelte Flow binding and the project hierarchy (the governance graphs)
@@ -89,8 +89,7 @@ name with `RASK_EDGE_URL` (default `http://localhost:8080`).
 ## The Playwright suite
 
 `console/e2e` runs against the BUILT app served by its own `serve.ts`, behind `e2e/edge.ts`, a Bun
-stand-in for the Gateway that routes each `/api/*` prefix to a seed-driven mock upstream (the catalog,
-lineage). The mocks serve only doors the real services serve. Sign-in runs the real PKCE path
+stand-in for the Gateway that routes each `/api/*` prefix to a seed-driven mock upstream (the catalog). The mocks serve only doors the real services serve. Sign-in runs the real PKCE path
 against `e2e/mock-oidc.ts`, a mock issuer served same-origin at `/oidc`, which holds the exchange to what
 Dex enforces for `rask-console`: the authorize request must name that client, its one registered
 callback (`<origin>/auth/callback`) and an S256 challenge, the code verifier must hash to that challenge,

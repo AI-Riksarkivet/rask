@@ -1,4 +1,4 @@
-"""Governance end-to-end: catalog authz + lineage provenance, one flow.
+"""Governance end-to-end: catalog authz + provenance, one flow.
 
 Runs against the full governance stack (``make governance-chain``): the catalog (OIDC + OpenFGA), with its
 ``LANCE_LINEAGE_EMIT_ENABLED`` on, announcing each commit on the commit topic its commit feed serves. Skipped unless
@@ -34,6 +34,7 @@ from typing import Final
 import pyarrow as pa
 import pytest
 import requests
+from commit_feed import author_sub
 from credentials import Credential, credential
 from fga_store import read, tuples_on
 from lance_namespace import ErrorCode
@@ -47,7 +48,6 @@ from lakehouse.events.openlineage import run_id_for
 from lakehouse.governed import fga_ids
 from lakehouse.governed.principal import is_principal
 from lakehouse.naming import UUID_PROPERTY
-from lineage.models import author_sub_from_payload
 
 
 SERVER = os.environ.get("LANCE_E2E_AUTH_SERVER", "")
@@ -128,15 +128,14 @@ def test_governance_flow(stack: str) -> None:
     # 1. anon -> 401 (OIDC enforced)
     assert requests.post(f"{server}/v1/namespace/{ns}/create", json={}, timeout=10).status_code == 401
 
-    # 2. alice creates namespace + raw table -> 200 (app seeds owner; catalog emits create-lineage).
+    # 2. alice creates namespace + raw table -> 200 (app seeds owner; catalog announces the create).
     create_namespace(server, f"gov{os.getpid()}", ah)
     try:
         rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
         create = requests.post(f"{server}/v1/table/{raw}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
         assert create.status_code == 200, create.text
         # alice also creates the cleaned table she'll promote INTO — so she owns it (can_write_data +
-        # can_get_metadata). The lineage ingest below is governed (enforce_output_authz needs can_write_data on
-        # every output), so a promote whose output is a table alice doesn't own would 403.
+        # can_get_metadata): the promote below writes it through the catalog's insert door, which needs can_write_data.
         sc = requests.post(f"{server}/v1/table/{cleaned}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
         assert sc.status_code == 200, sc.text
         # Each create seeded alice's `owner`, and the table its `parent` edge, on the uuid objects the catalog minted.
@@ -167,7 +166,7 @@ def test_governance_flow(stack: str) -> None:
         # The feed is GOVERNED per table, so forward alice's bearer — an anon read 401s -> None.
         def _raw_authors() -> set[str | None]:
             rows = _get_json(f"{server}/management/v1/commit-events?table={raw}&limit=500", ah).get("events", [])
-            return {author_sub_from_payload(row["event"].get("data")) for row in rows}
+            return {author_sub(row["event"].get("data")) for row in rows}
 
         authors = _poll(lambda: alice_sub in _raw_authors(), True)
         assert authors is True, f"expected a feed row for {raw} authored by {alice_sub}, got authors {_raw_authors()}"

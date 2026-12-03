@@ -15,15 +15,8 @@ stock commit leaves behind, is no version.
 
 The real catalog app over a real `dir` namespace on pylance. The backend's own detailed describe of the table's twin at a
 single-segment location, which it judges right, is what a detailed describe of the nested table must answer.
-
-A detailed describe judges a table by the open that loads its metadata, and a read of a table's version asks for no
-credential, so lineage's readiness read of its feed lists the feed's ``_versions/`` once ([[LH-529]]): Lance finds the
-latest version by that listing on every open, the store answers it with every manifest key, and the readiness read runs
-every few seconds. Counted on the wire, in front of a moto S3 server, since Lance's and pyarrow's native clients go
-through no Python hook.
 """
 
-import asyncio
 import datetime as dt
 import uuid
 from collections.abc import Callable, Iterator
@@ -31,8 +24,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import boto3
-import httpx
 import lance
 import numpy as np
 import pyarrow as pa
@@ -45,13 +36,8 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.core.identifiers import with_minted_uuid
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.process.own_threads import ThreadSet
 from lakehouse.storage.objectfs import fs_and_base
-from lineage.services.provenance import ProvenanceStore
 from tests import served_warehouses
-from tests.integration import store_requests
-from tests.integration.lineage_app import catalog_clients, ensure_tables
-from tests.live_server import serve
 from tests.postgres_server import PostgresDatabase
 
 
@@ -289,45 +275,3 @@ def test_a_door_answers_a_table_by_its_own_storage(
     expected = answers(held)
     assert {key: answer.json().get(key) for key in expected} == expected
     assert _ok(held.client, f"/v1/table/wh-a$db${named}/describe", json={})["location"] == held.locations[named]
-
-
-@pytest.fixture
-def feed_on_a_counted_store(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[ProvenanceStore, store_requests.CountedStore, str]]:
-    """Lineage's store over the live catalog, whose bucket on a moto S3 server it reaches through a proxy counting what
-    the store is asked; answers the store, the count, and where the feed table lives."""
-    s3 = boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-    s3.create_bucket(Bucket="counted")
-    with store_requests.counted(moto_url) as store:
-        for key, value in {
-            "LANCE_REST_IMPL": "dir",
-            "LANCE_REST_ROOT": "s3://counted",
-            "LANCE_S3_ENDPOINT": store.url,
-            "LANCE_S3_ACCESS_KEY_ID": "test",
-            "LANCE_S3_SECRET_ACCESS_KEY": "test",
-            "LANCE_PROVENANCE_NAMESPACE": "lance_catalog$provenance",
-        }.items():
-            monkeypatch.setenv(key, value)
-        from catalog.core.config import get_settings
-
-        get_settings.cache_clear()
-        from catalog.main import app
-
-        with serve(app) as url, catalog_clients(url) as clients:
-            provenance = ProvenanceStore(clients, namespace=["lance_catalog", "provenance"], token=lambda: None, refuse_foreign_runs=False)
-            ensure_tables(provenance)
-            with httpx.Client(base_url=url, timeout=60) as catalog:
-                feed = catalog.post("/v1/table/lance_catalog$provenance$events/describe", json={"vend_credentials": False}).json()["location"]
-            yield provenance, store, feed
-        get_settings.cache_clear()
-
-
-def test_lineages_read_of_its_feeds_version_lists_the_feeds_versions_once(
-    feed_on_a_counted_store: tuple[ProvenanceStore, store_requests.CountedStore, str], own_threads: ThreadSet
-) -> None:
-    provenance, store, feed = feed_on_a_counted_store
-    versions = f"{feed.removeprefix('s3://counted/')}/_versions/"
-    store.taken()
-
-    asyncio.run(provenance.ready(own_threads))
-
-    assert sum(request.lists(versions) for request in store.taken()) == 1

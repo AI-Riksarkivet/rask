@@ -9,8 +9,7 @@
  * A row's project is read from data the lists already hold: a warehouse names its project, and every
  * namespace and table id begins with its warehouse (ADR 0206), so a namespace and a table belong to
  * the project of the warehouse their id opens with. The estate's own warehouse
- * (`lance_catalog`, which holds the lakehouse's `provenance` namespace) has no registry record and
- * belongs to no project, so what lies in it shows a dash.
+ * (`lance_catalog`, on the catalog's own root) has no registry record and belongs to no project, so what lies in it shows a dash.
  */
 import { warehouseOf } from '#lib/api/identifiers.ts';
 

@@ -88,7 +88,7 @@ def test_a_record_written_inside_a_span_prints_its_trace_id(stdout_lines: io.Str
     tracer = TracerProvider().get_tracer(__name__)
     with tracer.start_as_current_span("unit") as span:
         expected = format(span.get_span_context().trace_id, "032x")
-        logging.getLogger("lineage.services.consumer").error("lineage_event_invalid")
+        logging.getLogger("catalog.api.events_relay").error("events_relay_publish_failed")
 
     line = stdout_lines.getvalue()
     assert expected in line, f"the stdout line carries no trace id, so an operator holding one from a dashboard cannot grep for it: {line!r}"
@@ -111,7 +111,7 @@ def test_the_formatter_survives_otel_never_having_run(stdout_lines: io.StringIO)
     attribute and the handler prints a traceback instead of the line. Dev, tests, and every process
     run without `opentelemetry-instrument` are all in this state.
     """
-    logging.getLogger("lineage.services.consumer").info("otel is off")
+    logging.getLogger("catalog.api.events_relay").info("otel is off")
 
     line = stdout_lines.getvalue()
     assert "otel is off" in line, f"the record was lost when otel was disabled: {line!r}"
@@ -131,8 +131,8 @@ def test_a_record_prints_the_diagnostics_it_carries_in_extra(stdout_lines: io.St
     copy, while an operator reading a crash loop has only this tier and the diagnostic was written
     FOR them.
     """
-    logging.getLogger("lineage.api.reconcile_cron").warning(
-        "lineage_outbox_event_stranded",
+    logging.getLogger("maintenance.core.lineage_emit").warning(
+        "maintenance_publish_failed",
         extra={"reason": "graph write refused", "checked": 350},
     )
 

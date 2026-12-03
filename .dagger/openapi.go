@@ -10,7 +10,7 @@ import (
 // (docs/*-openapi.json) are the canonical, reviewable contract of every endpoint we serve, and they are
 // GENERATED from the live FastAPI apps — so a route added or changed without refreshing the spec must fail
 // here, not surprise a client. base() excludes .git, so instead of `make openapi-check`'s `git diff` this
-// snapshots the two committed specs, regenerates them from the apps, then diffs the regenerated files back
+// snapshots the committed spec, regenerates it from the app, then diffs the regenerated file back
 // against the snapshots — same fail-on-drift contract, no repo needed. A non-zero diff fails the function.
 // OpenapiGenerate regenerates the specs from the live FastAPI apps and RETURNS `docs/`, so the refresh
 // half of the contract is reachable without a local Python environment:
@@ -42,12 +42,10 @@ func (m *Rask) Openapi(
 	out, err := m.base(src).
 		// Snapshot the committed specs before regenerating over them.
 		WithExec([]string{"cp", "docs/catalog-openapi.json", "/tmp/catalog.orig.json"}).
-		WithExec([]string{"cp", "docs/lineage-openapi.json", "/tmp/lineage.orig.json"}).
 		// Regenerate from the live FastAPI apps (== `make openapi`); base() already synced, so --no-sync.
 		WithExec([]string{"uv", "run", "--no-sync", "scripts/gen_openapi.py"}).
 		// Fail on any drift between the committed spec and what the code now serves.
 		WithExec([]string{"diff", "-u", "/tmp/catalog.orig.json", "docs/catalog-openapi.json"}).
-		WithExec([]string{"diff", "-u", "/tmp/lineage.orig.json", "docs/lineage-openapi.json"}).
 		Stdout(ctx)
 	if err != nil {
 		return out, err
@@ -57,10 +55,8 @@ func (m *Rask) Openapi(
 	// refreshed without its client fails here, as `make openapi-check`'s diff does locally.
 	client, err := m.frontendBase(src).
 		WithExec([]string{"cp", "console/src/lib/api/generated/catalog.ts", "/tmp/catalog.orig.ts"}).
-		WithExec([]string{"cp", "console/src/lib/api/generated/lineage.ts", "/tmp/lineage.orig.ts"}).
 		WithExec([]string{"bun", "run", "gen:types"}).
 		WithExec([]string{"diff", "-u", "/tmp/catalog.orig.ts", "console/src/lib/api/generated/catalog.ts"}).
-		WithExec([]string{"diff", "-u", "/tmp/lineage.orig.ts", "console/src/lib/api/generated/lineage.ts"}).
 		Stdout(ctx)
 	return out + client, err
 }

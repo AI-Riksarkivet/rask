@@ -17,7 +17,7 @@ collector:
     # -- The audience every export's token must carry (rask `observability.identity.audience`).
     audience: rask-otlp
     # -- Regular expression of the token subjects whose `lance.audit` records reach the audit table: the lakehouse's own ServiceAccounts. Any ServiceAccount can ask for a token of the audience, so the audience alone admits telemetry and never the governance trail.
-    auditSubjects: "^system:serviceaccount:default:rask-sa-(catalog|lineage|maintenance)$"
+    auditSubjects: "^system:serviceaccount:default:rask-sa-(catalog|maintenance)$"
   # -- CPU and memory for the Collector; the memory limit sits above its 400 MiB memory_limiter.
   resources:
     requests: { cpu: 300m, memory: 512Mi }

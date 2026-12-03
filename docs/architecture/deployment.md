@@ -56,7 +56,7 @@ acknowledgement lifts.
 THE SECRETS THE STORE MUST HOLD. Nothing seeds the platform's store and no credential is a chart value, so an
 unprovisioned secret is a fail-closed outage at first use, not a fallback. Each secret has exactly the readers it is for:
 - No object-store credential is a secret ([[XC-083]], [[XC-084]], ADR 0170, ADR 0197). Every lakehouse workload that
-  reaches the store (the catalog, lineage, maintenance and the control-root backup CronJob) projects a token for
+  reaches the store (the catalog, maintenance and the control-root backup CronJob) projects a token for
   `objectStore.identity.audience` and exchanges it through STS `AssumeRoleWithWebIdentity`; the object store trusts the
   cluster's ServiceAccount issuer for that audience and grants each account's subject,
   `system:serviceaccount:<namespace>:<release>-sa-<component>`, the policy the ConfigMap
@@ -103,7 +103,7 @@ its environment.
 
 ## Prerequisite: NATS JetStream
 
-Every event rask moves rides **NATS JetStream, a prerequisite** (ADR 0153) the platform runs, and ADR 0199 makes it the lakehouse's one bus. Each service publishes lineage's events and the catalog's control events on a connection of its own, as its own bus user (`lakehouse.events.bus`, nats-py), presenting its pod's ServiceAccount token and holding no bus credential, and takes its deliveries on that connection too: lineage pulls the durable consumer `lineage-ingest`, and each catalog replica follows `CATALOG_CONTROL` by reading it by sequence. Maintenance's work queue, schedules, the store's change events and the write-event lane (`maintenance-arrival`) go through nats-py as the bus user `maintenance-worker` (ADR 0198 decision 5). The chart
+Every event rask moves rides **NATS JetStream, a prerequisite** (ADR 0153) the platform runs, and ADR 0199 makes it the lakehouse's one bus. Each service publishes its events on the commit topic (`lineage.events.v1`) and the control topic on a connection of its own, as its own bus user (`lakehouse.events.bus`, nats-py), presenting its pod's ServiceAccount token and holding no bus credential, and reads on that connection too: each catalog replica follows `CATALOG_CONTROL` by reading it by sequence, and serves the commit feed by reading `LINEAGE` the same way. Maintenance's work queue, schedules, the store's change events and the write-event lane (`maintenance-arrival`) go through nats-py as the bus user `maintenance-worker` (ADR 0198 decision 5). The chart
 renders no server; it renders what is rask's: the address its clients dial, the stream and durable consumer
 definitions (the stream Job, which declares them on the bus as the `admin` user, converges each to its declared config,
 and after the sync removes the consumers of this release that git no longer declares), and the bus users
@@ -125,12 +125,12 @@ Each lakehouse service exports its telemetry as itself, and the chart renders no
 `observability.enabled` the platform provides an **OTLP/HTTP gateway** at `observability.export.endpoint` that
 verifies ServiceAccount tokens of `observability.identity.audience` (default `rask-otlp`) signed by the cluster's
 issuer, routes the `lance.audit` instrumentation scope to a store that refuses unauthenticated writes and deletes, and
-admits that scope only from the lakehouse's own ServiceAccounts (`system:serviceaccount:<namespace>:<release>-sa-catalog`, `-sa-lineage`, `-sa-maintenance`), since any ServiceAccount of the cluster can ask for a token of the audience.
+admits that scope only from the lakehouse's own ServiceAccounts (`system:serviceaccount:<namespace>:<release>-sa-catalog`, `-sa-maintenance`), since any ServiceAccount of the cluster can ask for a token of the audience.
 Development's is the observability fixture's Collector; see *Observability* below.
 
 ## Prerequisites in production: encryption between pods
 
-The release's own pods reach each other over plain HTTP inside the cluster: lineage and maintenance present their
+The release's own pods reach each other over plain HTTP inside the cluster: maintenance presents its
 `rask-catalog` ServiceAccount token to the catalog's Service. **Encrypting traffic between pods is the platform's**
 (ADR 0220): the CNI's transparent encryption (Cilium's WireGuard or IPsec) or a service mesh with mTLS. rask renders no
 certificate for its own Services. On a cluster that encrypts nothing between pods, a party able to read the pod network
@@ -164,12 +164,12 @@ Postgres off (`openfga.enabled: false`, `postgres.enabled: false`):
   prints them in the `<release>-openfga-authn` ConfigMap.
 - A deployment that runs the chart's OpenFGA (`openfga.enabled: true`) names the platform's Postgres in
   `postgres.externalHost`, which then also needs the `postgres.database` database (`openfga`) owned by
-  `postgres.user`; lineage keeps no database (ADR 0158). Its password is the secret store's `postgres` secret (field `password`), which ESO
+  `postgres.user`. Its password is the secret store's `postgres` secret (field `password`), which ESO
   delivers into OpenFGA's config file. No chart value carries it. A real deployment's render refuses
   `postgres.enabled` there.
 
 The render refuses `auth.fgaApiUrl` empty with `openfga.enabled` off, and `postgres.externalHost` empty with
-`postgres.enabled` off. Under the production NetworkPolicy (default-deny egress), every endpoint the platform serves outside the namespace takes its own egress rules, admitting only the pods that dial it: the API server its endpoints in `networkPolicy.apiServerEgress`, an external OpenFGA its addresses in `auth.fgaEgress`, the secret store in `openbao.egress`, the OTLP backend in `observability.export.egress`, the S3 and its STS in `objectStore.egress`, the NATS bus in `nats.egress`, the IdP in `auth.oidc.egress`, the Postgres in `postgres.egress`, and the graph backend lineage forwards to in `services.lineage.forward.egress`. The render refuses every one left empty, in one message naming them all ([[XC-202]]); `networkPolicy.extraEgress` takes a rule for an endpoint none of them names. Every such rule names its `to` peers: the render refuses one that admits every destination. The Postgres, its availability and its
+`postgres.enabled` off. Under the production NetworkPolicy (default-deny egress), every endpoint the platform serves outside the namespace takes its own egress rules, admitting only the pods that dial it: the API server its endpoints in `networkPolicy.apiServerEgress`, an external OpenFGA its addresses in `auth.fgaEgress`, the secret store in `openbao.egress`, the OTLP backend in `observability.export.egress`, the S3 and its STS in `objectStore.egress`, the NATS bus in `nats.egress`, the IdP in `auth.oidc.egress`, and the Postgres in `postgres.egress`. The render refuses every one left empty, in one message naming them all ([[XC-202]]); `networkPolicy.extraEgress` takes a rule for an endpoint none of them names. Every such rule names its `to` peers: the render refuses one that admits every destination. The Postgres, its availability and its
 backups belong to the platform, and rask ships no database backup.
 
 ## Development stand-ins
@@ -180,7 +180,7 @@ issues to the clients it trusts; `objectStore.externalEndpoint`, https, with the
 ServiceAccount issuer for `objectStore.identity.audience` and holding each workload's canned policy from
 `<release>-object-store-identities`; `openbao.externalAddr`, https).
 A real deployment's render also refuses authentication off and every other platform address it
-names over http (`vending.endpoint`, `observability.export.endpoint`, `services.lineage.forward.url`), each with what
+names over http (`vending.endpoint`, `observability.export.endpoint`), each with what
 would cross it (`chart/templates/prod-credentials.yaml`, [[XC-184]]).
 Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart renders none of them:
 
@@ -213,10 +213,6 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
   `files/provision.sql`) converges on every install of the fixture. The superuser's password is the dev store's
   `postgres` secret, delivered by its own ExternalSecret `rask-postgres-auth`, and the issuer's is its `database-issuer`
   secret; the base roles have none. `postgres.enabled` says the estate uses it, and a real deployment's render refuses it. It has no backup.
-- **Marquez** (`deploy/fixtures/marquez`, release `marquez`, Service `rask-marquez:5000`): the graph backend, with its
-  own Postgres. The lineage graph is bring-your-own (ADR 0158), and `deploy/values-local.yaml` points lineage's
-  forwarder (`services.lineage.forward.url`) at it, as a platform would point it at its own Marquez, DataHub or
-  OpenMetadata.
 
 ## Local deploy (k3s)
 
@@ -272,7 +268,7 @@ file is git's declaration, never a read of the cluster), and `make k3s-converge 
 tag and upgrades past the split-stem check.
 
 `k3s-build` builds every image through `scripts/dagger-image.sh --out`, as an OCI tarball in `build/k3s-images/`:
-`lance-rest-catalog` (the lakehouse image that serves catalog, lineage and maintenance) and `web-console` (the console's
+`lance-rest-catalog` (the lakehouse image that serves catalog and maintenance) and `web-console` (the console's
 static-file image, from `frontend.dockerfile`). `k3s-import` loads each tarball into k3s containerd as `<image>:dev` with
 `sudo k3s ctr images import`; neither step runs docker. The release installs into `RELEASE_NAMESPACE` (default
 `default`, the fixtures' namespace), and `deploy/values-live-pins.yaml` is committed: it is the development estate's image
@@ -292,7 +288,7 @@ locally and in CI.
 
 | Image | Dockerfile | Notes |
 |---|---|---|
-| `lance-rest-catalog` | `rest-catalog.dockerfile` | The lakehouse image, one image for several deployments: `catalog`, `lineage` and `maintenance`, plus the chart's Jobs and hooks. It installs no client, so deleting a client changes nothing it builds. |
+| `lance-rest-catalog` | `rest-catalog.dockerfile` | The lakehouse image, one image for several deployments: `catalog` and `maintenance`, plus the chart's Jobs and hooks. It installs no client, so deleting a client changes nothing it builds. |
 | `web-console` | `frontend.dockerfile` | The console: the single-page app built to static files, served by its own small Bun server (`frontend/console/serve.ts`) with the runtime `config.json` the product chart mounts (`chart/templates/console.yaml`). No server-side rendering, no backend of its own; tini as PID 1, non-root `USER 10001`. |
 
 The console's topology (one route tree, its own shell on the `@riksarkivet/ui` design system, browser sign-in with PKCE) is documented in the
@@ -313,7 +309,7 @@ address, token, scrape job, alert or network peer (ADR 0189).
 
 `make k3s-up` runs `helm upgrade --install rask ./chart --wait --reset-values` with the values git declares. The chart deploys:
 
-- **the lakehouse** — catalog, lineage and maintenance. No client is rendered here.
+- **the lakehouse** — catalog and maintenance. No client is rendered here.
 - **the console** (`templates/console.yaml`, `console.enabled`), the lakehouse's own UI
   ([ADR 0193](../adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)): the Deployment and Service
   `rask-console` serving the `web-console` image on `console.port`, its ServiceAccount `rask-sa-console` with no token
@@ -324,8 +320,7 @@ address, token, scrape job, alert or network peer (ADR 0189).
   and the HTTPRoute `rask-console` sending `/` to it. Under `networkPolicy.enabled` its pod admits its port from
   anywhere and dials nothing.
 - **The cluster route** (`templates/route.yaml`) — Gateway API HTTPRoutes on the platform's Gateway
-  (`route.parentRefs`): `<release>-api` sends each door a service publishes (the catalog's `/v1` and `/management/v1`,
-  lineage's intake and parks; never a probe) to
+  (`route.parentRefs`): `<release>-api` sends each door a service publishes (the catalog's `/v1` and `/management/v1`; never a probe) to
   its service under its public prefix, with a `URLRewrite` `ReplacePrefixMatch` where the service mounts another path
   (the table is `rask.apiRoutes` in `_helpers.tpl`), and
   `<release>-dex`, rendered only with `auth.enabled` and `dex.enabled`, sends `/dex` to the development Dex. Both
@@ -347,7 +342,7 @@ address, token, scrape job, alert or network peer (ADR 0189).
 
 Everything else is a separate release ([[XC-085]], ADR 0153). `make k3s-up` installs the development set from
 `deploy/fixtures` first (`make k3s-fixtures`): the External Secrets Operator, NATS, Postgres,
-Dex, RustFS, OpenBao, the telemetry chain and the lineage graph backend. It installs no client; a client's own
+Dex, RustFS, OpenBao and the telemetry chain. It installs no client; a client's own
 repository supplies its values to a lakehouse install with `-f`. A platform brings its own.
 
 - **The console's sign-in client.** The Dex fixture declares the lakehouse's public client `rask-console` under its
@@ -389,7 +384,7 @@ the empty string disables dynamic provisioning, which is why the templates use `
 
 ### Observability (`observability.enabled`)
 
-The product chart renders **no OTel Collector** (ADR 0215). Each lakehouse service (catalog, lineage,
+The product chart renders **no OTel Collector** (ADR 0215). Each lakehouse service (catalog,
 maintenance-worker) exports traces, metrics and logs over OTLP/HTTP to **`observability.export.endpoint`**, the
 platform's OTLP gateway, as itself: every export carries the pod's projected ServiceAccount token for
 `observability.identity.audience` (default `rask-otlp`) as a bearer, read from file on each request by the OTel SDK
@@ -411,7 +406,7 @@ watch, and a process killed with a batch unsent loses that minute's count with i
 **The gateway, store, dashboards and alerting are a prerequisite, not part of the chart** (ADR 0153). A platform
 provides an **OTLP/HTTP gateway** that verifies ServiceAccount tokens of `observability.identity.audience` signed by the
 cluster's issuer, routes the `lance.audit` scope to a store that refuses unauthenticated writes and deletes, and
-admits that scope only from the lakehouse's own ServiceAccounts (`system:serviceaccount:<namespace>:<release>-sa-catalog`, `-sa-lineage`, `-sa-maintenance`), since any ServiceAccount of the cluster can ask for a token of the audience; it also
+admits that scope only from the lakehouse's own ServiceAccounts (`system:serviceaccount:<namespace>:<release>-sa-catalog`, `-sa-maintenance`), since any ServiceAccount of the cluster can ask for a token of the audience; it also
 ships pod logs and scrapes OpenFGA as it sees fit. The install names the gateway in `observability.export.endpoint`
 (values-prod leaves it empty and the render refuses that, and an http one on a real deployment, since every export
 carries a bearer token), and the platform loads rask's alert rules, **`deploy/alerting/rules.yml`** (Prometheus rule-file format; proven by
@@ -492,8 +487,7 @@ release up as the local estate it is. It verifies the chart as signed by the rel
 digest the tag names, and fetches the archive by that digest ([[XC-216]]); verifies the catalog image the chart pins the
 same way, copies it into a registry inside the session, installs that verified archive with the development fixtures
 (`scripts/install_from_empty.sh`, `CHART`), and
-returns a `RaskLakehouse` whose `Service` serves the catalog on 2333, lineage on 8000 (its OpenLineage intake,
-`POST /api/v1/lineage`), Dex on 5556 and the object store on 9000. Bind that service as `rask-catalog`, `rask-lineage`,
+returns a `RaskLakehouse` whose `Service` serves the catalog on 2333, Dex on 5556 and the object store on 9000. Bind that service as `rask-catalog`,
 `rask-dex` and `rask-rustfs`, so a token's issuer and a vended endpoint resolve under the names the catalog uses.
 
 A client integrates with it as its production release does ([[XC-189]]), with nothing done by hand:
@@ -505,7 +499,7 @@ A client integrates with it as its production release does ([[XC-189]]), with no
   (its `clients`), which the lakehouse's audience trusts, so a person signed in through it holds a token the doors take.
 - `ServiceAccountToken(account, audience)` is the token the client's pod would project, for a client running outside
   the cluster: `account` is its `<namespace>:<name>`, and `audience` one door's, `rask-catalog` (the decision door
-  included) or `rask-lineage` (the intake). The ServiceAccount is created as the client's own release would render it;
+  included). The ServiceAccount is created as the client's own release would render it;
   an account the release or a fixture renders is refused, so a client cannot act as a lakehouse service.
 - The client's roles are granted to its own identity at the catalog's access doors, signed in as the estate admin
   (alice@example.com), as its production deploy grants them ([[LH-563]]): `decider` on a project or a warehouse, a
@@ -514,9 +508,8 @@ A client integrates with it as its production release does ([[XC-189]]), with no
 ## State stores
 
 - **The object store** (RustFS in development, the platform's S3 in production): every Lance table the catalog
-  governs (lineage's commit feed, edge list, outbox refusals and forwarder cursors among them, in the catalog's
-  provenance namespace, ADR 0158), maintenance's lineage outbox, and the catalog's governance records not yet moved
-  to its database (the trash and the location claims among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
-- **Postgres**: the catalog's database (`catalog`, schema `rask`: the principals, the events it owes the bus, and each
-  record kind as ADR 0230 moves it) and OpenFGA's datastore, served by the `postgres` fixture (`rask-postgres`) in development and by the platform in
-  production; the chart runs none (ADR 0228). Lineage keeps no database (ADR 0158, LH-468 #592).
+  governs, and the catalog's governance records not yet moved to its database (the trash and the location claims among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
+- **Postgres**: the catalog's database (`catalog`, schema `rask`: the principals, the events it owes the bus, the
+  provenance of each announced commit (ADR 0231), and each record kind as ADR 0230 moves it) and OpenFGA's datastore,
+  served by the `postgres` fixture (`rask-postgres`) in development and by the platform in production; the chart runs
+  none (ADR 0228).

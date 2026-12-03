@@ -64,7 +64,7 @@ ends within its own bound.
 
 ONE SESSION PER START, OPENED AND CLOSED BY THE LIFESPAN OR WORKER THAT RUNS IT (`secret_store_session`). Every reader
 of that start shares its one login, so a pod holds one store token, and reaches it through what it was built with: the
-signing key's and the commit ids' holders, the published keys' readers, lineage's forwarder and the readiness report
+signing key's and the commit ids' holders, the published keys' readers and the readiness report
 are each handed the session, so two apps in one process share none. A process that keeps no loop (a tool) opens a
 :class:`SecretStore` of its own and closes it.
 
@@ -411,8 +411,8 @@ class SecretStore:
         self, name: str, *, timeout: float = _BOOT_ATTEMPT_SECONDS, retries: int = _BOOT_ATTEMPTS, backoff: float = _BOOT_BACKOFF_SECONDS
     ) -> dict[str, str]:
         """The fields of secret ``name``, or ``{}`` (logged as a warning) when the store did not serve it within the
-        caller's budget. What a miss costs is the caller's to say: a start that requires the secret fails on it
-        (:meth:`read_required`), and a door on a delivery's path answers retry.
+        caller's budget. What a miss costs is the caller's to say: a start that requires the secret fails on it, and a
+        door on a request's path answers retry.
 
         EVERY ATTEMPT THE STORE DID NOT SERVE IS ASKED AGAIN, a refusal included. A store still being seeded for this
         process refuses before it serves: a role not written yet is a 400, a secret its policy does not name yet a 403,
@@ -454,24 +454,6 @@ class SecretStore:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error and exc.response.status_code not in _COME_BACK:
                 return {}
             raise SecretStoreUnansweredError(f"the secret store did not answer the read of {name!r}: {exc}") from exc
-
-    def read_required(
-        self, name: str, *, require: str, timeout: float = _BOOT_ATTEMPT_SECONDS, retries: int = _BOOT_ATTEMPTS, backoff: float = _BOOT_BACKOFF_SECONDS
-    ) -> dict[str, str]:
-        """The fields of secret ``name``, FAILING CLOSED when ``require`` is not among them.
-
-        The store is the strict sole source, since the chart ships no plaintext for the value, so a miss must not boot a
-        process on an empty key. ``timeout``, ``retries`` and ``backoff`` are :meth:`read`'s, defaulting to its BOOT
-        budget; a caller on a request path passes its own bound.
-
-        Raises:
-            RuntimeError: The store did not serve ``name``, or the secret holds no ``require``.
-            ValueError: ``name`` is no secret name.
-        """
-        fields = self.read(name, timeout=timeout, retries=retries, backoff=backoff)
-        if not fields.get(require):
-            raise RuntimeError(f"secret {name!r} gave this process no {require!r}: failing closed (the secret store is the sole source)")
-        return fields
 
     def issue_database_credential(
         self, *, mount: str, role: str, timeout: float = _BOOT_ATTEMPT_SECONDS, retries: int = _BOOT_ATTEMPTS, backoff: float = _BOOT_BACKOFF_SECONDS

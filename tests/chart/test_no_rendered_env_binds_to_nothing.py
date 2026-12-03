@@ -81,7 +81,7 @@ def _settings_classes() -> list[type[BaseSettings]]:
 def _accepted_names() -> tuple[set[str], set[str]]:
     """`(the env prefixes the settings classes declare, every env name any of them accepts)`.
 
-    A class with no `env_prefix` (lineage's `Signing`, whose fields carry their full env names as aliases)
+    A class with no `env_prefix` (one whose fields carry their full env names as aliases)
     declares no prefix and contributes its names to the union.
     """
     prefixes: set[str] = set()
