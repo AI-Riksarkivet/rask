@@ -28,7 +28,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.records import file_identities
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
@@ -130,12 +129,14 @@ def _named_by(version: lance.LanceDataset, ref: str, root: str) -> set[str]:
             if (where := at(data_file.base_id)) is not None:
                 named.add(f"{where}data/{data_file.path}")
         deletion = fragment.metadata.deletion_file
-        if deletion is not None and (where := at(deletion.base_id)) is not None:
-            named.add(f"{where}{deletion.path(fragment.fragment_id)}")
-    for index in version.list_indices():
-        if (where := at(index.get("base_id"))) is not None:
-            named.add(f"{where}_indices/{index['uuid']}/")
-    transaction = read_transaction(version, version.version)
+        # An inline deletion vector (pylance 15.0.0, `FLAG_INLINE_DELETIONS`) has no path, and names no file.
+        if deletion is not None and (where := at(deletion.base_id)) is not None and (path := deletion.path(fragment.fragment_id)) is not None:
+            named.add(f"{where}{path}")
+    for index in version.describe_indices():
+        for segment in index.segments:
+            if (where := at(segment.base_id)) is not None:
+                named.add(f"{where}_indices/{segment.uuid}/")
+    transaction = version.read_transaction(version.version)
     if transaction is not None:
         named.add(f"{ref}_transactions/{transaction.read_version}-{transaction.uuid}.txn")
     return named

@@ -3,7 +3,7 @@
 A shallow clone is a dataset of its own whose manifest names its source's data files through a dataset-root base, and
 the source records nothing of it (`lance_docs/lance/format/table/transaction.md` § Clone). It "relies on continued
 source retention, such as a source tag" (`lance_docs/lance/format/table/blob.md:309-313`), and a tagged version is
-exempt from cleanup (`lance_docs/lance/guide/tags_and_branches.md:77-83`). The register door is the one door a clone
+exempt from cleanup (`lance_docs/lance/guide/tags_and_branches.md:100-106`). The register door is the one door a clone
 enters the estate through (a write vend may not put a final manifest), so it tags the source version the clone's own
 first transaction names (:func:`clone_reference`), and every door that ends the clone deletes the tag
 (:func:`release`). Measured on pylance 13.0.0 (2026-11-08): a clone of a tagged version read all its rows after its
@@ -28,7 +28,6 @@ from pydantic import BaseModel, ConfigDict
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.records import location_claims
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage import objectfs, stored_objects
@@ -136,7 +135,7 @@ def clone_reference(clone: lance.LanceDataset) -> CloneReference | None:
     import lance
 
     first = min(int(entry["version"]) for entry in clone.version_refs())
-    transaction = read_transaction(clone, first)
+    transaction = clone.read_transaction(first)
     operation = transaction.operation if transaction is not None else None
     if not isinstance(operation, lance.LanceOperation.Clone) or not operation.is_shallow:
         return None

@@ -56,6 +56,9 @@ class CommitVerdict(Enum):
     INCOMPATIBLE = "incompatible"
     #: RETRYABLE contention — the losing side of a genuine race re-reads and re-commits safely.
     RETRYABLE_CONFLICT = "retryable_conflict"
+    #: Lance could not tell whether the commit landed: "the commit may or may not have been applied; check the table
+    #: state before retrying". Neither a conflict to re-send nor an outage to retry, since either could apply it twice.
+    OUTCOME_UNKNOWN = "outcome_unknown"
     #: Anything else. The store, not the request.
     STORE_UNAVAILABLE = "store_unavailable"
 
@@ -75,6 +78,10 @@ _CLIENT_ERROR = (
     "unknown lance storage version",
 )
 _INCOMPATIBLE = ("incompatible transaction",)
+#: pylance 15.0.0's verdict on a commit whose namespace refused it and whose target manifest it then could not read back
+#: (`rust/lance-table-runtime/src/commit/transaction.rs` at v15.0.0, measured 2026-12-03): "Commit result for version 4 is
+#: unknown: ... commit reported a conflict but ...". It names a conflict, so it is judged before every other marker.
+_OUTCOME_UNKNOWN = ("is unknown: the commit may or may not have been applied",)
 _CONFLICT = ("commit conflict", "concurrent")
 
 
@@ -96,6 +103,7 @@ def classify_commit_failure(exc: BaseException) -> CommitVerdict:
         return CommitVerdict.RETRYABLE_CONFLICT if exc.retryable else CommitVerdict.INCOMPATIBLE
     message = str(exc).lower()
     for markers, verdict in (
+        (_OUTCOME_UNKNOWN, CommitVerdict.OUTCOME_UNKNOWN),
         (_NO_BASE, CommitVerdict.NO_BASE),
         (_CLIENT_ERROR, CommitVerdict.CLIENT_ERROR),
         (_INCOMPATIBLE, CommitVerdict.INCOMPATIBLE),

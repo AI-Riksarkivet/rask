@@ -27,8 +27,8 @@ dependencies = [
     # Every Lance reader and writer moves together: pylance 8 could not read a 9-written blob-v2
     # dataset. 11 does read a 12-written (file format 2.2) one, measured 2026-09-25;
     # 12 and 13 read and write each other's 2.2 stable-row-id tables, measured 2026-10-12.
-    "pylance[otel]>=14.0.3",
-    # pylance 14.0.3 itself requires lance-namespace >=0.13.0,<0.14 (its PyPI requires_dist), the spec
+    "pylance[otel]>=15.0.0",
+    # pylance 15.0.0 itself requires lance-namespace >=0.13.0,<0.14 (its METADATA), the spec
     # `lance_docs/ns_catalog/spec.yaml` describes: `MergeInsertIntoTableRequest.on` a list, and the query's
     # `minimum_nprobes`/`maximum_nprobes` (ADR 0157).
     "lance-namespace>=0.13.0,<0.14",

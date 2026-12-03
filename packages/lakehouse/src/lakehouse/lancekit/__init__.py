@@ -1,8 +1,7 @@
 """The Lance table plane: how every lakehouse service reads and judges a Lance table, schema-agnostic (ADR 0224).
 
 A version's commit time (``versions``), filter literals and ``IN`` lists (``filters``), the classifiers that read a
-failure as an absence or a commit verdict (``absence``, ``commit_verdict``), a committed version's transaction
-(``transactions``), the manifest's protobuf wire and its names under ``_versions/`` (``manifest_wire``,
+failure as an absence or a commit verdict (``absence``, ``commit_verdict``), the manifest's protobuf wire and its names under ``_versions/`` (``manifest_wire``,
 ``manifest_names``), the feature flags a pass refuses a table by (``features``), where a table's and a branch's files
 live (``table_layout``, ``branch_layout``), the one rule for comparing a location's spellings (``base_refs``), the
 process's bounded Lance session (``lance_session``), and the manifest config keys the estate reads and writes

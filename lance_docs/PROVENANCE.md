@@ -13,7 +13,7 @@ edited; the repo's pre-commit hooks trim trailing whitespace and add final newli
 
 | Directory | Source | Pinned at | Read by |
 | --- | --- | --- | --- |
-| `lance/` | [`lance-format/lance`](https://github.com/lance-format/lance) `docs/src/` | `main` at `f9fd19edfb14e43d3981b20dfaf183672751414b` (2026-11-22) | citations across the estate |
+| `lance/` | [`lance-format/lance`](https://github.com/lance-format/lance) `docs/src/` | `main` at `76c44c40ca38924e178c1b3a5ac27672369b58dc` (2026-12-03) | citations across the estate |
 | `ns_catalog/` | [`lance-format/lance-namespace`](https://github.com/lance-format/lance-namespace) `docs/src/` | `main` at `a13c746bdf369b62d4fc583357564f0cddfad667` (2026-10-23) | `tests/integration/test_spec_conformance.py` and criterion 2's `tests/e2e-py/test_the_catalog_is_correct.py` read `ns_catalog/spec.yaml` |
 
 The site's Lance Reference pages (`docs/lance/file-format.md`, `guide.md`, `namespace.md`) embed every page of
@@ -26,22 +26,23 @@ installed package (pylance's own docstrings, measured behaviour), or to lance-ra
 
 ## These docs run ahead of the installed pylance
 
-`lance/` is `main`, and the lock holds pylance 14.0.3. The docs therefore describe behaviour the installed package does
-not have, and a claim taken from them is settled on pylance 14.0.3 before rask relies on it (CLAUDE.md: "or by
+`lance/` is `main`, and the lock holds pylance 15.0.0. The docs therefore describe behaviour the installed package does
+not have, and a claim taken from them is settled on pylance 15.0.0 before rask relies on it (CLAUDE.md: "or by
 measuring on the installed pylance"). Measured examples of the gap:
 
 - **The feature-flag table allocates twenty-three flags** (`lance/format/table/versioning.md` § Current Feature Flags,
-  `2^0` through `2^22`). pylance 14.0.3 allocates eighteen (its release notes: flags `2^14` to `2^17` allocated,
-  `FLAG_UNKNOWN = 1 << 18`), so `FLAG_ROW_ADDR_INDICES` (`2^18`), `FLAG_INLINE_DELETIONS` (`2^19`),
-  `FLAG_LOCAL_FRAGMENT_ALIASES` (`2^20`, reserved), `FLAG_DELETION_FILE_PATHS` (`2^21`) and `FLAG_BTREE_KEY_LAYOUT`
-  (`2^22`, writer-only, reserved) are newer than the installed release. The docs call bits 13, 16 and 17 supported;
-  pylance 14.0.3 refuses each. `lakehouse.lancekit.features` names all twenty-three and supports none above `2^13`; a
-  table carrying one is refused by name, which is the refusal the format asks of a reader that does not support it.
+  `2^0` through `2^22`), as pylance 15.0.0 does (`FLAG_UNKNOWN = 1 << 23`, `rust/lance-table/src/feature_flags.rs` at
+  v15.0.0). It supports all but `2^12`, `2^20` and `2^22`, which it masks as reserved, and `2^6` and `2^9` only behind
+  an opt-in (`supported_flags_when`). `lakehouse.lancekit.features` names all twenty-three and supports `2^18` above
+  `2^13` (`FLAG_ROW_ADDR_INDICES`, which pylance 15.0.0 sets on every scalar index of a stable-row-id table); a table
+  carrying any other is refused by name.
 - **A fragment may name its deletion file by path** (`lance/format/table/index.md` § Deletion Files,
-  `FLAG_DELETION_FILE_PATHS`). pylance 14.0.3 writes none; the vend's `_deletions/*` glob covers such a file, and
-  where rask derives a deletion file's path from its fragment id it reads the form 14.0.3 writes.
-- **`aws_profile` is a storage option** (`lance/guide/object_store.md` § S3 Configuration: "Defaults to `AWS_PROFILE`").
-  It is not in pylance 14.0.3; the hostile-environment read-back measures it at the bump that brings it.
+  `FLAG_DELETION_FILE_PATHS`). pylance 15.0.0 writes none by default (a one-row delete writes `_deletions/*.arrow` under
+  flags `(3, 3)`, measured 2026-12-03); the vend's `_deletions/*` glob covers such a file, and where rask derives a
+  deletion file's path from its fragment id it reads the form 15.0.0 writes.
+- **The scan read-ahead is sized from the cgroup memory limit** (`lance/guide/performance.md:309-313`). pylance 15.0.0's
+  default is a fixed 2 GiB (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0); the catalog sets
+  its own bound at boot either way (`catalog.core.config`, `LANCE_SCAN_IO_BUFFER_MB`).
 - **The table layout adds `_blobs/{UUID}.blob`** (`lance/format/table/layout.md` § Basic Layout), Managed blob
   payloads under `FLAG_MANAGED_BLOBS`. pylance 14.0.3 writes them: a table created with schema metadata
   `lance.blob.managed = "true"` carries flags `(16386, 16386)` and a `_blobs/` directory (measured 2026-11-17). The
@@ -50,7 +51,8 @@ measuring on the installed pylance"). Measured examples of the gap:
   the directory judged there, and in the orphan scan, before a table may opt in.
 - **Repacking a fragment's columns** (`lance/guide/read_and_write.md` § Repack columns: `max_data_files_per_fragment`,
   `scope`, `dataset.stats.column_layout_stats()`, and a compaction that commits two versions). pylance 14.0.3's
-  `compact_files` takes neither argument and its stats object has no such call (measured 2026-11-17).
+  `compact_files` takes neither argument and its stats object has no such call (measured 2026-11-17; not measured on
+  15.0.0).
 - **`packed`.** `lance/format/file/encoding.md` § Compression Configuration says the knob takes any string; pylance
   13.0.0 packs a struct on `true`, `1`, `yes` or `on` in any case and ignores every other value, while a 2.0 file packs
   on any value (measured 2026-10-26, `catalog.core.encoding`).
@@ -101,31 +103,72 @@ the copied dataset and the absent fragment tree were not re-measured.
   `LANCE_FTS_*` settings are.
 - **Branch and tag names** (`lance/format/table/branch_tag.md`). A branch's ref file percent-encodes every character a
   file name cannot hold as it stands (`ä` is `%C3%A4.json`), not only `/`; Unicode letters are accepted in branch and
-  tag names; a branch name may start or end with `.`. The catalog's create door holds a branch to its own rule
-  (`lakehouse.lancekit.branch_layout`, [[LH-203]]).
+  tag names; a branch name may start or end with `.`. pylance 15.0.0 refuses, before any write, a name longer than a
+  file name and one whose segment after the first is a dataset directory (`a/_versions`: "Ref is invalid"), and reads
+  a branch an older client made under such a name. The catalog's create door holds a branch to its own rule
+  (`lakehouse.lancekit.branch_layout`, [[LH-203]]), which also judges `_refs` and `tree` and what older clients wrote.
+
+### Measured on pylance 15.0.0 and lance-namespace 0.13.0
+
+For LH-631 (#885), on local datasets, 2026-12-02 and 2026-12-03. What changed from 14.0.3, and what rask does about it:
+
+- **A scalar index on a stable-row-id table sets writer flag `2^18`** (`FLAG_ROW_ADDR_INDICES`), which compaction keeps:
+  flags `(3, 262147)` after `create_scalar_index`, `(2, 262146)` after a compaction. Compaction, cleanup, the orphan
+  scan and an erasure were run on such a table; `lakehouse.lancekit.features.SUPPORTED` holds it.
+- **`create_namespace` honours its mode in the `dir` backend**: `ExistOk` on a standing namespace answers it, and
+  `Overwrite` raises `UnsupportedOperationError`. The catalog's create door judges the mode itself, so an `ExistOk`
+  that keeps a namespace grants its caller nothing.
+- **The raw file reader returns a Blob v2 descriptor as one packed struct** of its five children, all non-null
+  (`lance/format/table/blob.md` § Data File Schema), for a file pylance 14.0.3 or 15.0.0 wrote; 14.0.3 returned an empty
+  struct with the children beside it. The commit judge reads it so (`catalog.services.client_fragments`).
+- **`update()` matching no row commits no version** and answers `num_rows_updated: 0`; `delete`, `update_config` and
+  `update_schema_metadata` still commit. The update door answers 0 rows at the version it planned on and announces no
+  write.
+- **A namespace that refuses a staged commit leaves the client "Commit result for version N is unknown: the commit may
+  or may not have been applied"** (`rust/lance-table-runtime/src/commit/transaction.rs:746` at v15.0.0) after three
+  reads of the target manifest, and the namespace's reason only in a WARN log line. `lakehouse.lancekit.commit_verdict`
+  names it `OUTCOME_UNKNOWN`, neither retryable nor an outage. The catalog's own capture answers that read itself
+  (`tables.commits._CapturingNamespace.describe_table_version`).
+- **`describe`'s JSON schema keeps temporal units**: `timestamp:<s|ms|us|ns>:<zone or ->`, `duration:<unit>`, with
+  microseconds and no zone spelled `timestamp` and `duration` (`catalog.core.json_arrow`).
+- **`read_transaction` reads a `Rewrite` that rewrote an index**, and **the `dir` backend's `insert_into_table` with
+  `branch=` writes to the branch**; writes and checkouts of a deleted branch are refused ("Ref not found").
+- **A compaction on a branch that inherited a BTREE index rewrites it under the branch's own `_indices/`** and the
+  branch answers through it
+  (`test_a_compaction_of_a_branch_holding_an_inherited_index_lands_and_the_index_answers_on_the_branch`).
+- **`create_branch` writes the branch's ref before it clones the source into it**, so a branch is listed before it can
+  be checked out. A checkout of a listed branch whose directory holds no version answers `TableBranchNotFound` (22),
+  as Lance's namespace-backed store reads a chain with no version (`catalog.core.namespace._branch_checkout_error`).
+- **`rename_table` is implemented in the `dir` backend**, keeping the location. The catalog's rename door does not use
+  it.
+- **Cleanup reads detached manifests**: one left by a real detached commit survives `cleanup_old_versions`, and a
+  0-byte one fails the open "Encountered corrupt file … manifest is only 0 bytes", as a damaged manifest does ("only
+  N bytes").
+- **A MemWAL's directory carries an id** (`_<dir id>_mem_wal/`, `lance/format/table/layout.md`).
+- **Data overlay files (`2^6`) are refused at commit** unless `LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES` is set in the
+  committing process, read per call.
+- **An IVF index's `optimize_indices` keeps a delta per round**: five append-and-optimize rounds leave six segments, where
+  14.0.3 left five.
+- **`aws_profile` is a storage option** defaulting to `AWS_PROFILE`: a process naming no store lists at the profile's
+  endpoint, signed with its keys for its region. Options that name the endpoint, region and key pair, as every
+  `lakehouse.storage.options.StorageOptions` does, are not moved by it
+  (`packages/lakehouse/tests/test_explicit_credentials_beat_the_ambient_environment.py`).
+- `lance.dataset.Index` moved to `lance.Index`; `versions()` entries carry `manifest_size`; `Transaction` carries
+  `tag` and `DataReplacement` `data_change`; `list_indices()` is still deprecated, and rask reads `describe_indices()`.
 
 ### Measured on pylance 14.0.3 and lance-namespace 0.13.0
 
 For LH-595 (#831), on local datasets, 2026-11-15 and 2026-11-17. What changed from 13.0.0, and what rask does about it:
 
-- **`read_transaction` raises `TypeError` on a `Rewrite` that rewrote an index** (lance-format/lance#11117, the fix
-  proposed in #11118). pylance builds `LanceOperation.RewrittenIndex` from two of its five fields
-  (`python/src/transaction.rs`). Every reader of a transaction goes through `lakehouse.lancekit.transactions.read_transaction`,
-  which reads the three as absent; `packages/lakehouse/tests/test_a_rewrite_that_rewrote_an_index_reads_back.py` goes
-  red the day a release reads it back unaided.
 - **A compaction of a stable-row-id table rewrites a BTREE index** under a new uuid (BITMAP, LABEL_LIST and INVERTED
   are not rewritten). A materialising compaction leaves a deleted row's key out of the rewritten BTREE; a BITMAP
   segment keeps it after cleanup. `optimize_indices()` after a delete commits nothing. ADR 0138's rule, drop or
   rebuild every index, stands.
 - **A compaction on a branch that inherited a BTREE index commits a version no reader can open**: the rewritten
   index's files are written under `tree/<branch>/_indices/<uuid>/` and its entry still names base 0, the parent's
-  root, so a query the index serves fails `Not found`. Not filed upstream. `version/create` refuses the commit
-  (`managed_versions._refuse_an_index_read_elsewhere`), pinned by
-  `test_a_compaction_that_would_leave_a_branchs_inherited_index_unreadable_is_refused`, and an erasure job drops the
-  index before it compacts.
-- **The `dir` backend's `insert_into_table` with `branch=work` appends to main** and answers main's version; on main it
-  answers the row count and the version. Not filed upstream. The catalog's insert door commits through a handle opened
-  on the ref.
+  root, so a query the index serves fails `Not found`. Not filed upstream. `version/create` refuses such a commit from
+  any client (`managed_versions._refuse_an_index_read_elsewhere`), and an erasure job drops the index before it
+  compacts. pylance 15.0.0 no longer writes it (below).
 - **`DirectoryNamespace.namespace_exists` on a table's id raises `NamespaceNotFoundError`**, where 13.0.0 answered
   present.
 - **The bundled REST client sends POST** for `count_rows`, `tags/list` and index stats, as `spec.yaml` says, so the
@@ -155,7 +198,7 @@ accepts dropping the declared primary key; `register_table` at an absent locatio
 `identifier.version_mapping`; the cleanup floor keeps `_transactions/` and `_deletions/` files above it; a read of an
 overlapping index's statistics still migrates the table unless `LANCE_AUTO_MIGRATION` is `false`.
 
-Held by tests that drive pylance 14.0.3 itself and pass on it: managed versioning's detached copy, the finalize's
+Held by tests that drive pylance itself and pass on 15.0.0: managed versioning's detached copy, the finalize's
 put-if-not-exists and a lost commit's outcome
 (`services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`,
 `test_a_lost_commit_race_is_retryable_not_a_server_fault.py`), flag 16 on a shallow clone
@@ -165,10 +208,10 @@ maintenance index readers (`services/maintenance/tests/test_index_health.py`). `
 cleanup at the same age would remove and leaves a tagged one out (measured: 4 of 6 with one tagged). Flag 64 (data
 overlay files) is set by no release build, so nothing writes it to measure.
 
-Not possible through pylance 14.0.3, so not judged: a BTree over `_rowid` (`KeyError`), and
-`DataReplacement.data_change` (the Python operation carries `replacements` only).
+Not possible through pylance 14.0.3, so not judged: a BTree over `_rowid` (`KeyError`). `DataReplacement.data_change`,
+which pylance 15.0.0 carries, is not judged yet.
 
-**Not re-measured on 14.0.3.** These are still as measured on 12.0.0 or 13.0.0, and each inline comment names its
+**Not re-measured on 14.0.3 or 15.0.0.** These are still as measured on 12.0.0 or 13.0.0, and each inline comment names its
 release: the timings and thread-pool figures (the retry budgets against a store that drops or never answers, the
 124.9 s and 182.6 s bounds, the memory peaks, § The thread pools below); the races (a tag created during a cleanup,
 concurrent renames, row-id order under racing appends, the merge that drops its key check, § Transaction properties);
@@ -182,8 +225,8 @@ hazards `lakehouse.lancekit.base_refs` refuses; and every `rust/...` source line
 Nothing checks the copy itself: not whether it still matches upstream, nor whether the pin above names the commit its
 bytes came from. Comparing the copy with upstream is a network check, and no scheduled job runs one.
 
-**The copy is at the installed SDK's minor.** The lock holds `lance-namespace` 0.13.0, because pylance 14.0.3 declares
-`lance-namespace>=0.13.0,<0.14` (its PyPI `requires_dist`, read 2026-11-15). This copy carries `v0.12.0`'s
+**The copy is at the installed SDK's minor.** The lock holds `lance-namespace` 0.13.0, because pylance 15.0.0 declares
+`lance-namespace>=0.13.0,<0.14` (its installed `METADATA`, read 2026-12-03). This copy carries `v0.12.0`'s
 `merge_insert` `on` as a repeatable array (`eb1de88e`, `feat(spec)!: allow multiple columns for the merge insert on
 key`) and `v0.13.0`'s optional `minimum_nprobes` / `maximum_nprobes` query fields, and the installed model carries
 both: the catalog's `merge_insert` door reads `on` as that array into the request (LH-537,
@@ -236,6 +279,8 @@ pools, from the pylance 13.0.0 source (tag `v13.0.0`):
 - **`lance-cpu`** (`rust/lance-core/src/utils/tokio.rs:78-87`): one worker and up to N blocking threads, kept for the
   life of the process. N is `LANCE_CPU_THREADS`, otherwise `num_cpus::get()` less `LANCE_IO_CORE_RESERVATION` (2), and 1
   on two CPUs or fewer (`:19-43`); `num_cpus::get()` counts the cgroup quota.
+  The re-vendored page gives pylance 15's reservation instead: a quarter of the CPUs, rounded down and capped at 2,
+  none on three CPUs or fewer (`lance/guide/performance.md:130-140`); not re-measured.
 - **`lance_background_thread`**, pylance's executor (`python/src/executor.rs:44-48`; `lance_backgroun` in
   `/proc/*/task/*/comm`, which keeps 15 characters): a default tokio runtime, one worker per available CPU, plus blocking
   threads started on demand that end after 10 s idle. Under load its count follows the work's concurrency, not the CPUs.

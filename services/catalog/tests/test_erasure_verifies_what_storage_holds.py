@@ -1,17 +1,18 @@
 """An erasure's verification reports what STORAGE holds, not what a warm session remembers.
 
-Two measurements on pylance 12.0.0 make this necessary, both on a table whose branch is cut after the
-subject arrives and whose head still stands on a file of that fork version the erasure does not rewrite:
+A version can stay listed after a file it names is gone from storage: the store lost it, or someone deleted it under
+the table. pylance 15.0.0's cleanup leaves no such version itself, since it keeps every file a branch references
+(`lance_docs/lance/guide/tags_and_branches.md`), so each case here removes the subject's file between the job and the
+verification. Measured on pylance 15.0.0 (2026-12-03), with the subject's only data file removed:
 
-* the parent's cleanup keeps the fork version's MANIFEST and deletes its other files, so the version
-  stays listed while the subject's only data file is gone and a whole-version read raises "Not found";
-* read through the session the erasure ran on — the door opens on the process-wide one — that same
-  version still answers the predicate with the subject's row.
+* a whole-version read on a fresh session raises "Not found";
+* read through a session that read the version before, as the door's process-wide one may have, that same version
+  still answers the predicate with the subject's row.
 
-So verifying on the erasure's own handle reports the subject as surviving where no byte of it is left,
-and the operator is told to delete a working branch for nothing. The verification opens on a fresh
-session, and a version that cannot be read whole is judged fragment by fragment. The bring-your-own job
-rewrites every ref first (the conftest's ``ErasureJob``, [[LH-493]]); every claim here is the verification's.
+So verifying on the erasure's own handle reports the subject as surviving where no byte of it is left. The
+verification opens on a fresh session, and a version that cannot be read whole is judged fragment by fragment. The
+bring-your-own job rewrites every ref first (the conftest's ``ErasureJob``, [[LH-493]]); every claim here is the
+verification's.
 """
 
 from collections.abc import Callable, Generator
@@ -47,7 +48,7 @@ _TABLE_ID = ["db", "subjects"]
 
 
 def _alone(uri: str) -> None:
-    """main v1 bob, v2 the subject in its own fragment, tagged; ``work`` cut from v2.
+    """main v1 bob, v2 the subject in its own fragment, tagged; ``work`` cut from v2, which keeps main v2 listed.
 
     The tag makes step 4 READ main v2 through the erasure's session before dropping it. Work's delete
     drops the subject's whole fragment, so its head is main's lone bob fragment: nothing to rewrite.
@@ -91,14 +92,33 @@ def _verify(
 
 @pytest.fixture
 def erase(erasure_job: Any) -> Erase:  # noqa: ANN401 — conftest.ErasureJob
-    """The job rewrites every ref, then the catalog verifies."""
+    """The job rewrites every ref, storage loses the subject's files no ref's head names when ``lose`` is set, then the
+    catalog verifies on main opened through ``session`` (a fresh one by default), as the door opens it after the job."""
 
-    def _erase(uri: str, *, retention: timedelta = timedelta(0), reopen: Callable[[], Any] | None = None, dataset: Any = None) -> ErasureReport:  # noqa: ANN401
+    def _erase(
+        uri: str,
+        *,
+        retention: timedelta = timedelta(0),
+        reopen: Callable[[], Any] | None = None,
+        session: lance.Session | None = None,
+        lose: bool = False,
+    ) -> ErasureReport:
         recorded = ref_heads(lance.dataset(uri))
         erasure_job(uri, PREDICATE).run()
+        if lose:
+            _lose_the_subjects_files(uri)
+        dataset = lance.dataset(uri, session=session) if session is not None else None
         return _verify(uri, retention=retention, reopen=reopen, dataset=dataset, trusted=recorded)
 
     return _erase
+
+
+def _lose_the_subjects_files(uri: str) -> None:
+    """Remove every data file under the table's root that holds the subject, as a store that lost them would."""
+    lost = _holding(uri)
+    assert lost, "the subject must be on storage for its loss to be staged"
+    for path in lost:
+        (Path(uri) / path).unlink()
 
 
 def _holding(uri: str) -> list[str]:
@@ -119,8 +139,9 @@ def test_a_version_whose_subject_file_is_gone_is_not_a_residual(tmp_path: Path, 
     build(uri)
     shared = lance.Session(metadata_cache_size_bytes=64 << 20, index_cache_size_bytes=64 << 20)
     assert _holding(uri), "the byte oracle must find the subject before the erasure, or finding nothing after it says nothing"
+    assert lance.dataset(uri, session=shared).checkout_version((None, 2)).count_rows(filter=PREDICATE) == 1
 
-    report = erase(uri, dataset=lance.dataset(uri, session=shared))
+    report = erase(uri, session=shared, lose=True)
 
     assert _holding(uri) == [] and _dangles(uri), "main v2 must be listed with the subject's file gone for this to be the right test"
     assert report.residual_versions == [], [(s.surface, s.outcome, s.detail) for s in report.surfaces]
@@ -141,20 +162,21 @@ def _kept_by_a_tag(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> E
     lance.dataset(uri).create_branch("work", 2).delete(PREDICATE)
     lance.dataset(uri).tags.create("kept", ("work", 3))
     lance.write_dataset(rows("zed"), lance.dataset(uri).checkout_version(("work", None)), mode="overwrite")
-    return erase(uri)
+    return erase(uri, lose=True)
 
 
 def _inside_the_window(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """Erased once, so main v2 dangles for ``work``; erased again under a window every version is inside."""
+    """Erased once with the subject's file lost, so main v2 dangles for ``work``; erased again under a window every
+    version is inside."""
     _alone(uri)
-    erase(uri)
+    erase(uri, lose=True)
     return erase(uri, retention=timedelta(days=1))
 
 
 def _not_reclaimed(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """Erased once, so main v2 dangles; erased again with every ref's cleanup failing."""
+    """Erased once with the subject's file lost, so main v2 dangles; erased again with every ref's cleanup failing."""
     _alone(uri)
-    erase(uri)
+    erase(uri, lose=True)
     monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _unavailable)
     return erase(uri)
 
@@ -162,7 +184,7 @@ def _not_reclaimed(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> E
 def _holder_unread(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
     """The verification cannot list ``work``'s versions, so whether one stands on main v2 is unknown."""
     _alone(uri)
-    return erase(uri, reopen=lambda: _Failing(lance.dataset(uri), ("work", None), _Unlistable))
+    return erase(uri, reopen=lambda: _Failing(lance.dataset(uri), ("work", None), _Unlistable), lose=True)
 
 
 @pytest.mark.parametrize(
@@ -299,13 +321,12 @@ def test_a_branch_list_the_verification_cannot_read_again_is_not_verified_clean(
     assert report.complete is False
 
 
-def _left_dangling_by_maintenance(uri: str) -> None:
+def _left_dangling_by_a_lost_file(uri: str) -> None:
     """main v1 holds the subject in a 1,100,001-row fragment no compaction merges, v2 adds carol, and ``work``, cut
     from v2, gains eve; main gains dan. The job has reached ``work`` alone: its delete hides the subject behind
     work's deletion vector, and its compaction merges carol and eve and leaves the big fragment, which work's head
-    keeps standing on. Main merges carol and dan, and maintenance's expiry then cleans both refs, as it does
-    whatever an erasure is doing: main v2 stays listed for work's head, its carol file is gone, and its first
-    fragment still answers."""
+    keeps standing on. Main merges carol and dan, both refs are cleaned, and storage then loses main v2's carol file:
+    main v2 stays listed for ``work``, and its first fragment still answers."""
     lance.write_dataset(pa.table({"pii": pa.array([SUBJECT, *(f"bob-{i}" for i in range(1_100_000))])}), uri)
     lance.write_dataset(rows("carol"), uri, mode="append")
     lance.write_dataset(rows("eve"), lance.dataset(uri).create_branch("work", 2), mode="append")
@@ -316,11 +337,13 @@ def _left_dangling_by_maintenance(uri: str) -> None:
     lance.dataset(uri).optimize.compact_files(excluded_fragment_ids=[0])
     lance.dataset(uri).checkout_version(("work", None)).cleanup_old_versions(timedelta(0))
     lance.dataset(uri).cleanup_old_versions(timedelta(0))
+    (carol,) = [path for path in Path(uri, "data").glob("*.lance") if b"carol" in path.read_bytes() and b"dan" not in path.read_bytes()]
+    carol.unlink()
 
 
 def test_a_version_unreadable_whole_is_a_residual_while_one_of_its_fragments_answers(tmp_path: Path) -> None:
     uri = str(tmp_path / "subjects")
-    _left_dangling_by_maintenance(uri)
+    _left_dangling_by_a_lost_file(uri)
 
     report = _verify(uri)
 
@@ -419,12 +442,12 @@ class _TrackedNowhere(_Forwarding):
     ids=["listing-spelled-elsewhere", "file-under-two-bases", "file-placed-nowhere"],
 )
 def test_a_lost_file_the_listing_cannot_place_is_not_proved_gone(tmp_path: Path, reopen: Callable[[str], Any], erase: Erase) -> None:
-    """``_alone`` leaves main v2 dangling; each double removes one piece of the evidence that proves it,
-    so v2 must stay a residual rather than be reported dangling."""
+    """``_alone`` with the subject's file lost leaves main v2 dangling; each double removes one piece of the evidence
+    that proves it, so v2 must stay a residual rather than be reported dangling."""
     uri = str(tmp_path / "subjects")
     _alone(uri)
 
-    report = erase(uri, reopen=lambda: reopen(uri), retention=timedelta(0))
+    report = erase(uri, reopen=lambda: reopen(uri), retention=timedelta(0), lose=True)
 
     assert _dangles(uri), "main v2 must be listed with a file gone for this to be the right test"
     assert report.residual_versions == ["main@2"], [(s.surface, s.outcome, s.detail) for s in report.surfaces]
@@ -558,7 +581,7 @@ def _table(root: Path, first: pa.Table, *more: pa.Table) -> LanceNamespace:
 def _namespace(root: Path) -> LanceNamespace:
     ns = _table(root, rows("bob"), rows(SUBJECT))
     open_by_name(ns, StorageOptions(), _TABLE_ID).tags.create("snap", 2)
-    open_by_name(ns, StorageOptions(), _TABLE_ID).create_branch("work", 2)
+    open_by_name(ns, StorageOptions(), _TABLE_ID).create_branch("work", 1)
     return ns
 
 
@@ -638,7 +661,7 @@ _IDENTIFIER = "alice-19700101-1234"
 _UNDER_THE_THRESHOLD = rows(*(f"person-{i}" for i in range(19)), _IDENTIFIER)
 
 
-def _indexed(kind: Literal["BTREE", "BITMAP"]) -> Callable[[Path], LanceNamespace]:
+def _indexed(kind: Literal["BTREE", "BITMAP", "ZONEMAP"]) -> Callable[[Path], LanceNamespace]:
     """The subject under the rewrite threshold, ``pii`` indexed: a segment keeps a key through compaction."""
 
     def build(root: Path) -> LanceNamespace:
@@ -746,10 +769,11 @@ def _through_a_mem_wal_shard(root: Path) -> LanceNamespace:
 
 
 def _tagged_over_a_stale_index_segment(root: Path) -> LanceNamespace:
-    """The delete door and a materialising compaction removed the subject's row and kept the BITMAP segment
-    holding its key, cleanup reclaimed every earlier version, and a run's tag names the result. A BITMAP index, because
-    a compaction rewrites a BTREE one without the row (measured on pylance 14.0.3, 2026-11-17)."""
-    ns = _indexed("BITMAP")(root)
+    """The delete door and a materialising compaction removed the subject's row and kept the ZONEMAP segment
+    holding its key as a zone's bound, cleanup reclaimed every earlier version, and a run's tag names the result. A ZONEMAP
+    index, because on pylance 15.0.0 a compaction rewrites a BTREE, BITMAP, INVERTED, NGRAM and BLOOMFILTER one without
+    the row (measured 2026-12-03)."""
+    ns = _indexed("ZONEMAP")(root)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.delete(f"pii = '{_IDENTIFIER}'")
     dataset.optimize.compact_files(materialize_deletions_threshold=0.0)

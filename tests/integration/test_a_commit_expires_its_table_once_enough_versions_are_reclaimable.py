@@ -185,9 +185,18 @@ def _staged(bucket: str, moto_url: str, location: str, version: int) -> str:
     return _left_in_versions(bucket, moto_url, location, f"{(1 << 64) - 1 - version:020d}.manifest-{uuid.uuid4()}")
 
 
-def _detached(bucket: str, moto_url: str, location: str) -> str:
-    """A detached manifest as the catalog's commit writes one to judge it (`d<id>.manifest`, the id's top bit set); its name."""
-    return _left_in_versions(bucket, moto_url, location, f"d{(1 << 63) + 7}.manifest")
+def _detached(bucket: str, moto_url: str, store: StorageOptions) -> str:
+    """A detached manifest as the catalog's commit writes one to judge it, committed by Lance itself (`d<id>.manifest`,
+    the id's top bit set); its name. pylance 15.0.0's cleanup reads every detached manifest, refusing an empty one as
+    corrupt and reclaiming one whose body is an old version's (measured 2026-12-03), so only a real one stands in."""
+    uri = f"s3://{bucket}/{LOCATION}"
+    held = lance.dataset(uri, storage_options=store.in_clear())
+    fragments = lance.fragment.write_fragments(pa.table({"id": pa.array([-1], pa.int64())}), uri, storage_options=store.in_clear())
+    lance.LanceDataset.commit(uri, lance.LanceOperation.Append(fragments), read_version=held.version, detached=True, storage_options=store.in_clear())
+    s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
+    listed = s3.list_objects_v2(Bucket=bucket, Prefix=f"{LOCATION}/_versions/d").get("Contents", [])
+    (name,) = [entry["Key"].rsplit("/", 1)[-1] for entry in listed]
+    return name
 
 
 def _left_in_versions(bucket: str, moto_url: str, location: str, name: str) -> str:
@@ -253,7 +262,7 @@ def test_a_commits_pass_removes_the_staged_manifests_no_version_will_take(
     if detached_grace is not None:
         monkeypatch.setattr(expiry, "DETACHED_MANIFEST_GRACE", detached_grace)
     task = _table_with(THRESHOLD, bucket=bucket, options=store, database=postgres_database, policy=policy)
-    lost = {"staged": _staged(bucket, moto_url, LOCATION, 2), "detached": _detached(bucket, moto_url, LOCATION)}
+    lost = {"staged": _staged(bucket, moto_url, LOCATION, 2), "detached": _detached(bucket, moto_url, store)}
     in_flight = _staged(bucket, moto_url, LOCATION, THRESHOLD + 1)
     now = datetime.now(UTC) + pod_ahead
 

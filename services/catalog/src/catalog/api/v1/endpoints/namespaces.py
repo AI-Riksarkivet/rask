@@ -210,7 +210,7 @@ async def _create_in_its_mode(create: _NamespaceCreate, req: CreateNamespaceRequ
                 False,
             )
         else:
-            response, kept_existing = await run_in_threadpool(native.call, create.ns, "create_namespace", req), False
+            response, kept_existing = await create_afresh(create.ns, req), False
     except Exception:
         await object_grants.take_back_unless_namespace_stands(
             create.ns,
@@ -242,13 +242,24 @@ async def _require_parent_or_drop(create: _NamespaceCreate, *, undo: Callable[[]
         raise
 
 
+async def create_afresh(ns: LanceNamespace, req: CreateNamespaceRequest) -> CreateNamespaceResponse:
+    """The backend's create of a namespace that does not stand, sent with no mode, so a standing one raises
+    ``NamespaceAlreadyExistsError``.
+
+    The request's mode is the catalog's to apply (:func:`create_or_keep_namespace`, :func:`_create_or_replace_empty_namespace`).
+    Measured on pylance 15.0.0, the `dir` backend honours it itself: an ``ExistOk`` create of a standing namespace
+    answers as a create would, which the door could not tell from a namespace it made, so it would grant its caller
+    roles on a namespace another principal owns; and ``Overwrite`` raises ``UnsupportedOperationError``.
+    """
+    return await run_in_threadpool(native.call, ns, "create_namespace", req.model_copy(update={"mode": None}))
+
+
 async def create_or_keep_namespace(ns: LanceNamespace, segments: list[str], req: CreateNamespaceRequest) -> tuple[CreateNamespaceResponse, bool]:
     """Create the namespace, or KEEP the one already there. Returns ``(response, kept_existing)``.
 
-    ``ExistOk`` SEMANTICS SUPPLIED HERE BECAUSE THE BACKEND DOES NOT. Driven 2026-09-13 against a real
-    `dir` namespace: `create_namespace` raises `NamespaceAlreadyExistsError` for every mode — default,
-    `ExistOk`, `exist_ok` and `Overwrite` alike — so any caller wanting those semantics has to apply
-    them itself, and two callers here want them for different reasons.
+    ``ExistOk`` SEMANTICS SUPPLIED HERE, OVER A BACKEND CREATE THAT REFUSES A STANDING NAMESPACE (:func:`create_afresh`):
+    whether the namespace was kept is what decides whether its caller is granted anything, so only the backend's own
+    refusal may say it, and two callers here want the semantics for different reasons.
 
     CATCHING RATHER THAN PRE-CHECKING. An ``exists?`` read followed by a create leaves a window another
     caller can create the namespace in, and the loser of that race would answer for a namespace it did not
@@ -258,7 +269,7 @@ async def create_or_keep_namespace(ns: LanceNamespace, segments: list[str], req:
     actually is instead of a reflection of its own request.
     """
     try:
-        return await run_in_threadpool(native.call, ns, "create_namespace", req), False
+        return await create_afresh(ns, req), False
     except NamespaceAlreadyExistsError:
         described = await run_in_threadpool(native.call, ns, "describe_namespace", DescribeNamespaceRequest(id=segments))
         return CreateNamespaceResponse(properties=getattr(described, "properties", None)), True
@@ -329,7 +340,7 @@ async def _create_or_replace_empty_namespace(
     drop, and a concurrent create between the drop and the re-create answers the ordinary 409.
     """
     try:
-        return await run_in_threadpool(native.call, ns, "create_namespace", req)
+        return await create_afresh(ns, req)
     except NamespaceAlreadyExistsError:
         pass
     canonical = fga_ids.canonical_object_id(segments)
@@ -347,7 +358,7 @@ async def _create_or_replace_empty_namespace(
     # A table landing between the listing and this drop is refused by the backend's own Restrict check.
     await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=segments))
     await _forget_namespace(context, database, namespace_uuid=replaced.uuid)
-    return await run_in_threadpool(native.call, ns, "create_namespace", req)
+    return await create_afresh(ns, req)
 
 
 @spec_router.get("/{id}/list", response_model_exclude_none=True)
@@ -925,17 +936,16 @@ async def _rebuild_namespaces(ns: LanceNamespace, settings: CatalogStore, namesp
     response = CreateNamespaceResponse()
     for n_rec in namespace_records:
         n_id = n_rec.id
-        # THROUGH THE SHARED SEAM, because the `mode="exist_ok"` below is not honoured by the backend
-        # and this loop's whole resumability rests on it: a rerun after a mid-recovery failure would
-        # raise on the first namespace the previous attempt already rebuilt, abandoning the rest of the
-        # subtree in the trash.
+        # THROUGH THE SHARED SEAM, which keeps a namespace already there, and this loop's whole resumability
+        # rests on it: a rerun after a mid-recovery failure would otherwise raise on the first namespace the
+        # previous attempt already rebuilt, abandoning the rest of the subtree in the trash.
         #
         # THE TABLE LOOP BELOW ALREADY GETS THIS RIGHT — it catches `TableAlreadyExistsError` and logs
         # `undrop_table_already_registered` — so the docstring's "rerun finishes the job" was true of
         # tables and false of namespaces. And the false half gated the true one: namespaces are rebuilt
         # shallowest-FIRST, so a rerun aborted before it ever reached the tolerant loop.
         n_segments = parse_identifier(n_id)
-        rebuilt = CreateNamespaceRequest(id=n_segments, mode="exist_ok", properties=n_rec.properties)
+        rebuilt = CreateNamespaceRequest(id=n_segments, properties=n_rec.properties)
         created, _kept = await create_or_keep_namespace(ns, n_segments, rebuilt)
         if n_id == canonical:
             response = created

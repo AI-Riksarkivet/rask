@@ -840,8 +840,9 @@ with none fails the render as an undefined template.
 - `catalog`: the whole data plane it governs, buckets included, since every vend is a session policy narrowed from it.
 - `maintenance`: `ListAllMyBuckets`; list and `GetBucketLocation` on every bucket; get on each table's history and no
   data ([[LH-575]]): `_versions/*.manifest`, `_refs/*.json` and `_transactions/*.txn` under any key, each root's
-  `__manifest/` index, and the bare `_versions`, `tree` and `_mem_wal` keys, which pyarrow HEADs before it lists a
-  directory, a refused HEAD raising where an absent one answers "not there". Each history grant is anchored on its file's
+  `__manifest/` index, and the bare `_versions` and `tree` keys, which pyarrow HEADs before it lists a directory, a
+  refused HEAD raising where an absent one answers "not there". A table's MemWAL directory is found by listing its root
+  (`lakehouse.lancekit.branch_layout.is_mem_wal_dir`), which the list grant covers. Each history grant is anchored on its file's
   suffix because a grant's `*` spans `/`, and a writer may name a data directory `_versions`: no data, deletion, index or
   blob file ends in `.manifest`, `.json` or `.txn`. Get on the control-root records it judges by (`_locations`, `_trash`,
   `_policies`, `_warehouses`, `_projects`, `_bases`, `_file_identities`, `_maintenance_due`, `_maintenance_files`),

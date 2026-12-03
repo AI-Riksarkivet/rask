@@ -349,7 +349,7 @@ class _NativePanic(BaseException):
         pytest.param("catalog.services.tables.versions.facet_fields", None, id="the-schema-facet"),
         pytest.param("catalog.services.object_uuids.location_claims", None, id="the-table-uuid"),
         pytest.param("catalog.api.dependencies.namespace_for_warehouse", None, id="the-uuid-connection"),
-        pytest.param("catalog.services.committed_files.read_transaction", "committed_files_unrecorded", id="the-landed-transaction"),
+        pytest.param("lance.LanceDataset.read_transaction", "committed_files_unrecorded", id="the-landed-transaction"),
         pytest.param("catalog.services.committed_files.added", "committed_files_unrecorded", id="the-landed-files"),
     ],
 )
@@ -663,8 +663,9 @@ def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestC
     # A re-type carries `data_type` in the spec's JSON form (`JsonArrowDataType`), the form DescribeTable answers a
     # column's type in; it must reach pylance as a real pa.DataType. float32→float16 is the documented vector case
     # (`lance_docs/lance/guide/data_evolution.md` § Casting column data types); utf8→large_utf8 and
-    # list<int32>→large_list<int32> are casts pylance 14.0.3 performs (measured), each spelled as DescribeTable itself
-    # spells the type of a column that already holds it. A name is read as the namespace's own parser reads it, case
+    # list<int32>→large_list<int32> are casts pylance 14.0.3 performs (measured), and timestamp[s]→timestamp[ms] one
+    # pylance 15.0.0 performs (measured 2026-12-03), each spelled as DescribeTable itself spells the type of a column that
+    # already holds it, a timestamp with its unit (`timestamp:ms:-`). A name is read as the namespace's own parser reads it, case
     # aside and `boolean` for `bool`; `double` is a spelling that parser refuses, and so does the door (400, 13).
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     rows = pa.table(
@@ -676,6 +677,8 @@ def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestC
             "large_items": pa.array([[1], [2]], pa.large_list(pa.int32())),
             "count": pa.array([1, 2], pa.int32()),
             "flag": pa.array([True, False]),
+            "stamp": pa.array([1, 2], pa.timestamp("s")),
+            "stamp_ms": pa.array([1, 2], pa.timestamp("ms")),
         }
     )
     assert real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=encode_arrow_stream(rows), headers=ARROW_STREAM).status_code == 200
@@ -687,18 +690,20 @@ def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestC
         {"path": "items", "data_type": spelled["large_items"]},
         {"path": "count", "data_type": {"type": "INT64"}},
         {"path": "flag", "data_type": {"type": "boolean"}},
+        {"path": "stamp", "data_type": spelled["stamp_ms"]},
     ]
     refused = real_ns_client.post("/v1/table/lance_catalog$db$t/alter_columns", json={"alterations": [{"path": "embedding", "data_type": {"type": "double"}}]})
     assert (refused.status_code, refused.json()["code"]) == (400, 13), refused.text
     resp = real_ns_client.post("/v1/table/lance_catalog$db$t/alter_columns", json={"alterations": alterations})
     assert resp.status_code == 200, resp.text
     schema = lance.dataset(described["location"]).schema
-    assert [schema.field(name).type for name in ("embedding", "text", "items", "count", "flag")] == [
+    assert [schema.field(name).type for name in ("embedding", "text", "items", "count", "flag", "stamp")] == [
         pa.float16(),
         pa.large_string(),
         pa.large_list(pa.int32()),
         pa.int64(),
         pa.bool_(),
+        pa.timestamp("ms"),
     ]
 
 

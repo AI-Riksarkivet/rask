@@ -1,7 +1,7 @@
 """Deletion protection guards dropping a table, not reclaiming its history (ADR 0150).
 
 Lance keeps a version while a tag names it and a branch's files while the branch stands, so deleting the tag or the
-branch is what makes them reclaimable (`lance_docs/lance/guide/tags_and_branches.md:77-83`, `:129-133`), and Lance's
+branch is what makes them reclaimable (`lance_docs/lance/guide/tags_and_branches.md:100-106`, `:258-260`), and Lance's
 answer to "keep this" is a tag (`lance_docs/lance/guide/data_evolution.md:270-279`). `version/delete`, tag delete and
 branch delete are therefore history reclaim, like `maintenance/run`, and authorization alone governs them (their rung,
 `can_drop`, is `rungs.OWNER_SUFFIX_RELATION`'s): none reads the protection record a drop consults, which is what

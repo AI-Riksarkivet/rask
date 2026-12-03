@@ -104,7 +104,7 @@ class CatalogStorageSettings(StoreIdentitySettings):
     #: straight to object storage with the catalog out of the path, so whatever the estate intends must
     #: travel in the storage options or it does not happen.
     #:
-    #: Key names and their contract are verified against `lance_docs/lance/guide/object_store.md:296-298`, and
+    #: Key names and their contract are verified against `lance_docs/lance/guide/object_store.md:322-324`, and
     #: `lance_storage_options` REFUSES an invalid pairing rather than passing it on: object_store drops
     #: an option it does not recognise, so a wrong value here would land plaintext under a config that
     #: claims encryption — the one failure with no later signal.
@@ -166,9 +166,10 @@ class CatalogReadBounds(BaseSettings):
 
     #: Lance's process scan defaults, applied at boot by `catalog.main.bound_lance_scans` to every scan
     #: this process builds: the native backend's (`/query`, `analyze_plan`), which take no scanner
-    #: option from Python, and the change feed's. Lance's own are a 2 GB IO buffer
-    #: (`lance_docs/lance/guide/performance.md:303-305`) and 8,192-row batches whatever their width, which is 32 MiB of
-    #: 1024-dim float32 vectors per batch (`lance_docs/lance/guide/performance.md:338-343`, which suggests 1,024 rows for those).
+    #: option from Python, and the change feed's. Lance's own are a 2 GiB IO buffer on pylance 15.0.0
+    #: (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0; `lance_docs/lance/guide/performance.md:309-313`
+    #: sizes main's read-ahead from the cgroup memory limit) and 8,192-row batches whatever their width, which is 32 MiB of
+    #: 1024-dim float32 vectors per batch (`lance_docs/lance/guide/performance.md:346-351`, which suggests 1,024 rows for those).
     scan_io_buffer_mb: int = Field(default=32, ge=1, alias="LANCE_SCAN_IO_BUFFER_MB")
     scan_batch_rows: int = Field(default=1024, ge=1, alias="LANCE_SCAN_BATCH_ROWS")
     #: The most bytes one `/query` answer may carry. The native backend materialises the whole answer

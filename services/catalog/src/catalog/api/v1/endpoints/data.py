@@ -484,6 +484,9 @@ async def update_table(
         partial(writes.update_table, table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(context.token, UPDATE)))
     )
     await converge.remember(200, response)
+    if response.updated_rows == 0:
+        # An update that matched no row committed no version (`writes.update_table`), so it wrote nothing to tell of.
+        return response
     await lineage_deps.emit_measured_write(
         emitter,
         segments,

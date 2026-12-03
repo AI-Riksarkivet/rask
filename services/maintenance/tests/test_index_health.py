@@ -49,9 +49,10 @@ def _vectors(rows: int, *, seed: int) -> pa.FixedSizeListArray:
 
 
 def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge(tmp_path: Path) -> None:
-    """[[LH-562]], measured on pylance 13.0.0: ``optimize_indices()``, the call ``lance_docs`` tells a writer to
-    make after an append, covers the new rows of an IVF_FLAT index with one more delta segment each round, so the index
-    stays due until its optimize merges; the record names that merge in Lance's own parameter."""
+    """[[LH-562]], measured on pylance 15.0.0 (2026-12-03): ``optimize_indices()``, the call ``lance_docs`` tells a writer
+    to make after an append, covers the new rows of an IVF_FLAT index with one more segment each round, so after five
+    rounds it holds six and stays due until its optimize merges them; the record names that merge in Lance's own
+    parameter, and ``num_indices_to_merge=6`` leaves one segment."""
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(pa.table({"v": _vectors(512, seed=0)}), uri)
     lance.dataset(uri).create_index("v", "IVF_FLAT", name="v_ivf", num_partitions=4)
@@ -59,7 +60,7 @@ def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge
         lance.write_dataset(pa.table({"v": _vectors(64, seed=round_)}), uri, mode="append")
         lance.dataset(uri).optimize.optimize_indices()
 
-    assert due_indices(lance.dataset(uri)) == [IndexDue(name="v_ivf", unindexed_rows=0, deltas=5, num_indices_to_merge=5)]
+    assert due_indices(lance.dataset(uri)) == [IndexDue(name="v_ivf", unindexed_rows=0, deltas=6, num_indices_to_merge=6)]
 
 
 def test_an_index_whose_describe_fails_decides_nothing_and_its_due_record_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,6 +10,10 @@ bare spellings 5 of 10 reached the ambient endpoint and half the requests were s
 addressed virtual-hosted; with the canonical ones 10 of 10 reached the store the options named, path-style, in its
 region. One process cannot show the race, so this test runs ten.
 
+pylance 15.0.0 adds a named profile as an ambient source (``aws_profile``, defaulting to ``AWS_PROFILE``): measured
+2026-12-03, a process naming no store under ``AWS_PROFILE`` alone listed at the profile's endpoint, signed with its keys
+for its region. The same profile beside the variables above reaches none of the ten processes.
+
 The credential keys are canonical too: with the bare ones object_store blended an ambient ``AWS_ACCESS_KEY_ID`` with the
 options' secret and signed as neither identity (``403 SignatureDoesNotMatch``, measured in-cluster 2026-09-03).
 """
@@ -89,9 +93,20 @@ def stores() -> Iterator[tuple[Store, Store]]:
     explicit.close()
 
 
-def test_every_fresh_process_sends_the_explicit_credential_to_the_explicit_store_under_a_conflicting_environment(stores: tuple[Store, Store]) -> None:
+def test_every_fresh_process_sends_the_explicit_credential_to_the_explicit_store_under_a_conflicting_environment(
+    stores: tuple[Store, Store], tmp_path: Path
+) -> None:
     ambient, explicit = stores
+    # pylance 15.0.0 reads a named profile's region, endpoint and keys from the shared config (`aws_profile`, defaulting
+    # to ``AWS_PROFILE``), where the options name none.
+    config = tmp_path / "config"
+    config.write_text(
+        f"[profile ambient]\nregion = eu-north-1\nendpoint_url = {ambient.url}\naws_access_key_id = PROFILE\naws_secret_access_key = profile-secret\n"
+    )
     conflicting = {
+        "AWS_PROFILE": "ambient",
+        "AWS_CONFIG_FILE": str(config),
+        "AWS_SHARED_CREDENTIALS_FILE": str(config),
         "AWS_ENDPOINT_URL": ambient.url,
         "AWS_ENDPOINT_URL_S3": ambient.url,
         "AWS_SKIP_SIGNATURE": "true",

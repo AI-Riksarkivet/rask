@@ -23,6 +23,11 @@ from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_fai
         ("Append with different schema: `s` should have type string but type was int64", CommitVerdict.CLIENT_ERROR),
         ("Dataset must already exist unless mode is create", CommitVerdict.NO_BASE),
         ("connection reset by peer", CommitVerdict.STORE_UNAVAILABLE),
+        (
+            "Wrapped error: Commit result for version 4 is unknown: the commit may or may not have been applied; check the table "
+            "state before retrying: commit reported a conflict but the manifest at the target version could not be read back",
+            CommitVerdict.OUTCOME_UNKNOWN,
+        ),
     ],
 )
 def test_each_outcome_is_named_from_the_message_lance_actually_sends(message: str, expected: CommitVerdict) -> None:

@@ -144,7 +144,7 @@ class VendedSession(BaseModel):
         puts in clear (:meth:`StorageOptions.in_clear`).
 
         In clear, the spec's one map (`lance_docs/ns_catalog/spec.yaml:2883-2892`), at the keys
-        `lance_docs/lance/guide/object_store.md:288-298` names: the body that hands it to its caller, or the client the
+        `lance_docs/lance/guide/object_store.md:313-324` names: the body that hands it to its caller, or the client the
         catalog signs with it.
 
         BUILT THROUGH THE SHARED BUILDER, not hand-rolled. A hand-rolled dict carried the bare credential spellings, which
@@ -840,7 +840,7 @@ def build_session_policy(
       an explicit Deny on every final manifest under it, at any depth (``FINAL_MANIFEST_GLOB``). The table's
       own credential (no ``branch``) also puts under ``tree/`` ([[LH-490]]): a stock client opens a branch
       with the table's ``DescribeTable`` and stages the branch's commit with it (measured on pylance 13.0.0),
-      and ``can_write_data`` on the table writes every branch. Nothing under ``_refs/`` or ``_mem_wal/``,
+      and ``can_write_data`` on the table writes every branch. Nothing under ``_refs/`` or a MemWAL directory,
       and no delete. The catalog commits the version under its own credential, so a writer that could put a
       final manifest could commit Overwrite, Restore, UpdateBases or a DataReplacement around it, and one
       that could put under ``_refs/`` could move a tag, forge a branch or fail every ref listing with a child

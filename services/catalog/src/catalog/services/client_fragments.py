@@ -76,10 +76,18 @@ _SERVED_KINDS: Final = (0, *_SIDECAR_KINDS, _EXTERNAL_KIND)
 #: No scheme, no leading ``/``, no ``.`` or ``..`` segment, no percent escape or backslash.
 _RELATIVE_BLOB_URI: Final = re.compile(r"(?!.*(?:^|/)\.{1,2}(?:/|$))[A-Za-z0-9._~@=+,!-]+(?:/[A-Za-z0-9._~@=+,!-]+)*")
 
-#: How pylance 12.0.0's ``LanceFileReader`` renders a blob-v2 column in a footer schema: the descriptor
-#: as an empty ``struct<>`` carrying ``lance-encoding:blob``, then its five children as top-level fields
-#: (measured). The descriptor is ONE physical column, so its children are not columns of their own.
-_BLOB_DESCRIPTOR_CHILDREN: Final = ("kind", "position", "size", "blob_id", "blob_uri")
+#: A blob-v2 field in a data file: a packed struct carrying ``lance-encoding:blob``, whose children's "names, order, types,
+#: and numeric kinds are format contracts" (`lance_docs/lance/format/table/blob.md` § Data File Schema). Their nullability
+#: is not: "Readers must also accept released schemas with nullable children" (§ Null Descriptors). pylance 15.0.0's
+#: ``LanceFileReader`` renders a footer's descriptor so, wherever the field lies, for a file pylance 14.0.3 or 15.0.0
+#: wrote (measured 2026-12-03). The descriptor is ONE physical column, so its children are not columns of their own.
+_BLOB_DESCRIPTOR_CHILDREN: Final = (
+    ("kind", pa.uint8()),
+    ("position", pa.uint64()),
+    ("size", pa.uint64()),
+    ("blob_id", pa.uint32()),
+    ("blob_uri", pa.string()),
+)
 
 #: Lance's wording for a footer it cannot parse, measured on pylance 12.0.0: "Invalid user input: file
 #: does not appear to be a Lance file" for garbage and a truncated tail, and "Version conflict error:
@@ -246,32 +254,12 @@ def _verify_one(index: int, data_file: DataFile, footer: _FooterMetadata | Excep
         raise _refuse(index, path, f"its columns are the table's field ids {expected} in that order, and it declares {data_file.fields}")
 
 
-def _footer_columns(schema: pa.Schema) -> list[pa.Field]:
-    """The footer schema's top-level columns, each blob descriptor's flattened children folded back into it.
-
-    The children follow the top-level column holding the descriptor, one run of five per descriptor in it, at any depth
-    (measured on pylance 13.0.0 with blobs beneath a Struct, a List and both).
-    """
-    fields = list(schema)
-    columns: list[pa.Field] = []
-    position = 0
-    while position < len(fields):
-        field = fields[position]
-        columns.append(field)
-        position += 1
-        flattened = _BLOB_DESCRIPTOR_CHILDREN * _descriptors_in(field)
-        if flattened and tuple(child.name for child in fields[position : position + len(flattened)]) == flattened:
-            position += len(flattened)
-    return columns
-
-
 def _is_blob_descriptor(field: pa.Field) -> bool:
-    return (field.metadata or {}).get(b"lance-encoding:blob") == b"true" and pa.types.is_struct(field.type) and field.type.num_fields == 0
-
-
-def _descriptors_in(field: pa.Field) -> int:
-    """How many blob descriptors a footer column holds beneath its Structs, Lists and LargeLists."""
-    return 1 if _is_blob_descriptor(field) else sum(_descriptors_in(child) for child in blobs.nested_fields(field))
+    metadata = field.metadata or {}
+    if metadata.get(b"lance-encoding:blob") != b"true" or metadata.get(b"lance-encoding:packed") != b"true" or not pa.types.is_struct(field.type):
+        return False
+    children = tuple((child.name, child.type) for child in field.type.fields)
+    return children == _BLOB_DESCRIPTOR_CHILDREN
 
 
 def _footer_matches(column: pa.Field, declared: pa.Field) -> bool:
@@ -303,7 +291,7 @@ def _fields_the_footer_names(index: int, path: str, schema: pa.Schema, *, table:
     rule = _COLUMN_RULES.get(_format_version(table.data_storage_version), _LEAVES_ONLY)
     by_name = {field.name(): field for field in table.lance_schema.fields()}
     expected: list[int] = []
-    for column in _footer_columns(schema):
+    for column in schema:
         field = by_name.get(column.name)
         if field is None:
             raise _refuse(index, path, f"its footer holds a column {column.name!r} the table does not have")
@@ -315,8 +303,8 @@ def _fields_the_footer_names(index: int, path: str, schema: pa.Schema, *, table:
                 raise _refuse(
                     index,
                     path,
-                    f"its column {column.name!r} is {column.type}, and the table's {declared.type} is stored with each blob field as an empty "
-                    "struct carrying lance-encoding:blob and every other field as the table types it",
+                    f"its column {column.name!r} is {column.type}, and the table's {declared.type} is stored with each blob field as its "
+                    "descriptor, a packed struct carrying lance-encoding:blob, and every other field as the table types it",
                 )
             raise _refuse(index, path, f"its column {column.name!r} is {column.type} and the table's is {declared.type}")
         expected.extend(_column_ids(field, declared, rule=rule))

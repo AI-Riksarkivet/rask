@@ -41,6 +41,8 @@ def _overlay_dataset(root: pathlib.Path) -> str:
     comes back with ``reader/writer_feature_flags`` == 64, and ``lance.dataset(uri)`` then REFUSES to reopen it with
     ``ValueError: Not supported: This dataset cannot be read by this version of Lance… Flags: 64``. So the refusal a
     caller sees comes from the open rather than from our own manifest read, which is the shape the scan has to classify.
+    pylance 15.0.0 commits one only with ``LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES`` set ("an unreleased format that may
+    still change", measured 2026-12-03), so the fixture sets it for its commit alone and the scan runs without it.
     """
     uri = str(root / "overlaid.lance")
     lance.write_dataset(
@@ -64,18 +66,20 @@ def _overlay_dataset(root: pathlib.Path) -> str:
         file_minor_version=1,
         file_size_bytes=path.stat().st_size,
     )
-    lance.LanceDataset.commit(
-        uri,
-        LanceOperation.DataOverlay(
-            groups=[
-                LanceOperation.DataOverlayGroup(
-                    fragment_id=fragment.fragment_id,
-                    overlays=[LanceOperation.DataOverlayFile(data_file=data_file, offsets=[0])],
-                )
-            ]
-        ),
-        read_version=ds.version,
-    )
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES", "1")
+        lance.LanceDataset.commit(
+            uri,
+            LanceOperation.DataOverlay(
+                groups=[
+                    LanceOperation.DataOverlayGroup(
+                        fragment_id=fragment.fragment_id,
+                        overlays=[LanceOperation.DataOverlayFile(data_file=data_file, offsets=[0])],
+                    )
+                ]
+            ),
+            read_version=ds.version,
+        )
     return uri
 
 
@@ -119,13 +123,13 @@ def test_files_only_an_old_version_references_are_not_orphans(tmp_path: pathlib.
 
 
 class _AnswersOnlyTheLayoutMarkers:
-    """Maintenance's own store session: it may ask about the dataset's ``tree`` and ``_mem_wal`` keys, and the store
-    refuses a question about any other key, a data, deletion or index file's included (rask's canned policy for
-    maintenance, [[LH-575]])."""
+    """Maintenance's own store session: it may list, and ask about the dataset's ``tree`` key, and the store refuses a
+    question about any other key, a data, deletion or index file's included (rask's canned policy for maintenance,
+    [[LH-575]])."""
 
     def __init__(self, uri: str) -> None:
         self._inner = pafs.LocalFileSystem()
-        self._granted = {f"{uri}/tree", f"{uri}/_mem_wal"}
+        self._granted = {f"{uri}/tree"}
 
     def get_file_info(self, arg: object) -> object:
         asked = [arg] if isinstance(arg, str) else arg if isinstance(arg, list) else []
@@ -138,7 +142,7 @@ def test_the_scan_names_exactly_the_files_no_retained_version_tracks(tmp_path: p
     """The referenced set is Lance's own ``tracked_files()``: on a table carrying an index, a deletion and a tag that keeps
     version 1 through a cleanup of the versions after it, the scan reports every file planted beside the table's and none
     of the table's own, the tagged version's transaction file included. It does so on a store that answers it about no
-    key but the two layout markers, since the scan learns which files are present from its listing alone."""
+    key but the branch marker, since the scan learns which files are present from its listing alone."""
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(_table(), uri)
     lance.dataset(uri).tags.create("kept", 1)
@@ -271,8 +275,10 @@ def test_a_branched_dataset_is_refused_not_scanned(tmp_path: pathlib.Path) -> No
 
 
 def test_a_memwal_shard_tree_is_refused(tmp_path: pathlib.Path) -> None:
-    """`_mem_wal/{shard}/` is an LSM tree beside the base table — WAL entries and SSTable datasets
-    that NO base-table manifest references, so a prefix scan reports all of it.
+    """A MemWAL's shards are an LSM tree beside the base table — WAL entries and SSTable datasets
+    that NO base-table manifest references, so a prefix scan reports all of it. pylance 15.0.0 names
+    the directory ``_<dir id>_mem_wal/`` (measured 2026-12-03), so the table is built by Lance's own
+    shard writer rather than by planting a fixed name.
 
     Refused rather than handled, and the spec gives the sharpest reason to keep it that way:
     "Deleting WAL files can weaken writer fencing… a stalled writer may write into empty space with
@@ -282,15 +288,16 @@ def test_a_memwal_shard_tree_is_refused(tmp_path: pathlib.Path) -> None:
     the shard manifests to judge.
     """
     uri, prefix = _dataset(tmp_path)
-    shard = tmp_path / "t.lance" / "_mem_wal" / "shard-0" / "wal"
-    shard.mkdir(parents=True)
-    (shard / "1010000000000000000000000000000000000000000000000000000000000000.arrow").write_bytes(b"wal")
+    lance.dataset(uri).initialize_mem_wal(unsharded=True)
+    writer = lance.dataset(uri).mem_wal_writer("6f1d9a52-3c1e-4c5e-9a43-0b6f3c2d7e10")
+    writer.put(_table())
+    writer.close()
 
     result = orphans.scan_dataset(_fs(), uri, prefix=prefix)
     assert result.checked is False
-    assert result.excluded is True, "a _mem_wal shard tree is refused by SHAPE"
+    assert result.excluded is True, "a MemWAL shard tree is refused by SHAPE"
     assert result.orphans == []
-    assert "_mem_wal/" in (result.reason or "")
+    assert "MemWAL" in (result.reason or "") and "_mem_wal/`" in (result.reason or "")
     assert "fencing" in (result.reason or "")
 
 

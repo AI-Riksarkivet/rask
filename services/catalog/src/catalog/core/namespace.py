@@ -31,7 +31,8 @@ from catalog.core import formats
 from catalog.core.base_judge import BaseJudge, require_sanctioned_bases
 from catalog.core.config import CatalogMaintenanceSettings, Settings, StorePlane, shared_lance_session
 from catalog.core.store_endpoint import require_estate_store
-from lakehouse.lancekit import auto_cleanup
+from catalog.core.table_objects import holds_a_version
+from lakehouse.lancekit import auto_cleanup, branch_layout
 from lakehouse.lancekit.absence import reads_as_absent
 from lakehouse.lancekit.features import BasePathRef, flags_from_open_error, manifest_base_path_refs, manifest_feature_flags, mixes_data_file_versions
 from lakehouse.lancekit.lance_session import open_dataset
@@ -183,6 +184,7 @@ def _branch_checkout_error(
     *,
     version: int | None,
     exc: Exception,
+    branch_holds_a_version: Callable[[], bool],
 ) -> Exception:
     """Classify a failed branch checkout, returning the exception the caller should raise.
 
@@ -192,6 +194,13 @@ def _branch_checkout_error(
     bucket layout doing it. Discriminate by asking the dataset which branches exist (one extra read, on
     the failure path only) and mint the spec's own code: 22 ``TableBranchNotFound`` (404) for an unknown
     branch, ``TableVersionNotFound`` (404) when the branch is real but the pinned version is not.
+
+    A branch whose reference stands and whose directory holds no committed version is one whose creation has not
+    finished: pylance 15.0.0 writes the reference before it clones the source into the branch (``create_branch``,
+    ``rust/lance/src/dataset.rs`` at v15.0.0), and lists it while it cannot be checked out. It answers 22 too, which is
+    how Lance's own namespace-backed store reads a chain with no version yet
+    (``rust/lance-table-runtime/src/namespace_manifest.rs`` at v15.0.0).
+
     A failure we cannot attribute — including one where listing branches ALSO fails — stays itself, so a
     genuine object-store outage is still a 5xx rather than "your branch is wrong".
     """
@@ -203,6 +212,8 @@ def _branch_checkout_error(
         return TableBranchNotFoundError(f"branch {branch!r} not found on table {'.'.join(table_id)}")
     if version is not None:
         return TableVersionNotFoundError(f"version {version} not found on branch {branch!r} of table {'.'.join(table_id)}")
+    if not branch_holds_a_version():
+        return TableBranchNotFoundError(f"branch {branch!r} of table {'.'.join(table_id)} holds no version: its creation has not finished")
     return exc
 
 
@@ -309,7 +320,14 @@ def _open_ref(location: str, storage_options: StorageOptions, table_id: list[str
     try:
         return open_location(location, storage_options, version=version, branch=branch)
     except (ValueError, OSError) as exc:
-        error = _branch_checkout_error(main, table_id, branch, version=version, exc=exc)
+        error = _branch_checkout_error(
+            main,
+            table_id,
+            branch,
+            version=version,
+            exc=exc,
+            branch_holds_a_version=lambda: holds_a_version(branch_layout.ref_root(location, branch), storage_options),
+        )
         if error is exc:
             raise
         raise error from exc

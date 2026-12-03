@@ -60,10 +60,10 @@ import contextlib
 import os
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 import byo_scenario as scenario
 import correctness
@@ -201,8 +201,9 @@ class Stager(lance.namespace.RestNamespace):
 
     staged: list[dict[str, Any]]
 
-    def create_table_version(self, request: dict[str, Any]) -> dict[str, Any]:
-        self.staged.append(request)
+    def create_table_version(self, request: ln.CreateTableVersionRequest | Mapping[str, Any]) -> NoReturn:
+        # pylance 15.0.0 hands the request as the model; it is kept as the mapping a caller sends.
+        self.staged.append(dict(request))
         raise ln.UnsupportedOperationError("kept, not sent")
 
 

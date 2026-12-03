@@ -27,9 +27,10 @@ bytes in one). So a subject written ON a branch lives in versions main's cleanup
 the head judgement, the reclaim and the verification run once per ref, through that ref's own handle.
 
 **THE RECLAIM ORDER IS FORCED BY THE FORMAT, not chosen.** A branch PINS the version it was cut from, and
-a tag pins the version it names. Measured on pylance 12.0.0, the fork pin holds exactly as long as a
-retained version of the branch references that version's files: cleanup on the parent keeps it while
-one does (its manifest, and only the files still referenced) and takes it once none does. So
+a tag pins the version it names. Measured on pylance 15.0.0 (2026-12-03), the fork pin holds exactly as long as a
+retained version of the branch references that version's files: cleanup on the parent keeps the whole version while
+one does, the files the branch no longer names included (`lance_docs/lance/guide/tags_and_branches.md`: cleanup does
+not delete files still referenced by any branch), and takes it once a rewrite of the branch's head lets go. So
 reclamation LAST is not tidiness — run it before the branches' rewrites and it is a no-op, and the estate reports an
 erasure that reclaimed nothing — and the refs are reclaimed DEEPEST FIRST, main last, so each parent is
 reclaimed after the branches standing on it have let go.
@@ -124,7 +125,6 @@ from catalog.core.version_retention import MAIN_BRANCH, recorded_branch
 from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.features import describe_gc_unsupported_flags, manifest_feature_flags
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.records import clone_sources
 from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
 from lakehouse.storage import stored_objects
@@ -382,11 +382,11 @@ def verify(
     """Judge every ref's head on bytes, drop the tags pinning the subject, reclaim each clean ref, verify every retained
     version of every ref, and name every table derived from this one.
 
-    ``dataset`` is a handle on main; every branch is reached through it. ``storage_options`` binds the `_mem_wal/`
+    ``dataset`` is a handle on main; every branch is reached through it. ``storage_options`` binds the MemWAL
     listing to the store the table lives in, which is why it has no default. ``reopen`` opens main again on a Lance session
-    nothing has read through, for the verification: a session that has read a version keeps answering it after cleanup
-    deletes its files (measured on pylance 12.0.0: a count through the door's shared session returned the subject from
-    a version whose only copy was gone, and a new session raised "Not found"). An open that fails is a failed ``verify``
+    nothing has read through, for the verification: a session that has read a version keeps answering it after its files
+    are gone from storage (measured on pylance 15.0.0, 2026-12-03: a count through a session that had read the version
+    returned the subject from a version whose only copy was removed, and a new session raised "Not found"). An open that fails is a failed ``verify``
     surface, not an exception. ``retention`` is passed straight to each ref's `cleanup_old_versions` rather than forced
     to zero: an erasure is not a licence to destroy unrelated history, and a requester that means to reclaim
     everything says so with ``retain_days=0``. ``trusted`` maps each ref (`main` or a branch name) to the last version
@@ -728,13 +728,14 @@ class _Verification(BaseModel):
     late: list[str] = Field(default_factory=list)
 
 
-#: What every `dangling:<ref>@<n>` surface says first. Measured on pylance 12.0.0: when a branch's retained
-#: versions reference only some of the files of the version it was cut from, the parent's cleanup keeps
-#: that version's manifest and deletes the other files, so the version stays listed and reading it fails;
-#: `cleanup_old_versions(versions=[n])` then removes nothing, so only what keeps it can release it.
+#: What every `dangling:<ref>@<n>` surface says first: a version something keeps listed (a branch standing on its
+#: files, a tag, the window) while data files it names are gone from storage. pylance 15.0.0's own cleanup leaves no
+#: such version, since it keeps every file a branch references, so the loss is the store's or an operator's, and
+#: `cleanup_old_versions(versions=[n])` removes nothing while the version is kept (measured 2026-12-03): only what keeps
+#: it can release it.
 _DANGLING_DETAIL = (
-    "listed but unreadable: cleanup kept its manifest for a branch standing on some of its files and deleted "
-    "the rest; no fragment that still reads holds the subject, and every other fragment's data files are gone"
+    "listed but unreadable: data files it names are gone from storage; no fragment that still reads holds the subject, "
+    "and every other fragment's data files are gone"
 )
 
 
@@ -996,7 +997,7 @@ class _History:
         head = _head(self.cold, ref)
         horizon = self._trusted.get(_label(ref), -1)
         for version in (version for version in self.versions(ref) if version <= horizon):
-            transaction = read_transaction(head, version)
+            transaction = head.read_transaction(version)
             built = getattr(getattr(transaction, "operation", None), "new_indices", None) or []
             for index in built:
                 fresh = transaction is not None and int(index.dataset_version) == int(transaction.read_version)
@@ -1054,7 +1055,7 @@ def _holders(
     """What keeps ``reference`` listed: the retention window, a tag, or a branch cut from it that still
     references its data files.
 
-    The last is Lance's fork pin, measured on pylance 12.0.0: the parent's cleanup keeps the version a
+    The last is Lance's fork pin, measured on pylance 15.0.0 (2026-12-03): the parent's cleanup keeps the version a
     branch was cut from while a retained version of that branch references one of its files, and takes
     it once none does. A retained branch version is kept by the same three causes, so the walk recurses;
     only a branch's HEAD, which no cleanup takes, makes the branch itself the holder. A branch cut from
@@ -1328,7 +1329,7 @@ def _record_held(report: ErasureReport, dataset: _Dataset, refs: Sequence[str | 
     * `data_base:<name>` — a data file of a fragment holding the subject that lives under a plain base outside
       the table (`target_bases`). The compaction gate refuses that rewrite, and the `compact:` surface says why;
       this one says where the bytes are.
-    * `mem_wal` — any object under `_mem_wal/`. Measured on pylance 12.0.0, a row put through a MemWAL shard
+    * `mem_wal` — any object under a MemWAL directory at the table's root (:func:`lakehouse.lancekit.branch_layout.is_mem_wal_dir`). Measured on pylance 12.0.0, a row put through a MemWAL shard
       writer sits in the shard's WAL entry and its flushed generation while the base table answers zero for
       it, and the next merge carries it into the base. A WAL entry is not rewritten here: writer fencing
       depends on its put-if-not-exists collisions (`lance_docs/lance/format/table/mem_wal.md` Writer Fencing).
@@ -1352,11 +1353,11 @@ def _record_held(report: ErasureReport, dataset: _Dataset, refs: Sequence[str | 
         shards = _mem_wal_objects(str(dataset.uri), storage_options)
     except Exception as exc:  # noqa: BLE001
         log.warning("erasure_mem_wal_unlisted", extra={"table": report.table, "error": str(exc)})
-        report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="failed", detail="`_mem_wal/` could not be listed"))
+        report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="failed", detail="the table's MemWAL directories could not be listed"))
         return
     if shards:
         detail = (
-            f"`_mem_wal/` holds {sum(shards.values())} objects across shards {sorted(shards)}: WAL entries and flushed generations this "
+            f"the MemWAL holds {sum(shards.values())} objects across shards {sorted(shards)}: WAL entries and flushed generations this "
             "erasure neither rewrites nor verifies, so the subject may sit there and reach the base on the next merge"
         )
         report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="held", detail=detail))
@@ -1420,14 +1421,16 @@ def _some(locations: Collection[str], shown: int = 20) -> str:
 
 
 def _mem_wal_objects(root: str, storage_options: StorageOptions) -> dict[str, int]:
-    """``{shard: object count}`` under the table's `_mem_wal/`, empty when there is none."""
+    """``{<directory>/<shard>: object count}`` under the table's MemWAL directories, empty when there is none."""
     fs, base = fs_and_base(root, storage_options)
-    prefix = f"{base}/_mem_wal"
     counts: dict[str, int] = {}
-    for info in fs.get_file_info(pafs.FileSelector(prefix, recursive=True, allow_not_found=True)):
-        if info.type == pafs.FileType.File:
-            shard = info.path[len(prefix) + 1 :].split("/", 1)[0]
-            counts[shard] = counts.get(shard, 0) + 1
+    for directory in fs.get_file_info(pafs.FileSelector(base, allow_not_found=True)):
+        if directory.type != pafs.FileType.Directory or not branch_layout.is_mem_wal_dir(directory.base_name):
+            continue
+        for info in fs.get_file_info(pafs.FileSelector(directory.path, recursive=True, allow_not_found=True)):
+            if info.type == pafs.FileType.File:
+                shard = f"{directory.base_name}/{info.path[len(directory.path) + 1 :].split('/', 1)[0]}"
+                counts[shard] = counts.get(shard, 0) + 1
     return counts
 
 

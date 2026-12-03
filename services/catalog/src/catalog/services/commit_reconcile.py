@@ -54,7 +54,6 @@ from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.features import flags_from_open_error
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.lancekit.manifest_names import committed_version
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.problems.outage import store_refusal
 from lakehouse.records import commit_records
 from lakehouse.storage import stored_objects
@@ -414,7 +413,7 @@ def _commit_at(handle: lance.LanceDataset, version: int, *, branch: str | None, 
     Raises:
         UnidentifiedCommitError: The version names no transaction, or one whose operation no door commits.
     """
-    transaction = read_transaction(handle, version)
+    transaction = handle.read_transaction(version)
     if transaction is None:
         raise UnidentifiedCommitError(f"version {version} names no transaction")
     properties = dict(transaction.transaction_properties or {})

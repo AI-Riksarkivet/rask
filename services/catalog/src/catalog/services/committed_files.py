@@ -27,7 +27,6 @@ from opentelemetry import metrics
 from catalog.services import client_fragments
 from lakehouse.lancekit import base_refs
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.process.supervision import is_fault
 from lakehouse.records import file_identities
 from lakehouse.storage.objectfs import fs_and_base
@@ -126,7 +125,7 @@ def record_landed(
     record can be keyed by. A request to stop passes through.
     """
     try:
-        transaction = read_transaction(after, after.version)
+        transaction = after.read_transaction(after.version)
     except BaseException as exc:  # noqa: BLE001 — the version landed; a failed read must not fail the door that wrote it
         if not is_fault(exc):
             raise
@@ -177,10 +176,11 @@ def _deletion_path(fragment: lance.LanceFragment) -> str | None:
 
 
 def _indices(before: lance.LanceDataset | None, after: lance.LanceDataset) -> Iterator[str]:
-    held = {str(index["uuid"]) for index in before.list_indices()} if before is not None else set()
-    for index in after.list_indices():
-        if str(index["uuid"]) not in held and index.get("base_id") is None:
-            yield str(index["uuid"])
+    held = {str(segment.uuid) for index in before.describe_indices() for segment in index.segments} if before is not None else set()
+    for index in after.describe_indices():
+        for segment in index.segments:
+            if str(segment.uuid) not in held and segment.base_id is None:
+                yield str(segment.uuid)
 
 
 def _listed(root: str, so: StorageOptions, directories: list[str]) -> Iterator[str]:

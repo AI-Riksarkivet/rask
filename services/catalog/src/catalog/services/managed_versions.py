@@ -49,7 +49,6 @@ from lakehouse.lancekit.auto_cleanup import AUTO_CLEANUP_PREFIX
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.records import base_registry, commit_records, commit_turns, file_identities
 from lakehouse.storage.options import StorageOptions
@@ -296,8 +295,8 @@ def _staged_manifest(location: str, so: StorageOptions, staged: str, *, manifest
 def _planted_transaction_or_discard(location: str, so: StorageOptions, *, detached_id: int, finalize_id: int) -> lance.Transaction:
     """The transaction of the version planted as ``detached_id``; one that cannot be read discards both planted versions."""
     try:
-        transaction = read_transaction(
-            open_dataset(location, version=detached_id, storage_options=so.in_clear() or None, session=shared_lance_session()), detached_id
+        transaction = open_dataset(location, version=detached_id, storage_options=so.in_clear() or None, session=shared_lance_session()).read_transaction(
+            detached_id
         )
     except (OSError, ValueError) as exc:
         _discard(location, so, detached_id, finalize_id)
@@ -685,7 +684,8 @@ def _fragments_by_id(dataset: lance.LanceDataset) -> dict[int, str]:
 
 
 def _index_uuids(dataset: lance.LanceDataset) -> set[str]:
-    return {str(index["uuid"]) for index in dataset.list_indices()}
+    """Every index segment's uuid: an index's ``_indices/<uuid>/`` is its segment's."""
+    return {str(segment.uuid) for index in dataset.describe_indices() for segment in index.segments}
 
 
 def _refuse_changed_data(version: _Judged) -> None:
@@ -798,20 +798,21 @@ def _added_indices(version: _Judged) -> list[_AddedIndex]:
     held = _index_uuids(version.current) if version.current is not None else set()
     return [
         _AddedIndex(
-            uuid=str(index["uuid"]),
-            name=str(index["name"]),
-            type=str(index.get("type") or ""),
-            base_id=index.get("base_id"),
-            fragment_ids=set(index["fragment_ids"]),
+            uuid=str(segment.uuid),
+            name=str(index.name),
+            type=str(index.index_type or ""),
+            base_id=segment.base_id,
+            fragment_ids=set(segment.fragment_ids),
         )
-        for index in version.proposed.list_indices()
-        if str(index["uuid"]) not in held
+        for index in version.proposed.describe_indices()
+        for segment in index.segments
+        if str(segment.uuid) not in held
     ]
 
 
 def _declared_index_files(version: _Judged) -> dict[str, dict[str, int]]:
     """The files each index the staged transaction adds says it has, by name and size."""
-    transaction = read_transaction(version.proposed, version.staged.detached_id)
+    transaction = version.proposed.read_transaction(version.staged.detached_id)
     new_indices = getattr(transaction.operation, "new_indices", None) if transaction is not None else None
     return {index.uuid: {file.path: file.size_bytes for file in index.files or []} for index in new_indices or []}
 

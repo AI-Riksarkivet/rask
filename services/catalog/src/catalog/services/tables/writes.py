@@ -40,11 +40,10 @@ from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERT
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_authors, committed_files, table_claims
 from catalog.services.cast_size import bytes_after_cast
-from catalog.services.tables.commits import captured, commit_stamped
+from catalog.services.tables.commits import NothingStaged, captured, commit_stamped
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body, encode_arrow_stream
 from lakehouse.lancekit import auto_cleanup
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.storage.options import StorageOptions
 
@@ -150,7 +149,9 @@ def update_table(table: table_claims.DoorTable, so: StorageOptions, req: UpdateT
 
     Lance's own update, captured and committed stamped (:func:`captured`): it takes no transaction properties. The rows
     it updates are the rows its predicate matches on the version it was planned on, counted on that version before it
-    runs, since the captured call answers nothing.
+    runs, since the captured call answers nothing. One whose predicate matches no row commits nothing (pylance 15.0.0,
+    measured 2026-12-03), and is answered ``updated_rows=0`` at the version it was planned on, which is all that marks it:
+    a version an update commits updates at least one row.
     """
     updates = dict(req.updates or [])
     if not updates:
@@ -168,18 +169,23 @@ def update_table(table: table_claims.DoorTable, so: StorageOptions, req: UpdateT
     def matched(handle: lance.LanceDataset) -> int:
         return int(handle.count_rows(filter=where) if where else handle.count_rows())
 
-    with caller_sql("invalid update expression or predicate"):
-        version, updated = commit_stamped(
-            table,
-            so,
-            transaction_properties,
-            plan=_answering(
+    try:
+        with caller_sql("invalid update expression or predicate"):
+            version, updated = commit_stamped(
+                table,
+                so,
                 transaction_properties,
-                captured(table, so, lambda handle: handle.update(updates, where=where), branch=req.branch, measure=matched),
-                lambda matched_rows: {"updated_rows": matched_rows or 0},
-            ),
-            branch=req.branch,
-        )
+                plan=_answering(
+                    transaction_properties,
+                    captured(table, so, lambda handle: handle.update(updates, where=where), branch=req.branch, measure=matched),
+                    lambda matched_rows: {"updated_rows": matched_rows or 0},
+                ),
+                branch=req.branch,
+            )
+    except NothingStaged as unchanged:
+        if unchanged.measured != 0:
+            raise
+        return UpdateTableResponse(updated_rows=0, version=unchanged.version)
     return UpdateTableResponse(updated_rows=updated or 0, version=version)
 
 
@@ -250,7 +256,7 @@ def committed_under_key[R: BaseModel](
         if committed_at(entry) < earliest:
             return None
         version = int(entry["version"])
-        transaction = read_transaction(dataset, version)
+        transaction = dataset.read_transaction(version)
         if transaction is None or (properties := transaction.transaction_properties or {}).get(IDEMPOTENCY_KEY_PROPERTY) != mark:
             continue
         stamped = properties.get(IDEMPOTENCY_ANSWER_PROPERTY)
@@ -289,10 +295,8 @@ def insert_into_table(
 ) -> InsertIntoTableResponse:
     """Append (or overwrite) Arrow-IPC rows on the ref the request NAMES, and report the commit it made.
 
-    ONE PATH FOR EVERY REF, through a handle opened on that ref. A branch needs it: the `dir` backend's
-    `insert_into_table` answers `branch=work` by appending to main (measured on pylance 14.0.3, 2026-11-17: main went
-    from 3 rows to 4, the branch kept 3, and the answer named main's version). Main takes the same path because the
-    door's stamp and a keyed append ride the commit, which the backend's op carries neither of. The spec's
+    ONE PATH FOR EVERY REF, through a handle opened on that ref, because the door's stamp and a keyed append ride the
+    commit, which the `dir` backend's `insert_into_table` carries neither of. The spec's
     `InsertIntoTableResponse.version` is "the commit version associated with the operation", and a reopen cannot
     recover that number: under concurrent appends it reports whichever commit landed last. `LanceDataset.insert`
     advances its own handle to the version IT committed, after any conflict rebase (measured on 12.0.0: two handles
@@ -527,7 +531,7 @@ def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, 
     if name in SYSTEM_INDICES:
         raise UnsupportedOperationError(f"System index '{name}' cannot be dropped via this API")
     version, _ = commit_stamped(table, so, transaction_properties, plan=captured(table, so, lambda handle: handle.drop_index(name), branch=None))
-    made = read_transaction(table.open_unchecked(so, version=version), version)
+    made = table.open_unchecked(so, version=version).read_transaction(version)
     return DropTableIndexResponse(transaction_id=made.uuid if made is not None else None)
 
 

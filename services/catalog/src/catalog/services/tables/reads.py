@@ -19,7 +19,6 @@ from catalog.core.query_bounds import refuse_an_unbounded_boolean_chain
 from catalog.core.version_retention import recorded_branch
 from catalog.schemas import ChangeKind
 from catalog.services import changes, table_claims
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.storage.options import StorageOptions
 
 
@@ -240,7 +239,7 @@ def read_changes(
     YIELDING BOUNDS WHAT THIS FUNCTION HOLDS, NOT WHAT LANCE HOLDS. The scan itself runs under the
     process scan defaults the catalog sets at boot (`catalog.main.bound_lance_scans`, [[LH-247]]):
     Lance's own size a batch in ROWS (8,192, whatever their width) and buffer up to 2 GB of IO ahead of
-    the consumer (`lance_docs/lance/guide/performance.md:297-318`), and on a 164 MB table of 1024-dim float32 vectors
+    the consumer (`lance_docs/lance/guide/performance.md:304-319` and `:346`; 2 GiB is pylance 15.0.0's default), and on a 164 MB table of 1024-dim float32 vectors
     this feed peaked the catalog at 597,224 kB, past a 524,288 kB limit (pylance 12.0.0, measured
     from outside a one-CPU catalog over a moto store). No scanner option is passed here, so the feed
     and the native backend's scans share one bound an operator can move in one place.
@@ -363,7 +362,7 @@ def _require_followable_window(spans: list[_WindowSpan], *, table: str) -> None:
 def _require_followable_version(span: _WindowSpan, version: int, *, table: str) -> None:
     """Refuse ``version`` of ``span``'s ref when its transaction is unreadable or one the version columns cannot describe."""
     try:
-        transaction = read_transaction(span.handle, version)
+        transaction = span.handle.read_transaction(version)
     except BaseException as exc:  # noqa: BLE001 — a Rust PANIC is not an Exception
         if isinstance(exc, KeyboardInterrupt | SystemExit):
             raise

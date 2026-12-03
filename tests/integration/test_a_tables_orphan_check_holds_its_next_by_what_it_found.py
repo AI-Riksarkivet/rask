@@ -371,7 +371,7 @@ def _its_claim_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, 
     ("placed", "unread"),
     [
         pytest.param(_its_claim_unreadable, r"^the claim or the trash could not be read", id="its-claim"),
-        pytest.param(_its_manifests_unreadable, r"^ValueError: LanceError\(IO\): does not have sufficient data", id="its-manifests"),
+        pytest.param(_its_manifests_unreadable, r"^ValueError: Encountered corrupt file .*manifest is only 14 bytes", id="its-manifests"),
         pytest.param(_its_warehouses_row_unreadable, r"^the table's warehouse could not be read$", id="its-warehouses-row"),
     ],
 )
@@ -606,7 +606,7 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
     maintenance_database: Database,
 ) -> None:
     """A commit landing during the check writes its transaction file after the referenced set was read, so the file looks
-    stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:997-1004`), and a
+    stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1038-1045`), and a
     file the check cannot place before it began reading is not a finding."""
     task = _table(bucket=bucket, options=store)
     read = orphans.referenced_paths_of

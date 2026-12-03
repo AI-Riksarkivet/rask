@@ -117,7 +117,8 @@ def _opted_into_managed_blobs(uri: Path) -> None:
 
 
 def _carrying_a_mem_wal(uri: Path) -> None:
-    """A MemWAL initialised: its shards would write under `_mem_wal/`, which no credential the catalog vends may write."""
+    """A MemWAL initialised: its shards would write under a MemWAL directory (`_<dir id>_mem_wal/` on pylance 15.0.0),
+    which no credential the catalog vends may write."""
     _write(uri, [1, 2], version="2.2")
     lance.dataset(str(uri)).initialize_mem_wal(unsharded=True)
 
@@ -138,7 +139,7 @@ class TestThePublicDoor:
             # The spec's InvalidInput code, naming the flag and the only measured remedy.
             pytest.param(_mixed, 400, 13, ("256", "recreate"), id="mixed-file-versions"),
             # The spec's Unsupported code: a feature the catalog does not serve.
-            pytest.param(_carrying_a_mem_wal, 406, 0, ("MemWAL", "_mem_wal/"), id="a-mem-wal"),
+            pytest.param(_carrying_a_mem_wal, 406, 0, ("MemWAL", "MemWAL directory"), id="a-mem-wal"),
             pytest.param(_opted_into_managed_blobs, 400, 13, ("lance.blob.managed", "no later commit"), id="a-flag-locking-key"),
             pytest.param(_indexed_twice_on_one_fragment, 400, 13, ("'id_idx'", "more than one of its segments"), id="overlapping-index-segments"),
         ],

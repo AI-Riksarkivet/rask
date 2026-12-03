@@ -30,6 +30,7 @@ __all__ = [
     "branch_named_by",
     "branches_enclosing",
     "branches_inside",
+    "is_mem_wal_dir",
     "lies_in_files_of",
     "ref_file_name",
     "ref_root",
@@ -44,9 +45,12 @@ __all__ = [
 BRANCH_FILE_DIRS: Final = ("_versions", "_transactions", "_deletions", "_indices", "data")
 
 #: Segment names a branch may not carry: the directories above, plus the dataset-root names a branch
-#: directory would shadow (``_refs``, ``_mem_wal``, and ``tree`` itself). A segment equal to one of them
-#: puts the branch's files where Lance looks for another ref's.
-_RESERVED_SEGMENTS: Final = frozenset({*BRANCH_FILE_DIRS, "_refs", "_mem_wal", "tree"})
+#: directory would shadow (``_refs``, ``tree`` itself, and a MemWAL directory, :func:`is_mem_wal_dir`). A segment equal
+#: to one of them puts the branch's files where Lance looks for another ref's.
+_RESERVED_SEGMENTS: Final = frozenset({*BRANCH_FILE_DIRS, "_refs", "tree"})
+
+#: The MemWAL directory's name when its index carries no directory id.
+_MEM_WAL_DIR: Final = "_mem_wal"
 
 #: The directory a dataset root keeps its branches under.
 BRANCH_CONTAINER: Final = "tree"
@@ -64,7 +68,18 @@ def ref_root(dataset_root: str, branch: str | None) -> str:
 
 def reserved_segment(name: str) -> str | None:
     """The first segment of ``name`` that is a layout name, or ``None``."""
-    return next((segment for segment in name.split("/") if segment in _RESERVED_SEGMENTS), None)
+    return next((segment for segment in name.split("/") if segment in _RESERVED_SEGMENTS or is_mem_wal_dir(segment)), None)
+
+
+def is_mem_wal_dir(name: str) -> bool:
+    """Whether a directory at a dataset root named ``name`` is a MemWAL's: ``_mem_wal``, or ``_<dir id>_mem_wal``, in any case.
+
+    Lance's own rule (``is_mem_wal_dir_name``, ``rust/lance-table/src/system_index/mem_wal.rs`` at v15.0.0). pylance 15.0.0
+    names a new MemWAL's directory by an id of eight hex digits (``_4f30264b_mem_wal/``, measured 2026-12-03), so no
+    fixed name finds it.
+    """
+    lowered = name.lower()
+    return lowered == _MEM_WAL_DIR or (lowered.startswith("_") and lowered.endswith(_MEM_WAL_DIR) and len(lowered) > len(_MEM_WAL_DIR) + 1)
 
 
 def branches_inside(name: str, branches: Iterable[str]) -> list[str]:

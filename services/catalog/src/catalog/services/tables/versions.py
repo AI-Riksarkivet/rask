@@ -15,7 +15,6 @@ from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_
 from catalog.core.schema_facet import SchemaFields, facet_fields
 from catalog.core.version_retention import recorded_branch
 from catalog.services import table_claims
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.problems.outage import store_refusal
 from lakehouse.process.supervision import is_fault
@@ -164,7 +163,7 @@ def committed_version(table: table_claims.DoorTable, so: StorageOptions, transac
         parent = listed.get("parent_version")
         floor = max(head - _TRANSACTION_SEARCH_DEPTH, int(parent) if isinstance(parent, int) else 0)
         for version in range(head, floor, -1):
-            transaction = read_transaction(dataset, version)
+            transaction = dataset.read_transaction(version)
             if transaction is not None and transaction.uuid == transaction_id:
                 return version
     except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
@@ -371,7 +370,7 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
             "operation": None,
         }
         try:
-            txn = read_transaction(dataset, version)
+            txn = dataset.read_transaction(version)
         except Exception as exc:  # noqa: BLE001 — one version's failure is that version's row, never the door's
             # Versions written before transaction files, or a GC'd txn, still belong in the log. Reporting
             # the version with a null operation is honest; dropping it would make the history lie by omission.

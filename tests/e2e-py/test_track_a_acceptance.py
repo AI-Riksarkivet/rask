@@ -620,7 +620,7 @@ def test_a_branch_scoped_index_build_does_not_land_on_main(estate: Estate) -> No
         assert response.status_code == 406, f"/{door} accepted a branch-scoped build with {response.status_code}: {response.text[:200]}"
 
     assert _open_main(uri).version == before, "MAIN advanced a version for an index build that named a branch"
-    assert not _open_main(uri).list_indices(), "MAIN took an index from a build that named a branch"
+    assert not _open_main(uri).describe_indices(), "MAIN took an index from a build that named a branch"
 
 
 def test_a_branch_nested_in_an_explain_query_is_refused_like_the_outer_one(estate: Estate) -> None:
@@ -673,7 +673,7 @@ def test_a_read_door_that_never_offered_a_branch_now_refuses_one(estate: Estate,
 
     Refused rather than served because the responses cannot be assembled honestly from a branch handle
     — `FragmentStats.lengths` and an index's `status`/`size_bytes` are not what `dataset_stats()` and
-    `list_indices()` report, and filling a required field with a plausible value is the failure this
+    `describe_indices()` report, and filling a required field with a plausible value is the failure this
     file exists to catch.
     """
     # A NAME PER CASE. The estate is module-scoped, so a shared table name makes the second and third

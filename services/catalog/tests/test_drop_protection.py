@@ -750,7 +750,7 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
     asyncio.run(_undropped())
 
     creates = [c for c in ns.calls if c.startswith("create_namespace:")]
-    assert creates == ["create_namespace:bronze:exist_ok", "create_namespace:bronze$inner:exist_ok"], "parents must exist before children"
+    assert creates == ["create_namespace:bronze:create", "create_namespace:bronze$inner:create"], "parents must exist before children"
     assert "register_table:bronze_pages.lance" in ns.calls
     assert "register_table:bronze_inner_t2.lance" in ns.calls
     assert ns.calls.index(creates[1]) < ns.calls.index("register_table:bronze_inner_t2.lance")

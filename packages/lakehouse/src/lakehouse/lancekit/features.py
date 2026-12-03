@@ -169,14 +169,11 @@ FLAG_STABLE_ROW_IDS = 2
 FLAG_USE_V2_FORMAT_DEPRECATED = 4
 FLAG_TABLE_CONFIG = 8
 FLAG_BASE_PATHS = 16
-#: THE BITS ABOVE 16. Upstream's `rust/lance-table/src/feature_flags.rs` at v14.0.3 allocates EIGHTEEN
-#: flags and puts its `FLAG_UNKNOWN` sentinel at `1 << 18`. The vendored `lance_docs/lance/format/table/versioning.md`
-#: § Current Feature Flags names twenty-three (2^0 to 2^22; bits 12, 20 and 22 reserved, and 13, 16 and 17 supported
-#: by the format); the five above pylance 14.0.3's are newer than the installed release (`lance_docs/PROVENANCE.md`
-#: § "These docs run ahead of the installed pylance").
+#: THE BITS ABOVE 16. The vendored `lance_docs/lance/format/table/versioning.md` § Current Feature Flags names
+#: twenty-three (2^0 to 2^22; bits 12, 20 and 22 reserved, and 13, 16 and 17 supported by the format).
 #: Named here so a refusal says WHICH feature it declined instead of "32 (unknown)": an operator can act on
-#: "disable_transaction_file", not on a bare bit. **Naming is not supporting** — none of them enters :data:`SUPPORTED`,
-#: so all of them still refuse.
+#: "disable_transaction_file", not on a bare bit. **Naming is not supporting**: only :data:`FLAG_ROW_ADDR_INDICES` enters
+#: :data:`SUPPORTED`, on its own measurement, so every other one still refuses.
 #:
 #: 32 is WRITER-REQUIRED ONLY, which is why it is the concrete case for the reader/writer split: a
 #: dataset that sets it writer-side is one a read-only pass may safely scan.
@@ -217,11 +214,22 @@ FLAG_MANAGED_BLOBS = 16384
 #: it (`migrate_to_non_reusable_field_ids`); measured on pylance 14.0.3, no create, append, delete, update, merge,
 #: schema change, index build, compaction, tag, branch or config write sets it.
 FLAG_NON_REUSABLE_FIELD_IDS = 32768
-#: Supported by the format the vendored docs describe, and refused by pylance 14.0.3 itself.
+#: Supported by the format and by pylance 15.0.0 (`supported_flags_when`, `rust/lance-table/src/feature_flags.rs` at
+#: v15.0.0), and by no rewrite rask has checked, so refused here.
 FLAG_ZONE_WRITE_SEEDS = 65536
 FLAG_OBJECT_METADATA = 131072
-#: Named by the vendored docs and newer than pylance 14.0.3, whose open refuses each as an unknown flag.
+#: Writer-required only: a stable-row-id table holds an index that stores physical row addresses, which a writer older
+#: than the one that set it could read as stable row ids (`lance_docs/lance/format/table/versioning.md` § Current
+#: Feature Flags). pylance 15.0.0 sets it on every scalar index of a stable-row-id table, so on every index a client
+#: builds on a table the catalog made. Supported: measured on pylance 15.0.0, 2026-12-03, a table flagged ``(2, 262146)``
+#: with a BTREE and a BITMAP, appended to and deleted from, compacted from 13 fragments to 2 with both indices answering
+#: the same rows, and ``cleanup_old_versions`` removed 8 versions and left it readable; an erasure's compaction and
+#: verification pass on an indexed table the catalog created (`_indexed` in
+#: `services/catalog/tests/test_erasure_verifies_what_storage_holds.py`). Every writer rask runs is that pylance, which
+#: is the writer the flag asks for.
 FLAG_ROW_ADDR_INDICES = 262144
+#: Defined by pylance 15.0.0, which supports 2^19 and 2^21 and masks 2^20 and 2^22 as reserved (`supported_flags_when`,
+#: `rust/lance-table/src/feature_flags.rs` at v15.0.0). No rewrite rask runs has been checked against them, so refused.
 FLAG_INLINE_DELETIONS = 524288
 FLAG_LOCAL_FRAGMENT_ALIASES = 1048576
 #: A fragment names its deletion file by `DeletionFile.path` rather than by its fragment id
@@ -234,7 +242,7 @@ FLAG_BTREE_KEY_LAYOUT = 4194304
 #: WIDENING THIS IS A DELIBERATE EDIT, NEVER A DEFAULT. An unknown flag means the on-disk layout
 #: carries something our rewrite does not account for; adding a bit here is a claim that compaction,
 #: version GC and the orphan pass have each been checked against that layout on a real dataset.
-SUPPORTED = FLAG_DELETION_FILES | FLAG_STABLE_ROW_IDS | FLAG_USE_V2_FORMAT_DEPRECATED | FLAG_TABLE_CONFIG
+SUPPORTED = FLAG_DELETION_FILES | FLAG_STABLE_ROW_IDS | FLAG_USE_V2_FORMAT_DEPRECATED | FLAG_TABLE_CONFIG | FLAG_ROW_ADDR_INDICES
 
 #: The same whitelist plus ``base_paths``, for the operations that are ROOT-SCOPED and therefore safe on
 #: a shallow clone: ``cleanup_old_versions``, ``delete_config_keys`` and ``optimize_indices``.

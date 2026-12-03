@@ -51,7 +51,7 @@ import lance
 import pyarrow.fs as pafs
 from pydantic import BaseModel, Field
 
-from lakehouse.lancekit import lance_session
+from lakehouse.lancekit import branch_layout, lance_session
 from lakehouse.lancekit.features import unsupported_features, unsupported_features_from_open_error
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.storage.options import StorageOptions
@@ -113,10 +113,15 @@ _REFS_DIR = "_refs"
 #: is a path prefix, not one segment.
 _TREE_DIR = "tree"
 
-#: MemWAL shards — an LSM tree beside the base table. Each `_mem_wal/{shard}/` holds `manifest/`,
-#: `wal/`, and `{random8}_gen_{i}/` SSTable directories, every SSTable itself a full Lance dataset.
-#: None of it is reachable from the base table's manifest.
-_MEM_WAL_DIR = "_mem_wal"
+#: MemWAL shards — an LSM tree beside the base table, in a directory :func:`branch_layout.is_mem_wal_dir` names. Each
+#: shard holds `manifest/`, `wal/`, and `{random8}_gen_{i}/` SSTable directories, every SSTable itself a full Lance
+#: dataset. None of it is reachable from the base table's manifest.
+_MEM_WAL_WHY = (
+    "has MemWAL shards — WAL entries and SSTable datasets that no base-table "
+    "manifest references. Reclaiming there needs the shard manifests, and the spec warns that "
+    "deleting WAL files WEAKENS writer fencing (fencing detects a stalled writer by a "
+    "put-if-not-exists COLLISION, which GC removes)"
+)
 
 #: A zero-byte marker Lance writes at the dataset root. Structural, never referenced by a manifest,
 #: so a naive scan reports it once per dataset forever.
@@ -279,37 +284,39 @@ def _unscannable_reason(ds: lance.LanceDataset, *, fs: pafs.FileSystem, prefix: 
     including the branch's own `data/*.lance`. Branching sets NO feature flag, so the directory probe
     is the only thing that sees it.
 
-    The two directory probes are the only questions the scan asks the store about a key, and neither names a file a
-    version references: maintenance's own store session reads no data, deletion or index file, so a HEAD of one is
-    refused (rask's canned policy for maintenance, [[LH-575]]).
+    **MemWAL.** Its directory's name carries an id Lance mints (:func:`branch_layout.is_mem_wal_dir`), so it is found
+    by listing the dataset's root, one level deep.
+
+    The branch probe and that listing are the only questions the scan asks the store about a key, and neither names a
+    file a version references: maintenance's own store session reads no data, deletion or index file, so a HEAD of one
+    is refused (rask's canned policy for maintenance, [[LH-575]]).
     """
     if (refusal := unsupported_features(ds)) is not None:
         return f"{prefix}: {refusal}"
 
-    for directory, why in (
-        (
-            _TREE_DIR,
-            "has branches (`tree/`), whose files are unreferenced by the main branch BY CONSTRUCTION — scanning would report every branch as garbage",
-        ),
-        (
-            _MEM_WAL_DIR,
-            "has MemWAL shards (`_mem_wal/`) — WAL entries and SSTable datasets that no base-table "
-            "manifest references. Reclaiming there needs the shard manifests, and the spec warns that "
-            "deleting WAL files WEAKENS writer fencing (fencing detects a stalled writer by a "
-            "put-if-not-exists COLLISION, which GC removes)",
-        ),
-    ):
-        try:
-            probe = fs.get_file_info(f"{prefix}/{directory}")
-        except Exception as exc:
-            # A merely-absent probe returns NotFound; a RAISE is a transient object-store / permission
-            # failure — we could not determine whether this layout is present, and a layout we cannot
-            # rule out is one we must not certify. Fail CLOSED so the dataset reads checked=False rather
-            # than falling through to a scan that would name a live branch's files as orphans.
-            log.warning("orphan_layout_probe_failed", extra={"prefix": prefix, "directory": directory}, exc_info=exc)
-            return f"{prefix}: layout probe for `{directory}/` failed ({type(exc).__name__}: {exc}) — cannot certify the dataset is scannable"
-        if probe.type == pafs.FileType.Directory:
-            return f"{prefix}: {why}"
+    try:
+        branches = fs.get_file_info(f"{prefix}/{_TREE_DIR}").type == pafs.FileType.Directory
+        mem_wal = next(
+            (
+                info.base_name
+                for info in fs.get_file_info(pafs.FileSelector(prefix, allow_not_found=True))
+                if info.type == pafs.FileType.Directory and branch_layout.is_mem_wal_dir(info.base_name)
+            ),
+            None,
+        )
+    except Exception as exc:
+        # A merely-absent layout reads NotFound or an empty listing; a RAISE is a transient object-store / permission
+        # failure — we could not determine whether this layout is present, and a layout we cannot
+        # rule out is one we must not certify. Fail CLOSED so the dataset reads checked=False rather
+        # than falling through to a scan that would name a live branch's files as orphans.
+        log.warning("orphan_layout_probe_failed", extra={"prefix": prefix}, exc_info=exc)
+        return f"{prefix}: layout probe failed ({type(exc).__name__}: {exc}) — cannot certify the dataset is scannable"
+    if branches:
+        return (
+            f"{prefix}: has branches (`tree/`), whose files are unreferenced by the main branch BY CONSTRUCTION — scanning would report every branch as garbage"
+        )
+    if mem_wal is not None:
+        return f"{prefix}: {_MEM_WAL_WHY} (`{mem_wal}/`)"
     return None
 
 
@@ -391,7 +398,7 @@ def scan_dataset(fs: pafs.FileSystem, dataset_uri: str, *, prefix: str, storage_
 
     A file the store cannot place before the instant the referenced set began to be read is no finding: a commit
     landing while the scan reads writes its files after that instant, and they look unreferenced. Age is the only
-    evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:997-1004`), so a file is an orphan only
+    evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1038-1045`), so a file is an orphan only
     when its mtime, listed to the whole second or not, lies surely before that instant (:func:`surely_before`).
     """
     read_at = time.time()

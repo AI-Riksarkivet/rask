@@ -41,9 +41,10 @@ import lance_namespace
 import psycopg
 import pyarrow as pa
 import pytest
+from lance import Index
 from lance.bitmap import Bitmap
 from lance.commit import CommitConflictError
-from lance.dataset import AlterColumn, Index, Transaction
+from lance.dataset import AlterColumn, Transaction
 from lance.optimize import Compaction
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
@@ -532,29 +533,23 @@ def test_an_erasure_job_commits_every_rewrite_through_version_create_and_the_cat
     assert _rows(_opened(stock, options)) == _rows(_branch(stock, options)) == [(1, "a"), (3, "c"), (4, "d"), (5, "e")]
 
 
-def test_a_compaction_that_would_leave_a_branchs_inherited_index_unreadable_is_refused(served_on_s3: Served) -> None:
-    """A branch reads the index it inherited through its parent's base path. Compacting such a branch, pylance 14.0.3
-    rewrites a BTREE index into the branch's own ``_indices/`` and still names the parent's base on it, so every query
-    the index serves then fails ``Not found`` (measured 2026-11-17 on a local table). The catalog refuses that commit,
-    and the branch keeps its fragments and answers through its index."""
+def test_a_compaction_of_a_branch_holding_an_inherited_index_lands_and_the_index_answers_on_the_branch(served_on_s3: Served) -> None:
+    """A branch reads the BTREE index it inherited from main. pylance 15.0.0 rewrites that index into the branch's own
+    ``_indices/`` when it compacts the branch, read from the branch's root (measured 2026-12-03 on a local table), so the
+    catalog admits the commit and the branch answers through the rewritten index."""
     stock = _created(served_on_s3)
     options = served_on_s3.storage_options
     _opened(stock, options).create_scalar_index("v", index_type="BTREE", name="v_idx")
     stock.create_table_branch(lance_namespace.CreateTableBranchRequest(id=_TABLE, name="work"))
     _branch(stock, options).delete("id = 2")
-    before = _branch(stock, options)
 
     job = _branch(stock, options)
     tasks = Compaction.plan(job, {"materialize_deletions_threshold": 0.0}).tasks
     assert tasks, "the branch's one fragment holds a deleted row, so a materialising compaction has work"
-    with pytest.raises(OSError, match="Commit result for version"):
-        Compaction.commit(job, [task.execute(job) for task in tasks])
+    Compaction.commit(job, [task.execute(job) for task in tasks])
 
     after = _branch(stock, options)
-    # The compaction's fragment-id reservation is a commit of its own and landed; the rewrite did not.
-    assert after.version == before.version + 1
-    assert [fragment.fragment_id for fragment in after.get_fragments()] == [fragment.fragment_id for fragment in before.get_fragments()]
-    assert after.to_table(filter="v = 'c'")["id"].to_pylist() == [3]
+    assert (after.to_table(filter="v = 'c'")["id"].to_pylist(), "ScalarIndexQuery" in after.scanner(filter="v = 'c'").explain_plan()) == ([3], True)
 
 
 def _branch(stock: lance_namespace.LanceNamespace, storage_options: dict[str, str] | None = None) -> lance.LanceDataset:
@@ -1248,7 +1243,7 @@ def _append_a_held_key_on_the_branch(stock: lance_namespace.LanceNamespace) -> N
 @pytest.mark.parametrize(
     ("stage", "staged_at", "answer", "names"),
     [
-        pytest.param(_create_a_branch_with_pylance, ("new", 1), (404, 22), "CreateTableBranch", id="a-branch-is-created-through-create-table-branch"),
+        pytest.param(_create_a_branch_with_pylance, ("new", 1), (400, 13), "a Clone cannot be committed", id="a-branch-is-created-through-create-table-branch"),
         pytest.param(_append_a_held_key_on_the_branch, ("work", 3), (400, 13), "primary key", id="a-held-primary-key-is-refused-on-a-branch"),
         pytest.param(
             _append_a_held_key_on_the_branch,
@@ -1276,7 +1271,11 @@ def test_a_refused_branch_commit_leaves_the_branch_at_its_version_and_answers_a_
     branch, version = staged_at
     status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", version, branch=branch)
     assert ((status, code), names in detail) == (answer, True), detail
-    assert list(_opened(stock).branches.list()) == ["work"]
+    # pylance 15.0.0's create_branch writes the new branch's reference before it commits; this local store takes the
+    # write, which a vended writer is refused (`_refs/` is no writer's). The branch it names holds no version.
+    unfinished = [name for name in _opened(stock).branches.list() if name != "work"]
+    listed = [httpx.post(f"{served.url}/v1/table/lance_catalog$db$t/version/list", params={"branch": name}, json={}, headers=_TOKEN) for name in unfinished]
+    assert [(answer.status_code, answer.json().get("code")) for answer in listed] == [(404, 22)] * len(unfinished)
     work = _branch(stock)
     assert (work.version, _rows(work)) == (2, [(1, "a"), (2, "b"), (3, "c"), (4, "d")])
     assert _opened(stock).version == 1

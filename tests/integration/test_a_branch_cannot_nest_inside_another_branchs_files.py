@@ -5,20 +5,24 @@
 inside ``tree/a/_versions/``, which is ``a``'s own version directory. Lance reads whatever lies under a
 branch's directory as that branch's, which the catalog's create, reclaim and delete doors and the sweep
 all have to answer for. Measured on pylance 12.0.0 before the fix: a reclaim of ``a`` deleted
-``a/_versions``'s manifests (a cold read failed ``Not found``), and deleting ``a`` removed only its ref.
+``a/_versions``'s manifests (a cold read failed ``Not found``), and deleting ``a`` removed only its ref. Measured again
+on pylance 15.0.0 (2026-12-03): a cleanup of ``a`` leaves a planted ``a/_versions`` unreadable from a cold interpreter.
 
-The legacy pair is planted through pylance, because the create door now refuses it; a table made before
-that refusal is the only place such a pair exists. Driven through the real catalog app on the real ``dir``
-backend, and survival is read from a cold interpreter: a reclaim's damage shows on the next open, not on
-the handle that did it.
+The create door refuses such a pair, and pylance 15.0.0 refuses to create one too ("cannot use reserved directory
+'_versions' after the first segment"), but it keeps reading a pair an older writer laid out
+(``rust/lance-table-runtime/src/refs.rs`` ``check_new_branch`` at v15.0.0), and the register door admits a table
+written elsewhere. So the pair is planted as that writer left it (:func:`_plant_branch`). Driven through the real
+catalog app on the real ``dir`` backend, and survival is read from a cold interpreter: a reclaim's damage shows on the
+next open, not on the handle that did it.
 """
 
+import shutil
 import subprocess
 import sys
 import time
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import lance
 import pyarrow as pa
@@ -37,6 +41,24 @@ def _rows(n: int) -> pa.Table:
     return pa.table({"id": pa.array(range(n), pa.int64())})
 
 
+def _plant_branch(location: str, name: str, version: int) -> None:
+    """Branch ``name`` cut from main ``version``, laid out as a writer that allowed the name leaves it.
+
+    pylance writes a branch's name into its ref's file name, its directory, its manifest and its transaction, so a
+    stand-in of the same length is cut and every one of those spellings is replaced.
+    """
+    stand_in = "z" * len(name)
+    lance.dataset(location).create_branch(stand_in, version)
+    root = Path(urlsplit(location).path)
+    for path in sorted((root / "tree" / stand_in).rglob("*")):
+        if path.is_file():
+            planted = root / "tree" / name / path.relative_to(root / "tree" / stand_in)
+            planted.parent.mkdir(parents=True, exist_ok=True)
+            planted.write_bytes(path.read_bytes().replace(stand_in.encode(), name.encode()))
+    shutil.rmtree(root / "tree" / stand_in)
+    (root / "_refs" / "branches" / f"{stand_in}.json").rename(root / "_refs" / "branches" / f"{quote(name, safe='')}.json")
+
+
 @pytest.fixture
 def legacy(real_ns_client: TestClient) -> tuple[TestClient, str]:
     """``a`` cut from main and moved on, and ``a/_versions`` cut from main v1 so its numbers sit below a's."""
@@ -46,7 +68,7 @@ def legacy(real_ns_client: TestClient) -> tuple[TestClient, str]:
     lance.write_dataset(_rows(3), location, mode="append")
     lance.dataset(location).create_branch("a").insert(_rows(2))
     lance.dataset(location).checkout_version(("a", None)).insert(_rows(2))
-    lance.dataset(location).create_branch("a/_versions", 1)
+    _plant_branch(location, "a/_versions", 1)
     lance.dataset(location).create_branch("p/q")
     return real_ns_client, location
 

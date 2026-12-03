@@ -89,7 +89,7 @@ def refuse_properties_kept_nowhere(properties: object, *, door: str) -> None:
 #: one and the register door a dataset carrying one, each after its own subject.
 MEM_WAL_NOT_SERVED = (
     "a MemWAL (the __lance_mem_wal system index) is not served here: its shards write their logs and flushed tables under "
-    "_mem_wal/, which no credential this catalog vends may write, and nothing here would reclaim them"
+    "a MemWAL directory at the table's root, which no credential this catalog vends may write, and nothing here would reclaim them"
 )
 
 

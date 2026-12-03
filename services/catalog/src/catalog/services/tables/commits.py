@@ -47,12 +47,12 @@ from catalog.services.tables.versions import commit_ref_key
 from lakehouse.lancekit import branch_layout, manifest_names
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.lancekit.transactions import read_transaction
 from lakehouse.records import commit_records, commit_turns, file_identities
 from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
+    "NothingStaged",
     "captured",
     "commit_stamped",
     "committed_manifest_digest",
@@ -405,7 +405,7 @@ def _discard_unlanded_attempt(
     Called only once the attempt cannot land, its finalize lost to another commit's manifest or the attempt refused before
     its finalize, so no version names these files, and the next attempt plans afresh and writes its own. Lance would keep
     them 7 days, since a store cannot tell a dead commit's file from one still being written
-    (``lance_docs/lance/guide/read_and_write.md:997-1004``); the catalog knows them for its own. It raises nothing, since it
+    (``lance_docs/lance/guide/read_and_write.md:1038-1045``); the catalog knows them for its own. It raises nothing, since it
     runs while another error is on its way: a delete the store refuses is logged and leaves its file to Lance's rule.
     """
     own = committed_files.written_by(transaction, wrote, branch=branch)
@@ -547,6 +547,19 @@ class _StagedCapture(Exception):
     """Raised by :class:`_CapturingNamespace` in place of a finalize, ending the operation that staged its manifest."""
 
 
+class NothingStaged(InternalError):
+    """A captured operation ended without staging a version. An update whose predicate matches no row does (pylance 15.0.0
+    commits no version for one, measured 2026-12-03), which its door answers; for every other operation it means the
+    handle was not opened under managed versioning, and it is answered as the internal error it is."""
+
+    def __init__(self, version: int, measured: object) -> None:
+        super().__init__(f"the operation planned on version {version} staged no version; its handle was not opened under managed versioning")
+        #: The version the operation was planned on, which it left as it was.
+        self.version = version
+        #: What the plan's ``measure`` read off that version before the operation ran.
+        self.measured = measured
+
+
 class _PlannedOnAStaleVersion(Exception):
     """A captured operation met a version committed after the one it was planned on: :func:`commit_stamped` plans again.
 
@@ -623,6 +636,13 @@ class _CapturingNamespace(LanceNamespace):
         return ListTableVersionsResponse(versions=[self._version(branch, self._latest(branch))])
 
     def describe_table_version(self, request: DescribeTableVersionRequest) -> DescribeTableVersionResponse:
+        # Once the capture holds the staged manifest, Lance's verification of the "failed" finalize reads here
+        # (`verify_commit_outcome`, `rust/lance-table-runtime/src/commit/publish.rs` at v15.0.0). Answered as absent, it
+        # probes the store, finds a version another writer committed since and re-plans in its own retry loop (measured on
+        # pylance 15.0.0: 26 s in the lost-race test); answered as unreadable, it ends the operation as "result unknown"
+        # after its three reads, and the capture is what the door commits.
+        if self.staged is not None:
+            raise _StagedCapture
         asked = dict(request)
         branch = recorded_branch(asked.get("branch"))
         version = int(asked["version"]) if asked.get("version") is not None else self._latest(branch)
@@ -689,7 +709,7 @@ def captured[T](
             if not isinstance(exc, (_StagedCapture, OSError, RuntimeError)):
                 raise
         if namespace.staged is None:
-            raise InternalError("the operation committed no staged version; its handle was not opened under managed versioning")
+            raise NothingStaged(int(dataset.version), measured)
         try:
             transaction = _staged_transaction(namespace.ref_location(ref), so, str(namespace.staged["manifest_path"]))
         except FileNotFoundError as exc:
@@ -721,9 +741,7 @@ def _staged_transaction(location: str, so: StorageOptions, manifest_path: str) -
             body = manifest_bytes.with_manifest_version(source.read(), detached)
         with fs.open_output_stream(f"{versions}/{manifest_names.detached_name(detached)}") as sink:
             sink.write(body)
-        transaction = read_transaction(
-            open_dataset(location, version=detached, storage_options=so.in_clear() or None, session=shared_lance_session()), detached
-        )
+        transaction = open_dataset(location, version=detached, storage_options=so.in_clear() or None, session=shared_lance_session()).read_transaction(detached)
     finally:
         discard_detached_manifest(location, so, detached)
         delete_table_object(location, so, f"_versions/{name}")

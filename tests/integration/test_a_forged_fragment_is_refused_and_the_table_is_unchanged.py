@@ -185,6 +185,9 @@ class _Staged:
         self.fragment = fragment
         #: The uuid the commit's transaction names; ``None`` lets pylance mint one.
         self.transaction_uuid: str | None = None
+        #: Whether the writer opts its pylance into data overlay files, which pylance 15.0.0 otherwise refuses to commit
+        #: itself (measured 2026-12-03); a hostile writer sets the variable.
+        self.writes_overlays = False
 
     def copy(self) -> dict[str, Any]:
         return copy.deepcopy(self.fragment)
@@ -257,14 +260,17 @@ def _commit_operation(staged: _Staged, operation: lance.LanceOperation.BaseOpera
     table_id = staged.table.split("$")
     transaction = Transaction(read_version=read_version, operation=operation, uuid=staged.transaction_uuid or str(uuid.uuid4()))
     try:
-        lance.LanceDataset.commit(
-            staged.location,
-            transaction,
-            storage_options=staged.estate.key.in_clear(),
-            namespace_client=staged.estate.stock,
-            table_id=table_id,
-            namespace_client_managed_versioning=True,
-        )
+        with pytest.MonkeyPatch.context() as env:
+            if staged.writes_overlays:
+                env.setenv("LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES", "1")
+            lance.LanceDataset.commit(
+                staged.location,
+                transaction,
+                storage_options=staged.estate.key.in_clear(),
+                namespace_client=staged.estate.stock,
+                table_id=table_id,
+                namespace_client_managed_versioning=True,
+            )
     except OSError:
         retained = [key for key in staged.estate.keys(f"{staged.estate.prefix(staged.location)}/_versions/") if ".manifest-" in key]
         assert len(retained) == 1, retained
@@ -343,6 +349,7 @@ def _copied_row_ids(staged: _Staged) -> list[dict[str, Any]]:
 
 
 def _an_overlay(staged: _Staged) -> list[dict[str, Any]]:
+    staged.writes_overlays = True
     return _with(overlays=[{"data_file": copy.deepcopy(staged.file), "offsets": [0]}])(staged)
 
 

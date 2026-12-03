@@ -3,10 +3,12 @@
 DescribeTable with ``load_detailed_metadata`` answers the table's schema as a ``JsonArrowSchema``
 (`lance_docs/ns_catalog/spec.yaml` § JsonArrowSchema). The catalog loads it itself, because the backend loads it only
 for a table it judges to hold storage, and it misjudges a table registered at a nested location. The conversion is
-Lance's own ``arrow_schema_to_json`` (``rust/lance-namespace/src/schema.rs`` at v13.0.0) over the Arrow schema Lance
+Lance's own ``arrow_schema_to_json`` (``rust/lance-namespace/src/schema.rs`` at v15.0.0) over the Arrow schema Lance
 derives from the table's schema, for every type a Lance table holds: measured on pylance 13.0.0, Lance refuses
 ``decimal32``, ``decimal64``, ``interval`` and ``union``, so no table holds them, and a type with no form here is refused
-rather than answered wrongly.
+rather than answered wrongly. A timestamp or duration is spelled as Lance spells its logical type, with its unit and a
+timestamp's zone (``timestamp:ms:UTC``, ``timestamp:ns:-`` where it has none, ``duration:s``), except the two that keep
+their bare name, a zoneless timestamp and a duration in microseconds (measured on pylance 15.0.0, 2026-12-03).
 
 Each field's metadata is read from Lance's own field, never from pyarrow's. pyarrow turns a registered extension
 (``lance.blob.v2``, ``arrow.fixed_shape_tensor``, ``arrow.uuid``) into a type and keeps only its name, while the backend
@@ -16,8 +18,8 @@ which refuses a map.
 
 The alter door reads a column type in the same form (``AlterColumnsEntry.data_type``, "using JSON representation"), and
 :func:`arrow_type` reads it by the same tables. Every type the describe door answers reads back as itself, except a
-time, timestamp or duration (answered without its unit, so the name says no one type), a map (not read back), each of
-which a re-type refuses, and a dictionary (answered as its value type, so it reads back as that).
+time (answered without its unit, so the name says no one type) and a map (not read back), each of which a re-type
+refuses, and a dictionary (answered as its value type, so it reads back as that).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -39,8 +41,8 @@ class _LanceField(Protocol):
 
 
 #: The types the backend names alone, with no child fields and no length, each with the type the name alone reads back
-#: as. A time, timestamp or duration is named without its unit (and a timestamp without its zone), so its name reads
-#: back as no one type, and a re-type to it is refused rather than guessed.
+#: as. A time is named without its unit, so its name reads back as no one type, and a re-type to it is refused rather
+#: than guessed. A timestamp or duration is named alone only in microseconds, and a timestamp only with no zone.
 _NAMED: Final[tuple[tuple[Callable[[pa.DataType], bool], str, Callable[[], pa.DataType] | None], ...]] = (
     (pa.types.is_null, "null", pa.null),
     (pa.types.is_boolean, "bool", pa.bool_),
@@ -59,13 +61,20 @@ _NAMED: Final[tuple[tuple[Callable[[pa.DataType], bool], str, Callable[[], pa.Da
     (pa.types.is_date64, "date64", pa.date64),
     (pa.types.is_time32, "time32", None),
     (pa.types.is_time64, "time64", None),
-    (pa.types.is_timestamp, "timestamp", None),
-    (pa.types.is_duration, "duration", None),
+    (lambda data_type: data_type == pa.timestamp("us"), "timestamp", lambda: pa.timestamp("us")),
+    (lambda data_type: data_type == pa.duration("us"), "duration", lambda: pa.duration("us")),
     (pa.types.is_string, "utf8", pa.string),
     (pa.types.is_large_string, "large_utf8", pa.large_string),
     (pa.types.is_binary, "binary", pa.binary),
     (pa.types.is_large_binary, "large_binary", pa.large_binary),
 )
+
+#: Lance's spelling of a time unit in a logical type (``timeunit_to_str``, ``rust/lance-core/src/datatypes.rs`` at v15.0.0),
+#: which is pyarrow's own.
+_UNITS: Final = frozenset({"s", "ms", "us", "ns"})
+
+#: How Lance spells a timestamp with no zone in its logical type.
+_NO_ZONE: Final = "-"
 
 #: The types the backend answers with their child fields: a list's item, a struct's members, a map's entries struct.
 _NESTED: Final[tuple[tuple[Callable[[pa.DataType], bool], str], ...]] = (
@@ -107,6 +116,10 @@ def _type_json(data_type: pa.DataType, children: Sequence[_LanceField]) -> dict[
     for matches, name, _ in _NAMED:
         if matches(data_type):
             return {"type": name}
+    if isinstance(data_type, pa.TimestampType):
+        return {"type": f"timestamp:{data_type.unit}:{data_type.tz or _NO_ZONE}"}
+    if isinstance(data_type, pa.DurationType):
+        return {"type": f"duration:{data_type.unit}"}
     if pa.types.is_decimal128(data_type) or pa.types.is_decimal256(data_type):
         # The backend encodes precision and scale in one number.
         return {"type": f"decimal{data_type.bit_width}", "length": data_type.precision * 1000 + data_type.scale}
@@ -138,6 +151,8 @@ def arrow_type(data_type: Mapping[str, Any]) -> pa.DataType:
             name alone does not say which type it is.
     """
     spelled = data_type.get("type")
+    if isinstance(spelled, str) and ":" in spelled:
+        return _temporal_type(spelled)
     name = spelled.lower() if isinstance(spelled, str) else None
     name = "bool" if name == "boolean" else name
     length = data_type.get("length")
@@ -156,6 +171,23 @@ def arrow_type(data_type: Mapping[str, Any]) -> pa.DataType:
     if name == "struct" and fields:
         return pa.struct(fields)
     raise InvalidInputError(f"no column type is spelled {dict(data_type)!r}")
+
+
+def _temporal_type(spelled: str) -> pa.DataType:
+    """The timestamp or duration ``spelled`` names in Lance's logical-type form (``timestamp:<unit>:<zone>``,
+    ``duration:<unit>``). The kind and unit are read case aside and the zone as written, as the namespace's own parser
+    reads them (``convert_json_arrow_type``, ``rust/lance-namespace/src/schema.rs`` at v15.0.0).
+
+    Raises:
+        InvalidInputError: ``spelled`` is no timestamp or duration in that form.
+    """
+    parts = spelled.split(":", 2)
+    kind, unit = parts[0].lower(), parts[1].lower()
+    if unit in _UNITS and kind == "duration" and len(parts) == 2:
+        return pa.duration(unit)
+    if unit in _UNITS and kind == "timestamp" and len(parts) == 3 and parts[2]:
+        return pa.timestamp(unit, tz=None if parts[2] == _NO_ZONE else parts[2])
+    raise InvalidInputError(f"no column type is spelled {spelled!r}")
 
 
 def _arrow_field(field: Mapping[str, Any]) -> pa.Field:
