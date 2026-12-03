@@ -46,14 +46,18 @@ read beside eight followers near their lone times, the followers past the limit 
 
 Everything that exists only for it is deleted (#881's list). Two parts need a decision, made here:
 
-- **Maintenance's own events.** Maintenance stages an event before it publishes and drops it after
-  (`lakehouse.events.outbox.publish_with_outbox`), and only lineage's relay drained what a failed publish left. With no
-  lineage, maintenance drains its own outbox: its hourly audit task republishes each staged envelope as it was signed
-  (one replica a firing, under the audit's claim), drops it once the bus took it, drops and counts one that does not
-  parse. Its store policy gains nothing (it already puts, gets and deletes there); its bus user publishes the topic
-  already. The outbox's alerts keep their meaning with their text rewritten. A failed publish is thus repaired within an
-  hour, where lineage's relay did it within its period; maintenance's events are run reports, not commit
-  announcements, which the catalog owes and relays itself.
+- **Maintenance's own events are sent once** (owner, 2026-12-03: "Send once, count a loss"). Maintenance publishes
+  each run report (`expire_versions`, COMPLETE or FAIL) once, signed as today. A report the bus does not take is lost,
+  counted on a counter of maintenance's own, with an alert, and logged; the run itself stays recorded on `lance.audit`
+  and its failures keep paging on the maintenance metrics. The object-store outbox goes whole: `lakehouse.events.outbox`
+  and its metrics, the `_lineage_outbox` prefix, its alerts, maintenance's store statements for it and its setting.
+  Why not resend: nothing inside the lakehouse reads these reports (maintenance's own lane passes over
+  `expire_versions`, provenance records only the catalog's commits, and the reconciler covers Lance versions, of which
+  an expiry announces none), so a store of their own, a relay and three alerts kept a guarantee no reader used. It is
+  how maintenance already announces a purge. The reference catalogs send no event for a background job (one keeps the
+  outcome as a row served per table) or send once and never resend (`lh630-plan-vs-references.md` § 6 to § 8). ADR
+  0230 §7's "events are not sent best effort" stays true of what it was written for: the catalog's commit and
+  governance events, which are rows it owes.
 - **The provenance namespace.** Its boot task, writers, policy, signing-gate exemption, `is_unannounced` rule and every
   setting naming it go. An estate created before this change keeps the namespace's rows and tables as data nobody
   reads; they are test data and are dropped by hand on the dev estate after the deploy, through the catalog's doors.

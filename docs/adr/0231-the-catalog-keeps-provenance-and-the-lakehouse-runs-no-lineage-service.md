@@ -21,7 +21,8 @@ Three things were found on 2026-11-29.
 - **No door answers what a table was built from.** The one lineage read is downstream only, and a graph backend outside
   the lakehouse does not hold its permissions.
 
-Lakekeeper emits a CloudEvent per change and stores no lineage; Gravitino takes OpenLineage and passes it on; Polaris
+Lakekeeper emits a CloudEvent per change to a table, view or generic table (no other change reaches a broker) and stores
+no lineage; Gravitino takes OpenLineage and passes it on; Polaris
 has an intake that stores nothing. None has issued a decision against a catalog keeping provenance: it has not been in
 their scope, since Iceberg engines report lineage through their own OpenLineage integrations. Lance engines have none,
 and rask's erasure needs the record.
@@ -74,6 +75,13 @@ and rask's erasure needs the record.
   cut: granting `event_reader` discloses every table's schema and location on the estate (LH-629, 2026-12-01).
 - A declared input is kept for good (owner, 2026-11-30; `docs/research/postgres-move/lh628-design.md`): no commit,
   door or reconcile pass deletes one, as nothing ended the record of ADR 0183.
+- Maintenance's run reports are sent once (owner, 2026-12-03; `docs/research/postgres-move/lh630-design.md`, amending
+  ADR 0230 §7 for these events alone): a report the bus does not take is lost and counted, and the object-store outbox
+  that only the lineage service drained is deleted. Nothing in the lakehouse reads those reports; the catalog's commit
+  and governance events stay rows it owes.
+- The commit feed bounds its own share of a replica (LH-630, 2026-12-01): a limit on concurrent pages answering 429,
+  one batched stream read a page and one signature check an event a replica, after eight followers paging 500 events
+  each were measured slowing a commit by 60% (`docs/research/postgres-move/lh629-built-vs-references.md`).
 
 **The four facts.** GitOps: one release object fewer and no state outside the catalog's database and the bus. Cloud
 native: the lineage tool is a named outside service, never bundled. Lance-namespace/table-idiomatic: the run and inputs

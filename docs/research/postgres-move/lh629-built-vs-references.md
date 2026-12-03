@@ -39,7 +39,7 @@ Abbreviations:
 
 | | |
 |---|---|
-| **Lakekeeper** | The catalog pushes to sinks, and a client reads the sink. A commit calls `transaction_committed` (`LK/server/tables.rs:1519-1531`), whose CloudEvents publisher builds one event per changed table (`LK/service/events/publisher.rs:113-165`) and hands it to every configured backend: NATS (`LKN:79-85`), Kafka (`LKK:120-150`) or a log line (`LK/service/events/publisher.rs:97-110`, `:735-750`). No door of the catalog reads events back: `LK/api/management/v1/` names events only as the dispatch context of other doors. |
+| **Lakekeeper** | The catalog pushes to sinks, and a client reads the sink. A commit calls `transaction_committed` (`LK/server/tables.rs:1519-1531`), whose CloudEvents publisher builds one event per changed table (it sends tabular changes only: tables, views and generic tables; namespace, warehouse, project, role and grant changes reach no broker) (`LK/service/events/publisher.rs:113-165`) and hands it to every configured backend: NATS (`LKN:79-85`), Kafka (`LKK:120-150`) or a log line (`LK/service/events/publisher.rs:97-110`, `:735-750`). No door of the catalog reads events back: `LK/api/management/v1/` names events only as the dispatch context of other doors. |
 | **Polaris** | The catalog pushes to listeners. Each event goes on the local Vert.x bus (`PE/PolarisServiceBusEventDispatcher.java:43-47`) to the configured listeners (`PE/PolarisEventListeners.java:72-94`): Kafka (`PK/KafkaEventListener.java:82-109`), CloudWatch, OpenTelemetry, or its own `events` table (`PE/listeners/inmemory/InMemoryBufferEventListener.java:164-172`; `persistence/relational-jdbc/src/main/resources/postgres/schema.sql:123-135`). Nothing reads that table: every persistence implements `writeEvents` and none a read. The Iceberg REST spec Polaris serves has no events route (`spec/iceberg-rest-catalog-open-api.yaml`). |
 | **Unity Catalog** | No change feed. The managed-Delta commit API answers a table's unbackfilled commits from a `start_version` (`UC/service/DeltaCommitsService.java:48-61`; `UC/persist/DeltaCommitRepository.java:332-378`): a pull per table, for a Delta client's commit coordination, not for following an estate. |
 | **Gravitino** | In-process listener plugins (`GL/api/EventListenerPlugin.java:46-61`, `:111`, `:124`), called after each operation (`GL/TableEventDispatcher.java:182-205`; `GL/EventBus.java:154-161`). It ships two: the audit log writer (`core/src/main/java/org/apache/gravitino/audit/AuditLogManager.java:62-87`) and the lineage sink, which forwards OpenLineage events to an HTTP backend (`GLin/sink/LineageSinkEventListener.java:58-65`; `GLin/sink/LineageHttpSink.java:53-70`). No door reads events back (no `@Path` naming events or audit outside tests). |
@@ -48,7 +48,8 @@ Abbreviations:
 **Verdict: different on purpose.** ADR 0231 Decision 3 makes the feed a catalog door, and Decision 4 and ADR 0190 put
 the lakehouse on the publishing side only: it holds no credential to a client's system, so it pushes to no sink a
 client owns. Judging each event per table (point 5) needs the catalog in the read path, which a broker topic read
-directly cannot give. Unity Catalog's commit API is the one reference read through the catalog, and is per table.
+directly cannot give. Two references serve a history through the catalog, each per table: Unity Catalog's commit API, and Lakekeeper's task
+log of background runs (`/management/v1/warehouse/{id}/task/list`, judged per table; read 2026-12-03 at `9d9b6778`).
 
 ## 2. The envelope and the body, and what identifies an event
 

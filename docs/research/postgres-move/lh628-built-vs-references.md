@@ -102,9 +102,10 @@ has no result cap and no explicit cycle guard, so rask is stricter on both.
 | **rask** | The named table needs `can_get_metadata` through the router (`tl:4-6`). Every other table in the answer is judged on its own uuid in one `batch_check` before any name is read (`tl:153-159`, `:184-186`, `:245-247`). A hidden table is dropped with every link that touches it, and `complete` is false (`tl:186-198`). `complete` is also false at the depth asked with more beyond, or at 500 tables. The version door does the same for its inputs (`tl:262-274`). |
 
 **Verdict: on purpose.** ADR 0231 Decision 2 says: "A table the reader may not see is left out and the answer says it is
-incomplete". Polaris's design differs in two ways, and neither is implemented. Its lineage read privilege is separate
-from metadata read, where rask reuses `can_get_metadata` (`design` § Doors). Its `opaque` flag apparently keeps a
-hidden node as a placeholder. See Notes for the consequence of leaving a hidden node out.
+incomplete". Polaris's design differs in one way, and it is not implemented: its `opaque` flag apparently keeps a
+hidden node as a placeholder. Its lineage read privilege has a name of its own (`TABLE_READ_LINEAGE`) but is implied by
+`TABLE_READ_PROPERTIES` and `TABLE_READ_DATA` (`PC/auth/PolarisAuthorizerImpl.java:830-846` at `53b08d76`, read
+2026-12-03), so whoever may read a table's properties may read its lineage, as with rask's `can_get_metadata`. See Notes for the consequence of leaving a hidden node out.
 
 ## 6. Renames and drops
 
@@ -213,7 +214,7 @@ lookup.
 ## Gaps
 
 None. No reference does something that ADR 0231 or the four facts would want and the build lacks. The closest
-candidates are Polaris's separate lineage privilege and its `opaque` node. Both are designs with no running code
+candidates are Polaris's lineage privilege (implied by a metadata read, as rask's is) and its `opaque` node. Both are designs with no running code
 (`PL/DefaultPolarisLineageHandler.java:37`), and ADR 0231 §2 decided the opposite of the second. They are in Notes, not
 here.
 
@@ -226,9 +227,10 @@ here.
   data. It would disclose that a table exists, which ADR 0231 §2 chose not to do. The smallest change, if the owner
   wants one: give each shown table whose shortest path crossed a hidden table a `via_hidden: true` flag. That discloses
   no uuid.
-- **Polaris separates lineage read from metadata read** (`TABLE_READ_LINEAGE`, `PC/entity/PolarisPrivilege.java:283-287`).
-  Rask's doors reuse `can_get_metadata` (`design` § Doors), so a describer of a table sees the author principal and the
-  run and job of each commit that links it. Neither `design` nor ADR 0231 says this was weighed.
+- **Polaris names a lineage read privilege of its own** (`TABLE_READ_LINEAGE`, `PC/entity/PolarisPrivilege.java:283-287`),
+  implied by a read of the table's properties or data (`PC/auth/PolarisAuthorizerImpl.java:830-846` at `53b08d76`).
+  Rask's doors ask `can_get_metadata` (`design` § Doors), the same in effect: a describer of a table sees the author
+  principal and the run and job of each commit that links it. ADR 0231 records that this was weighed (2026-11-30).
 - **An input renamed between the judgement and the post-commit read is lost to the lineage doors for that commit**
   (`design:112-114`). The door already holds each input's uuid when it declares (`services/catalog/src/catalog/api/lineage_deps.py:56-67`).
   Building the `Commit`'s inputs from those uuids would close it, instead of re-reading them by name after the commit.

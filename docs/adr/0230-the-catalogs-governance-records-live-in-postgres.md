@@ -108,6 +108,9 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
 7. **An event owed is a row written in the transaction of the change it announces**, relayed to the bus and marked
    sent. Events are not sent best effort after the commit: provenance is built from them, maintenance is driven by
    them, and Phase 1's fourth criterion is that they are correct.
+   *Amended 2026-12-03 (ADR 0231, [[LH-630]]):* this holds for the events the catalog owes (its commit announcements,
+   lineage markers and control events). Maintenance's run reports, which nothing in the lakehouse reads, are sent once
+   and a lost one is counted.
    *Amended 2026-11-30 ([[LH-624]], `docs/research/postgres-move/lh624-design.md`):* the table is `rask.events_owed`,
    and which of three kinds a change is decides how its event gets there. A change that is itself a row writes its
    event in the same transaction. A change made in OpenFGA or the object store by a door that can be judged writes its
