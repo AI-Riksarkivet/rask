@@ -19,6 +19,12 @@ It carries no secret: ids, principals and rung names only.
 
 ## `declaration.json: {{ include "lance.declaration" . | quote }}`
 
-`lance.declaration` (`_helpers.tpl`) renders the three lists as the catalog's `Declaration` model reads them. A project
+`lance.declaration` (`_helpers.tpl`) renders the three maps of `catalog.declared` as the lists the catalog's
+`Declaration` model reads: `lance.declaredById` turns each project and warehouse entry into one record carrying its key as
+its `id`, in id order, and the grants are listed in name order. The values are maps, not lists, because Helm merges maps
+across values files and replaces a list whole: the install's values and a client's own file each add entries, and
+neither can drop the other's (XC-229). The schema refuses a list for any of the three, and a project or warehouse id
+that is not a control id (`lakehouse.naming.CONTROL_ID_PATTERN`, which the two `# @schema` annotations in
+`values.yaml` repeat), at the render rather than at the catalog's tick. A project
 naming no `admins` is given `auth.bootstrapAdmin`, so the default project of a fresh install has an administrator. With
 neither, the project is made with no admin, and one is declared later.

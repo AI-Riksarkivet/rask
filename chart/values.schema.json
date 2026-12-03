@@ -266,30 +266,74 @@
                             "additionalProperties": true
                         },
                         "projects": {
-                            "description": "Projects git declares, each `{id, admins, protected}`: `admins` lists people's principals (`\u003cidp-id\u003e~\u003cuser id\u003e`), and a project naming none is administered by `auth.bootstrapAdmin` when that is set; `protected` arms its deletion protection. The default declares one project, so a one-team install never creates one.",
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "admins": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "string"
+                            "description": "Projects git declares, each an entry keyed by its id, `\u003cid\u003e: {admins, protected}` (a map, so several values files merge where a list would replace each other's): `admins` lists people's principals (`\u003cidp-id\u003e~\u003cuser id\u003e`), and a project naming none is administered by `auth.bootstrapAdmin` when that is set; `protected` arms its deletion protection. The default declares one project, `default: {}`, so a one-team install never creates one; an install that wants none sets `default: null`.",
+                            "type": "object",
+                            "patternProperties": {
+                                "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$": {
+                                    "type": "object",
+                                    "properties": {
+                                        "admins": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        },
+                                        "protected": {
+                                            "type": "boolean"
                                         }
                                     },
-                                    "id": {
-                                        "type": "string"
-                                    },
-                                    "protected": {
-                                        "type": "boolean"
-                                    }
-                                },
-                                "additionalProperties": false
-                            }
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "warehouses": {
-                            "description": "Warehouses git declares, each `{id, project, bucket, delete_profile, protected, active}`: `bucket` defaults to the id, `delete_profile` is `{mode: hard}` or `{mode: soft, grace_days: n}` (unset takes the estate's grace period), `active: false` deactivates it. The id is the first segment of every name in the warehouse.",
-                            "type": "array"
+                            "description": "Warehouses git declares, each an entry keyed by its id, `\u003cid\u003e: {project, bucket, delete_profile, protected, active}` (a map, as `projects`): `bucket` defaults to the id, `delete_profile` is `{mode: hard}`, `{mode: soft, grace_days: n}` or `{mode: estate}` (unset or `estate` takes the estate's grace period), `active: false` deactivates it. The id is the first segment of every name in the warehouse.",
+                            "type": "object",
+                            "patternProperties": {
+                                "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$": {
+                                    "type": "object",
+                                    "required": [
+                                        "project"
+                                    ],
+                                    "properties": {
+                                        "active": {
+                                            "type": "boolean"
+                                        },
+                                        "bucket": {
+                                            "type": "string"
+                                        },
+                                        "delete_profile": {
+                                            "type": "object",
+                                            "required": [
+                                                "mode"
+                                            ],
+                                            "properties": {
+                                                "grace_days": {
+                                                    "type": "number"
+                                                },
+                                                "mode": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "hard",
+                                                        "soft",
+                                                        "estate"
+                                                    ]
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        },
+                                        "project": {
+                                            "type": "string"
+                                        },
+                                        "protected": {
+                                            "type": "boolean"
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false

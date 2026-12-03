@@ -593,9 +593,10 @@ the rule:
 
 ## The declaration: the catalog converges what git declares ([[XC-213]], ADR 0206)
 
-An install from git holds its tenants with no call to any door. The chart's `catalog.declared` values (`projects`
-`{id, admins, protected}`, `warehouses` `{id, project, bucket, delete_profile, protected, active}`, `grants`
-`{object, relation, principal}` on `project:<id>` or `warehouse:<id>`) render to the ConfigMap
+An install from git holds its tenants with no call to any door. The chart's `catalog.declared` values, three maps so that a
+client's own values file adds entries beside the install's (Helm merges maps and replaces lists, XC-229: `projects`
+`<id>: {admins, protected}`, `warehouses` `<id>: {project, bucket, delete_profile, protected, active}`, `grants`
+`<name>: {object, relation, principal}` on `project:<id>` or `warehouse:<id>`), render to the ConfigMap
 `<release>-catalog-declaration`, mounted as a volume at `LANCE_DECLARATION_FILE`, so a change reaches the pod with no
 roll. The models are `catalog.services.declaration` (`Declaration`, `DeclaredProject`, `DeclaredWarehouse`,
 `DeclaredGrant`, each `extra="forbid"`): a grant to a person is refused at load (`is_person_subject`), and so is a

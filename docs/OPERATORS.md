@@ -39,15 +39,23 @@ The tenants an estate holds are declared in git and converged by the catalog its
 XC-213), so an install from git holds its projects, warehouses and service grants with no call to any door. Argo CD
 applies the chart; the catalog reconciles what the chart declares.
 
-**What is declared, and where.** The chart's `catalog.declared` values hold three lists:
+**What is declared, and where.** The chart's `catalog.declared` values hold three maps. Helm merges maps across values
+files and replaces a list whole, so each values file adds its own entries and none can drop another's: the install's
+values declare the estate's tenants, and a client's own values file, kept in the client's repository and passed to the
+install with `-f`, declares the client's project, its warehouse and the grant on it beside them (XC-229). The render
+refuses a list for any of the three.
 
-- `projects`: `{id, admins, protected}`. `admins` are people's principals (`<idp-id>~<user id>`); a project naming none
-  is administered by `auth.bootstrapAdmin` when that is set. The default values declare one project, `default`.
-- `warehouses`: `{id, project, bucket, delete_profile, protected, active}`. `bucket` defaults to the id; the id is the
+- `projects`: `<id>: {admins, protected}`. `admins` are people's principals (`<idp-id>~<user id>`); a project naming none
+  is administered by `auth.bootstrapAdmin` when that is set. The default values declare one project, `default: {}`; an install that wants none sets
+  `default: null`, which removes the entry from the merged values.
+- `warehouses`: `<id>: {project, bucket, delete_profile, protected, active}`. `bucket` defaults to the id;
+  `delete_profile` is `{mode: hard}`, `{mode: soft, grace_days: n}` or `{mode: estate}`; the id is the
   first segment of every name in the warehouse (`<warehouse>$<namespace>…$<table>`).
-- `grants`: `{object, relation, principal}` on `project:<id>` or `warehouse:<id>`, to a principal that is not a person
-  (a service account, `kubernetes~system:serviceaccount:<namespace>:<name>`). A person's grant is refused in the
+- `grants`: `<name>: {object, relation, principal}` on `project:<id>` or `warehouse:<id>`, to a principal that is not a
+  person (a service account, `kubernetes~system:serviceaccount:<namespace>:<name>`). A person's grant is refused in the
   declaration; it is made at the catalog's access doors.
+
+A project or warehouse id is a control id (`lakehouse.naming.CONTROL_ID_PATTERN`), refused at the render otherwise.
 
 The chart adds the estate's own grants to the same file ([[XC-011]]): `estate.admins`, from `auth.bootstrapAdmin`
 (`admin` on `estate:rask` and `owner` of the estate's own warehouse, `warehouse:lance_catalog`), and `estate.roles`, the
@@ -57,7 +65,7 @@ moves both tuples to the new principal at the next tick, and the audit trail nam
 
 Namespaces, tables and people's grants other than a project's admins and the estate's are never declared: they stay with
 their doors.
-The chart renders the lists into the ConfigMap `<release>-catalog-declaration` (key `declaration.json`), which the
+The chart renders the maps, as lists ordered by id and name, into the ConfigMap `<release>-catalog-declaration` (key `declaration.json`), which the
 catalog mounts as a volume at `/etc/rask/declaration` (`LANCE_DECLARATION_FILE`), so a change reaches a running pod with
 no roll.
 
@@ -136,10 +144,10 @@ catalog converges it within a tick.
    catalog:
      declared:
        projects:
-         - id: acme
+         acme:
            admins: ["dex~alice"]
        warehouses:
-         - id: acme-bronze
+         acme-bronze:
            project: acme
            delete_profile: {mode: soft, grace_days: 7}
        grants:
@@ -154,8 +162,8 @@ catalog converges it within a tick.
    admin and the service grant. Names in the warehouse begin with its id: `POST /v1/namespace/acme-bronze$sales/create`.
 2. Change one: set `active: false` (or `protected: true`) on the warehouse in git. The next tick deactivates it; a
    `POST /management/v1/warehouses/acme-bronze/activate` at the door is refused 403 code 15 while git declares it.
-3. Remove one: delete the grant from `grants`, and the next tick revokes that tuple alone. Delete the warehouse from
-   `warehouses`, and the next tick releases it (`released` names it): its tables stay, and its own doors (including
+3. Remove one: delete the grant's entry from `grants`, and the next tick revokes that tuple alone. Delete the
+   warehouse's entry from `warehouses`, and the next tick releases it (`released` names it): its tables stay, and its own doors (including
    `DELETE`) apply to it again.
 
 **The operator comes later** (XC-210, ADR 0206 § 5) and is thinner than first planned: it would write the same

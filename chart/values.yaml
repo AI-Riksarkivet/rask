@@ -590,19 +590,21 @@ catalog:
     # render refuses a horizon at or past that retention: the reconciler would announce versions too old to follow.
     # -- Seconds back the reconciler looks for a version's announcement (LANCE_COMMIT_RECONCILE_HORIZON_SECONDS); kept inside nats.streamMaxAgeSeconds.
     horizonSeconds: 86400
-  # XC-213 (ADR 0206): the tenants git declares. The chart renders these three lists into a ConfigMap the catalog mounts,
+  # XC-213 (ADR 0206): the tenants git declares. Each of the three is a map, keyed by a project's or warehouse's id or by
+  # a grant's name, because Helm merges maps across values files and replaces lists whole: the install's values and a
+  # client's own file each add entries, and neither can drop the other's (XC-229). The chart renders them into a ConfigMap the catalog mounts,
   # and the catalog converges the estate onto it on the declarationConverge tick: it makes what is missing, corrects
   # what drifted, and marks each declared project and warehouse `managed_by: git`, after which its doors refuse a change
-  # to what is declared here. Removed from the list, a project or warehouse keeps its data and is its doors' again; a
+  # to what is declared here. An entry removed, a project or warehouse keeps its data and is its doors' again; a
   # removed grant is revoked. The chart adds the estate's own grants to the same file ([[XC-011]]): `auth.bootstrapAdmin`
   # and the roles the release's services hold on the estate root (`lance.fgaEstateRoles`). People's other grants,
   # namespaces and tables are never declared: they stay with their doors.
   declared:
-    # -- Projects git declares, each `{id, admins, protected}`: `admins` lists people's principals (`<idp-id>~<user id>`), and a project naming none is administered by `auth.bootstrapAdmin` when that is set; `protected` arms its deletion protection. The default declares one project, so a one-team install never creates one.
-    projects: # @schema item: object; itemProperties: {"id": {"type": "string"}, "admins": {"type": "array", "items": {"type": "string"}}, "protected": {"type": "boolean"}}
-      - id: default
-    # -- Warehouses git declares, each `{id, project, bucket, delete_profile, protected, active}`: `bucket` defaults to the id, `delete_profile` is `{mode: hard}` or `{mode: soft, grace_days: n}` (unset takes the estate's grace period), `active: false` deactivates it. The id is the first segment of every name in the warehouse.
-    warehouses: []
+    # -- Projects git declares, each an entry keyed by its id, `<id>: {admins, protected}` (a map, so several values files merge where a list would replace each other's): `admins` lists people's principals (`<idp-id>~<user id>`), and a project naming none is administered by `auth.bootstrapAdmin` when that is set; `protected` arms its deletion protection. The default declares one project, `default: {}`, so a one-team install never creates one; an install that wants none sets `default: null`.
+    projects: # @schema skipProperties: true; additionalProperties: false; patternProperties: {"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$": {"type": "object", "additionalProperties": false, "properties": {"admins": {"type": "array", "items": {"type": "string"}}, "protected": {"type": "boolean"}}}}
+      default: {}
+    # -- Warehouses git declares, each an entry keyed by its id, `<id>: {project, bucket, delete_profile, protected, active}` (a map, as `projects`): `bucket` defaults to the id, `delete_profile` is `{mode: hard}`, `{mode: soft, grace_days: n}` or `{mode: estate}` (unset or `estate` takes the estate's grace period), `active: false` deactivates it. The id is the first segment of every name in the warehouse.
+    warehouses: {} # @schema additionalProperties: false; patternProperties: {"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$": {"type": "object", "additionalProperties": false, "required": ["project"], "properties": {"project": {"type": "string"}, "bucket": {"type": "string"}, "delete_profile": {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["hard", "soft", "estate"]}, "grace_days": {"type": "number"}}}, "protected": {"type": "boolean"}, "active": {"type": "boolean"}}}}
     # -- Grants git declares to principals that are not people, each an entry keyed by a name its values file chooses, `<name>: {object, relation, principal}` (a map, so several values files merge where a list would replace each other's): `object` is `project:<id>` or `warehouse:<id>`, `relation` a rung of that type, `principal` a service account's principal (`kubernetes~system:serviceaccount:<namespace>:<name>`). The catalog revokes a grant removed from here, and only one it wrote from here.
     grants: {} # @schema additionalProperties: true
   declarationConverge:

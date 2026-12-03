@@ -56,46 +56,71 @@ def test_a_fresh_install_declares_the_bootstrap_admin_over_the_estate_and_its_de
     )
 
 
-def test_declared_projects_warehouses_and_grants_reach_the_catalog_as_declared(tmp_path: Path) -> None:
-    """Projects and warehouses are the estate's own lists. A grant is an entry keyed by a name its file chooses, so the
-    grants of two values files, written in two repositories, both reach the catalog ([[XC-221]]): Helm merges maps
-    and replaces lists, and a replaced list would revoke the other file's grant."""
+def test_the_tenants_of_two_values_files_both_reach_the_catalog_as_declared(tmp_path: Path) -> None:
+    """Projects and warehouses are entries keyed by their id, and grants by a name their file chooses, so the install's
+    values and a client's own file, written in two repositories, both reach the catalog beside the chart's default
+    project ([[XC-221]], XC-229): Helm merges maps and replaces lists, and a replaced list would release the other
+    file's warehouses and revoke its grants."""
     ours, theirs = tmp_path / "ours.yaml", tmp_path / "theirs.yaml"
+    acme = {"project": "acme", "bucket": "acme-bucket", "delete_profile": {"mode": "soft", "grace_days": 7}, "active": False}
     ours.write_text(
-        yaml.safe_dump({"catalog": {"declared": {"grants": {"pipeline": {"object": "warehouse:acme", "relation": "writer", "principal": PIPELINE}}}}})
+        yaml.safe_dump(
+            {
+                "catalog": {
+                    "declared": {
+                        "projects": {"acme": {"admins": ["dex~bob"], "protected": True}},
+                        "warehouses": {"acme": acme},
+                        "grants": {"pipeline": {"object": "warehouse:acme", "relation": "writer", "principal": PIPELINE}},
+                    }
+                }
+            }
+        )
     )
     theirs.write_text(
-        yaml.safe_dump({"catalog": {"declared": {"grants": {"a-reader": {"object": "warehouse:acme", "relation": "reader", "principal": PIPELINE}}}}})
-    )
-    declared = _declaration(
-        "--set-json",
-        'catalog.declared.projects=[{"id":"acme","admins":["dex~bob"],"protected":true}]',
-        "--set-json",
-        'catalog.declared.warehouses=[{"id":"acme","project":"acme","bucket":"acme-bucket","delete_profile":{"mode":"soft","grace_days":7},"active":false}]',
-        "-f",
-        str(ours),
-        "-f",
-        str(theirs),
+        yaml.safe_dump(
+            {
+                "catalog": {
+                    "declared": {
+                        "projects": {"client": {"admins": ["dex~carol"]}},
+                        "warehouses": {"client-out": {"project": "client", "delete_profile": {"mode": "estate"}}},
+                        "grants": {"client-writes": {"object": "warehouse:client-out", "relation": "writer", "principal": PIPELINE}},
+                    }
+                }
+            }
+        )
     )
 
+    declared = _declaration("-f", str(ours), "-f", str(theirs))
+
     assert declared.model_copy(update={"estate": DeclaredEstate()}) == Declaration(
-        projects=[DeclaredProject(id="acme", admins=["dex~bob"], protected=True)],
+        projects=[
+            DeclaredProject(id="acme", admins=["dex~bob"], protected=True),
+            DeclaredProject(id="client", admins=["dex~carol"]),
+            DeclaredProject(id="default"),
+        ],
         warehouses=[
-            DeclaredWarehouse.model_validate(
-                {"id": "acme", "project": "acme", "bucket": "acme-bucket", "delete_profile": {"mode": "soft", "grace_days": 7}, "active": False}
-            )
+            DeclaredWarehouse.model_validate({"id": "acme", **acme}),
+            DeclaredWarehouse.model_validate({"id": "client-out", "project": "client", "delete_profile": {"mode": "estate"}}),
         ],
         grants=[
-            DeclaredGrant(object="warehouse:acme", relation="reader", principal=PIPELINE),
+            DeclaredGrant(object="warehouse:client-out", relation="writer", principal=PIPELINE),
             DeclaredGrant(object="warehouse:acme", relation="writer", principal=PIPELINE),
         ],
     )
 
 
-def test_a_list_of_grants_is_refused_at_the_render() -> None:
-    """A list would replace every other values file's grants, and the catalog revokes a grant the declaration stops
-    naming, so the render refuses the shape and names the key."""
+@pytest.mark.parametrize(
+    ("key", "listed"),
+    [
+        pytest.param("grants", f'[{{"object":"warehouse:acme","relation":"writer","principal":"{PIPELINE}"}}]', id="grants"),
+        pytest.param("projects", '[{"id":"acme"}]', id="projects"),
+        pytest.param("warehouses", '[{"id":"acme","project":"acme"}]', id="warehouses"),
+    ],
+)
+def test_a_list_of_declared_tenants_is_refused_at_the_render(key: str, listed: str) -> None:
+    """A list would replace every other values file's entries, and the catalog releases a project or warehouse and
+    revokes a grant the declaration stops naming, so the render refuses the shape and names the key."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
-        _declaration("--set-json", f'catalog.declared.grants=[{{"object":"warehouse:acme","relation":"writer","principal":"{PIPELINE}"}}]')
+        _declaration("--set-json", f"catalog.declared.{key}={listed}")
 
-    assert "grants" in refused.value.stderr
+    assert f"/catalog/declared/{key}" in refused.value.stderr
