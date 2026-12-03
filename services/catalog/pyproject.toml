@@ -22,6 +22,9 @@ dependencies = [
     # Declared for the `botocore.exceptions` imports (`ClientError` handling in the credentials door
     # and the warehouse registry). Every CLIENT — S3 and STS alike — is built by `lakehouse.storage`.
     "boto3>=1.35",
+    # Declared for `catalog.services.row_digests`, which builds its digest arrays with it. pylance 15.0.0 installs numpy
+    # only under its `numpy` extra (its METADATA), so nothing else brings it into the image.
+    "numpy>=2.5",
 ]
 
 [build-system]
