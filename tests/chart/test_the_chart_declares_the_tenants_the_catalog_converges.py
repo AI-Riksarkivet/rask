@@ -5,6 +5,7 @@ The chart and the catalog meet at one file: the ConfigMap `<release>-catalog-dec
 model refuses would converge nothing on a deployed estate and report it only in the catalog's log.
 """
 
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -123,4 +124,6 @@ def test_a_list_of_declared_tenants_is_refused_at_the_render(key: str, listed: s
     with pytest.raises(subprocess.CalledProcessError) as refused:
         _declaration("--set-json", f"catalog.declared.{key}={listed}")
 
-    assert f"/catalog/declared/{key}" in refused.value.stderr
+    # Helm names the refused path `catalog.declared.<key>` on 3.16.4 (the Dagger lane's pin) and `/catalog/declared/<key>`
+    # on 3.22.0 (measured 2026-12-03): either spelling names the key.
+    assert re.search(rf"catalog[./]declared[./]{key}\b", refused.value.stderr), refused.value.stderr
