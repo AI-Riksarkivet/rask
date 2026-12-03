@@ -228,7 +228,10 @@ nothing else, so an identity the release no longer has (a component removed, a c
 entry dropped) would keep logging in and reading. After the writes the seed lists the store's Kubernetes-auth roles and
 its policies and deletes every one no rendered `role-*.json` or `policy-*.json` names, keeping the store's built-in
 `default` and `root` policies. The store is the development one, whose only writer of roles and policies is this seed,
-so everything it holds outside the documents is what git stopped declaring.
+so everything it holds outside the documents is what git stopped declaring. A role or policy a client declares in the
+store's fixture (`client.<id>.<name>`, rendered into the documents at `STORE_CLIENTS`) counts as rendered here, so it is
+kept while the fixture renders it; once its entry stops rendering, this prune deletes it before the fixture's converge
+(`converge_clients` below) runs, which then has nothing of it left to remove.
 
 ## `bao secrets list -format=json | grep -q '"{{ $mount }}/"' || bao secrets enable -path={{ $mount }} database >/dev/null`
 
@@ -250,6 +253,19 @@ EACH ENGINE ROLE IS A RENDERED DOCUMENT: `database-role-<engine role>.json` of `
 with the consumer's base role filled in, `db_name`, and `default_ttl` = `max_ttl` = `postgres.catalog.credentials.ttlSeconds`.
 A platform store's operator writes the same documents. As with the store roles, an engine role the release no longer
 renders is deleted after the writes, so a consumer git stopped declaring gets no credential issued.
+
+## `converge_clients() {`
+
+A CLIENT'S OWN OBJECTS ARE THE STORE FIXTURE'S, converged after the estate's (XC-230, docs/OPERATORS.md § 10). The
+`openbao` fixture renders each `clients.<id>` entry of its values into documents beside its converge script (ConfigMap
+`rask-openbao-clients`, mounted at `STORE_CLIENTS`), and the seed runs that script with the administrator token: the
+lakehouse's chart names no client, and only calls what the store mounts. The script is given the Kubernetes auth mount
+and the Service's address, from which it carries a connection's issuer password out of the outgoing pod during a
+rollout. A client's entry that fails to converge (its connection URL unreachable, a key's type changed) does not fail
+the seed: the store is still the lakehouse's and goes Ready, the failure is logged, and the converge is tried again every
+twelfth five-second tick until it succeeds. Within the converge one client's failure is that client's: the others are
+converged, and the script ends non-zero so the retry comes. The documents are part of `rendered()`, so a changed entry re-runs the seed in
+place.
 
 ## `bao kv put secret/openbao-seeded pod="$HOSTNAME" >/dev/null`
 

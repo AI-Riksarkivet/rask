@@ -478,8 +478,12 @@ data:
       name=${doc##*/role-}; bao write "auth/{{ $.Values.externalSecrets.kubernetesAuthPath }}/role/${name%.json}" @"$doc" >/dev/null
     done
     roles_kept=" "; policies_kept=" default root "
-    for doc in "$STORE_IDENTITIES"/role-*.json; do name=${doc##*/role-}; roles_kept="$roles_kept${name%.json} "; done
-    for doc in "$STORE_IDENTITIES"/policy-*.json; do name=${doc##*/policy-}; policies_kept="$policies_kept${name%.json} "; done
+    for doc in "$STORE_IDENTITIES"/role-*.json "${STORE_CLIENTS:-/nonexistent}"/role-*.json; do
+      [ -e "$doc" ] || continue; name=${doc##*/role-}; roles_kept="$roles_kept${name%.json} "
+    done
+    for doc in "$STORE_IDENTITIES"/policy-*.json "${STORE_CLIENTS:-/nonexistent}"/policy-*.json; do
+      [ -e "$doc" ] || continue; name=${doc##*/policy-}; policies_kept="$policies_kept${name%.json} "
+    done
     store_list "$BAO_ADDR" list -format=json auth/{{ $.Values.externalSecrets.kubernetesAuthPath }}/role; roles=$listed
     for r in $roles; do
       case "$roles_kept" in *" $r "*) continue ;; esac
@@ -512,15 +516,28 @@ data:
     done
     echo "provisioned the store's database engine: the catalog's connection and a role for each consumer"
     {{- end }}
+    converge_clients
     bao kv put secret/openbao-seeded pod="$HOSTNAME" >/dev/null
     (umask 077; printf '%s' "$seen" > "$HOME/seed/fingerprint")
     echo "seeded this pod's store"
     }
-    rendered() { cat "$SEED_DIR"/*.sh "$STORE_IDENTITIES"/*.json 2>/dev/null | sha256sum; }
+    converge_clients() {
+      [ -f "${STORE_CLIENTS:-/nonexistent}/clients.sh" ] || return 0
+      if STORE_KUBERNETES_AUTH={{ .Values.externalSecrets.kubernetesAuthPath }} STORE_SERVICE_ADDR=http://{{ include "lance.openbaoHost" . }}:{{ .Values.openbao.port }} \
+        sh "$STORE_CLIENTS/clients.sh"; then
+        rm -f "$HOME/seed/clients-failed"
+      else
+        : > "$HOME/seed/clients-failed"; echo "the clients' declarations did not converge; trying again in a minute" >&2
+      fi
+    }
+    rendered() { cat "$SEED_DIR"/*.sh "$STORE_IDENTITIES"/*.json "${STORE_CLIENTS:-/nonexistent}"/* 2>/dev/null | sha256sum; }
     open_store
     self=$(rendered)
     seed
+    tick=0
     while sleep 5; do
+      tick=$((tick + 1))
+      if [ -f "$HOME/seed/clients-failed" ] && [ $((tick % 12)) -eq 0 ]; then converge_clients; fi
       if [ -f "$0" ] && [ "$(rendered)" != "$self" ]; then
         {{- if $nats }}
         # The users are issued again under the root the store holds, read back through the Service: one that answers

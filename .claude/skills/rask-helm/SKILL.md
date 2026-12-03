@@ -113,7 +113,10 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   mounted, ConfigMap `rask-console-config`), and `make k3s-up` installs it with the lakehouse. **No client is a
   prerequisite** (XC-183), and this repository deploys none: a client's release reaches rask by reference, and what
   the lakehouse must admit for it (a bus user in `nats.auth.users`, with a `serviceAccount` to be a session user; store reads in `openbao.externalReaders`, a store
-  peer in `networkPolicy.objectStoreExtraFrom`) comes from the client's own repository with `-f`. A client's roles
+  peer in `networkPolicy.objectStoreExtraFrom`) comes from the client's own repository with `-f`. A client's OWN objects in
+  the dev secret store (its Kubernetes logins, policies, a database engine for its own Postgres, kv, transit keys, all
+  `client.<id>.*` and `clients/<id>/`) are the `openbao` fixture's `clients` map, which its seed converges and prunes
+  (docs/OPERATORS.md § 10, XC-230). A client's roles
   on the catalog are grants to its own identity: made at the catalog's access doors ([[LH-563]]), or, on a project or
   warehouse, declared in `catalog.declared.grants` from the client's own values, beside any project and warehouse of its
   own in `catalog.declared.projects` and `catalog.declared.warehouses` (§ 5). Every client lives outside this repository
@@ -157,7 +160,8 @@ measured 2026-09-25 on a maintenance setting, contained only because the rolling
   git each time (`deploy/values-local.yaml`, `image.repository` from `K3S_REGISTRY` or `image.localImages`, the tags in
   `deploy/values-live-pins.yaml`, and the derived `auth.oidc.issuer`, `vending.endpoint` and `auth.bootstrapAdmin`),
   so a value that exists only in the live release does not outlive the next run. Values written outside this
-  repository are named in `K3S_EXTRA_VALUES` (the rask release) and `K3S_DEX_EXTRA_VALUES` (the Dex fixture), lists of
+  repository are named in `K3S_EXTRA_VALUES` (the rask release), `K3S_DEX_EXTRA_VALUES` (the Dex fixture) and
+  `K3S_OPENBAO_EXTRA_VALUES` (the secret store fixture's `clients`, XC-230), lists of
   values files, empty by default, appended after rask's own ([[XC-220]]); a `make k3s-up` run without them drops what
   they added. `make k3s-values` prints the
   composition `helm get values rask -o json` equals afterwards. A new build reaches it by tag:

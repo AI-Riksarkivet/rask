@@ -27,6 +27,34 @@ devCredentials:
   - rask-dev-credential-object-store-secret-key
   - rask-dev-credential-postgres-password
   - rask-dev-credential-database-issuer-password
+# What a client declares in this store, keyed by the client's id, each written in the client's own repository and passed
+# with `-f` (`K3S_OPENBAO_EXTRA_VALUES`), so several clients' files merge and this repository names none. Everything a
+# client declares lives under its own names: Kubernetes auth roles and policies `client.<id>.<name>`, and the mounts
+# `clients/<id>/database`, `clients/<id>/kv` and `clients/<id>/transit`. The seed converges the store onto the map and
+# removes what it no longer names. A platform's store operator creates the same objects for a client in production
+# (docs/OPERATORS.md § 10). An entry:
+#   <id>:
+#     namespace: <the client's namespace, never this store's>
+#     roles:        # Kubernetes auth: one ServiceAccount, an audience, the client's own policies, lifetimes within `clientBounds`
+#       <name>: {serviceAccount: <sa>, audience: <aud>, policies: [<policy>], tokenTtl: 15m, tokenMaxTtl: 1h}
+#     policies:     # paths under clients/<id>/ (read only under its kv, the store's), and the token's own lookup-self, renew-self and revoke-self
+#       <name>: {"clients/<id>/database/creds/<role>": [read]}
+#     databases:    # a connection to the client's own Postgres, as an issuer the store keeps the password of
+#       <name>:
+#         url: postgresql://{{username}}:{{password}}@<host>:<port>/<database>?sslmode=<mode>
+#         username: <the issuer role>
+#         roles:    # leased logins, at clients/<id>/database/creds/<role>
+#           <role>: {creationStatements: [...], revocationStatements: [...], defaultTtl: 15m, maxTtl: 1h}
+#     transitKeys:
+#       <name>: {type: ed25519}
+clients: {}
+# The longest lifetimes a client may declare: a role's store token (`tokenTtl`, `tokenMaxTtl`) and a database login's
+# lease (`defaultTtl`, `maxTtl`), each `<n>s`, `<n>m` or `<n>h`.
+clientBounds:
+  tokenMaxTtl: 1h
+  leaseMaxTtl: 1h
+# The ConfigMap holding the clients' declarations and the converge the seed runs over them.
+clientsConfig: rask-openbao-clients
 resources:
   requests: { cpu: 50m, memory: 128Mi }
   limits: { cpu: "1", memory: 512Mi }

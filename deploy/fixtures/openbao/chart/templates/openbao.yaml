@@ -139,6 +139,7 @@ spec:
             - { name: tmp, mountPath: /tmp }
             - { name: seed-scripts, mountPath: /seed, readOnly: true }
             - { name: store-identities, mountPath: /seed-identities, readOnly: true }
+            - { name: clients, mountPath: /seed-clients, readOnly: true }
             - { name: dev-credentials, mountPath: /dev-credentials, readOnly: true }
             - { name: root-token, mountPath: /run/openbao-root, readOnly: true }
             - { name: store-keys, mountPath: /run/openbao-keys }
@@ -152,6 +153,7 @@ spec:
             - { name: HOME, value: /tmp }
             - { name: SEED_DIR, value: /seed }
             - { name: STORE_IDENTITIES, value: /seed-identities }
+            - { name: STORE_CLIENTS, value: /seed-clients }
             - { name: STORE_ROOT_TOKEN, value: /run/openbao-root/token }
             - { name: STORE_KEYS, value: /run/openbao-keys }
             - { name: DEV_CREDENTIALS, value: /dev-credentials }
@@ -172,6 +174,9 @@ spec:
         - { name: store-keys, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         - { name: seed-scripts, configMap: { name: {{ .Values.seedScripts }}, defaultMode: 0444 } }
         - { name: store-identities, configMap: { name: {{ .Values.storeIdentities }}, defaultMode: 0444 } }
+        # What the clients declare (`clients`) and the converge rask's seed runs over it; a changed entry reaches the
+        # mounted files with no rollout, and the seed converges again.
+        - { name: clients, configMap: { name: {{ .Values.clientsConfig }}, defaultMode: 0444 } }
         - name: dev-credentials
           projected:
             defaultMode: 0444

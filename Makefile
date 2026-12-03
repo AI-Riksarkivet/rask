@@ -71,6 +71,20 @@ $(OPENFGA_BIN): .dagger/governed.go
 .PHONY: openfga
 openfga: $(OPENFGA_BIN) ## Export the pinned OpenFGA server binary to .localbin, for the suite's authorization tests
 
+# The secret store the chart suite converges a client's declarations against
+# (`tests/chart/test_the_dev_store_converges_what_a_clients_values_declare.py`): the static binary out of the image the
+# openbao fixture pins (`deploy/fixtures/openbao/chart/values.yaml`, the one pin), which `dagger call chart-tests` copies
+# onto PATH. It depends on the pin, so a bumped image re-exports it.
+OPENBAO_BIN := $(CURDIR)/.localbin/bao
+OPENBAO_IMAGE = $(shell sed -n 's/^image:[[:space:]]*\([^[:space:]]*\).*/\1/p' deploy/fixtures/openbao/chart/values.yaml)
+$(OPENBAO_BIN): deploy/fixtures/openbao/chart/values.yaml
+	@test -n "$(OPENBAO_IMAGE)" || { echo "!! no image pin read from deploy/fixtures/openbao/chart/values.yaml"; exit 1; }
+	@mkdir -p $(dir $@)
+	$(DAGGER) core container from --address=$(OPENBAO_IMAGE) file --path=/bin/bao export --path=$@
+	@chmod +x $@ && touch $@
+.PHONY: openbao
+openbao: $(OPENBAO_BIN) ## Export the openbao fixture's pinned server binary to .localbin, for the chart suite's store tests
+
 # The Postgres server the offline suite's databases live on (root `conftest.py::postgres`, `tests/postgres_server.py`):
 # the server of the image the development fixture pins (`deploy/fixtures/postgres/chart/values.yaml`, the one pin), laid
 # out by `.dagger/postgres.go` as one directory that runs from anywhere as an ordinary user, with the shared libraries
@@ -86,7 +100,7 @@ $(POSTGRES_STAMP): deploy/fixtures/postgres/chart/values.yaml .dagger/postgres.g
 .PHONY: postgres
 postgres: $(POSTGRES_STAMP) ## Export the development fixture's pinned Postgres server to .localbin, for the suite's databases
 
-test: $(OPENFGA_BIN) $(POSTGRES_STAMP)
+test: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN)
 	uv run pytest -m "not e2e" $(PYTEST_PARALLEL)
 
 lint:
@@ -223,7 +237,7 @@ knip:
 # NO `fail_under` HERE ON PURPOSE. Picking the number is an owner's decision, and a threshold invented
 # by whoever fixed the plumbing is how a gate ends up ratcheted to whatever happened to be true that
 # afternoon. The report is honest now; the policy is a separate call.
-coverage: $(OPENFGA_BIN) $(POSTGRES_STAMP) ## The coverage report, computed on request against a correct denominator
+coverage: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The coverage report, computed on request against a correct denominator
 	uv run pytest -m "not e2e" --cov --cov-report=term-missing:skip-covered
 
 # `go-fmt` IS IN HERE because a gate that runs nowhere is not a gate. It gated the Go plane from no
@@ -524,20 +538,35 @@ DEV_BUS_CA := rask-nats-ca
 # lakehouse (a sign-in client at the dev issuer, a bus user, a store reader, a declared grant) is written where that
 # thing lives and named here, so the estate is still composed from git alone and every `make k3s-up` carries it again.
 # Each is a list of values files, absolute or relative to this directory, empty by default, appended after rask's own:
-# K3S_EXTRA_VALUES for the rask release, K3S_DEX_EXTRA_VALUES for the Dex fixture. Two lists, because the two charts
-# take different keys and the rask chart refuses a top-level key it does not declare. A value k3s-up derives and passes
+# K3S_EXTRA_VALUES for the rask release, K3S_DEX_EXTRA_VALUES for the Dex fixture and K3S_OPENBAO_EXTRA_VALUES for the
+# secret store fixture (a client's `clients` entry, XC-230). Three lists, because the charts take different keys and the
+# rask chart refuses a top-level key it does not declare. A value k3s-up derives and passes
 # with `--set` (the issuer, the vended endpoint, the estate admin, the registry) wins over any file, these included.
 K3S_EXTRA_VALUES ?=
 K3S_DEX_EXTRA_VALUES ?=
+K3S_OPENBAO_EXTRA_VALUES ?=
+# A client's file for the secret store fixture declares only `clients`: the fixture's other keys (its bounds for clients,
+# the ConfigMaps whose scripts its seed runs with the store's administrator token) are the lakehouse's, and a chart
+# cannot tell which values file set a key, so the file is refused here, where it enters.
+define OPENBAO_CLIENT_FILE_CHECK
+import sys, yaml
+with open(sys.argv[1]) as f:
+    keys = sorted(set(yaml.safe_load(f) or {}) - {"clients"})
+if keys:
+    sys.exit(f"{sys.argv[1]} (K3S_OPENBAO_EXTRA_VALUES) sets {keys}: a client's file for the secret store declares only `clients`")
+endef
+export OPENBAO_CLIENT_FILE_CHECK
 
-k3s-extra-values-check: ## Refuse a values file K3S_EXTRA_VALUES or K3S_DEX_EXTRA_VALUES names that cannot be read
-	@for f in $(K3S_EXTRA_VALUES) $(K3S_DEX_EXTRA_VALUES); do [ -r "$$f" ] || { echo "values file '$$f' (K3S_EXTRA_VALUES / K3S_DEX_EXTRA_VALUES) is not readable from $(CURDIR)" >&2; exit 1; }; done
+k3s-extra-values-check: ## Refuse a values file K3S_EXTRA_VALUES, K3S_DEX_EXTRA_VALUES or K3S_OPENBAO_EXTRA_VALUES names that cannot be read
+	@for f in $(K3S_EXTRA_VALUES) $(K3S_DEX_EXTRA_VALUES) $(K3S_OPENBAO_EXTRA_VALUES); do [ -r "$$f" ] || { echo "values file '$$f' (K3S_EXTRA_VALUES / K3S_DEX_EXTRA_VALUES / K3S_OPENBAO_EXTRA_VALUES) is not readable from $(CURDIR)" >&2; exit 1; }; done
+	@for f in $(K3S_OPENBAO_EXTRA_VALUES); do uv run --no-sync python -c "$$OPENBAO_CLIENT_FILE_CHECK" "$$f" || exit 1; done
 
 k3s-fixtures: k3s-extra-values-check ## Install the development fixtures (FIXTURES) as their own releases, before the rask chart
-	$(if $(filter-out dex nats rustfs,$(FIXTURES)),$(FIXTURES_SH) $(filter-out dex nats rustfs,$(FIXTURES)))
+	$(if $(filter-out dex nats rustfs openbao,$(FIXTURES)),$(FIXTURES_SH) $(filter-out dex nats rustfs openbao,$(FIXTURES)))
 	$(if $(filter nats,$(FIXTURES)),$(FIXTURES_SH) nats -- --set nats.auth.server=true)
 	$(if $(filter rustfs,$(FIXTURES)),$(FIXTURES_SH) rustfs -- --set-string events.busCa=$(DEV_BUS_CA))
 	$(if $(filter dex,$(FIXTURES)),$(FIXTURES_SH) dex -- --set-string issuer=$(DEV_ISSUER) $(foreach f,$(K3S_DEX_EXTRA_VALUES),-f $(f)))
+	$(if $(filter openbao,$(FIXTURES)),$(FIXTURES_SH) openbao $(if $(K3S_OPENBAO_EXTRA_VALUES),-- $(foreach f,$(K3S_OPENBAO_EXTRA_VALUES),-f $(f))))
 
 # THE RELEASE'S VALUES ARE COMPOSED FROM GIT, NEVER READ BACK FROM THE RELEASE ([[XC-194]]). Each upgrade resets to the
 # chart's defaults and supplies exactly these: the estate's overlay, where its images come from, the image tags the pins
@@ -816,7 +845,7 @@ e2e-compaction:     ## Maintenance proof: a deployed commit's pass (needs LANCE_
 #
 # `-n 16` rather than `auto`: `auto` takes all 64 cores and the run is IO-bound long before that —
 # measured, 16 workers already reach the wall-clock floor while leaving the machine usable.
-check-fast: $(OPENFGA_BIN) $(POSTGRES_STAMP) ## The pre-push suite in parallel — 1m17s against 9m57s serial
+check-fast: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The pre-push suite in parallel — 1m17s against 9m57s serial
 	uv run pytest tests/unit tests/chart tests/integration -q -n 16 --dist loadfile
 
 # REQUIRES its targets, rather than skipping into a green: every test in this suite skips without

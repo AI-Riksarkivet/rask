@@ -56,14 +56,25 @@ func (m *Rask) Test(
 }
 
 // ChartTests runs the chart's render tests (tests/chart): each renders the product chart, or a
-// development fixture's, with the pinned helm and asserts on what it renders ([[XC-172]]).
+// development fixture's, with the pinned helm and asserts on what it renders ([[XC-172]]). The secret store fixture's
+// converge is run against the fixture's own `bao` and the suite's Postgres (XC-230), each where a developer box has it.
 func (m *Rask) ChartTests(
 	ctx context.Context,
 	// +defaultPath="/"
 	// +optional
 	src *dagger.Directory,
 ) (string, error) {
+	postgres, err := postgresInstall(ctx, src.File(postgresValues))
+	if err != nil {
+		return "", err
+	}
+	bao, err := openbaoBinary(ctx, src.File(openbaoValues))
+	if err != nil {
+		return "", err
+	}
 	return m.pytestLane(src).
+		WithDirectory("/src/.localbin/postgres", postgres).
+		WithFile("/usr/local/bin/bao", bao, dagger.ContainerWithFileOpts{Permissions: 0o755}).
 		WithExec(append(pytestArgv(), "tests/chart")).
 		Stdout(ctx)
 }

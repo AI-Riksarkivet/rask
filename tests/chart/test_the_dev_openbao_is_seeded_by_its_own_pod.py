@@ -289,12 +289,17 @@ def _arrange_nats(case: str, stores: Path, tmp_path: Path, env: dict[str, str], 
     }
 
 
+#: A role and a policy the store's fixture renders for a client (`<kind>-<name>.json` at `STORE_CLIENTS`).
+_CLIENT_DECLARED = (("roles", "role", "client.acme.app"), ("policies", "policy", "client.acme.logins"))
+
+
 def _arrange_undeclared(case: str, stores: Path, event_signer: Any) -> dict[str, Any]:
     """What an earlier render's seed left that this render no longer declares; returns each bus user's pair by name.
 
     A bus user in this pod's store (an in-place seed of a changed render finds it there; `catalog`, a session user an earlier
     render issued a credential) and one in the outgoing pod's behind the Service (a surge finds it there), each as the seed
-    writes it, and a reader's role and policy in this pod's store.
+    writes it, and a reader's role and policy in this pod's store, beside a role and policy a client declares in the store's
+    fixture (XC-230), which the seed's prune keeps.
     Empty for every other case.
     """
     if case != "undeclared":
@@ -308,6 +313,8 @@ def _arrange_undeclared(case: str, stores: Path, event_signer: Any) -> dict[str,
     for kind in ("roles", "policies", "database/roles"):
         (stores / f"local.{kind}").mkdir(parents=True)
         (stores / f"local.{kind}" / "rask-gone").write_text("{}")
+    for held, _, name in _CLIENT_DECLARED:
+        (stores / f"local.{held}" / name).write_text("{}")
     return {user: pair for user, (_, pair) in left.items()}
 
 
@@ -478,6 +485,10 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
     root_dir = _as_mounted(server_pod, container, root_volume, root_dir, tmp_path / "root-token-mounted")
     identities = tmp_path / "store-identities"
     identities.mkdir()
+    clients = tmp_path / "store-clients"
+    clients.mkdir()
+    for _, kind, name in _CLIENT_DECLARED if undeclared else ():
+        (clients / f"{kind}-{name}.json").write_text("{}")
     for name, text in _mounted_config_map(docs, server_pod, container, env["STORE_IDENTITIES"]).items():
         (identities / name).write_text(text)
     store_keys = tmp_path / "store-keys"
@@ -501,6 +512,7 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
         "SEED_SCRIPT": str(scripts / "open-and-seed.sh"),
         "SEED_DIR": str(scripts),
         "STORE_IDENTITIES": str(identities),
+        "STORE_CLIENTS": str(clients),
         "STORE_ROOT_TOKEN": str(root_dir / Path(env["STORE_ROOT_TOKEN"]).name),
         "STORE_KEYS": str(store_keys),
         "STANDIN_UNSEAL_KEY": _UNSEAL_KEY,
@@ -590,7 +602,7 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
         "the unseal key is not kept for its owner alone, so a sealed store could not be unsealed"
     )
     assert not (store_keys / "init").exists(), "the init answer, with its root token, outlives the init"
-    documents = {name: (identities / name).read_text() for name in os.listdir(identities)}
+    documents = {name: (directory / name).read_text() for directory in (identities, clients) for name in os.listdir(directory)}
     applied = {
         f"{kind}-{p.name}.json": p.read_text()
         for kind, held in (("policy", stores / "local.policies"), ("role", stores / "local.roles"), ("database-role", stores / "local.database" / "roles"))
