@@ -21,8 +21,10 @@ commit as the bump:
    caller roles on a namespace someone else owns. A zero-trust regression, fixed by sending the backend a plain create.
 3. Blob columns are read in a new shape, so rask's commit judge would refuse every honest blob write.
 4. An update that matches no rows no longer makes a new version, and rask's update door would answer 500.
-5. When rask refuses a stock client's commit, pylance 15 tells the client "outcome unknown" after about 30 s rather
-   than rask's reason.
+5. When rask refuses a stock client's commit, pylance 15 tells the client "outcome unknown" rather than rask's reason:
+   every refusal at version/create (400, 406, 409 and 500 alike) is read as a conflict, verified, and reported unknown
+   within 0.2-0.5 s, with rask's reason only in Lance's WARN line (measured 2026-12-03 on the 26 refusal cases of the
+   stock-client suite, against a local store, at `dfbcf625e`).
 
 pylance 15 also **fixes four things rask works around**: reading back a compaction that rewrote an index (the stand-in
 in `lakehouse.lancekit.transactions` can go), an insert on a branch landing on main, writes to a deleted branch, and
