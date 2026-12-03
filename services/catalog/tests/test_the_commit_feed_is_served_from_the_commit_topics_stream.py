@@ -44,7 +44,7 @@ from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.events.bus import StreamPage
-from lakehouse.governed import fga_ids
+from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
 from lakehouse.governed.signing_key import signing_public_secret
 from tests.app_state import app_of
@@ -264,6 +264,33 @@ def test_the_event_feed_account_reads_every_event_and_one_naming_no_table(catalo
     owner = _read(catalog, "alice")
 
     assert ([served["seq"] for served in every["events"]], [served["seq"] for served in owner["events"]]) == ([1, 2], [1])
+
+
+def test_a_page_judged_per_table_names_at_most_one_batch_of_tables(catalog: GovernedCatalog, bus: BusDouble) -> None:
+    """One batch being `fga_reads.CHECKS_PER_BATCH` tables, a read after a cursor ends before the announcement naming
+    one table more, which the next page starts at; the newest-messages read serves the newest announcements naming one
+    batch, its cursor at the head; and the event-feed account's page is bounded by ``limit`` alone. Bob holds every
+    table but one, so its announcement is asked about and hidden wherever it falls."""
+    batch = fga_reads.CHECKS_PER_BATCH
+    uuids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(batch + 5)]
+    for n, table_uuid in enumerate(uuids):
+        bus.take(
+            _TOPIC, {"specversion": "1.0", "id": f"run-{n}@COMPLETE", "source": "rask", "type": "rask.lineage", "data": _announcement(n, "alice", table_uuid)}
+        )
+    catalog.store.write(*((catalog.person("bob"), "reader", fga_ids.table_object(table_uuid)) for table_uuid in uuids if table_uuid != uuids[7]))
+    catalog.store.write((catalog.person("erin"), "event_reader", "estate:rask"))
+
+    every = _read(catalog, "erin", since=0, limit=commit_events.MAX_LIMIT)
+    oldest = _read(catalog, "bob", since=0, limit=commit_events.MAX_LIMIT)
+    rest = _read(catalog, "bob", since=oldest["cursor"], limit=commit_events.MAX_LIMIT)
+    newest = _read(catalog, "bob", limit=commit_events.MAX_LIMIT)
+
+    seqs = [served["seq"] for served in every["events"]]
+    hidden = seqs[7]
+    assert (len(seqs), every["cursor"]) == (len(uuids), seqs[-1])
+    assert ([served["seq"] for served in oldest["events"]], oldest["cursor"]) == ([seq for seq in seqs[:batch] if seq != hidden], seqs[batch - 1])
+    assert ([served["seq"] for served in rest["events"]], rest["cursor"]) == (seqs[batch:], seqs[-1])
+    assert ([served["seq"] for served in newest["events"]], newest["cursor"]) == ([seq for seq in seqs[-batch:] if seq != hidden], seqs[-1])
 
 
 # --- Two replicas on one bus, verifying what they serve ---------------------------------------------------------------

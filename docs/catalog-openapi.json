@@ -15150,7 +15150,7 @@
         "operationId": "follow_commit_events_management_v1_commit_events_get",
         "parameters": [
           {
-            "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds.",
+            "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its announcements name more than 50 distinct tables, and the newest page serves the newest announcements naming at most 50.",
             "in": "query",
             "name": "since",
             "required": false,
@@ -15164,18 +15164,18 @@
                   "type": "null"
                 }
               ],
-              "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds.",
+              "description": "The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its announcements name more than 50 distinct tables, and the newest page serves the newest announcements naming at most 50.",
               "title": "Since"
             }
           },
           {
-            "description": "The most stream messages one call reads.",
+            "description": "The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more than 50 distinct tables; its cursor is the last message it read.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
               "default": 100,
-              "description": "The most stream messages one call reads.",
+              "description": "The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more than 50 distinct tables; its cursor is the last message it read.",
               "maximum": 500,
               "minimum": 1,
               "title": "Limit",

@@ -24,6 +24,18 @@ about, so a reader of the rest of the event would be shown it unjudged. Each rep
 (`catalog.api.commit_feed_verdicts`), so a message every follower reads is parsed and checked once a replica, and an
 unparseable or refused one is counted once a replica. The page is judged in one worker thread, off the serving loop.
 
+**What one page asks the authorizer.** A page judged per table names at most one OpenFGA batch of tables
+(`lakehouse.governed.fga_reads.CHECKS_PER_BATCH`, 50), since the seats bound how many pages run at once but not what one
+page asks of the authorizer every door shares. Measured on the dev estate 2026-12-03 (one OpenFGA replica on Postgres):
+a check cost 19 to 150 datastore queries, a page naming 150 tables took 581 ms and about 10,000 queries, and an
+unrelated listing that took 33 ms alone took 1,487 ms beside four such pages, against about 80, 160 and 285 ms beside
+one, two and four followers whose pages named at most 50. A read after a cursor ends before the first announcement that
+would make its announcements name one table more, its cursor the last message read before it, so the next page starts
+there and nothing after it is parsed or judged; the newest-messages read serves the newest announcements naming one
+batch, its cursor at the head. The first announcement a page would serve is kept however many tables it names, so a
+follower never stalls on one. The event-feed account's pages, and every page with authorization off, are bounded by
+``limit`` alone.
+
 **Who asks.** Any signed-in caller: the per-event rule is the whole decision, and a caller holding nothing is answered
 pages of no events whose cursor still moves, so it can tell how many messages pass. A caller holding
 ``can_read_event_feed`` on the estate root (the estate's owner, an ``event_reader``) is one rung: it is asked once a
@@ -63,6 +75,7 @@ from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
+from lakehouse.governed.fga_reads import CHECKS_PER_BATCH
 
 
 log = logging.getLogger(__name__)
@@ -174,10 +187,20 @@ async def follow_commit_events(
         Query(
             ge=0,
             description="The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the "
-            "stream still holds.",
+            f"stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its "
+            f"announcements name more than {CHECKS_PER_BATCH} distinct tables, and the newest page serves the newest announcements naming at "
+            f"most {CHECKS_PER_BATCH}.",
         ),
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT, description="The most stream messages one call reads.")] = DEFAULT_LIMIT,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=MAX_LIMIT,
+            description="The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more "
+            f"than {CHECKS_PER_BATCH} distinct tables; its cursor is the last message it read.",
+        ),
+    ] = DEFAULT_LIMIT,
     table: Annotated[str | None, Query(description="A table id: only events naming that table.")] = None,
     namespace: Annotated[str | None, Query(description="A namespace id: only events naming a table in that namespace.")] = None,
 ) -> CommitEvents:
@@ -198,7 +221,8 @@ async def follow_commit_events(
     bus = app_wire(request, "bus", Bus, none_is_off=True)
     if bus is None:
         raise ServiceUnavailableError("this catalog is named no bus, so the commit topic's stream cannot be read")
-    page = await _page(request, context.settings, bus, wanted=wanted, since=since, limit=limit)
+    tables_at_most = None if reads_all else CHECKS_PER_BATCH
+    page = await _page(request, context.settings, bus, wanted=wanted, since=since, limit=limit, tables_at_most=tables_at_most)
     unidentified = 0 if reads_all or decisions.authorization(context) is None else sum(read.unidentified for read in page.reads)
     visible = await _visible(context, page.reads, reads_all=reads_all)
     served = [CommitEvent(seq=read.seq, event=read.envelope) for read in visible]
@@ -280,10 +304,11 @@ class _Page(BaseModel):
 type _Verifier = Callable[[dict[str, Any]], Judgement]
 
 
-async def _page(request: Request, settings: Settings, bus: Bus, *, wanted: _Filter, since: int | None, limit: int) -> _Page:
+async def _page(request: Request, settings: Settings, bus: Bus, *, wanted: _Filter, since: int | None, limit: int, tables_at_most: int | None) -> _Page:
     """The announcements the stream holds after ``since`` that parse, match ``wanted`` and whose signature the doors'
-    rule admits: after the newest ``limit`` messages for no ``since``, from the oldest the stream holds for 0. Judged in a
-    worker thread, since a page of 500 parses 2.3 MB of JSON and may check as many signatures.
+    rule admits: after the newest ``limit`` messages for no ``since``, from the oldest the stream holds for 0, naming at
+    most ``tables_at_most`` distinct tables (`_judged_page`). Judged in a worker thread, since a page of 500 parses 2.3 MB
+    of JSON and may check as many signatures.
 
     Raises:
         ServiceUnavailableError: The bus did not answer the read.
@@ -296,21 +321,61 @@ async def _page(request: Request, settings: Settings, bus: Bus, *, wanted: _Filt
         raise ServiceUnavailableError("the commit topic's stream could not be read") from exc
     verdicts = app_wire(request, VERDICTS_STATE, Verdicts)
     verify = _verifier(request, settings)
-    return await run_in_threadpool(_judged_page, page, wanted=wanted, since=since or 0, verdicts=verdicts, verify=verify)
+    return await run_in_threadpool(_judged_page, page, wanted=wanted, since=since, verdicts=verdicts, verify=verify, tables_at_most=tables_at_most)
 
 
-def _judged_page(page: StreamPage, *, wanted: _Filter, since: int, verdicts: Verdicts, verify: _Verifier) -> _Page:
-    """``page``'s messages judged in the stream's order, up to one whose signers' keys could not be read."""
+def _judged_page(page: StreamPage, *, wanted: _Filter, since: int | None, verdicts: Verdicts, verify: _Verifier, tables_at_most: int | None) -> _Page:
+    """``page``'s messages judged in the stream's order, up to one whose signers' keys could not be read and, for a
+    reader judged per table (``tables_at_most`` given), up to the announcement that would make the page's announcements
+    ask about more than ``tables_at_most`` tables (`_asks`). Either ends a read after a cursor before that message, the
+    cursor on the last message read before it, so the next page starts there. The newest-messages read (no ``since``)
+    keeps its newest announcements within the bound instead, its cursor at the head. The first announcement is kept
+    however many tables it names, so a follower never stalls on one."""
     reads: list[_Read] = []
-    cursor = min(since, page.end)
+    asked: frozenset[str] = frozenset()
+    ends_early = None if since is None else tables_at_most
+    cursor = min(since or 0, page.end)
     for message in page.messages:
         judged = _judged(message, wanted=wanted, verdicts=verdicts, verify=verify)
         if judged == "again":
             break
         if isinstance(judged, _Read):
+            joined = asked if ends_early is None else _asked_with(asked, judged, tables_at_most=ends_early)
+            if joined is None:
+                break
+            asked = joined
             reads.append(judged)
         cursor = message.sequence
+    if tables_at_most is not None and since is None:
+        reads = _newest_within(reads, tables_at_most=tables_at_most)
     return _Page(reads=reads, cursor=cursor, reset=page.gap)
+
+
+def _asks(read: _Read) -> frozenset[str]:
+    """The objects the authorizer is asked about to judge ``read`` for a reader judged per table: each table it names,
+    and none for one such a reader is never served (it names a dataset no table uuid identifies)."""
+    if read.unidentified:
+        return frozenset()
+    return frozenset(fga_ids.table_object(str(named.table_uuid)) for named in read.tables)
+
+
+def _asked_with(asked: frozenset[str], read: _Read, *, tables_at_most: int) -> frozenset[str] | None:
+    """The objects a page asks about once ``read`` joins announcements asking about ``asked``, or ``None`` where they
+    would be more than ``tables_at_most``; the first announcement that asks about anything always joins."""
+    joined = asked | _asks(read)
+    return joined if not asked or len(joined) <= tables_at_most else None
+
+
+def _newest_within(reads: list[_Read], *, tables_at_most: int) -> list[_Read]:
+    """The newest of ``reads`` that together ask about at most ``tables_at_most`` objects, in the stream's order."""
+    asked: frozenset[str] = frozenset()
+    kept = 0
+    for read in reversed(reads):
+        joined = _asked_with(asked, read, tables_at_most=tables_at_most)
+        if joined is None:
+            break
+        asked, kept = joined, kept + 1
+    return reads[len(reads) - kept :]
 
 
 def _judged(message: Delivery, *, wanted: _Filter, verdicts: Verdicts, verify: _Verifier) -> _Read | Literal["passed", "again"]:
@@ -383,17 +448,13 @@ def _verifier(request: Request, settings: Settings) -> _Verifier:
 
 async def _visible(context: AuthzContext, reads: Sequence[_Read], *, reads_all: bool) -> list[_Read]:
     """Those of ``reads`` the caller may see: every one for the event-feed account and with authorization off, else each
-    whose every table the caller holds ``can_get_metadata`` on, asked in one batch over the page's distinct tables; an
-    event naming no table, or a dataset no table uuid identifies, seen by nobody."""
+    whose every table the caller holds ``can_get_metadata`` on, asked over the page's distinct tables (`_asks`), which
+    `_judged_page` bounds to one batch; an event naming no table, or a dataset no table uuid identifies, seen by nobody."""
     if reads_all or (authz := decisions.authorization(context)) is None:
         return list(reads)
-    objects = sorted({fga_ids.table_object(str(named.table_uuid)) for read in reads for named in read.tables})
+    objects = sorted({obj for read in reads for obj in _asks(read)})
     allowed = await authz.batch_check("can_get_metadata", objects) if objects else {}
-    return [
-        read
-        for read in reads
-        if read.tables and not read.unidentified and all(allowed.get(fga_ids.table_object(str(named.table_uuid))) for named in read.tables)
-    ]
+    return [read for read in reads if read.tables and not read.unidentified and all(allowed.get(obj) for obj in _asks(read))]
 
 
 def _counted(outcome: Outcome, amount: int) -> None:

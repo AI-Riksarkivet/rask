@@ -19,7 +19,12 @@ Authorization: Bearer <token>
 - `since` is the last `cursor` you stored. Omitted, the page is the newest `limit` messages: a new follower's baseline.
   `since=0` reads from the oldest message the stream still holds.
 - `limit` is 1 to 500, default 100: the most stream messages one call reads. A page serves those of them you may see,
-  so it can serve fewer than `limit`, or none, while more follow: see the cursor rule.
+  so it can serve fewer than `limit`, or none, while more follow: see the cursor rule. Unless you read as the
+  event-feed account (§ What you can see), a page also names at most 50 distinct tables, one batch of the catalog's
+  permission checks: a page after `since` ends before the event that would name one table more, and its `cursor` is the
+  last message read before it, so your next poll starts at that event; the page with no `since` serves the newest
+  events naming at most 50 tables, its `cursor` at the head. The first event a page would serve is always kept,
+  however many tables it names.
 - `table` keeps the events naming the table that id (`warehouse$ns$table`) names now, under every name it has had: the
   catalog resolves the id to the table's uuid, which a rename keeps. `namespace` keeps the events naming a table in the
   namespace that id names now, by its uuid. Each resolves as your token sees it, and an id naming nothing you may see
@@ -76,7 +81,7 @@ ends the page before it, so it is served once they can be.
 
 When the bus does not answer the read, or the catalog is named no bus, the call is answered 503 (code 17) with
 `Retry-After`; nothing you follow is lost while the stream keeps it. Each catalog replica serves a few pages at once
-(`catalog.commitFeed.maxConcurrentPages`, four by default), apart from its writes: a page past them is answered 429
+(`catalog.commitFeed.maxConcurrentPages`, two by default), apart from its writes: a page past them is answered 429
 (code 21) with `Retry-After`, and is read again unchanged on the retry.
 
 ## A feed row

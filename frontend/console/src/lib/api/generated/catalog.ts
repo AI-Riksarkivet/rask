@@ -11375,9 +11375,9 @@ export interface operations {
     follow_commit_events_management_v1_commit_events_get: {
         parameters: {
             query?: {
-                /** @description The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds. */
+                /** @description The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its announcements name more than 50 distinct tables, and the newest page serves the newest announcements naming at most 50. */
                 since?: number | null;
-                /** @description The most stream messages one call reads. */
+                /** @description The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more than 50 distinct tables; its cursor is the last message it read. */
                 limit?: number;
                 /** @description A table id: only events naming that table. */
                 table?: string | null;

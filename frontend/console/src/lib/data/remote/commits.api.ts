@@ -14,8 +14,9 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /**
  * The newest commits the catalog's commit feed shows the caller, newest first: the feed's page with no
  * `since`, which reads the newest `window` messages of the commit topic's stream and serves those the
- * caller may see (each judged per table at the catalog, docs/COMMIT-EVENTS.md § What you can see). So
- * a reader holding little sees fewer than `window`, and two readers see two different lists.
+ * caller may see (each judged per table at the catalog, docs/COMMIT-EVENTS.md § What you can see), the
+ * newest of them naming at most 50 distinct tables (§ The call, `limit`). So a reader holding little
+ * sees fewer than `window`, and two readers see two different lists.
  *
  * A catalog replica serves a few pages at once and refuses the next 429 with `Retry-After`: such a
  * page is asked again after the wait it names (at most {@link LONGEST_WAIT_SECONDS} s), up to

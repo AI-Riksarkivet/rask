@@ -597,10 +597,13 @@ catalog:
   # The commit feed (GET /management/v1/commit-events) scales apart from the write path (ADR 0231): a page of 500
   # parses, checks and judges up to 500 announcements on the replica that serves it. Measured 2026-12-01 on the dev
   # estate, one catalog pod at one CPU: eight followers paging 500 events each slowed an unrelated read from 37 ms to
-  # 2.2 s, and a second replica did not bound them.
+  # 2.2 s, and a second replica did not bound them. Two seats, since a page judged per table asks OpenFGA about at most
+  # one batch of 50 tables, and how many such pages run at once is what slows every other door's checks: measured
+  # 2026-12-03 on the dev estate (one OpenFGA replica on Postgres), an unrelated listing that took 33 ms alone took about
+  # 80 ms beside one follower paging without pause, 160 ms beside two and 285 ms beside four.
   commitFeed:
     # -- Pages of the commit feed one catalog replica serves at once, seats of their own beside the writes' (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); a page past them is answered 429 + Retry-After.
-    maxConcurrentPages: 4 # @schema type: integer; minimum: 1
+    maxConcurrentPages: 2 # @schema type: integer; minimum: 1
     # -- Verdicts on the commit topic's messages one catalog replica keeps, so each is parsed and its signature checked once a replica (LANCE_COMMIT_FEED_VERDICTS_KEPT): about the messages the stream holds at `nats.streamMaxAgeSeconds`.
     verdictsKept: 10000 # @schema type: integer; minimum: 1
   # A door past its deadline is answered and NOT cancelled: it undoes half-done work in its own `except` blocks, which a
@@ -1546,10 +1549,11 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   # 500 events each on the dev estate, OpenFGA answered 52 batches `deadline_exceeded` (measured 2026-12-01): with no CPU
   # limit, the request is its share of a busy node. Measured the same day offline on v1.18.3 in memory, a batch check of
   # a page's 50 tables costs 72 to 77 ms of CPU (64 to 96 batches a second at 1 to 8 at once). The feed's seats bound how
-  # many pages, so how many batches, run at once: `catalog.commitFeed.maxConcurrentPages` (4) on each catalog replica (1
-  # here), so a burst is 4 x 72 ms = 0.29 s of CPU, which 600m serves in about 0.5 s and 50m in about 5.8 s, past the
-  # catalog's 5 s OpenFGA client timeout (`lakehouse.governed.fga_provision`). Two replicas double it to about 1 s. A
-  # platform's OpenFGA is sized by the platform (values-prod.yaml runs none).
+  # many pages, so how many batches, run at once: `catalog.commitFeed.maxConcurrentPages` (2) on each catalog replica (1
+  # here), each page judged per table asking one batch, so a burst is 2 x 72 ms = 0.14 s of CPU, which 600m serves in
+  # about 0.25 s and 50m in about 2.9 s. Two replicas double it, to about 0.5 s at 600m and 5.8 s at 50m, past the
+  # catalog's 5 s OpenFGA client timeout (`lakehouse.governed.fga_provision`). A platform's OpenFGA is sized by the
+  # platform (values-prod.yaml runs none).
   # -- Subchart passthrough: CPU and memory requests/limits for the OpenFGA server.
   resources:
     requests: { cpu: 600m, memory: 512Mi }

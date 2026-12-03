@@ -292,8 +292,11 @@ class CatalogControlBusSettings(BaseSettings):
     #: The most pages of the commit feed (`GET /management/v1/commit-events`) one replica serves at once, seats of their
     #: own beside the bulk writes' (`catalog.api.load_shed.Seats`): a page past them is answered 429. Measured 2026-12-01 on
     #: the dev estate, one catalog pod at one CPU: eight followers paging 500 events each slowed an unrelated read from
-    #: 37 ms to 2.2 s, and a second replica did not bound them.
-    commit_feed_max_concurrent_pages: int = Field(default=4, ge=1, alias="LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES")
+    #: 37 ms to 2.2 s, and a second replica did not bound them. Two, since a page judged per table asks OpenFGA about at
+    #: most one batch of 50 tables, and how many such pages run at once is what slows every other door's checks: measured
+    #: 2026-12-03 on the dev estate (one OpenFGA replica on Postgres), an unrelated listing that took 33 ms alone took
+    #: about 80 ms beside one follower paging without pause, 160 ms beside two and 285 ms beside four.
+    commit_feed_max_concurrent_pages: int = Field(default=2, ge=1, alias="LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES")
     #: How many verdicts on the commit topic's messages one replica keeps (`catalog.api.commit_feed_verdicts`), so a
     #: message every follower reads is parsed and its signature checked once a replica: about the messages the stream
     #: holds at the chart's retention.
