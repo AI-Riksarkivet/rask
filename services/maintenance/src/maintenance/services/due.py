@@ -3,8 +3,16 @@
 Read-only over the dataset. A compaction is due when the winning policy leaves it enabled, the layout passes the
 compaction gate (:func:`lakehouse.lancekit.features.describe_compaction_unsupported_flags`, fed the three base
 readings exactly as a rewrite would be judged), and Lance's own planner has a task under the policy's fragment size.
-An index optimize is due when the policy leaves it enabled and an index has unindexed rows or too many deltas
-(:func:`maintenance.services.index_health.due_indices`). Due on either writes the record; due on neither deletes it.
+An index optimize is due when the policy leaves it enabled and an index has unindexed rows, too many segments, or more
+than one segment before a compaction (:mod:`maintenance.services.index_health`). Due on either writes the record; due
+on neither deletes it.
+
+THE RECORD LISTS LANCE'S OWN JOBS IN THE ORDER LANCE NEEDS (Lance's own maintenance skill,
+``references/operations.md``): the due indices' ``optimize_indices`` first, since a compaction merges only fragments the
+same index segments cover, then the ``compact``, then an ``optimize_indices`` of each index a compaction leaves behind
+(:data:`lakehouse.records.maintenance_due.LEFT_BEHIND_BY_COMPACTION`). Measured on pylance 15.0.0 (2026-12-03): 3,200
+indexed rows in 32 fragments and 800 unindexed in 8 compact to 1 fragment in that order, and to 2 with the compaction
+first, which ``lance_docs/lance/guide/indexing.md`` § Compaction and Rebuilding advises.
 
 THE TABLE COMES FROM THE CATALOG'S ``__manifest`` ROWS, never from the directory name, and its record is keyed by the
 table's uuid ([[LH-523]]): a rename keeps the record, and the name it carries is the one the table had when it was
@@ -23,11 +31,23 @@ from pydantic import BaseModel
 from lakehouse.compaction_gate import compaction_refusal
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.records.maintenance_due import CompactionDue, DueRecord, IndexDue, delete_due, write_due
+from lakehouse.records.maintenance_due import (
+    LEFT_BEHIND_BY_COMPACTION,
+    CompactionDue,
+    CompactJob,
+    CompactOptions,
+    DueRecord,
+    IndexDue,
+    MaintenanceJob,
+    OptimizeIndicesJob,
+    OptimizeIndicesOptions,
+    delete_due,
+    write_due,
+)
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceStore, shared_lance_session
 from maintenance.services.expiry import DueVerdict
-from maintenance.services.index_health import due_indices
+from maintenance.services.index_health import optimize_due, segments_to_merge, user_indices
 from maintenance.services.naming import TableIds, manifest_uuid
 from maintenance.services.purge import manifest_rows, manifest_rows_named, table_location
 
@@ -105,8 +125,27 @@ def compaction_due(ds: lance.LanceDataset, question: DueQuestion, storage_option
     )
 
 
-def _indices_due(ds: lance.LanceDataset, question: DueQuestion) -> list[IndexDue]:
-    return due_indices(ds) if question.optimize_indices_enabled else []
+def due_jobs(table: str, compaction: CompactionDue | None, indices: list[IndexDue]) -> tuple[list[IndexDue], list[MaintenanceJob]]:
+    """The indices an optimize is due on and the jobs that clear what is due on ``table``, in the order they run.
+
+    ``indices`` is every user index the policy lets maintenance name (none when it disables index optimization). One
+    ``optimize_indices`` runs for each distinct segment merge the due indices need, before the ``compact``; after it, one
+    names each index a compaction leaves behind.
+    """
+    compaction_follows = compaction is not None
+    due = [index for index in indices if optimize_due(index, compaction_follows=compaction_follows)]
+    merges: dict[int | None, list[str]] = {}
+    for index in due:
+        merges.setdefault(segments_to_merge(index, compaction_follows=compaction_follows), []).append(index.name)
+    jobs: list[MaintenanceJob] = [
+        OptimizeIndicesJob(table=table, options=OptimizeIndicesOptions(index_names=names, num_indices_to_merge=merge))
+        for merge, names in sorted(merges.items(), key=lambda entry: -1 if entry[0] is None else entry[0])
+    ]
+    if compaction is not None:
+        jobs.append(CompactJob(table=table, options=CompactOptions(target_rows_per_fragment=compaction.target_rows_per_fragment)))
+        if left_behind := [index.name for index in indices if index.index_type in LEFT_BEHIND_BY_COMPACTION]:
+            jobs.append(OptimizeIndicesJob(table=table, options=OptimizeIndicesOptions(index_names=left_behind)))
+    return due, jobs
 
 
 def evaluate_due(
@@ -116,8 +155,8 @@ def evaluate_due(
     the dataset cannot be read. ``opened`` answers a handle the caller already holds on the dataset as it now stands."""
     ds = opened() if opened is not None else open_dataset(question.location, storage_options=storage_options.in_clear(), session=shared_lance_session())
     compaction = compaction_due(ds, question, storage_options)
-    indices = _indices_due(ds, question)
-    if compaction is None and not indices:
+    indices, jobs = due_jobs(question.table, compaction, user_indices(ds) if question.optimize_indices_enabled else [])
+    if not jobs:
         return None
     return DueRecord(
         table=question.table,
@@ -126,6 +165,7 @@ def evaluate_due(
         version=ds.version,
         compaction=compaction,
         indices=indices,
+        jobs=jobs,
         policy=question.policy,
         evaluated_at=now,
     )

@@ -3122,6 +3122,50 @@
         "title": "CommitTableResult",
         "type": "object"
       },
+      "CompactJob": {
+        "additionalProperties": false,
+        "description": "Lance's ``compact``, a ``ReserveFragments`` and a ``Rewrite`` committed through ``version/create``.",
+        "properties": {
+          "operation": {
+            "const": "compact",
+            "default": "compact",
+            "title": "Operation",
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CompactOptions"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "title": "CompactJob",
+        "type": "object"
+      },
+      "CompactOptions": {
+        "additionalProperties": false,
+        "description": "A ``compact`` job's options, Lance's ``CompactionOptions`` names; an unset one is absent, so Lance's own applies.",
+        "properties": {
+          "target_rows_per_fragment": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Rows Per Fragment"
+          }
+        },
+        "title": "CompactOptions",
+        "type": "object"
+      },
       "CompactionDue": {
         "description": "What made a table due for a compaction: Lance's own planner, run under the winning policy's fragment size.",
         "properties": {
@@ -6652,6 +6696,13 @@
             "title": "Indices",
             "type": "array"
           },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceJob"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
           "policy": {
             "anyOf": [
               {
@@ -8059,28 +8110,20 @@
         "type": "object"
       },
       "IndexDue": {
-        "description": "One index an optimize is due on: rows it does not cover, or more delta segments than a query should fan out over.",
+        "description": "One index an optimize is due on: rows it does not cover, or more segments than a query should fan out over or a\ncompaction can merge across.",
         "properties": {
-          "deltas": {
-            "minimum": 0.0,
-            "title": "Deltas",
-            "type": "integer"
+          "index_type": {
+            "title": "Index Type",
+            "type": "string"
           },
           "name": {
             "title": "Name",
             "type": "string"
           },
-          "num_indices_to_merge": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Num Indices To Merge"
+          "segments": {
+            "minimum": 0.0,
+            "title": "Segments",
+            "type": "integer"
           },
           "unindexed_rows": {
             "minimum": 0.0,
@@ -8090,8 +8133,9 @@
         },
         "required": [
           "name",
+          "index_type",
           "unindexed_rows",
-          "deltas"
+          "segments"
         ],
         "title": "IndexDue",
         "type": "object"
@@ -9062,6 +9106,23 @@
         "title": "MaintenanceDueResponse",
         "type": "object"
       },
+      "MaintenanceJob": {
+        "discriminator": {
+          "mapping": {
+            "compact": "#/components/schemas/CompactJob",
+            "optimize_indices": "#/components/schemas/OptimizeIndicesJob"
+          },
+          "propertyName": "operation"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CompactJob"
+          },
+          {
+            "$ref": "#/components/schemas/OptimizeIndicesJob"
+          }
+        ]
+      },
       "ManagedAccessRequest": {
         "additionalProperties": false,
         "description": "Turn managed access on or off for one container.",
@@ -9779,6 +9840,62 @@
           "released"
         ],
         "type": "string"
+      },
+      "OptimizeIndicesJob": {
+        "additionalProperties": false,
+        "description": "Lance's ``optimize_indices``, a ``CreateIndex`` committed through ``version/create``.",
+        "properties": {
+          "operation": {
+            "const": "optimize_indices",
+            "default": "optimize_indices",
+            "title": "Operation",
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/OptimizeIndicesOptions"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "options"
+        ],
+        "title": "OptimizeIndicesJob",
+        "type": "object"
+      },
+      "OptimizeIndicesOptions": {
+        "additionalProperties": false,
+        "description": "An ``optimize_indices`` job's options, ``optimize_indices``' own keywords; an unset one is absent.",
+        "properties": {
+          "index_names": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Index Names",
+            "type": "array"
+          },
+          "num_indices_to_merge": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Num Indices To Merge"
+          }
+        },
+        "required": [
+          "index_names"
+        ],
+        "title": "OptimizeIndicesOptions",
+        "type": "object"
       },
       "PhraseQuery": {
         "description": "PhraseQuery",

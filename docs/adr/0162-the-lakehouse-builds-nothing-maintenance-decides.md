@@ -68,3 +68,33 @@ column-sized memory on the pod that serves every request, and a size cap only mo
   503 once the clone list ages out.
 - A vector index built on a table too small to train keeps its shrunken partition count through an erasure's rebuild
   (lance #9134). Re-tuning it is the owner's build.
+
+## Amendment, 2026-12-03: an index update is a maintainer's, and the due record lists Lance's own jobs ([[LH-632]], #887)
+
+Source: owner, 2026-12-03, through the multi-question tool while taking LH-632 ("Maintainer may update").
+
+**What changed.** Lance's `lance-table-maintenance` skill (pinned at lance `c58315ac49`) counts `optimize_indices` as
+maintenance, run before the compaction it serves. Measured on pylance 15.0.0: a table of 3,200 indexed rows in 32
+fragments and 800 unindexed rows in 8 compacts to 1 fragment after its indices are updated, and to 2 when the
+compaction runs first. A ZoneMap, BloomFilter or Fm index is left uncovering every row a compaction rewrites.
+Decision 2 had put every `CreateIndex` at the writer rung. A backend holding the maintainer rung was therefore refused
+the index update its own compaction needs, and the table stayed due.
+
+1. **An index update needs `can_create_version`** (writer or maintainer). It is a `CreateIndex` in which:
+   - every index it adds keeps the name, fields and index-details type url of an index the version it follows has;
+   - every segment it removes is one of those indices'.
+
+   Every `optimize_indices` has that shape, whether it appends a segment, merges segments or retrains (measured on
+   pylance 15.0.0). A new index adds a name, a same-name replace by another type changes the type url, and a drop adds
+   nothing, so each of them stays at the writer rung (`managed_versions.updates_existing_indices`, `door_gates`). A
+   same-type `replace=True` rebuild has the same shape as a retrain, and passes as one.
+2. **The due record carries `jobs`** in the skill's format (`{table, operation, options}`), in the order the
+   measurement gives:
+   - the due indices' `optimize_indices`, with `num_indices_to_merge` where the segments must merge;
+   - then `compact`;
+   - then an `optimize_indices` of each index a compaction leaves behind.
+
+   It never carries a `cleanup`: expiry stays maintenance's. A backend's contract is `docs/MAINTENANCE-JOBS.md`.
+
+`lance_docs/lance/guide/indexing.md` § Compaction and Rebuilding advises compacting before optimizing indexes. That
+holds for rebuilding stale row addresses, and this measurement says otherwise for the order a compaction needs.

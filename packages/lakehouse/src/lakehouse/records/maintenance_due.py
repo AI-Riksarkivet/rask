@@ -2,15 +2,20 @@
 
 Maintenance decides and does not rewrite (ADR 0155, ADR 0156 C4 and C6). Each table's pass writes, on the control root,
 the table's record when a compaction or an index optimize is due on it, keyed by the table's uuid and carrying the counts
-that made it due and the policy record that won, and deletes it once the table is no longer due. The catalog lists them
-on ``GET /management/v1/maintenance/due`` to the callers that may maintain each table.
+that made it due, the policy record that won and the jobs that do the work, and deletes it once the table is no longer
+due. The catalog lists them on ``GET /management/v1/maintenance/due`` to the callers that may maintain each table.
+
+A job is Lance's own (its maintenance skill, pinned in ``skills-lock.json``,
+``references/operations.md``): ``{table, operation, options}``, one of ``compact`` and ``optimize_indices`` with only
+the options the work needs, and the jobs are listed in the order they run. No record carries a ``cleanup``: version
+reclamation is maintenance's own expiry, under the table's retention policy.
 
 Written by maintenance alone, so a reader ignores a field a newer writer added. Every function is blocking IO.
 """
 
 import logging
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -25,9 +30,15 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DUE_PREFIX",
+    "LEFT_BEHIND_BY_COMPACTION",
+    "CompactJob",
+    "CompactOptions",
     "CompactionDue",
     "DueRecord",
     "IndexDue",
+    "MaintenanceJob",
+    "OptimizeIndicesJob",
+    "OptimizeIndicesOptions",
     "delete_due",
     "due_key",
     "due_record_names",
@@ -55,18 +66,72 @@ class CompactionDue(BaseModel):
 
 
 class IndexDue(BaseModel):
-    """One index an optimize is due on: rows it does not cover, or more delta segments than a query should fan out over."""
+    """One index an optimize is due on: rows it does not cover, or more segments than a query should fan out over or a
+    compaction can merge across."""
 
     model_config = ConfigDict(extra="ignore")
 
     name: str
+    #: The index's type as ``describe_indices()`` names it (``BTree``, ``ZoneMap``, ``IVF_FLAT``).
+    index_type: str
     unindexed_rows: int = Field(ge=0)
-    deltas: int = Field(ge=0)
-    #: The ``num_indices_to_merge`` the index's optimize passes, set when the index carries more delta segments than
-    #: tolerated: a plain ``optimize_indices()`` appends a delta to a vector index each round rather than merging
-    #: (measured on pylance 13.0.0, IVF_FLAT one more per round while BTREE and INVERTED stay at 1), so only a merge of
-    #: this many clears it. ``None`` when covering the unindexed rows is all the index needs.
-    num_indices_to_merge: int | None = Field(default=None, ge=1)
+    segments: int = Field(ge=0)
+
+
+#: The index types a compaction leaves uncovering every row it rewrote, which an ``optimize_indices`` after it covers
+#: again (the skill's ``references/operations.md``). Measured on pylance 15.0.0 (2026-12-03): a compaction of 20 fragments
+#: left a ZoneMap, a BloomFilter and an Fm index each uncovering all 2,000 rows, and a BTree, an Inverted and an NGram
+#: index covering them; an RTree, which needs a geometry column, is the skill's and unmeasured here.
+LEFT_BEHIND_BY_COMPACTION: Final = frozenset({"ZoneMap", "BloomFilter", "RTree", "Fm"})
+
+
+def _absent_when_unset(value: object) -> bool:
+    return value is None
+
+
+class CompactOptions(BaseModel):
+    """A ``compact`` job's options, Lance's ``CompactionOptions`` names; an unset one is absent, so Lance's own applies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The size the winning maintenance policy set (``lakehouse.records.maintenance_policies``).
+    target_rows_per_fragment: int | None = Field(default=None, ge=1, exclude_if=_absent_when_unset)
+
+
+class OptimizeIndicesOptions(BaseModel):
+    """An ``optimize_indices`` job's options, ``optimize_indices``' own keywords; an unset one is absent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    index_names: list[str] = Field(min_length=1)
+    #: How many segments to merge: set to an index's segment count where its segments are more than a query should fan
+    #: out over, or where a compaction follows, since Lance merges only fragments the same segments cover.
+    num_indices_to_merge: int | None = Field(default=None, ge=0, exclude_if=_absent_when_unset)
+
+
+class CompactJob(BaseModel):
+    """Lance's ``compact``, a ``ReserveFragments`` and a ``Rewrite`` committed through ``version/create``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The table's catalog id (``<warehouse>$<namespace>…$<table>``), which a backend opens through the namespace.
+    table: str
+    operation: Literal["compact"] = "compact"
+    options: CompactOptions = Field(default_factory=CompactOptions)
+
+
+class OptimizeIndicesJob(BaseModel):
+    """Lance's ``optimize_indices``, a ``CreateIndex`` committed through ``version/create``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The table's catalog id, as :attr:`CompactJob.table`.
+    table: str
+    operation: Literal["optimize_indices"] = "optimize_indices"
+    options: OptimizeIndicesOptions
+
+
+type MaintenanceJob = Annotated[CompactJob | OptimizeIndicesJob, Field(discriminator="operation")]
 
 
 class DueRecord(BaseModel):
@@ -82,6 +147,8 @@ class DueRecord(BaseModel):
     version: int = Field(ge=1)
     compaction: CompactionDue | None = None
     indices: list[IndexDue] = Field(default_factory=list)
+    #: The jobs that clear what is due, in the order they run.
+    jobs: list[MaintenanceJob] = Field(default_factory=list)
     #: The id of the policy record that governed the evaluation, ``None`` when none matched.
     policy: str | None = None
     evaluated_at: datetime

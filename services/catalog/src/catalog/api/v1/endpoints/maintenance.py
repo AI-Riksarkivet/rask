@@ -8,8 +8,9 @@ handle deletes only the branch's own files (measured on pylance 11.0.0: the pare
 and still time-travelled), and an answer about one ref is never reported as another's.
 
 ``GET /management/v1/maintenance/due`` lists the tables a compaction or an index optimize is due on, as the
-maintenance's passes wrote them (ADR 0162), to the callers that may maintain each. A bring-your-own job pulls it,
-rewrites on its own compute, and commits through ``version/create``, which judges the result.
+maintenance's passes wrote them (ADR 0162), to the callers that may maintain each. A bring-your-own job pulls it, runs
+each table's jobs in their order on its own compute, and commits through ``version/create``, which judges the result
+(``docs/MAINTENANCE-JOBS.md``).
 
 ``maintenance/disarm`` and ``maintenance/floor`` make the two commits maintenance's passes need, under the catalog's own
 credential, since its vend puts nothing of a table ([[LH-575]], :mod:`catalog.services.maintenance_commits`). Both sit at
@@ -191,6 +192,7 @@ def _due_view(record: maintenance_due.DueRecord, *, table: str) -> DueTable:
         version=record.version,
         compaction=record.compaction,
         indices=record.indices,
+        jobs=[job.model_copy(update={"table": table}) for job in record.jobs],
         policy=record.policy,
         evaluated_at=record.evaluated_at,
     )

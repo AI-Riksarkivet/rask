@@ -9,7 +9,7 @@ from lance_namespace import InvalidInputError
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import authorization, refusal_of_absent, require_any, require_rung
-from catalog.api.authz.rungs import ACCEPT_MOVED_TABLE_RELATION, STAGED_OPERATION_RELATION, create_parent_rung, moves_namespace
+from catalog.api.authz.rungs import ACCEPT_MOVED_TABLE_RELATION, INDEX_UPDATE_RELATION, STAGED_OPERATION_RELATION, create_parent_rung, moves_namespace
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
 from catalog.services import table_claims
@@ -67,8 +67,14 @@ async def require_staged_operation(
     location: str,
     operation: str,
     creates: bool,
+    updates_existing_indices: bool,
 ) -> None:
     """Refuse a staged commit whose operation needs a rung the caller lacks, or that no door commits this way.
+
+    ``updates_existing_indices`` marks a ``CreateIndex`` that only updates indices the table already has
+    (:func:`catalog.services.managed_versions.updates_existing_indices`, what ``optimize_indices`` commits): it asks
+    :data:`INDEX_UPDATE_RELATION`, which a maintainer holds as well as a writer, so a maintenance job runs the index
+    update its due record lists without the writer rung. Any other ``CreateIndex`` asks the writer rung.
 
     ``creates`` is true for the table's first version, which writes the rows of a table only declared so far: it asks
     the writer rung, as every write does, since the router admits a maintainer too, and no protection record, since
@@ -82,7 +88,12 @@ async def require_staged_operation(
     """
     if operation not in STAGED_OPERATION_RELATION:
         raise InvalidInputError(f"a {operation} cannot be committed through CreateTableVersion")
-    relation = "can_write_data" if creates else STAGED_OPERATION_RELATION[operation]
+    if creates:
+        relation = "can_write_data"
+    elif updates_existing_indices and operation == "CreateIndex":
+        relation = INDEX_UPDATE_RELATION
+    else:
+        relation = STAGED_OPERATION_RELATION[operation]
     canonical = fga_ids.canonical_object_id(segments)
     authz = authorization(context)
     if authz is None:

@@ -324,7 +324,12 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
     """Judge the staged version at the door's location, and record its author where it is announced."""
     try:
         await door_gates.require_staged_operation(
-            context, segments=commit.segments, location=commit.location, operation=commit.staged.operation, creates=commit.staged.creates
+            context,
+            segments=commit.segments,
+            location=commit.location,
+            operation=commit.staged.operation,
+            creates=commit.staged.creates,
+            updates_existing_indices=commit.staged.updates_existing_indices,
         )
         judge = commit.table.judge
         record = await run_in_threadpool(judge.read_record, commit.location)

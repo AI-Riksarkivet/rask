@@ -30,7 +30,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims, maintenance_due
-from lakehouse.records.maintenance_due import CompactionDue, DueRecord
+from lakehouse.records.maintenance_due import CompactionDue, CompactJob, DueRecord
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.naming import policy_owners
@@ -150,6 +150,7 @@ def test_a_due_record_and_an_erasure_obligation_are_listed_under_the_tables_new_
         location=location,
         version=1,
         compaction=CompactionDue(fragments=4, candidate_fragments=4, tasks=1),
+        jobs=[CompactJob(table="lance_catalog$db$src")],
         evaluated_at=now,
     )
     maintenance_due.write_due(root, StorageOptions(), due)
@@ -159,6 +160,8 @@ def test_a_due_record_and_an_erasure_obligation_are_listed_under_the_tables_new_
     _ok(real_ns_client, "/v1/table/lance_catalog$db$src/rename", json={"new_table_name": "dst"})
 
     assert _listed(real_ns_client, "/management/v1/maintenance/due", "tables") == ["lance_catalog$db$dst"]
+    due_now = real_ns_client.get("/management/v1/maintenance/due").json()["tables"]
+    assert [job["table"] for table in due_now for job in table["jobs"]] == ["lance_catalog$db$dst"], "a job named the table's old name"
     assert _listed(real_ns_client, "/management/v1/erasures", "obligations") == ["lance_catalog$db$dst"]
 
 

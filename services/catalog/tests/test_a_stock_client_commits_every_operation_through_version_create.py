@@ -971,74 +971,150 @@ def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_err
     assert _opened(stock).version == 3
 
 
-#: Each commit whose rung is the claim: what it stages, the rungs that refuse it, the rungs that admit it (on ``_TABLE``,
-#: or on its namespace for a table's first version, and ``apply`` on each label value it attaches), and where the refused
-#: manifest waits.
+def _indexed_then_appended(stock: lance_namespace.LanceNamespace) -> None:
+    """A BTree index on ``id`` and one on ``v``, then a row neither covers: what a maintenance job finds an index update due on."""
+    _opened(stock).create_scalar_index("id", "BTREE", name="id_idx")
+    _opened(stock).create_scalar_index("v", "BTREE", name="v_idx")
+    lance.write_dataset(_keyed([8], ["y"]), namespace_client=stock, table_id=_TABLE, mode="append")
+
+
+def _optimize_the_index(stock: lance_namespace.LanceNamespace) -> None:
+    _opened(stock).optimize.optimize_indices(index_names=["id_idx"])
+
+
+def _build_a_new_index(stock: lance_namespace.LanceNamespace) -> None:
+    _opened(stock).create_scalar_index("id", "BTREE", name="id_new")
+
+
+def _replace_the_index_by_another_type(stock: lance_namespace.LanceNamespace) -> None:
+    _opened(stock).create_scalar_index("id", "BITMAP", name="id_idx", replace=True)
+
+
+def _update_one_index_dropping_another(stock: lance_namespace.LanceNamespace) -> None:
+    """A CreateIndex shaped as an update of ``id_idx`` that also removes ``v_idx``'s segment: Lance commits it, and it
+    drops an index, which no update does."""
+    dataset = _opened(stock)
+    made = {
+        index.name: index
+        for version in range(1, dataset.version + 1)
+        if (made := dataset.read_transaction(version)) is not None
+        for index in getattr(made.operation, "new_indices", None) or []
+    }
+    updated = dataset.create_index_uncommitted(
+        "id", index_type="BTREE", name="id_idx", replace=True, fragment_ids=[fragment.fragment_id for fragment in dataset.get_fragments()]
+    )
+    lance.LanceDataset.commit(
+        dataset,
+        lance.LanceOperation.CreateIndex(new_indices=[updated], removed_indices=[made["id_idx"], made["v_idx"]]),
+        read_version=dataset.version,
+        namespace_client=stock,
+        table_id=_TABLE,
+        namespace_client_managed_versioning=True,
+    )
+
+
+#: Each commit whose rung is the claim: what it stages, what is arranged first on rungs that admit it, the rungs that
+#: refuse it, the rungs that admit it (on ``_TABLE``, or on its namespace for a table's first version, and ``apply`` on
+#: each label value it attaches), and the table the refused manifest waits on.
 _RUNGED: list[Any] = [
-    pytest.param(_restore_version_1, {"table": ("writer", "maintainer")}, {"table": ("owner",)}, ("lance_catalog$db$t", 4), id="a-restore-is-the-owners"),
-    pytest.param(_compact, {"table": ("writer",)}, {"table": ("reader", "maintainer")}, ("lance_catalog$db$t", 4), id="a-compaction-is-a-maintainers"),
-    pytest.param(_append_a_new_key, {"table": ("reader", "maintainer")}, {"table": ("writer",)}, ("lance_catalog$db$t", 4), id="an-append-is-a-writers"),
+    pytest.param(_restore_version_1, None, {"table": ("writer", "maintainer")}, {"table": ("owner",)}, "lance_catalog$db$t", id="a-restore-is-the-owners"),
+    pytest.param(_compact, None, {"table": ("writer",)}, {"table": ("reader", "maintainer")}, "lance_catalog$db$t", id="a-compaction-is-a-maintainers"),
+    pytest.param(_append_a_new_key, None, {"table": ("reader", "maintainer")}, {"table": ("writer",)}, "lance_catalog$db$t", id="an-append-is-a-writers"),
     pytest.param(
-        _create_a_table, {"namespace": ("reader", "maintainer")}, {"namespace": ("writer",)}, ("lance_catalog$db$u", 1), id="a-first-version-is-a-writers"
+        _optimize_the_index,
+        _indexed_then_appended,
+        {"table": ("reader",)},
+        {"table": ("reader", "maintainer")},
+        "lance_catalog$db$t",
+        id="an-index-update-is-a-maintainers",
+    ),
+    pytest.param(_build_a_new_index, None, {"table": ("reader", "maintainer")}, {"table": ("writer",)}, "lance_catalog$db$t", id="a-new-index-is-a-writers"),
+    pytest.param(
+        _replace_the_index_by_another_type,
+        _indexed_then_appended,
+        {"table": ("reader", "maintainer")},
+        {"table": ("writer",)},
+        "lance_catalog$db$t",
+        id="an-index-replaced-by-another-type-is-a-writers",
+    ),
+    pytest.param(
+        _update_one_index_dropping_another,
+        _indexed_then_appended,
+        {"table": ("reader", "maintainer")},
+        {"table": ("writer",)},
+        "lance_catalog$db$t",
+        id="an-update-dropping-another-index-is-a-writers",
+    ),
+    pytest.param(
+        _create_a_table, None, {"namespace": ("reader", "maintainer")}, {"namespace": ("writer",)}, "lance_catalog$db$u", id="a-first-version-is-a-writers"
     ),
     pytest.param(
         _create_a_labelled_table,
+        None,
         {"namespace": ("writer",)},
         {"namespace": ("writer",), "apply": ("pii",)},
-        ("lance_catalog$db$u", 1),
+        "lance_catalog$db$u",
         id="a-first-version-labels-a-field-only-with-its-values-apply",
     ),
 ]
 
 
 @pytest.mark.parametrize("admitted", [pytest.param(False, id="the-rungs-below"), pytest.param(True, id="its-rungs")])
-@pytest.mark.parametrize(("stage", "below", "rungs", "staged_at"), _RUNGED)
+@pytest.mark.parametrize(("stage", "arrange", "below", "rungs", "staged_on"), _RUNGED)
 def test_a_commit_is_admitted_on_the_rungs_its_operation_takes_and_refused_on_those_below(
     served_governed: Served,
     stage: Callable[[lance_namespace.LanceNamespace], None],
+    arrange: Callable[[lance_namespace.LanceNamespace], None] | None,
     below: dict[str, tuple[str, ...]],
     rungs: dict[str, tuple[str, ...]],
-    staged_at: tuple[str, int],
+    staged_on: str,
     admitted: bool,
 ) -> None:
     """``version/create`` asks the rung the staged operation takes, on the real model: a restore rewinds the table and is
-    its owner's, a compaction rewrites how it is stored and is a maintainer's (who holds no writer rung), an append or a
-    table's first version is a writer's, and a first version that labels a field needs ``apply`` on each value it attaches.
-    Its ``can_classify`` is asked on the table the create makes, which a person creating it owns, and an owner classifies,
-    so the value is the rung that decides. Held only the rungs below, alice is refused 403 code 15 and the table stays at
-    its version; held its rungs, the commit lands."""
+    its owner's, a compaction rewrites how it is stored and is a maintainer's (who holds no writer rung), and so is an
+    update of the table's own indices (``optimize_indices``), which Lance's maintenance runs before a compaction; a new
+    index, an index replaced by another type and an update that drops another index are a writer's, and so are an
+    append and a table's first version. A first version that labels a field needs ``apply`` on each value it attaches.
+    Its ``can_classify`` is asked on the table the create makes, which a person creating it owns, and an owner
+    classifies, so the value is the rung that decides. Held only the rungs below, alice is refused 403 code 15 and the
+    table stays at its version; held its rungs, the commit lands."""
     served = served_governed
     stock = _created(served)
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
     _opened(stock).delete("id = 2")
+    if arrange is not None:
+        arrange(stock)
+    before = _opened(stock)
+    rows = _rows(before)
     held = rungs if admitted else below
     _holding(served, stock, table=held.get("table", ()), namespace=held.get("namespace", ()))
     served.fga.write(*(("user:dex~alice", "apply", f"classification:{value}") for value in held.get("apply", ())))
-    creates = staged_at[0] != "$".join(_TABLE)
+    creates = staged_on != "$".join(_TABLE)
     refused_at_the_declare: lance_namespace.PermissionDeniedError | None = None
 
-    # pylance reports a refused finalize as an OSError; the answer it was given is read back below. A first version a
-    # caller may not create is refused before anything is staged, at the declare.
+    # pylance reports a refused finalize as an OSError, and an index build's as a RuntimeError whose outcome it calls
+    # unknown (measured on pylance 15.0.0); the answer it was given is read back below. A first version a caller may not
+    # create is refused before anything is staged, at the declare.
     try:
         stage(stock)
-    except OSError:
+    except OSError, RuntimeError:
         pass
     except lance_namespace.PermissionDeniedError as refused:
         refused_at_the_declare = refused
 
     after = _opened(stock)
-    assert after.version > 3 if admitted and not creates else after.version == 3, after.version
+    assert after.version > before.version if admitted and not creates else after.version == before.version, after.version
     if admitted:
         assert refused_at_the_declare is None, refused_at_the_declare
-        landed = lance.dataset(namespace_client=stock, table_id=staged_at[0].split("$")) if creates else after
+        landed = lance.dataset(namespace_client=stock, table_id=staged_on.split("$")) if creates else after
         assert landed.version == 1 or not creates, landed.version
         return
-    assert _rows(after) == [(1, "a"), (3, "c"), (4, "d")]
+    assert _rows(after) == rows
     if refused_at_the_declare is not None:
         assert creates and refused_at_the_declare.code == 15, refused_at_the_declare
     else:
-        assert _answer_to_the_staged_commit(served, *staged_at)[:2] == (403, 15)
-    assert _opened(stock).version == 3
+        assert _answer_to_the_staged_commit(served, staged_on, 1 if creates else before.version + 1)[:2] == (403, 15)
+    assert _opened(stock).version == before.version
 
 
 def test_a_protected_table_takes_a_stock_clients_overwrite_as_one_more_version(served: Served) -> None:
@@ -1132,7 +1208,7 @@ def test_index_segments_that_overlap_are_refused_before_any_read_of_their_statis
     every index's statistics, so it refuses the overlap first and names it."""
     stock = _created(served)
     dataset = _opened(stock)
-    overlapping = [dataset.create_index_uncommitted("id", index_type="BTREE", name="id_idx", fragment_ids=[0]) for _ in range(2)]
+    overlapping = [dataset.create_index_uncommitted("id", index_type="BTREE", name="id_idx", replace=True, fragment_ids=[0]) for _ in range(2)]
 
     with contextlib.suppress(OSError):
         lance.LanceDataset.commit(

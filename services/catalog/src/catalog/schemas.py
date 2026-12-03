@@ -18,7 +18,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerialize
 from catalog.core.rows import EventTopic
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.lancekit.features import TableFileFormat
-from lakehouse.records.maintenance_due import CompactionDue, IndexDue
+from lakehouse.records.maintenance_due import CompactionDue, IndexDue, MaintenanceJob
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus
 
 
@@ -482,6 +482,10 @@ class DueTable(BaseModel):
     #: What Lance's planner would rewrite under the winning policy; ``None`` when no compaction is due.
     compaction: CompactionDue | None = None
     indices: list[IndexDue] = Field(default_factory=list)
+    #: Lance's own maintenance jobs that clear what is due, in the order a backend runs them, each naming the table as
+    #: ``table`` does: the job format of Lance's own maintenance skill, which a backend opens through the namespace
+    #: and commits through ``version/create`` (``docs/MAINTENANCE-JOBS.md``).
+    jobs: list[MaintenanceJob] = Field(default_factory=list)
     #: The policy record that governed the evaluation, ``None`` when none matched.
     policy: str | None = None
     evaluated_at: AwareDatetime

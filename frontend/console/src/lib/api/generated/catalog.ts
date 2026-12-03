@@ -5869,6 +5869,28 @@ export interface components {
             deregister_table?: components["schemas"]["DeregisterTableResponse"] | null;
         };
         /**
+         * CompactJob
+         * @description Lance's ``compact``, a ``ReserveFragments`` and a ``Rewrite`` committed through ``version/create``.
+         */
+        CompactJob: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "compact";
+            options?: components["schemas"]["CompactOptions"];
+            /** Table */
+            table: string;
+        };
+        /**
+         * CompactOptions
+         * @description A ``compact`` job's options, Lance's ``CompactionOptions`` names; an unset one is absent, so Lance's own applies.
+         */
+        CompactOptions: {
+            /** Target Rows Per Fragment */
+            target_rows_per_fragment?: number | null;
+        };
+        /**
          * CompactionDue
          * @description What made a table due for a compaction: Lance's own planner, run under the winning policy's fragment size.
          */
@@ -7360,6 +7382,8 @@ export interface components {
             evaluated_at: string;
             /** Indices */
             indices?: components["schemas"]["IndexDue"][];
+            /** Jobs */
+            jobs?: components["schemas"]["MaintenanceJob"][];
             /** Policy */
             policy?: string | null;
             /** Table */
@@ -8025,15 +8049,16 @@ export interface components {
         };
         /**
          * IndexDue
-         * @description One index an optimize is due on: rows it does not cover, or more delta segments than a query should fan out over.
+         * @description One index an optimize is due on: rows it does not cover, or more segments than a query should fan out over or a
+         *     compaction can merge across.
          */
         IndexDue: {
-            /** Deltas */
-            deltas: number;
+            /** Index Type */
+            index_type: string;
             /** Name */
             name: string;
-            /** Num Indices To Merge */
-            num_indices_to_merge?: number | null;
+            /** Segments */
+            segments: number;
             /** Unindexed Rows */
             unindexed_rows: number;
         };
@@ -8454,6 +8479,7 @@ export interface components {
             /** Tables */
             tables: components["schemas"]["DueTable"][];
         };
+        MaintenanceJob: components["schemas"]["CompactJob"] | components["schemas"]["OptimizeIndicesJob"];
         /**
          * ManagedAccessRequest
          * @description Turn managed access on or off for one container.
@@ -8754,6 +8780,30 @@ export interface components {
         };
         /** @enum {string} */
         ObligationState: "open" | "released";
+        /**
+         * OptimizeIndicesJob
+         * @description Lance's ``optimize_indices``, a ``CreateIndex`` committed through ``version/create``.
+         */
+        OptimizeIndicesJob: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "optimize_indices";
+            options: components["schemas"]["OptimizeIndicesOptions"];
+            /** Table */
+            table: string;
+        };
+        /**
+         * OptimizeIndicesOptions
+         * @description An ``optimize_indices`` job's options, ``optimize_indices``' own keywords; an unset one is absent.
+         */
+        OptimizeIndicesOptions: {
+            /** Index Names */
+            index_names: string[];
+            /** Num Indices To Merge */
+            num_indices_to_merge?: number | null;
+        };
         /**
          * PhraseQuery
          * @description PhraseQuery

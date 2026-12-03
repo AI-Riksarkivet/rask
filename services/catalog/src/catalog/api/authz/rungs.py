@@ -551,3 +551,10 @@ STAGED_OPERATION_RELATION: Final[frozendict[str, str]] = frozendict(
         "Overwrite": "can_drop",
     }
 )
+
+
+#: The rung an index update staged at ``version/create`` needs: a ``CreateIndex`` adding only new segments of indices the
+#: table already has, of the same name, fields and type (``optimize_indices``). Lance's own table maintenance counts it
+#: maintenance, beside the compaction it must precede ([[LH-632]]), so a writer or a maintainer stages it; a new index, an
+#: index replaced by another type and a drop stay the writer's ``CreateIndex``.
+INDEX_UPDATE_RELATION: Final = "can_create_version"

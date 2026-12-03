@@ -876,7 +876,12 @@ governing their data. The project-scoped surface is the console's project page, 
   version expiry (`cleanup_old_versions`, tags EXEMPT), trash purge, each table's orphan check and cross-store reconcile, and
   writes the DUE LIST: one record per table that needs compacting or an index optimize, under `_maintenance_due/` on
   the control root (`lakehouse.records.maintenance_due`). The catalog lists the records on `GET /management/v1/maintenance/due` to
-  a caller holding `can_maintain`; the list is advisory. **Maintenance is driven by commits** (ADR 0198 and its
+  a caller holding `can_maintain`; the list is advisory. Each record carries `jobs`, Lance's own job format
+  (`lance-table-maintenance`'s `{table, operation, options}`) in the order Lance needs ([[LH-632]],
+  `maintenance.services.due.due_jobs`): the due indices' `optimize_indices` (with `num_indices_to_merge` where segments
+  must merge), then `compact`, then an `optimize_indices` of each index a compaction leaves behind
+  (`LEFT_BEHIND_BY_COMPACTION`: ZoneMap, BloomFilter, RTree, Fm), never a cleanup. The contract a backend follows is
+  `docs/MAINTENANCE-JOBS.md`; `make maintain-due` is the by-hand backend. **Maintenance is driven by commits** (ADR 0198 and its
   2026-11-09 amendment): a table is passed when it changes or its time comes, never on a whole-estate clock. Its work is tasks on a NATS JetStream
   work queue (`maintenance.services.queue`): one per subject on `MAINTENANCE_TASKS` (`maintenance.task.<kind>.<uuid>`; a
   guarded publish, `Nats-Expected-Last-Subject-Sequence: 0`, refuses a second while one is queued or in flight), and its
@@ -1258,8 +1263,12 @@ governing their data. The project-scoped surface is the console's project page, 
   by count; `require_compactable`), and both need `can_maintain` and no writer rung (ADR 0174): the `maintainer` rung,
   which an owner holds and the grant doors hand a job's own identity (`manage_grants`, or a maintainer holding
   `pass_grants`), with `reader` to read what it rewrites; a service account is never an owner (LH-433). The
-  bring-your-own compaction job compacts each table the due list names it this way. A `CreateIndex` (a build or
-  an `optimize_indices`) needs the writer rung, changes no data, and each new segment lives under the table's own
+  bring-your-own compaction job compacts each table the due list names it this way. A `CreateIndex` changes no data
+  and needs the writer rung, except an UPDATE of indices the table already has, which a maintainer may stage too
+  (`INDEX_UPDATE_RELATION`, `can_create_version`, [[LH-632]]): every index it adds keeps the name, fields and type url
+  of an index the version it follows has, and every segment it removes is theirs
+  (`managed_versions.updates_existing_indices`, what every `optimize_indices` commits, measured on pylance 15.0.0); a
+  new index, a retyped one and a drop stay the writer's. Each new segment lives under the table's own
   `_indices/<uuid>/` with its declared files present and the index opening. A compaction of a table a registered clone
   reads is judged as any other: the clone's tag keeps the version it reads, whatever the compaction and the cleanup
   after it remove (ADR 0198 §1, `lakehouse.records.clone_sources`). The register door takes that tag,
@@ -1476,7 +1485,7 @@ governing their data. The project-scoped surface is the console's project page, 
   warehouse cascade (`warehouse_removal.detach_table` before the deregister, so a failed delete leaves the table for the re-issue;
   `warehouse_removal.forget_trashed` before the record) and a create's undo. A cascade keeping its bucket keeps the directories. Pinned by
   `tests/integration/test_a_data_bases_bytes_are_reclaimed.py`.
-- **Maintenance never asks `stats.index_stats`** ([[LH-575]]). `index_health.due_indices` reads each index's segments off
+- **Maintenance never asks `stats.index_stats`** ([[LH-575]]). `index_health.user_indices` reads each index's segments off
   `describe_indices()` and each fragment's live rows off its manifest entry (physical rows less its deletion file's
   count), which equal `index_stats`' `num_unindexed_rows` and `num_indices` (measured on pylance 13.0.0 on a covering
   BTREE, a BTREE after an append, one whose unindexed fragment lost rows to a delete, and an IVF_FLAT after optimizes and

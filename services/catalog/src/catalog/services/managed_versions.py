@@ -19,7 +19,7 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import lance
 import pyarrow as pa
@@ -53,6 +53,10 @@ from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.records import base_registry, commit_records, commit_turns, file_identities
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
+
+
+if TYPE_CHECKING:
+    from lance.lance.indices import IndexDescription
 
 
 log = logging.getLogger(__name__)
@@ -150,6 +154,9 @@ class StagedVersion(BaseModel):
     max_fragment_id: int | None = None
     #: The staged manifest's ``next_row_id``, ``None`` when it states none.
     next_row_id: int | None = None
+    #: A ``CreateIndex`` that only updates indices the table already has (:func:`updates_existing_indices`): what
+    #: ``optimize_indices`` commits, which a maintainer may stage as well as a writer.
+    updates_existing_indices: bool = False
 
     @property
     def creates(self) -> bool:
@@ -264,6 +271,11 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
         _discard(location, so, detached_id, finalize_id)
         raise InvalidInputError(f"commit refused: the staged manifest is version {stated}, the request names {request.version}")
     properties = dict(transaction.transaction_properties or {})
+    updates = (
+        operation == "CreateIndex"
+        and latest >= 1
+        and updates_existing_indices(transaction.operation, _indices_at(location, so, latest, discard=(detached_id, finalize_id)))
+    )
     return StagedVersion(
         location=location,
         table_location=ref.table_location,
@@ -279,7 +291,45 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
         read_version=transaction.read_version,
         max_fragment_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.MAX_FRAGMENT_ID_FIELD),
         next_row_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.NEXT_ROW_ID_FIELD),
+        updates_existing_indices=updates,
     )
+
+
+def updates_existing_indices(operation: lance.LanceOperation.BaseOperation, existing: Sequence[IndexDescription]) -> bool:
+    """Whether a ``CreateIndex`` only updates indices the table already has: it adds at least one index, each keeps the
+    name, fields and type (its details' type url) of one of ``existing``, the indices of the version it follows, and
+    every segment it removes is one of those indices'. That is the shape of every ``optimize_indices``, whether it
+    appends a segment, merges segments or retrains (measured on pylance 15.0.0, 2026-12-03). A new index adds a new
+    name, an index replaced by another type changes its type url, and a drop adds nothing, so each stays a writer's.
+    """
+    if not isinstance(operation, lance.LanceOperation.CreateIndex) or not operation.new_indices:
+        return False
+    added, removed = operation.new_indices, operation.removed_indices
+    kept = {(index.name, tuple(index.fields), index.type_url): {segment.uuid for segment in index.segments} for index in existing}
+    named: set[str] = set()
+    for index in added:
+        details = index.index_details
+        key = (index.name, tuple(index.fields), details[0] if details else None)
+        if key not in kept:
+            return False
+        named.add(index.name)
+    segments = {uuid for (name, _, _), uuids in kept.items() if name in named for uuid in uuids}
+    return all(index.uuid in segments for index in removed)
+
+
+def _indices_at(location: str, so: StorageOptions, version: int, *, discard: tuple[int, int]) -> list[IndexDescription]:
+    """The indices of the ref at ``version``, the one a staged version follows. A store that does not answer discards both
+    planted versions and is unavailable; a version that does not open is the catalog's ([[LH-471]], as :func:`_latest_version`)."""
+    try:
+        return list(open_dataset(location, version=version, storage_options=so.in_clear() or None, session=shared_lance_session()).describe_indices())
+    except (OSError, ValueError) as exc:
+        _discard(location, so, *discard)
+        if reads_as_store_outage(exc):
+            raise ServiceUnavailableError("the object store did not answer reading the indices of the version a commit follows") from exc
+        raise InternalError(f"commit refused: the table's version {version} does not open: {exc}") from exc
+    except BaseException:
+        _discard(location, so, *discard)
+        raise
 
 
 def _staged_manifest(location: str, so: StorageOptions, staged: str, *, manifest_path: str) -> bytes:

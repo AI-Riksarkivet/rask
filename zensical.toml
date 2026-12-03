@@ -32,6 +32,7 @@ nav = [
       { "Architecture & Status" = "ARCHITECTURE.md" },
       { "End-to-End Flow" = "FLOW.md" },
       { "Data Contract" = "DATA-CONTRACT.md" },
+      { "Maintenance Jobs" = "MAINTENANCE-JOBS.md" },
       { "Decisions" = [
         { "Index" = "adr/README.md" },
         { "Accepted and amended" = [
