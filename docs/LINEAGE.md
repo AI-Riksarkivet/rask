@@ -53,7 +53,9 @@ may not see is left out with every link that touches it, and the answer says `co
 
 A walk answers at most 500 tables; `complete` is also false when it stopped at the depth asked or at 500 tables with
 more beyond. A table reached only through a table the reader may not see carries `via_hidden: true` and no depth, and
-nothing of the hidden table is disclosed. The catalog's erasure verification walks the same rows, every declared input
+nothing of the hidden table is disclosed. The console's table page draws the `upstream` and `downstream` answers on its
+Lineage tab, as the signed-in reader is answered, with a dashed edge to a `via_hidden` table and a line saying when an
+answer is incomplete. The catalog's erasure verification walks the same rows, every declared input
 among them, to the last table (ADR 0178, ADR 0183).
 
 ## The commit feed

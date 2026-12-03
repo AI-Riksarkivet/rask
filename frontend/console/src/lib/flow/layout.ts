@@ -1,5 +1,6 @@
 /**
- * Layered layout for a directed graph: the console's one placer, which the access graphs lay out with.
+ * Layered layout for a directed graph: the console's one placer, which the access graphs and a
+ * table's lineage lay out with.
  *
  * **Why not a force layout.** These graphs carry direction (subjects on the left, the resources they
  * reach on the right). A force simulation treats edges as springs and has no notion of direction, so
@@ -39,13 +40,22 @@ export interface Placed {
 	y: number;
 }
 
-/** Card pitch — the dataset and job cards are 200px wide and ~64px tall. */
-const COL_W = 240;
-const ROW_H = 110;
+/** The default pitch: cards 200px wide and about 64px tall. */
+const CARD_COL_W = 240;
+const CARD_ROW_H = 110;
 const X0 = 30;
 const Y0 = 40;
 /** Sweeps of the barycentre heuristic. Four is the usual point of diminishing returns. */
 const SWEEPS = 4;
+
+/**
+ * The distance between columns and between rows. A graph whose edges carry labels widens its columns,
+ * so a label sits between two cards rather than over them.
+ */
+interface Pitch {
+	column?: number;
+	row?: number;
+}
 
 /**
  * Positions for every node, keyed by id.
@@ -57,7 +67,10 @@ export function layout(
 	ids: string[],
 	edges: readonly LayoutEdge[],
 	depthOf: (id: string) => number,
+	pitch: Pitch = {},
 ): Map<string, Placed> {
+	const COL_W = pitch.column ?? CARD_COL_W;
+	const ROW_H = pitch.row ?? CARD_ROW_H;
 	const placed = new Map<string, Placed>();
 	const degree = new Map<string, number>(ids.map((id) => [id, 0]));
 	for (const e of edges) {

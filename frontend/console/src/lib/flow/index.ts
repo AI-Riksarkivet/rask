@@ -8,7 +8,7 @@
  *   its first paint with nothing measured (the project hierarchy draws with it). Deliberately NOT
  *   `GraphCanvas` with props off: that one's hooks need a live canvas, and this has none.
  * - `layout` — the SYNCHRONOUS layered barycentre placer, generic coordinates math the access graphs
- *   share. It implements the first three phases of Sugiyama and stops before coordinate assignment.
+ *   and a table's lineage share. It implements the first three phases of Sugiyama and stops before coordinate assignment.
  * - `FlowAutoFit` — the one surviving copy (`maxZoom: 1`).
  *
  * `./styles.css` is the vendor sheet's `--xy-*` theme mapped onto the OKLCH tokens — imported per page

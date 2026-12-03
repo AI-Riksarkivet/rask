@@ -95,14 +95,23 @@ panel's width.
 **A table's and a namespace's tabs.** A table has Overview, Preview, Versions (the commit log, its tags and branches as
 Lance has them: each tag with the version, and the branch, it names, and no tag name treated specially; under the
 branches, the deleted ones the catalog still keeps, each with its deadline and a restore, `fetchDeletedBranches` and
-`restoreTableBranch`, ADR 0229), Connect and
+`restoreTableBranch`, ADR 0229), Lineage, Connect and
 Access; a namespace has Overview, Connect and Access; a project's page and a warehouse's page each carry an Access
 section (list, grant and revoke at their own `access/*` doors, which have no check or graph door). A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
 columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds
 none and that its owner sets one at the `contract/set` door; the console writes no contract, and a refused read is one
-line. Both Overviews hold the object's labels
+line. A table's Lineage (`#lib/data/TableLineage.svelte`, ADR 0231) draws what the catalog's
+`GET /management/v1/table/{id}/upstream` and `/downstream` answer the reader (`fetchTableLineage`, one read per
+direction at the depth picked, 1 to 20) as one `GraphCanvas`: the tables it was written from on the left, those written
+from it on the right, each a link to its own page while it stands, each edge labelled with the newest commit that
+declared it (job or operation, version, run, time). `lineageGraph` (`#lib/data/lineage.ts`) maps the two answers to
+nodes and edges: a `via_hidden` table no visible link leads towards the page's table gets a dashed edge saying it passes
+through a table the reader cannot see, in a band below the rest, and nothing of the hidden table is drawn. `complete:
+false` from either door is said in one line, an empty answer in words, and a door's failure (403, 404, 429, 503) as one
+line beside what the other door answered. Nothing else in the console reads provenance: a version's run
+(`/provenance`) is not shown on the Versions tab. Both Overviews hold the object's labels
 (`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips and, for whoever the catalog lets label it, an add form offering the
 `available` definitions its own `labels/describe` answers, so an owner who is no member of the project can label. A
 project's page defines its labels (`ProjectLabels.svelte`); the Tables and Namespaces lists carry a labels column and a

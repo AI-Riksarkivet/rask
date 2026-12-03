@@ -30,6 +30,7 @@ import {
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import { PolicyDescribeSchema, PolicyResponseSchema, type Policy } from '#lib/policies.ts';
 import { ContractResponseSchema, type ContractResponse } from '../contract';
+import { LINEAGE_MAX_DEPTH, TableLineageSchema, type TableLineage } from '../lineage';
 // Transport: the console's catalog door, `#lib/doors`.
 // The catalog TABLE-LIFECYCLE plane, declared with `query`/`command`: one named function per door, each
 // answering the shared `ApiResult` union, so no call site indexes a door by a client-supplied string.
@@ -130,6 +131,22 @@ export const fetchTableContract = query(
 		parsed(
 			await catalogJSON(`/management/v1/table/${enc(table)}/contract/describe`, { method: 'POST' }),
 			ContractResponseSchema,
+		),
+);
+
+/** What the table was written from (`upstream`) or what was written from it (`downstream`), within
+ *  `depth` links, as the catalog answers the reader: each other table judged on its own grant, read at
+ *  `can_get_metadata` on the table (ADR 0231). */
+export const fetchTableLineage = query(
+	v.object({
+		table: v.string(),
+		direction: v.picklist(['upstream', 'downstream']),
+		depth: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LINEAGE_MAX_DEPTH)),
+	}),
+	async ({ table, direction, depth }): Promise<ApiResult<TableLineage>> =>
+		parsed(
+			await catalogJSON(`/management/v1/table/${enc(table)}/${direction}?depth=${depth}`),
+			TableLineageSchema,
 		),
 );
 

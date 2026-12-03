@@ -33,6 +33,7 @@
 	import DetailTabs from './DetailTabs.svelte';
 	import { fmtBytes } from './history';
 	import TableHistory from './TableHistory.svelte';
+	import TableLineage from './TableLineage.svelte';
 	import ObjectLabels from './ObjectLabels.svelte';
 	import TableContract from './TableContract.svelte';
 	import TablePreview from './TablePreview.svelte';
@@ -52,10 +53,11 @@
 
 	// The FGA view lives on an Access TAB (overview stays the default), and the overview carries the
 	// table's labels and its data contract. Preview shows rows; Versions is the commit log with its tags and
-	// branches; Connect is how a pipeline reaches the table.
+	// branches; Lineage is what it was written from and what was written from it; Connect is how a
+	// pipeline reaches the table.
 	// `?tab=` deep-links a tab (the registry drawer's "access" jump uses it) and the tab bar now WRITES it,
 	// so a tab is linkable, reload-stable and back-button-able.
-	const TABS = ['overview', 'preview', 'versions', 'connect', 'access'];
+	const TABS = ['overview', 'preview', 'versions', 'lineage', 'connect', 'access'];
 	/** The platform's metadata keys: the catalog answers them and refuses a caller's write of one. */
 	const RESERVED_PREFIX = 'rask.';
 	// DERIVED from the URL, not mirrored into it: the tab is a linkable, reload-stable, back-button-able
@@ -269,6 +271,11 @@
 					currentVersion={detail.describe.version ?? null}
 					onchange={load}
 				/>
+			{/key}
+		{:else if tab === 'lineage'}
+			<!-- Keyed by table: a navigation to a table the graph links remounts it, so its depth resets. -->
+			{#key table}
+				<TableLineage {table} />
 			{/key}
 		{:else if tab === 'connect'}
 			<ConnectSnippets id={table} kind="table" />
