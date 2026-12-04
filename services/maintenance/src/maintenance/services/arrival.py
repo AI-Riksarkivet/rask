@@ -12,7 +12,10 @@ also carries the catalog's lifecycle markers, and maps each event to at most one
   the same delay, which an undrop needs: it announces the table before it clears the trash record, and a pass that read
   the record in between would end the table's schedule.
 * A **drop** (``drop_table``) queues the trash task of the table's uuid (:mod:`maintenance.services.trash_task`), which
-  holds itself until the record's release, or ends at once when the drop filed no record.
+  holds itself until the record's release, or ends at once when the drop filed no record. The catalog announces a drop
+  as OpenLineage's ``DatasetEvent``, as it does every change that committed no rows: the event has no run, and its
+  ``dataset`` carries the operation and the table's uuid. A drop is the one such event the lane acts on, since a change
+  that committed no rows leaves a pass nothing to look at.
 * A declaration, a deregistration and a rename move no bytes and keep the table's uuid and location, so they are
   acknowledged untouched, and so is maintenance's own run (``expire_versions``), which the pass that emitted it has already
   followed with the table's next schedule. A declared table's first pass comes with its first commit.
@@ -102,6 +105,8 @@ def lane_task(event: object) -> LaneTask | None:
     """
     if not isinstance(event, dict):
         return None
+    if isinstance(dataset := event.get("dataset"), dict):
+        return _dropped(dataset)
     run = event.get("run")
     facets = run.get("facets") if isinstance(run, dict) else None
     lance = facets.get(LANCE_FACET) if isinstance(facets, dict) else None
@@ -116,6 +121,16 @@ def lane_task(event: object) -> LaneTask | None:
     if (location := _location_of(output)) is None:
         return None
     return LaneTask(kind="table", uuid=uuid, location=location)
+
+
+def _dropped(dataset: dict[str, Any]) -> LaneTask | None:
+    """The trash task a ``DatasetEvent`` asks for when its ``dataset`` is a dropped table naming its uuid, or ``None``."""
+    facets = dataset.get("facets")
+    lance = facets.get(LANCE_FACET) if isinstance(facets, dict) else None
+    if not isinstance(lance, dict) or lance.get("operation") != _DROP:
+        return None
+    uuid = dataset_uuids(dataset).table_uuid
+    return LaneTask(kind="trash", uuid=uuid) if uuid is not None and is_canonical_uuid(uuid) else None
 
 
 def _first_output(event: dict[str, Any]) -> dict[str, Any] | None:

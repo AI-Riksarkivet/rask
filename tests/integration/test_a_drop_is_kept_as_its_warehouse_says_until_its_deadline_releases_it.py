@@ -33,6 +33,7 @@ from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
 from maintenance.core.config import get_settings as maintenance_settings
+from maintenance.services.arrival import Arrivals
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
 from maintenance.services.trash_task import run_trash_task
@@ -321,6 +322,25 @@ def test_a_recoverable_drop_landed_inside_a_warehouses_delete_is_ended_by_the_de
     assert (stopped.status_code != 200, standing, estate.record(dropped) is not None) == (True, 200, True), stopped.text
     deleted = estate.catalog.delete(f"/management/v1/warehouses/wh-{suffix}?cascade=true")
     assert (deleted.status_code, estate.record(dropped)) == (200, None), deleted.text
+
+
+@pytest.mark.parametrize("profile", [pytest.param(None, id="recoverable"), pytest.param({"mode": "hard"}, id="destroying")])
+def test_the_announcement_a_drop_owes_queues_its_trash_task_on_the_commit_lane(estate: _Estate, profile: dict[str, Any] | None) -> None:
+    """The commit lane is handed the event the catalog owed for the drop, as its relay publishes it, and queues the
+    table's trash task from it: a destroyed table's bytes go when that task runs, not at the next hourly audit."""
+    raw = estate.warehouse(f"wh-{uuid.uuid4().hex[:6]}", "raw", profile)
+    dropped = estate.create_table(f"{raw}$t")
+    estate.post(f"/v1/table/{raw}$t/drop")
+    with psycopg.connect(estate.database_url) as reader:
+        owed = reader.execute(
+            "SELECT body FROM rask.events_owed WHERE topic = 'lineage' AND body LIKE %s AND body LIKE '%%drop_table%%'", (f"%{dropped}%",)
+        ).fetchall()
+    ((announcement,),) = owed
+    queue = residue_task.RecordingQueue()
+
+    answer = asyncio.run(Arrivals(maintenance_settings(), cast(TaskQueue, queue), secrets=None).hold_task(announcement.encode()))
+
+    assert (answer, queue.queued) == ("held", [Task(kind="trash", uuid=dropped)])
 
 
 def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_record_alone(
