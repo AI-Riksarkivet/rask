@@ -188,8 +188,10 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
     parent = _options(reclaim.store, *reclaim.parent)
 
     def _ended(_request: httpx.Request) -> httpx.Response:
+        # As the catalog's release ends a table (`catalog.services.object_endings`): its records, its row, its fence last.
         object_records.end_object_records(f"s3://{reclaim.control}", parent, "table", uuid=reclaim.uuid)
         seeding.end_trash(postgres_database.url, reclaim.uuid)
+        object_records.end_history_fence(f"s3://{reclaim.control}", parent, uuid=reclaim.uuid)
         return httpx.Response(200, json={"tuples_revoked": 0})
 
     with respx.mock() as door:
