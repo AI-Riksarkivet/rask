@@ -115,7 +115,6 @@ class _Estate:
         self.models = f"{self.root}/models/"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3 = _s3(url)
-        self.registry = base_registry.BaseRegistry(control_root=self.root, storage_options=self.key)
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         self.victim = self.create("lance_catalog$db$victim", fragments=3)
         self.bystander = self.create("lance_catalog$db$bystander", fragments=3)
@@ -234,19 +233,8 @@ def _refused(resp: Any, code: int) -> None:  # noqa: ANN401 — an httpx.Respons
     assert resp.json()["code"] == code, resp.text
 
 
-class _ThrottledRecords:
-    """An S3 client whose every GET under ``_bases/`` answers SlowDown: the store failing, not the record."""
-
-    def __init__(self, inner: S3Client) -> None:
-        self._inner = inner
-
-    def get_object(self, **request: Unpack[GetObjectRequestTypeDef]) -> object:
-        if "_bases/" in request["Key"]:
-            raise ClientError({"Error": {"Code": "SlowDown", "Message": "Please reduce your request rate."}}, "GetObject")
-        return self._inner.get_object(**request)
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._inner, name)
+def _unanswered(_database: Database, _location: str) -> base_registry.BaseRecord | None:
+    raise ServiceUnavailableError("the catalog's database did not answer")
 
 
 def _maintained_through(client: TestClient, estate: _Estate, token_file: Path) -> DatasetResult:
@@ -341,9 +329,9 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     _refused(estate.client.post("/v1/table/lance_catalog$db$marked/describe", params={"vend_credentials": "true"}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$marked/query", json=_QUERY), _INVALID_TABLE_STATE)
 
-    # A store failing under the record the judge must read: a typed, retryable 503, and the pass stops as a failure.
-    real_client = storage_client.s3_client
-    monkeypatch.setattr(storage_client, "s3_client", lambda *args, **kwargs: _ThrottledRecords(real_client(*args, **kwargs)))
+    # The catalog's database not answering the record the judge must read: a typed, retryable 503, and the pass stops as
+    # a failure.
+    monkeypatch.setattr(base_registry, "read_base_record", _unanswered)
     unjudged = catalog.post("/management/v1/table/lance_catalog$db$attacker/credentials")
     assert unjudged.status_code == 503 and unjudged.json()["title"] == "ServiceUnavailableError", unjudged.text
     stopped = _maintained_through(catalog, estate, tmp_path / "rask-catalog-token")
@@ -661,11 +649,11 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
     finished = _finished_by_maintenance(estate)
 
     assert ([ending.split("/")[0] for ending in finished.finished], finished.refused) == ([clone_ending_records.digest_of(clone)], {}), finished
-    recorded = base_registry.read_base_record(estate.registry, clone) is not None
+    recorded = base_registry.read_base_record(estate.maintenance_database, clone) is not None
     assert (clone_ending_records.stands_at(root, clone), _clone_tags(estate, raw), recorded) == (False, [], True)
     if not path.endswith("/deregister"):
         residue_task.reclaim(estate.client, estate.maintenance_database, estate.database_url, clone_uuid, estate.maintenance(catalog_url=CATALOG_URL))
-        assert base_registry.read_base_record(estate.registry, clone) is None, "the clone's base record outlived its bytes"
+        assert base_registry.read_base_record(estate.maintenance_database, clone) is None, "the clone's base record outlived its bytes"
     destroyed = estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", params={"purge": "true"}, json={})
     assert destroyed.status_code == 200, destroyed.text
 
@@ -1020,7 +1008,7 @@ def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_pur
 
     finished = _finished_by_maintenance(estate)
 
-    recorded = base_registry.read_base_record(estate.registry, clone) is not None
+    recorded = base_registry.read_base_record(estate.maintenance_database, clone) is not None
     held = seeding.table_at(estate.database_url, clone)
     assert (len(finished.finished), recorded, held is not None, clone_ending_records.standing(_control_root(estate)), _clone_tags(estate, raw)) == (
         1,
@@ -1161,7 +1149,7 @@ def test_a_late_end_of_a_former_clone_keeps_the_tag_of_the_clone_there_now(estat
     the table that held the location before, landing late, leaves that tag while the location's claim names the clone."""
     raw, clone = _registered_clone(estate)
 
-    released = base_registry.release_clone_sources(estate.registry, app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID)
+    released = base_registry.release_clone_sources(app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID, storage_options=estate.key)
 
     assert (released, clone_sources.tag_of(clone) in estate.open(raw).tags.list()) == ([], True)
 
@@ -1172,9 +1160,9 @@ def test_a_late_end_of_a_former_clone_keeps_the_record_of_the_clone_there_now(es
     names the tags its own end deletes."""
     _, clone = _registered_clone(estate)
 
-    forgotten = base_registry.forget_base_record(estate.registry, app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID)
+    forgotten = base_registry.forget_base_record(app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID, storage_options=estate.key)
 
-    assert (forgotten, base_registry.read_base_record(estate.registry, clone) is not None) == (False, True)
+    assert (forgotten, base_registry.read_base_record(estate.maintenance_database, clone) is not None) == (False, True)
 
 
 @pytest.mark.parametrize("tag_kept", [pytest.param(False, id="the-tag-released"), pytest.param(True, id="a-tag-the-store-keeps")])
@@ -1297,7 +1285,9 @@ def test_a_registration_that_does_not_finish_leaves_its_clone_tags_to_the_finish
         # The row the dead registration attached stands without the tags the finish released: a register asked again
         # writes no record naming a source whose version nothing keeps ([[LH-576]]).
         retried = estate.client.post("/v1/table/lance_catalog$db$served/register", json={"location": "served"})
-        assert ((retried.status_code, retried.json().get("code")), base_registry.read_base_record(estate.registry, served)) == ((409, 5), None), retried.text
+        assert ((retried.status_code, retried.json().get("code")), base_registry.read_base_record(estate.maintenance_database, served)) == ((409, 5), None), (
+            retried.text
+        )
 
 
 def _registered(estate: _Estate, table: str, location: str) -> str:
@@ -1312,7 +1302,7 @@ def _registered(estate: _Estate, table: str, location: str) -> str:
         enable_stable_row_ids=True,
     )
     assert estate.client.post(f"/v1/table/{table}/register", json={"location": location}).status_code == 200
-    record = base_registry.read_base_record(estate.registry, uri)
+    record = base_registry.read_base_record(estate.maintenance_database, uri)
     assert record is not None and [entry.role for entry in record.entries] == [base_registry.BaseRole.DATA], f"precondition: {record}"
     return uri
 
@@ -1333,7 +1323,7 @@ def _purge_expired(estate: _Estate, table: str, location: str, *, database: Data
     )
     settings = estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL)
     with catalog_doors(estate.client):
-        out = asyncio.run(purge.purge_expired_trash(settings, database=database, report=report, control_root=estate.root, data_roots={estate.root}))
+        out = asyncio.run(purge.purge_expired_trash(settings, database=database, report=report, data_roots={estate.root}))
     assert [record.id for record in out.purged] == [table], f"precondition: the purge reclaimed {table}: {out}"
 
 
@@ -1424,7 +1414,9 @@ def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Da
         estate.open(location).create_branch("work")
         vend = estate.client.post(f"/management/v1/table/{quote(named, safe='$')}/credentials", params={"branch": "work"})
         assert vend.status_code == 200, f"{named!r} at {location!r}: {vend.status_code} {vend.text}"
-        assert base_registry.read_base_record(estate.registry, location) is not None, f"{named!r}: the register door wrote no record for {location!r}"
+        assert base_registry.read_base_record(estate.maintenance_database, location) is not None, (
+            f"{named!r}: the register door wrote no record for {location!r}"
+        )
 
     maintenance = estate.maintenance(catalog_url=CATALOG_URL)
     dropped = _registered(estate, "lance_catalog$db$dropped", "dropped")
@@ -1438,8 +1430,8 @@ def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Da
         residue_task.reclaim(estate.client, maintenance_database, estate.database_url, left, maintenance)
     purged = _registered(estate, "lance_catalog$db$purged", "purged")
     assert estate.client.post("/v1/table/lance_catalog$db$purged/drop").status_code == 200, "a recoverable drop, which keeps the record for an undrop"
-    assert base_registry.read_base_record(estate.registry, purged) is not None, "precondition: the recoverable drop kept the record"
+    assert base_registry.read_base_record(estate.maintenance_database, purged) is not None, "precondition: the recoverable drop kept the record"
     _purge_expired(estate, "lance_catalog$db$purged", purged, database=maintenance_database)
 
     for destroyed in (dropped, cascaded, purged):
-        assert base_registry.read_base_record(estate.registry, destroyed) is None, f"{destroyed} left its base record behind"
+        assert base_registry.read_base_record(estate.maintenance_database, destroyed) is None, f"{destroyed} left its base record behind"

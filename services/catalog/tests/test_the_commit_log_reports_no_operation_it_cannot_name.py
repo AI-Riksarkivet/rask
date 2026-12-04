@@ -53,7 +53,7 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
         cast(Any, None),
         judged(store, catalog_pool),
         ResolvedTable(segments=["db", "t"], location=uri),
-        judge=record_judge(store),
+        judge=record_judge(catalog_pool),
         file_commit=None,
         database=catalog_pool,
     )

@@ -213,7 +213,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     )
 
     with catalog_doors(estate.client):
-        out = asyncio.run(purge_expired_trash(settings, database=maintenance_database, report=report, control_root=estate.root, data_roots={estate.root}))
+        out = asyncio.run(purge_expired_trash(settings, database=maintenance_database, report=report, data_roots={estate.root}))
 
     assert out.refused == [], out.refused
     assert [(purged.id, purged.bytes_deleted, purged.files_deleted) for purged in out.purged] == [(table, sum(held.values()), len(held))]
@@ -225,8 +225,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     assert seeding.read_policy(catalog_database.url, "table", policy_uuid) is None, "the policy outlived the table it governed"
     stamped = maintenance_policies.read_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location)
     assert stamped is None, "the table's maintenance stamp outlived it"
-    registry = base_registry.BaseRegistry(control_root=estate.root, storage_options=estate.key)
-    assert base_registry.read_base_record(registry, location) is None, "the table's base record outlived its bytes"
+    assert base_registry.read_base_record(maintenance_database, location) is None, "the table's base record outlived its bytes"
 
 
 @pytest.mark.parametrize("name", _NAMES)

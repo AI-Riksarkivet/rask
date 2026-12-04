@@ -39,7 +39,6 @@ from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_segments, store_of
 from lakehouse.records import clone_sources, table_rows, trash
-from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 from lakehouse.records.data_directories import directories_to_end, directory_uri
 from lakehouse.records.table_rows import TableRow
@@ -118,7 +117,6 @@ def end_refusal(settings: CatalogStore, database: Database, record: TrashRecord,
     warehouse whose bucket went before its trash leaves one: no undrop restores what is not there.
 
     Raises:
-        UnreadableBaseRecordError: The table's base record exists and cannot be read.
         OSError: The store refused, or could not be reached for, a listing.
         ServiceUnavailableError: The catalog's database did not answer.
     """
@@ -149,22 +147,16 @@ def release_refusal(record: TrashRecord) -> str | None:
     return f"the record is short of its deadline {record.expires_at}, so it is still an undrop's"
 
 
-def scope_of(settings: CatalogStore, database: Database, record: TrashRecord, *, uuid: str) -> ReclaimScope:
+def scope_of(database: Database, record: TrashRecord, *, uuid: str) -> ReclaimScope:
     """What the purge of ``record`` deletes: its table's bytes at its location, and in the data directories its row
     holds ([[LH-286]], :func:`lakehouse.records.data_directories.directories_to_end`).
 
     Raises:
-        UnreadableBaseRecordError: The table's base record exists and cannot be read.
-        StorageError: The store refused a read of the record, or did not answer it.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     location = record.location
-    directories = directories_to_end(_registry(settings), database, location, uuid=uuid)
+    directories = directories_to_end(database, location, uuid=uuid)
     return ReclaimScope(location=location, data_directories=tuple(directory_uri(directory) for directory in directories))
-
-
-def _registry(settings: CatalogStore) -> BaseRegistry:
-    return BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
 
 
 def _place_refusal(location: str, holder: TableRow | None, *, uuid: str) -> str | None:
@@ -191,5 +183,5 @@ def _objects_held(settings: CatalogStore, database: Database, record: TrashRecor
     """How many objects the record's location, in both spellings, and the data directories its row holds still hold."""
     so = settings.storage_options()
     location = record.location
-    directories = directories_to_end(_registry(settings), database, location, uuid=uuid)
+    directories = directories_to_end(database, location, uuid=uuid)
     return len(objects_at(location, so)) + sum(len(list_under(directory_uri(directory), so)) for directory in directories)

@@ -230,7 +230,7 @@ async def _converge_the_base_record(registration: Registration, registered: str,
                 table_bases.entries_for_registration,
                 registered,
                 facts.bases,
-                registry=registration.context.registry,
+                database=registration.context.database,
                 configured=registration.context.configured,
                 data_allowlist=registration.context.data_allowlist,
                 clone=clone,
@@ -255,7 +255,7 @@ async def _converge_the_base_record(registration: Registration, registered: str,
         held = True
     if held:
         return
-    await run_in_threadpool(base_registry.claim_bases, registration.context.registry, registered, entries)
+    await run_in_threadpool(base_registry.claim_bases, registration.context.database, registered, entries)
     log.info("register_converged_base_record", extra={"table": registration.id, "location": registered})
 
 

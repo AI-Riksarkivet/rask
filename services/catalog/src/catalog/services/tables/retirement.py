@@ -204,9 +204,8 @@ class _BeforeRemoval[T]:
     """What a destroying drop does once its table's bytes are judged, right before the row goes, and what it then knows:
     what the mark's transaction owed, whether the location holds a dataset, and the clone's ending it filed."""
 
-    def __init__(self, held: HeldDrop, registry: base_registry.BaseRegistry, owe: Callable[[AsyncSession], Awaitable[T]]) -> None:
+    def __init__(self, held: HeldDrop, owe: Callable[[AsyncSession], Awaitable[T]]) -> None:
         self._held = held
-        self._registry = registry
         self._owe = owe
         self.marked: list[T] = []
         self.holds_a_dataset = True
@@ -220,7 +219,7 @@ class _BeforeRemoval[T]:
         # door or, when that fails, by maintenance's audit.
         held = self._held
         found = clone_endings.file_ending(
-            self._registry, held.claims, held.location, table=held.canonical, forget_record=True, door=held.dropping.door, filing=held.dropping.drop
+            held.claims, held.location, table=held.canonical, forget_record=True, door=held.dropping.door, filing=held.dropping.drop
         )
         try:
             self.marked.append(held.database.write_blocking(partial(held.mark, residue=True, owe=self._owe)))
@@ -249,8 +248,7 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
             named another location.
     """
     dropping = held.dropping
-    registry = base_registry.BaseRegistry(control_root=held.settings.registry_root, storage_options=held.settings.storage_options())
-    before = _BeforeRemoval(held, registry, owe)
+    before = _BeforeRemoval(held, owe)
     destroying = partial(
         destroy.destroy_table,
         held.ns,
@@ -283,7 +281,7 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
         raise
     if before.holds_a_dataset:
         return await _leave_for_the_purge(held, before.ending, response), before.marked[0]
-    await _end_destroyed(held, registry, before.ending)
+    await _end_destroyed(held, before.ending)
     return response, before.marked[0]
 
 
@@ -304,13 +302,14 @@ async def _leave_for_the_purge(held: HeldDrop, ending: CloneEnding | None, respo
     return response.model_copy(update={"transaction_id": tracked})
 
 
-async def _end_destroyed(held: HeldDrop, registry: base_registry.BaseRegistry, ending: CloneEnding | None) -> None:
+async def _end_destroyed(held: HeldDrop, ending: CloneEnding | None) -> None:
     """End what a destroyed table leaves: its base record, a clone's ending, and what the catalog keeps under its uuid,
     its row, and so its location, last."""
     location, table_uuid = held.location, held.dropping.table_uuid
     # [[LH-279]] The base record goes with the bytes: left behind, it would sanction its bases for the next
     # table registered at this location.
-    await run_in_threadpool(partial(base_registry.forget_base_record, registry, held.database, location, uuid=table_uuid))
+    so = held.settings.storage_options()
+    await run_in_threadpool(partial(base_registry.forget_base_record, held.database, location, uuid=table_uuid, storage_options=so))
     if ending is not None:
         await run_in_threadpool(clone_endings.clear_ending, held.claims, ending)
     # What was kept for the table under its uuid ends with it ([[LH-523]]), its own row included; a table created later
@@ -383,14 +382,13 @@ async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database,
     marked = await run_in_threadpool(partial(table_claims.mark, database, table, step="deregister", verb="deregister"))
     # The location the name resolved to, which the mark holds: the finish of a clone's ending reads the bytes there.
     location = str(table.location)
-    registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
     try:
         # A clone's ending is filed before its row goes (ADR 0198 §1), so a tag release that fails below is finished by
         # maintenance's audit rather than left for good: the row it would be re-issued against is gone by then. One filed
         # before a failed native call stays too: a describe cannot tell whether the row the failure followed is still the
         # clone's, and the finish judges it on its own reads once a request's lease has passed.
         ending = await run_in_threadpool(
-            partial(clone_endings.file_ending, registry, claims, location, table=canonical, forget_record=False, door="deregister", filing=marked.by)
+            partial(clone_endings.file_ending, claims, location, table=canonical, forget_record=False, door="deregister", filing=marked.by)
         )
         response: DeregisterTableResponse = await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except Exception:
@@ -403,8 +401,9 @@ async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database,
     # while the row still holds the location, so no clone registered there meanwhile can hold a tag of the same name,
     # and a tag that cannot be deleted leaves the location held rather than free with the tag standing.
     try:
-        await run_in_threadpool(partial(base_registry.release_clone_sources, registry, database, location, uuid=table.uuid))
-    except (OSError, ValueError, base_registry.UnreadableBaseRecordError) as exc:
+        so = settings.storage_options()
+        await run_in_threadpool(partial(base_registry.release_clone_sources, database, location, uuid=table.uuid, storage_options=so))
+    except (OSError, ValueError) as exc:
         log.error("deregister_clone_tags_kept", extra={"table": canonical, "location": location, "error": f"{type(exc).__name__}: {exc}"[:300]})
         await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
         raise PartiallyAppliedError(

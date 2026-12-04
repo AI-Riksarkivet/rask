@@ -62,7 +62,7 @@ SEED: Final = frozendict(
         "_policies/state/acme.json": b'{"retention_days": 30}',
         # [[LH-279]] The catalog's base record: without it every table declaring a recorded foreign base is
         # refused by the vend and read doors, and a restored clone source loses its protection.
-        "_bases/0123456789abcdef01234567.json": b'{"location": "acme-bucket/cleaned", "entries": []}',
+        "_file_identities/0123456789abcdef01234567.json": b'{"table_uuid": "acme", "files": []}',
         # One object under every prefix the registry names, so the backup is held to the registry's records and to nothing
         # under its leases and the rest.
         **{f"{prefix}/seeded.json": b"{}" for prefix in CONTROL_PREFIXES},
@@ -155,7 +155,7 @@ def test_a_restore_over_the_live_root_is_refused_without_force(s3: Any, crb: Mod
 
 
 #: A record the backup copies, whose bytes a test changes under it.
-_BASE: Final = "_bases/0123456789abcdef01234567.json"
+_IDENTITIES: Final = "_file_identities/0123456789abcdef01234567.json"
 
 
 def test_verify_detects_a_backup_that_has_rotted(s3: Any, crb: ModuleType) -> None:
@@ -165,11 +165,11 @@ def test_verify_detects_a_backup_that_has_rotted(s3: Any, crb: ModuleType) -> No
     assert crb.do_verify(s3, backup=backup)["intact"]
 
     _, prefix = crb.split_uri(backup)
-    s3.put_object(Bucket=BUCKET, Key=f"{prefix}/{_BASE}", Body=b'{"location": "elsewhere", "entries": []}')
+    s3.put_object(Bucket=BUCKET, Key=f"{prefix}/{_IDENTITIES}", Body=b'{"location": "elsewhere", "entries": []}')
 
     report = crb.do_verify(s3, backup=backup)
     assert not report["intact"], report
-    assert _BASE in report["changed"], report
+    assert _IDENTITIES in report["changed"], report
 
 
 def test_a_record_written_during_the_backup_is_captured_as_copied_and_reported(s3: Any, monkeypatch: pytest.MonkeyPatch, crb: ModuleType) -> None:
@@ -187,13 +187,13 @@ def test_a_record_written_during_the_backup_is_captured_as_copied_and_reported(s
     def stale(client: Any, bucket: str, prefix: str) -> dict[str, str]:  # noqa: ANN401
         listed = real(client, bucket, prefix)
         # Exactly the live shape: the listing reports a version that is no longer current by copy time.
-        return {k: ("stale-etag" if k == _BASE else v) for k, v in listed.items()}
+        return {k: ("stale-etag" if k == _IDENTITIES else v) for k, v in listed.items()}
 
     monkeypatch.setattr(crb, "list_objects", stale)
     result = crb.do_backup(s3, root=ROOT, dest=None, stamp="20260914T000000Z")
     monkeypatch.setattr(crb, "list_objects", real)
 
-    assert result["raced"] == [_BASE], result
+    assert result["raced"] == [_IDENTITIES], result
     assert crb.do_verify(s3, backup=result["backup"])["intact"], "a raced record must not make the backup read as corrupt"
     restored = crb.do_restore(s3, backup=result["backup"], into=f"s3://{BUCKET}/_probe2", force=False)
     assert restored["verified"], restored

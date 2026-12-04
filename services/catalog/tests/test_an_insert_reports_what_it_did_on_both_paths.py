@@ -29,10 +29,9 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import BODY_LIMIT, door_table, judged_at
+from tests.door_tables import BODY_LIMIT, door_table, judged
 
 
 lance = pytest.importorskip("lance")
@@ -50,7 +49,7 @@ def _rows(start: int) -> pa.Table:
 def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace is runtime-only
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
-    registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
+    registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     create_table(
         namespace,
         StorageOptions(),
@@ -58,8 +57,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=_rows(1),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="$".join(TABLE_ID),
     )
     open_by_name(namespace, StorageOptions(), TABLE_ID).create_branch(BRANCH, None)

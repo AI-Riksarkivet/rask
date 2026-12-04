@@ -1129,7 +1129,9 @@ governing their data. The project-scoped surface is the console's project page, 
   Never gate this on `unsupported_features()`: a table created with one external blob prefix in `initial_bases` sets flag 16 and would be
   refused. The catalog's own re-registers (table and namespace undrop) log `restored_mixed_file_versions`
   instead of refusing, so a governed table is never stranded in the trash. A re-register that lands on
-  the 409 path writes no tuple ([[LH-586]]); it converges the table's base record, never for a flag-256 dataset or one
+  the 409 path writes no tuple ([[LH-586]]); it converges the table's base record (rows of the catalog's database, `rask.base_records` and its
+  `rask.base_entries`, keyed by the location's decoded path so a deregister keeps it for the bytes; a claim's create, add or
+  re-pin is one transaction, and a failed write releases exactly what its claim changed, `lakehouse.records.base_registry`), never for a flag-256 dataset or one
   declaring a base nothing sanctions, and a refusal
   whose detach fails is a 503 `PartiallyAppliedError` naming `attached: true`. A registration at a location a table's
   row holds, whatever step that row owes, answers the occupied-location 400 code 13, before any clone-ending check. Only

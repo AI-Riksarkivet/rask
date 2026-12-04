@@ -2,11 +2,9 @@
 
 On S3 the object client lists and deletes by key (``DeleteObjects``, a thousand keys a request, or one ``DeleteObject``
 after a ``HeadObject``), because pyarrow's ``delete_file`` and ``delete_dir`` write a directory marker into the parent
-(pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), which maintenance's own policy denies it under ``_bases/`` and
-the other record prefixes ([[LH-535]]). A store that matches the Deny's ``*/_bases/*`` as AWS does refuses that PUT;
-RustFS 1.0.3 does not match ``*`` against an empty suffix and admits the bare marker while refusing every record key
-beneath it (measured 2026-10-28), so the refusal shows only on a conformant store. A local root is listed and deleted
-through pyarrow's filesystem.
+(pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), a put maintenance's own policy allows only under its own
+prefixes (``_maintenance_due/``, ``_maintenance_files/``, ``_policies/state/``), so the marker is refused anywhere else
+([[LH-535]]). A local root is listed and deleted through pyarrow's filesystem.
 """
 
 import hashlib

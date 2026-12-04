@@ -60,7 +60,7 @@ def _base() -> pa.Table:
 def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
-    create_table(namespace, StorageOptions(), TABLE_ID, table=_base(), root=str(tmp_path / "data"), mode="create", registry=None)
+    create_table(namespace, StorageOptions(), TABLE_ID, table=_base(), root=str(tmp_path / "data"), mode="create", control=None)
     open_by_name(namespace, StorageOptions(), TABLE_ID).create_branch(BRANCH, None)
     return namespace
 

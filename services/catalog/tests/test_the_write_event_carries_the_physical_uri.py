@@ -26,8 +26,8 @@ from typing import Any, cast
 
 import pytest
 
+from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import record_judge
 from tests.lineage_emitter_double import LineageEmitterDouble
@@ -43,7 +43,7 @@ class _NoUuids:
         return None
 
 
-def test_the_measured_write_trailer_stamps_the_uri_it_read_back() -> None:
+def test_the_measured_write_trailer_stamps_the_uri_it_read_back(catalog_pool: Database) -> None:
     """The door every write goes through must stamp the URI, and it must DERIVE it rather than be told.
 
     Taking it as a parameter would put the burden on each of the dozen call sites and let any one of
@@ -67,7 +67,7 @@ def test_the_measured_write_trailer_stamps_the_uri_it_read_back() -> None:
                 cast(Any, recorder),
                 ["db", "t"],
                 location="s3://bucket/abc12345_db$t",
-                judge=record_judge(ControlRoot(control_root="/nonexistent/control")),
+                judge=record_judge(catalog_pool),
                 so=StorageOptions(),
                 token=None,
                 operation="insert",
@@ -83,7 +83,7 @@ def test_the_measured_write_trailer_stamps_the_uri_it_read_back() -> None:
     assert recorder.writes[0].get("source_uri") == "s3://bucket/abc12345_db$t"
 
 
-def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path) -> None:
+def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path, catalog_pool: Database) -> None:
     """Degrading to no facet is correct; inventing a URI is not.
 
     The write is already committed when this runs, so a failed readback must weaken the lineage
@@ -100,7 +100,7 @@ def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path
             cast(Any, recorder),
             ["db", "t"],
             location=str(tmp_path / "abc12345_db$t"),
-            judge=record_judge(ControlRoot(control_root=str(tmp_path / "control"))),
+            judge=record_judge(catalog_pool),
             so=StorageOptions(),
             token=None,
             operation="insert",

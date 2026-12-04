@@ -302,7 +302,7 @@ NamespaceDep = Annotated[LanceNamespace, Depends(get_namespace)]
 def declared_base_judge(settings: Settings, database: Database) -> BaseJudge:
     """The judge every door and the lifespan judge a declared base with: governed storage is the catalog's roots and the
     buckets the warehouse registry holds."""
-    return BaseJudge.from_settings(settings, held=partial(_bucket_held, database))
+    return BaseJudge.from_settings(settings, database, held=partial(_bucket_held, database))
 
 
 def governed_storage(settings: Settings, database: Database) -> GovernedStorage:

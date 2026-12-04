@@ -23,10 +23,11 @@ from tables_by_name import open_by_name
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
-from lakehouse.records import base_registry, clone_sources
+from lakehouse.records import clone_sources
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 @pytest.fixture
@@ -41,8 +42,8 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=rows(SUBJECT, "bob"),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control")),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control")), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control")),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control")), catalog_pool),
         holder="db$subjects",
     )
     open_by_name(ns, StorageOptions(), ["db", "subjects"]).insert(rows("carol"))

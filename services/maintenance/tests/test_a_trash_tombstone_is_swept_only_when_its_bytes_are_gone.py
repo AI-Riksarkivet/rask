@@ -28,7 +28,7 @@ from uuid import uuid4
 from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
-from lakehouse.records.base_registry import BaseOrigin, BaseRegistry, BaseRole, RecordedBase, claim_bases
+from lakehouse.records.base_registry import BaseOrigin, BaseRole, RecordedBase
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import tombstones
@@ -90,10 +90,9 @@ def test_a_record_whose_bytes_stand_only_in_its_data_directories_is_refused(
     spellings, and each data directory its row holds. A table whose fragments sit on a data base holds
     them there with its root already empty, and a record swept on the root alone strands them, or is refused by the
     door the sweep then asks."""
-    control, options = f"file://{tmp_path / 'control'}", StorageOptions()
+    options = StorageOptions()
     location, directory = f"file://{tmp_path / 'gone' / 'ns$t'}", tmp_path / "base" / "t"
-    registry = BaseRegistry(control_root=control, storage_options=options)
-    claim_bases(registry, location, [RecordedBase(path=f"file://{directory}", role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
+    seeding.put_base_record(catalog_database.url, location, [RecordedBase(path=f"file://{directory}", role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
     seeding.put_trash(catalog_database.url, _GONE_UUID, name="ns$t", location=location, residue=True)
     seeding.put_data_directory(catalog_database.url, _GONE_UUID, f"file://{directory}")
     directory.mkdir(parents=True)
@@ -102,7 +101,7 @@ def test_a_record_whose_bytes_stand_only_in_its_data_directories_is_refused(
 
     planned, refused = tombstones.plan_sweep(
         ReconcileReport(checked_at="2026-09-20T00:00:00Z", orphaned_trash=[finding]),
-        probe=partial(held_by, storage_options=options, registry=registry, database=maintenance_database),
+        probe=partial(held_by, storage_options=options, database=maintenance_database),
     )
 
     assert (planned, [(one.kind, one.id, one.uuid) for one in refused]) == ([], [("table", "ns$t", _GONE_UUID)]), (planned, refused)

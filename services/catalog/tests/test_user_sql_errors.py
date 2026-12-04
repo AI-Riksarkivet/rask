@@ -46,7 +46,7 @@ def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     """A two-column table (`id`, `v`) in a real dir namespace."""
     ns = connect("dir", {"root": str(tmp_path)})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
-    create_table(ns, StorageOptions(), ["db", "t"], table=pa.table({"id": [1, 2, 3], "v": ["a", "b", "c"]}), root=str(tmp_path), mode="create", registry=None)
+    create_table(ns, StorageOptions(), ["db", "t"], table=pa.table({"id": [1, 2, 3], "v": ["a", "b", "c"]}), root=str(tmp_path), mode="create", control=None)
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), ["db", "t"], database=catalog_pool)
 
 

@@ -36,10 +36,9 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import coerce_insert_arrow, insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import BODY_LIMIT, door_table, judged_at
+from tests.door_tables import BODY_LIMIT, door_table, judged
 
 
 lance = pytest.importorskip("lance")
@@ -70,8 +69,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1], pa.int64()), "s": pa.array(["a"])}, schema=MAIN_SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     dataset = open_by_name(namespace, StorageOptions(), TABLE_ID)

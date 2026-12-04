@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from catalog.services import contracts, protections
 from catalog.services import maintenance_policies as kept_policies
 from lakehouse.records import object_records, trash
-from lakehouse.records.base_registry import BaseRegistry, forget_base_record
+from lakehouse.records.base_registry import forget_base_record
 
 
 if TYPE_CHECKING:
@@ -55,7 +55,6 @@ async def end_trashed(settings: CatalogStore, database: Database, record: trash.
     Raises:
         ServiceUnavailableError: The catalog's database did not answer; the row stands.
         CommitOutcomeUnknownError: A delete of rows may have applied.
-        UnreadableBaseRecordError: The table's base record exists and cannot be read.
         StorageError: The store refused a read or a write, or did not answer it.
     """
     async with database.writing() as session:
@@ -73,7 +72,7 @@ def _end_stored(settings: CatalogStore, database: Database, record: trash.TrashR
     if record.location:
         # Before the row: forgetting the record deletes the tag a clone holds on each source, and one the store will not
         # delete must leave the location held, or a clone registered there next would hold a tag of the same name.
-        forget_base_record(BaseRegistry(control_root=control_root, storage_options=storage_options), database, record.location, uuid=uuid)
+        forget_base_record(database, record.location, uuid=uuid, storage_options=storage_options)
 
 
 def end_a_destroyed_table(settings: CatalogStore, database: Database, *, uuid: str) -> None:

@@ -168,8 +168,8 @@ async def _settle_a_claim(settling: _Settling, owed: table_claims.Marked) -> boo
             with suppress(TableNotFoundError):
                 await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=row.segments))
         # The record's entries, its directories and the tags on what it clones; the bytes are the registrar's.
-        registry = base_registry.BaseRegistry(control_root=settling.settings.registry_root, storage_options=settling.settings.storage_options())
-        await run_in_threadpool(partial(base_registry.forget_base_record, registry, settling.database, location, uuid=row.uuid))
+        so = settling.settings.storage_options()
+        await run_in_threadpool(partial(base_registry.forget_base_record, settling.database, location, uuid=row.uuid, storage_options=so))
     elif row.catalog_laid_out:
         # The catalog chose the directory, so the marker in it is the catalog's.
         await run_in_threadpool(delete_table_object, location, settling.settings.storage_options(), RESERVED_MARKER)
@@ -248,10 +248,9 @@ async def _settle_a_deregister(settling: _Settling, owed: table_claims.Marked) -
         ns = await namespace_for_table(settling.request, settling.settings, row.segments)
         with suppress(TableNotFoundError):
             await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=row.segments))
-    registry = base_registry.BaseRegistry(control_root=settling.settings.registry_root, storage_options=settling.settings.storage_options())
-    await run_in_threadpool(
-        partial(base_registry.release_clone_sources, registry, settling.database, key_uri(store_of(settling.settings.root), row.path), uuid=row.uuid)
-    )
+    location = key_uri(store_of(settling.settings.root), row.path)
+    so = settling.settings.storage_options()
+    await run_in_threadpool(partial(base_registry.release_clone_sources, settling.database, location, uuid=row.uuid, storage_options=so))
     return await run_in_threadpool(table_claims.end, settling.database, owed)
 
 

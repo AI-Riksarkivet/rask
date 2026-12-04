@@ -100,7 +100,6 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
         ConcurrentModificationError: The table changed, or another request is acting on it; nothing of it changed here.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
     claims = table_claims.claims_of(settings, database)
     resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
     if not table_claims.still_listed(resolved, listed_uuid=table_uuid):
@@ -116,7 +115,6 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
         ending = await run_in_threadpool(
             partial(
                 clone_endings.file_ending,
-                registry,
                 claims,
                 location,
                 table=canonical,
@@ -126,7 +124,7 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
             )
         )
         if purge:
-            await _delete_table_directories(registry, claims, location, table_uuid=table_uuid, ending=ending, settings=settings)
+            await _delete_table_directories(claims, location, table_uuid=table_uuid, ending=ending, settings=settings)
         await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except TableNotFoundError:
         # Only the deregister answers this: the ``__manifest`` row went by another hand, which the catalog settles from
@@ -141,10 +139,11 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
         raise
     # What the catalog promised a clone among the bytes ends before the table's row does, as at the deregister door: a
     # tag that cannot be deleted leaves the location held, and no clone registered there can hold its name.
+    so = settings.storage_options()
     if purge:
-        await run_in_threadpool(partial(base_registry.forget_base_record, registry, database, location, uuid=table_uuid))
+        await run_in_threadpool(partial(base_registry.forget_base_record, database, location, uuid=table_uuid, storage_options=so))
     else:
-        await run_in_threadpool(partial(base_registry.release_clone_sources, registry, database, location, uuid=table_uuid))
+        await run_in_threadpool(partial(base_registry.release_clone_sources, database, location, uuid=table_uuid, storage_options=so))
     await run_in_threadpool(table_claims.end, database, marked)
     if ending is not None:
         await run_in_threadpool(clone_endings.clear_ending, claims, ending)
@@ -152,7 +151,6 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
 
 
 async def _delete_table_directories(
-    registry: base_registry.BaseRegistry,
     claims: table_claims.TableClaims,
     location: str,
     *,
@@ -163,7 +161,7 @@ async def _delete_table_directories(
     """Delete the data directories of the table at ``location`` for a purge."""
     try:
         await run_in_threadpool(
-            partial(data_directories.delete_table_directories, registry, claims.database, location, uuid=table_uuid, storage_options=settings.storage_options())
+            partial(data_directories.delete_table_directories, claims.database, location, uuid=table_uuid, storage_options=settings.storage_options())
         )
     except Exception:
         # A delete that fails releases the clone's ending before the failure is answered: this request has not touched
@@ -222,8 +220,7 @@ async def forget_trashed(settings: CatalogStore, database: Database, entry: Tras
     uuid = entry.uuid
     so = settings.storage_options()
     if purge and (location := entry.location):
-        registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=so)
-        await run_in_threadpool(partial(data_directories.delete_table_directories, registry, database, location, uuid=uuid, storage_options=so))
+        await run_in_threadpool(partial(data_directories.delete_table_directories, database, location, uuid=uuid, storage_options=so))
     await object_endings.end_trashed(settings, database, entry, kind=entry.kind, uuid=uuid)
 
 

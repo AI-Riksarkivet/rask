@@ -19,10 +19,9 @@ from catalog.services.tables.commits import captured, commit_stamped
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import delete_from_table, update_table
 from lakehouse.database import Database
-from lakehouse.records import base_registry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table, judged_at
+from tests.door_tables import door_table, judged
 
 
 TABLE_ID = ["db", "rows"]
@@ -42,8 +41,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1, 2, 3], pa.int64()), "v": pa.array([0, 0, 0], pa.int64())}, schema=SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     return namespace

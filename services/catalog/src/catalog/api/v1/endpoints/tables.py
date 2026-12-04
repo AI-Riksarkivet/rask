@@ -114,8 +114,8 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, trash
 from lakehouse.records import table_rows as lakehouse_table_rows
+from lakehouse.records import trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -1084,7 +1084,7 @@ async def register_table(
     # attached: the namespace root, a control prefix, the control root and every configured base.
     registration_context = table_bases.RegistrationContext(
         root=root,
-        registry=base_registry.BaseRegistry(control_root=context.settings.registry_root, storage_options=context.settings.storage_options()),
+        control=table_claims.control_root(context.settings),
         # What a declared base may be admitted inside: the entries approved for this table's warehouse ([[LH-410]]).
         configured=context.settings.external_blob_bases_for(parse_identifier(id)[0]),
         data_allowlist=context.settings.multibase_data_base_list,

@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 
 from lakehouse.database import SCHEMA
 from lakehouse.records import maintenance_due, maintenance_policies
+from lakehouse.records.base_registry import RecordedBase
 from lakehouse.records.maintenance_due import DueRecord
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 from lakehouse.records.record_store import put_record
@@ -225,6 +226,45 @@ def put_data_directory(database_url: str, table_uuid: str, directory: str) -> No
             f"INSERT INTO {SCHEMA}.data_directories (path, object_uuid) VALUES (%s, %s)",  # noqa: S608 — the schema is a constant
             (claimed_path(directory), table_uuid),
         )
+
+
+def put_base_record(database_url: str, location: str, entries: list[RecordedBase]) -> None:
+    """Keep ``entries`` in the base record of the table rooted at ``location``, as a write registering them leaves it,
+    writing the record first where none stands."""
+    key = claimed_path(location)
+    with psycopg.connect(database_url, autocommit=True) as connection, connection.transaction():
+        connection.execute(f"INSERT INTO {SCHEMA}.base_records (location) VALUES (%s) ON CONFLICT DO NOTHING", (key,))  # noqa: S608 — the schema is a constant
+        for entry in entries:
+            row = entry.model_dump(mode="json")
+            connection.execute(
+                f"INSERT INTO {SCHEMA}.base_entries (location, path, store, is_dataset_root, role, name, origin, source_table, tag, version, branch) "  # noqa: S608 — the schema is a constant
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    key,
+                    row["path"],
+                    row["store"],
+                    row["is_dataset_root"],
+                    row["role"],
+                    row["name"],
+                    row["origin"],
+                    row["source_table"],
+                    row["tag"],
+                    row["version"],
+                    row["branch"],
+                ),
+            )
+
+
+def end_base_record(database_url: str, location: str) -> None:
+    """Delete the base record of the table rooted at ``location``, its entries with it."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"DELETE FROM {SCHEMA}.base_records WHERE location = %s", (claimed_path(location),))  # noqa: S608 — the schema is a constant
+
+
+def base_record_locations(database_url: str) -> list[str]:
+    """The locations the catalog's database at ``database_url`` keeps a base record for, in order."""
+    with psycopg.connect(database_url) as connection:
+        return [str(found[0]) for found in connection.execute(f"SELECT location FROM {SCHEMA}.base_records ORDER BY location").fetchall()]  # noqa: S608 — the schema is a constant
 
 
 def data_directory_holder(database_url: str, directory: str) -> str | None:

@@ -40,10 +40,10 @@ from catalog.services.tables.schema import add_columns, drop_columns
 from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry, commit_records, file_identities
+from lakehouse.records import commit_records, file_identities
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table, judged_at
+from tests.door_tables import door_table, judged
 
 
 lance = pytest.importorskip("lance")
@@ -73,8 +73,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1, 2, 3], pa.int64())}, schema=SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     return namespace
@@ -301,7 +301,7 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     a drop and a delete each took 30.4-30.5 s), so the namespace a change is planned through (``tables.commits.captured``)
     answers none after the one planned on."""
     seeded = pa.table({"id": pa.array([0], pa.int64()), "v": pa.array([0], pa.int64()), "w": pa.array([0], pa.int64())})
-    registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
+    registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     create_table(
         ns,
         StorageOptions(),
@@ -309,8 +309,8 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
         table=seeded,
         root=str(tmp_path / "data"),
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="$".join(APPENDED_TO),
     )
     stop = threading.Event()

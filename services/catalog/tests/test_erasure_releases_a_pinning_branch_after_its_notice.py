@@ -40,13 +40,13 @@ from catalog.services import erasure_release, table_claims
 from catalog.services.erasure import Pin
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
-from lakehouse.records.base_registry import BaseRegistry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
 from tests.control_emitter_double import ControlEmitterDouble
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 _TABLE_ID = ["db", "subjects"]
@@ -57,7 +57,7 @@ def _created(root: Path, catalog_pool: Database) -> LanceNamespace:
     """``subjects`` at v1, alice and bob, through the catalog's create path, its claim on the control root beside ``root``."""
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
-    registry = BaseRegistry(control_root=str(root.parent / "control"), storage_options={})
+    registry = ControlRoot(control_root=str(root.parent / "control"), storage_options={})
     create_table(
         ns,
         StorageOptions(),
@@ -65,8 +65,8 @@ def _created(root: Path, catalog_pool: Database) -> LanceNamespace:
         table=rows(SUBJECT, "bob"),
         root=str(root),
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="db$subjects",
     )
     return ns

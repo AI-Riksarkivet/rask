@@ -100,6 +100,15 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    across a store call. The catalog's timer `catalog-owed-steps` settles a step a request left owed past its lease on
    what `__manifest` shows (`catalog.api.name_steps`), and the 15-minute lease on the object store's clock is gone.
    Revision 0015 deletes every table's row (decision 13).
+   *Amended 2026-12-05 ([[LH-620]] change 3):* base records are rows (revision 0016): `rask.base_records`, one per
+   location, and its `rask.base_entries`, one per sanctioned base. A record is keyed by the location's decoded path, not
+   by the table's row, because a deregister ends the row and leaves the bytes with their record, from which a clone
+   registered there again reads the version it pins. A create or register claims its entries in one transaction (the
+   record written where absent, an entry held at another pin replaced whole) and a failed write undoes exactly what that
+   claim changed; a table's end releases the clone tags the record names and then deletes the record, its entries by
+   cascade, unless another table's row holds the location, whose record it then is. A record the database does not
+   answer for refuses the door 503. The control root's `_bases/` prefix, its maintenance grant and its backup are gone,
+   and nothing is migrated (decision 13).
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The

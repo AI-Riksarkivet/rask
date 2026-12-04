@@ -1,4 +1,5 @@
-"""The catalog's record of the foreign bases each table may declare — ``_bases/`` on the control root ([[LH-279]]).
+"""The catalog's record of the foreign bases each table may declare: rows of ``rask.base_records`` and
+``rask.base_entries`` in the catalog's database ([[LH-279]], ADR 0230 §1).
 
 A MANIFEST'S BASE LIST IS A WRITER'S CLAIM. Any holder of a table's write vend can commit to it, and the
 vend grants ``PutObject`` on ``<table>/*``, which covers ``_versions/`` — so ``add_bases`` lands an
@@ -7,52 +8,54 @@ let the planting table read another table's rows through it, froze that table's 
 as a "shallow-clone source", and was laundered as maintenance by the lineage reconcile. Every decision
 that trusted the manifest's list was a decision a writer made.
 
-THIS RECORD IS THE CATALOG'S WORD INSTEAD. It is written by the catalog's own create and register doors,
-through the control-root credential, never through a vend; and the register door's location-exclusivity
-keeps every table prefix off the control root, so no vended session policy covers ``_bases/`` (lh279 s1:
-without that rule a table registered at ``.`` or ``_bases`` is vended exactly that prefix).
+THIS RECORD IS THE CATALOG'S WORD INSTEAD. It is written by the catalog's own create and register doors, on the catalog's
+own database credential, which no vend reaches.
 
-KEYED BY THE TABLE ROOT LOCATION, not the table id. The consumers that read it — the base-reference
-pre-pass and the lineage reconcile — hold URIs, not ids; and a location key survives the deregister→register an
-undrop performs, while a drop→re-declare mints a new location and so a fresh, empty record (lh279 s3). The key is the path the location decodes to
-(:func:`lakehouse.lancekit.base_refs.decoded_path`): the doors write the record under the catalog's
-percent-encoded spelling while the pre-pass reads it under the decoded directory discovery lists (lh279 r6
-spellings), and both name one table.
+KEYED BY THE TABLE ROOT LOCATION, not the table's row. The consumers that judge a manifest (the vend, the blob door,
+maintenance's pass and audit) hold a location; and a deregister ends the table's row while it leaves the bytes in place
+with their record, so a clone registered there again reads the version it pins from the record once its own first
+transaction has expired (lh279 s3). The key is the path the location decodes to (:func:`table_rows.claimed_path`), the
+form a table's row keeps, so the catalog's percent-encoded spelling and the decoded directory discovery lists name one
+record (lh279 r6 spellings). A table with no foreign base still has a record: it says the record was first written,
+which the register door's allowlist gate reads.
 
 ONE PREDICATE DECIDES A BASE'S STANDING for every consumer (:func:`judge_base`): inside the table's own
 root, inside an operator-configured external blob base, or named by this record. A fourth answer —
 unrecorded — is what the doors refuse and the pre-pass reports.
 
-Every IO function is BLOCKING — callers threadpool it, as they do for every control-root registry.
+Every function taking a :class:`~lakehouse.database.Database` is BLOCKING (``read_blocking``, ``write_blocking``): callers
+threadpool it, as a pass and a door's store work run.
 """
 
 import logging
 from collections.abc import Callable, Sequence
 from enum import StrEnum
 from functools import partial
-from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import BigInteger, Boolean, Column, ForeignKey, Text, delete, tuple_
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import Field as SQLField
+from sqlmodel import SQLModel, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from lakehouse.database import Database
-from lakehouse.lancekit.base_refs import decoded_path, key_uri, location_in_store, names_a_location, normalise, store_of
+from lakehouse.database import SCHEMA, Database
+from lakehouse.lancekit.base_refs import key_uri, location_in_store, names_a_location, normalise, store_of
 from lakehouse.lancekit.features import BasePathRef
-from lakehouse.records import clone_sources, control_prefixes, table_rows
-from lakehouse.records.record_store import UnreadableRecordError, delete_record, record_key
-from lakehouse.storage import conditional_records
+from lakehouse.records import clone_sources, table_rows
 from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
     "BaseClaim",
+    "BaseEntryRow",
     "BaseJudgement",
     "BaseOrigin",
     "BaseRecord",
-    "BaseRegistry",
+    "BaseRecordRow",
     "BaseRole",
     "BaseStanding",
     "RecordedBase",
-    "UnreadableBaseRecordError",
     "claim_bases",
     "clone_source_locations",
     "forget_base_record",
@@ -60,24 +63,13 @@ __all__ = [
     "judge_base",
     "judge_bases",
     "read_base_record",
-    "record_key_for",
+    "record_at",
     "release_claim",
     "release_clone_sources",
 ]
 
 
 log = logging.getLogger(__name__)
-
-
-_BASES_PREFIX = control_prefixes.BASES
-
-#: The record kind in the key. One kind today; it travels in the key so a second relation stored here
-#: cannot collide with a table's record on the same location.
-_KIND = "table"
-
-#: Rounds :func:`claim_bases` spends when its create and a concurrent release interleave. The store
-#: arbitrates each step; the bound turns a pathological livelock into an error rather than a hang.
-_CLAIM_ATTEMPTS = 3
 
 
 class BaseRole(StrEnum):
@@ -156,52 +148,54 @@ class RecordedBase(BaseModel):
         """
         return self.path, self.store, self.is_dataset_root, self.role
 
-    @property
-    def pin(self) -> tuple[int | None, str | None]:
-        """The source version and branch a ``DERIVED_FROM`` entry pins; ``(None, None)`` for every other entry."""
-        return self.version, self.branch
+
+class BaseRecordRow(SQLModel, table=True):
+    """That the catalog wrote a record for the table at ``location``, shaped as revision 0016 creates it."""
+
+    __tablename__ = "base_records"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    #: Decoded, with no trailing slash, as a table's ``claimed_path``.
+    location: str = SQLField(sa_column=Column(Text(collation="C"), primary_key=True))
+
+
+class BaseEntryRow(SQLModel, table=True):
+    """One base of one record, keyed by the record and the base's identity (:attr:`RecordedBase.identity`)."""
+
+    __tablename__ = "base_entries"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    location: str = SQLField(sa_column=Column(Text(collation="C"), ForeignKey(f"{SCHEMA}.base_records.location", ondelete="CASCADE"), primary_key=True))
+    path: str = SQLField(sa_column=Column(Text(collation="C"), primary_key=True))
+    store: str = SQLField(sa_column=Column(Text(collation="C"), primary_key=True))
+    is_dataset_root: bool = SQLField(sa_column=Column(Boolean, primary_key=True))
+    role: str = SQLField(sa_column=Column(Text, primary_key=True))
+    name: str | None = SQLField(default=None, sa_column=Column(Text, nullable=True))
+    origin: str = SQLField(sa_column=Column(Text, nullable=False))
+    source_table: str | None = SQLField(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    tag: str | None = SQLField(default=None, sa_column=Column(Text, nullable=True))
+    version: int | None = SQLField(default=None, sa_column=Column(BigInteger, nullable=True))
+    branch: str | None = SQLField(default=None, sa_column=Column(Text, nullable=True))
 
 
 class BaseRecord(BaseModel):
     """Every base the catalog sanctioned for the table rooted at ``location``."""
 
-    #: The table's root location, normalised as the writer spelled it. The record's key and its self-check
-    #: are the path it decodes to (:func:`record_key_for`, :func:`read_base_record`).
+    #: The path the table's location decodes to (:func:`table_rows.claimed_path`).
     location: str
     #: ADD-ONLY for a live table: an entry leaves only when the write that added it failed.
     entries: list[RecordedBase] = Field(default_factory=list)
-
-    @field_validator("location")
-    @classmethod
-    def _a_location(cls, value: str) -> str:
-        if not names_a_location(value):
-            raise ValueError(f"{value!r} does not name one location: a segment decodes to nothing, '.', '..', a control character, a '?' or a new separator")
-        return normalise(value)
-
-
-class BaseRegistry(BaseModel):
-    """Where the records live: the control root, and the options that reach it."""
-
-    control_root: str
-    storage_options: StorageOptions = Field(default_factory=StorageOptions)
 
 
 class BaseClaim(BaseModel):
     """What one :func:`claim_bases` call changed — exactly what :func:`release_claim` undoes."""
 
+    #: The decoded path the record is keyed by.
     location: str
     #: This call created the record.
     created: bool
-    #: Entries this call added. All of them when ``created``.
+    #: Entries this call added, or re-pinned. All of them when ``created``.
     added: list[RecordedBase] = Field(default_factory=list)
-
-
-class UnreadableBaseRecordError(UnreadableRecordError):
-    """Raised when a base record exists and cannot be read as one.
-
-    Distinct from "absent" on purpose: a caller treating an unreadable record as no record would
-    demote a recorded clone source to a finding and hand its bytes to compaction.
-    """
 
 
 class BaseStanding(StrEnum):
@@ -226,23 +220,26 @@ class BaseJudgement(BaseModel):
     entry: RecordedBase | None = None
 
 
-def record_key_for(location: str) -> str:
-    """The control-root key of the record for the table rooted at ``location``, in any spelling: the path it decodes to."""
-    return record_key(_BASES_PREFIX, _KIND, decoded_path(location))
+def _entry(row: BaseEntryRow) -> RecordedBase:
+    return RecordedBase.model_validate(row.model_dump(exclude={"location"}))
 
 
-def read_base_record(registry: BaseRegistry, location: str) -> BaseRecord | None:
-    """The record for the table rooted at ``location``, or ``None`` when there is none.
+async def record_at(session: AsyncSession, location: str) -> BaseRecord | None:
+    """The record for the table rooted at ``location``, in either spelling, or ``None`` when the catalog wrote none."""
+    key = table_rows.claimed_path(location)
+    if await session.get(BaseRecordRow, key) is None:
+        return None
+    found = await session.exec(select(BaseEntryRow).where(col(BaseEntryRow.location) == key).order_by(col(BaseEntryRow.path), col(BaseEntryRow.role)))
+    return BaseRecord(location=key, entries=[_entry(row) for row in found.all()])
+
+
+def read_base_record(database: Database, location: str) -> BaseRecord | None:
+    """:func:`record_at`, from a thread.
 
     Raises:
-        UnreadableBaseRecordError: The record exists and is not JSON, not a record, or a record for
-            another location.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    try:
-        found = conditional_records.read_json(registry.control_root, registry.storage_options, record_key_for(location))
-    except ValueError as exc:  # a stored record that is not JSON
-        raise UnreadableBaseRecordError(f"the base record for {normalise(location)!r} cannot be read: {exc}") from exc
-    return None if found is None else _parsed(found[0], location)
+    return database.read_blocking(partial(record_at, location=location))
 
 
 def _distinct(entries: Sequence[RecordedBase]) -> list[RecordedBase]:
@@ -255,134 +252,106 @@ def _distinct(entries: Sequence[RecordedBase]) -> list[RecordedBase]:
     return kept
 
 
-def _parsed(raw: dict[str, object], location: str) -> BaseRecord:
-    """``raw`` as the record for the table rooted at ``location``: the self-check every read and claim shares.
+async def _claim(session: AsyncSession, location: str, entries: Sequence[RecordedBase]) -> BaseClaim:
+    """Write the record for ``location`` when it is absent, insert each entry it lacks and re-pin one it holds at another
+    version or branch; what changed.
 
-    The record's location and ``location`` are compared as the paths they decode to, the form the key is
-    derived from, so a record written under one spelling of a table reads under the other.
+    A clone registered again at a location reads the version its own first transaction names now, and the record is what
+    a later registration tags from, so the entry is replaced whole. One held at its pin costs no write. Two claims on one
+    location at once are put in order by the record's key and the entries' keys.
     """
-    try:
-        record = BaseRecord.model_validate(raw)
-    except ValueError as exc:  # pydantic's ValidationError is a ValueError
-        raise UnreadableBaseRecordError(f"the base record for {normalise(location)!r} cannot be read: {exc}") from exc
-    if decoded_path(record.location) != decoded_path(location):
-        raise UnreadableBaseRecordError(f"the base record under {normalise(location)!r}'s key names {record.location!r}")
-    return record
+    made = await session.exec(insert(BaseRecordRow).values(location=location).on_conflict_do_nothing().returning(col(BaseRecordRow.location)))
+    created = made.first() is not None
+    if not entries:
+        return BaseClaim(location=location, created=created)
+    statement = insert(BaseEntryRow).values([{"location": location, **entry.model_dump(mode="json")} for entry in entries])
+    excluded = statement.excluded
+    statement = statement.on_conflict_do_update(
+        index_elements=["location", "path", "store", "is_dataset_root", "role"],
+        set_={column: excluded[column] for column in ("name", "origin", "source_table", "tag", "version", "branch")},
+        where=tuple_(col(BaseEntryRow.version), col(BaseEntryRow.branch)).is_distinct_from(tuple_(excluded.version, excluded.branch)),
+    ).returning(col(BaseEntryRow.path), col(BaseEntryRow.store), col(BaseEntryRow.is_dataset_root), col(BaseEntryRow.role))
+    changed = {(path, store, is_root, BaseRole(role)) for path, store, is_root, role in (await session.exec(statement)).all()}
+    return BaseClaim(location=location, created=created, added=[entry for entry in entries if entry.identity in changed])
 
 
-def claim_bases(registry: BaseRegistry, location: str, entries: Sequence[RecordedBase]) -> BaseClaim:
+def claim_bases(database: Database, location: str, entries: Sequence[RecordedBase]) -> BaseClaim:
     """Ensure every entry is in the record for ``location``; return what this call changed.
 
-    Creates the record when it is absent — an EMPTY entry list included, so a table with no foreign base
-    still has a record — and otherwise adds the missing entries under the record's ETag. An entry
-    already present (same :attr:`RecordedBase.identity`) costs no write.
-
-    The store arbitrates both writes (``conditional_records.create_json`` put-if-not-exists, ``conditional_records.mutate_json``
-    ETag-guarded), so two doors claiming one location converge instead of one overwriting the other.
+    Writes the record when it is absent — an EMPTY entry list included, so a table with no foreign base still has a
+    record — and adds the entries it lacks, in one transaction. An entry already present (same
+    :attr:`RecordedBase.identity`) at its pin costs no write.
 
     Raises:
-        UnreadableBaseRecordError: The existing record cannot be read.
-        conditional_records.RecordChangedError: The record kept changing under the add.
+        ServiceUnavailableError: The catalog's database did not answer; nothing was claimed.
+        CommitOutcomeUnknownError: The commit may have applied.
     """
-    wanted = BaseRecord(location=location, entries=_distinct(entries))
-    key = record_key_for(location)
-    for _ in range(_CLAIM_ATTEMPTS):
-        try:
-            conditional_records.create_json(registry.control_root, registry.storage_options, key, record=wanted.model_dump(mode="json"))
-        except conditional_records.RecordExistsError:
-            pass
-        else:
-            return BaseClaim(location=wanted.location, created=True, added=wanted.entries)
-        current = read_base_record(registry, location)
-        if current is None:
-            continue  # released between the create and the read; create again
-        held = {entry.identity: entry.pin for entry in current.entries}
-        if all(held.get(entry.identity, _ABSENT) == entry.pin for entry in wanted.entries):
-            return BaseClaim(location=wanted.location, created=False)
-        try:
-            added = _add_missing(registry, key, wanted)
-        except conditional_records.RecordMissingError:
-            continue
-        return BaseClaim(location=wanted.location, created=False, added=added)
-    raise conditional_records.RecordChangedError(f"the base record for {wanted.location!r} kept appearing and disappearing across {_CLAIM_ATTEMPTS} attempts")
+    return database.write_blocking(partial(_claim, location=table_rows.claimed_path(location), entries=_distinct(entries)))
 
 
-#: The pin of an entry a record does not hold, which equals no entry's.
-_ABSENT: Final = sentinel("_ABSENT")
+async def _release(session: AsyncSession, claim: BaseClaim) -> None:
+    if claim.created:
+        await session.exec(delete(BaseRecordRow).where(col(BaseRecordRow.location) == claim.location))
+        return
+    identities = [(entry.path, entry.store, entry.is_dataset_root, entry.role.value) for entry in claim.added]
+    await session.exec(
+        delete(BaseEntryRow).where(
+            col(BaseEntryRow.location) == claim.location,
+            tuple_(col(BaseEntryRow.path), col(BaseEntryRow.store), col(BaseEntryRow.is_dataset_root), col(BaseEntryRow.role)).in_(identities),
+        )
+    )
 
 
-def _add_missing(registry: BaseRegistry, key: str, wanted: BaseRecord) -> list[RecordedBase]:
-    """Add ``wanted``'s entries the stored record lacks, under its ETag; return the ones this write added.
-
-    An entry the record holds under another pin is replaced: a clone registered again at the location reads the version
-    its own first transaction names now, and the record is what a later registration tags from.
-    """
-    added: list[RecordedBase] = []
-
-    def _add(raw: dict[str, object]) -> dict[str, object]:
-        record = _parsed(raw, wanted.location)
-        present = {entry.identity: entry.pin for entry in record.entries}
-        # Recomputed on every round: `mutate_json` re-applies this to a record another writer changed.
-        added[:] = [entry for entry in wanted.entries if present.get(entry.identity, _ABSENT) != entry.pin]
-        replaced = {entry.identity for entry in added}
-        kept = [entry for entry in record.entries if entry.identity not in replaced]
-        return BaseRecord(location=record.location, entries=[*kept, *added]).model_dump(mode="json")
-
-    conditional_records.mutate_json(registry.control_root, registry.storage_options, key, mutate=_add)
-    return added
-
-
-def release_claim(registry: BaseRegistry, claim: BaseClaim) -> None:
+def release_claim(database: Database, claim: BaseClaim) -> None:
     """Undo one :func:`claim_bases` whose write never landed: delete the record it created, or remove the entries it added.
 
-    A record this claim created is deleted outright even if a concurrent claim merged into it since.
-    That direction is fail-closed: the merged table's base becomes unrecorded, which the doors refuse,
-    rather than a record outliving the write it sanctioned and vouching for a base no manifest names.
+    A record this claim created is deleted outright even if a concurrent claim merged into it since. That direction is
+    fail-closed: the merged table's base becomes unrecorded, which the doors refuse, rather than a record outliving the
+    write it sanctioned and vouching for a base no manifest names. An entry it re-pinned is removed rather than put back
+    at its old pin, for the same reason.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer; nothing was released.
+        CommitOutcomeUnknownError: The commit may have applied.
     """
-    key = record_key_for(claim.location)
-    if claim.created:
-        delete_record(registry.control_root, registry.storage_options, key)
-        return
-    if not claim.added:
-        return
-    removed = {entry.identity for entry in claim.added}
-
-    def _remove(raw: dict[str, object]) -> dict[str, object]:
-        record = _parsed(raw, claim.location)
-        return BaseRecord(location=record.location, entries=[entry for entry in record.entries if entry.identity not in removed]).model_dump(mode="json")
-
-    try:
-        conditional_records.mutate_json(registry.control_root, registry.storage_options, key, mutate=_remove)
-    except conditional_records.RecordMissingError:
-        return
+    if claim.created or claim.added:
+        database.write_blocking(partial(_release, claim=claim))
 
 
-def forget_base_record(registry: BaseRegistry, database: Database, location: str, *, uuid: str | None) -> bool:
-    """Remove the whole record of the table ``uuid``, whose bytes are gone; ``False`` when there was no record.
+async def _forget(session: AsyncSession, location: str) -> bool:
+    gone = await session.exec(delete(BaseRecordRow).where(col(BaseRecordRow.location) == location).returning(col(BaseRecordRow.location)))
+    return gone.first() is not None
 
-    The one removal that is not a claim's undo: a record outliving the manifest it describes would
-    sanction those bases for whatever is next written at the location.
+
+def forget_base_record(database: Database, location: str, *, uuid: str | None, storage_options: StorageOptions) -> bool:
+    """Remove the whole record of the table ``uuid`` at ``location``, whose bytes are gone; ``False`` when there was none.
+
+    The one removal that is not a claim's undo: a record outliving the manifest it describes would sanction those bases
+    for whatever is next written at the location.
 
     THE CLONE TAGS GO FIRST. Each ``derived_from`` entry names a source whose version a tag keeps for this clone
     (:mod:`lakehouse.records.clone_sources`, ADR 0198); the record is the one place that still lists them, so they are
     released before it is deleted, and a failure leaves the record for the retry. The table's data directories are held
     by rows that end with the table's own (:mod:`lakehouse.records.table_rows`).
 
-    The record is keyed by the location, so while another table's row holds the location the record is that table's:
-    an end of this table landing after a registration there forgets nothing and answers ``False``, as it keeps that
-    table's tags (:func:`release_clone_sources`). Judged by the uuid, never by the name, which a table registered there
-    under the same name shares ([[LH-575]]); ``None`` for a table no row identifies ([[LH-534]]).
+    The record is keyed by the location, so while another table's row holds the location the record is that table's: an
+    end of this table landing after a registration there forgets nothing and answers ``False``, as it keeps that table's
+    tags (:func:`release_clone_sources`). Judged by the uuid, never by the name, which a table registered there under the
+    same name shares ([[LH-575]]); ``None`` for a table no row identifies ([[LH-534]]).
 
     Raises:
         OSError: The store refused a source's tag read or delete; the record stands.
+        ValueError: A source's dataset stands and could not be opened, or its tag could not be deleted; the record stands.
         ServiceUnavailableError: The catalog's database did not answer; the record stands.
     """
     if _held_by_another(database, location, uuid=uuid):
         log.warning("base_record_kept_for_another_holder", extra={"location": location, "ending": uuid})
         return False
-    record = read_base_record(registry, location)
-    release_clone_sources(registry, database, location, uuid=uuid, record=record)
-    return delete_record(registry.control_root, registry.storage_options, record_key_for(location))
+    record = read_base_record(database, location)
+    if record is None:
+        return False
+    clone_sources.release_all(clone_source_locations(record), clone_location=location, storage_options=storage_options)
+    return database.write_blocking(partial(_forget, location=record.location))
 
 
 def _held_by_another(database: Database, location: str, *, uuid: str | None) -> bool:
@@ -390,19 +359,20 @@ def _held_by_another(database: Database, location: str, *, uuid: str | None) -> 
     return held is not None and held.uuid != uuid
 
 
-def release_clone_sources(registry: BaseRegistry, database: Database, location: str, *, uuid: str | None, record: BaseRecord | None = None) -> list[str]:
+def release_clone_sources(
+    database: Database, location: str, *, uuid: str | None, storage_options: StorageOptions, record: BaseRecord | None = None
+) -> list[str]:
     """Delete the tag the clone ``uuid`` at ``location`` holds on each source its record names as ``derived_from``; the
     sources a tag was deleted on (ADR 0198 §1). ``record`` is the clone's, when the caller already read it. ``uuid`` is
-    ``None`` for a clone whose claim records none, which only the estate admin's deregister reaches ([[LH-534]]).
+    ``None`` for a clone no row identifies, which only the estate admin's deregister reaches ([[LH-534]]).
 
-    Every door that stops governing a clone asks it, before it releases the location's claim: one that forgets the record
+    Every door that stops governing a clone asks it, before the clone's row ends: one that forgets the record
     (:func:`forget_base_record`), and a deregister, which keeps the record for the bytes it leaves in place and ends what
     the catalog promised them. A tag is named for its clone's location (:func:`clone_sources.tag_of`), so a clone
     registered there since holds a tag of the same name: while another table's row holds the location, the tags are
     that table's, and none is deleted.
 
     Raises:
-        UnreadableBaseRecordError: The record exists and cannot be read.
         OSError: The store did not answer a source's tag read or delete.
         ValueError: A source's dataset stands and could not be opened, or its tag could not be deleted.
         ServiceUnavailableError: The catalog's database did not answer.
@@ -410,8 +380,8 @@ def release_clone_sources(registry: BaseRegistry, database: Database, location: 
     if _held_by_another(database, location, uuid=uuid):
         log.warning("clone_source_tags_kept_for_another_holder", extra={"location": location, "ending": uuid})
         return []
-    held = record if record is not None else read_base_record(registry, location)
-    return clone_sources.release_all(clone_source_locations(held), clone_location=location, storage_options=registry.storage_options)
+    held = record if record is not None else read_base_record(database, location)
+    return clone_sources.release_all(clone_source_locations(held), clone_location=location, storage_options=storage_options)
 
 
 def clone_source_locations(record: BaseRecord | None) -> list[str]:

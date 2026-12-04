@@ -29,7 +29,6 @@ from pydantic import BaseModel
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.records import table_rows, trash
-from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.commit_records import is_canonical_uuid
 from maintenance.core.config import MaintenanceCatalogDoor, MaintenanceSettings, MaintenanceStore
 from maintenance.services.bucket_events import report_bucket_events
@@ -93,13 +92,7 @@ async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter, da
     (`MAINTENANCE_TRASH_PURGE_ENABLED`), so on the shipped configuration this adds one report key and deletes nothing.
     """
     payload, found = await _report_and_repair(settings, reconcile_walking, database=database)
-    purged = await purge_expired_trash(
-        settings,
-        report=found.report,
-        database=database,
-        control=control,
-        control_root=settings.resolved_control_root,
-    )
+    purged = await purge_expired_trash(settings, report=found.report, database=database, control=control)
     payload["trash_purge"] = purged.model_dump(mode="json")
     # Reclamation is irreversible, so a scan that destroyed something — or declined to — says so at
     # WARNING. A quiet INFO would put the one irreversible thing this service does at the same
@@ -226,9 +219,7 @@ async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconci
         end_trash(record.kind, record.uuid, settings)
 
     options = settings.storage_options()
-    probe = partial(
-        held_by, storage_options=options, registry=BaseRegistry(control_root=settings.resolved_control_root, storage_options=options), database=database
-    )
+    probe = partial(held_by, storage_options=options, database=database)
     swept = await run_in_threadpool(sweep_tombstones, settings, report=report, probe=probe, delete=_clear)
     payload["tombstone_sweep"] = swept.model_dump(mode="json")
     if swept.swept or swept.refused or swept.failed:

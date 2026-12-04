@@ -44,12 +44,12 @@ from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.problems.ns_errors import install_problem_handlers
-from lakehouse.records.base_registry import BaseRegistry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 lance = pytest.importorskip("lance")
@@ -72,7 +72,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
     root = str(tmp_path / "data")
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE[:-1], properties=with_minted_uuid(None)))
-    registry = BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
+    registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     create_table(
         namespace,
         StorageOptions(),
@@ -80,8 +80,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=_table(),
         root=root,
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder=TABLE_PATH,
     )
     return namespace

@@ -72,7 +72,6 @@ from catalog.services.tables import creation, versions
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.governed import fga_ids
-from lakehouse.records import base_registry
 from lakehouse.storage.options import StorageOptions
 
 
@@ -239,9 +238,6 @@ async def create_governed_table(
     operation = OVERWRITE_TABLE if overwrote_existing else CREATE_TABLE
     # The grants of a table this request brings into being are written before the backend records it ([[LH-588]]).
     grants = object_grants.GrantsBeforeWrite(context, resolver=resolver, segments=segments)
-    # [[LH-279]] Where the create records the bases it registers — the catalog's control root, written
-    # with the catalog's own credential and never through a vend.
-    registry = base_registry.BaseRegistry(control_root=context.settings.registry_root, storage_options=context.settings.storage_options())
     # The inputs the run declares, by the uuid the write judge authorized each as: declared before the commit, and named by
     # the commit's announcement whatever their names hold by then.
     declared = await write_doors.declared_inputs(resolver, run)
@@ -261,7 +257,8 @@ async def create_governed_table(
         properties=shape.properties,
         external_blob_bases=[external_base] if external_base else [],
         data_bases=data_base or None,
-        registry=registry,
+        # Where the write's committed files and author are recorded, with the catalog's own credential and never through a vend.
+        control=table_claims.control_root(context.settings),
         claims=table_claims.claims_of(context.settings, database),
         holder=table_id,
         transaction_properties=run_context.commit_properties(run, author=created_by, operation=operation),

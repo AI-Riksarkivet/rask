@@ -39,11 +39,11 @@ from catalog.api.v1.endpoints import maintenance as door
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
-from lakehouse.records import base_registry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 lance = pytest.importorskip("lance")
@@ -67,7 +67,7 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
     """
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
-    registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
+    registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     create_table(
         ns,
         StorageOptions(),
@@ -75,8 +75,8 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=_rows(1),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="db$rows",
     )
     open_by_name(ns, StorageOptions(), TABLE_ID).insert(_rows(1, start=1))

@@ -10,7 +10,6 @@ from catalog.core.config import Settings
 from catalog.services.table_claims import DoorTable, ResolvedTable, TableClaims, commit_filer, resolve
 from lakehouse.database import Database
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.control_root import ControlRoot
 from tests import seeding
 
@@ -19,10 +18,9 @@ from tests import seeding
 BODY_LIMIT: Final[int] = Settings.model_fields["max_body_bytes"].default
 
 
-def record_judge(store: ControlRoot) -> BaseJudge:
-    """The judge a door asks of a declared base, over the base records the catalog keeps on the control root ``store``
-    names."""
-    return BaseJudge(registry=BaseRegistry(control_root=store.control_root, storage_options=store.storage_options), configured=[])
+def record_judge(database: Database) -> BaseJudge:
+    """The judge a door asks of a declared base, over the base records the catalog keeps in its ``database``."""
+    return BaseJudge(database=database, configured=[])
 
 
 def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, database: Database) -> DoorTable:
@@ -33,7 +31,7 @@ def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, d
         ns,
         claims,
         resolve(ns, database, segments),
-        judge=record_judge(store),
+        judge=record_judge(database),
         file_commit=commit_filer(store),
         database=database,
     )
@@ -42,11 +40,6 @@ def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, d
 def judged(store: ControlRoot, database: Database) -> TableClaims:
     """The control root ``store`` names, with the catalog's ``database`` a door reads its table's row from."""
     return TableClaims(control_root=store.control_root, storage_options=store.storage_options, database=database)
-
-
-def judged_at(registry: BaseRegistry, database: Database) -> TableClaims:
-    """:func:`judged` for the control root the base records of ``registry`` are kept on."""
-    return TableClaims(control_root=registry.control_root, storage_options=registry.storage_options, database=database)
 
 
 def held_and_resolved(ns: LanceNamespace, database: Database, database_url: str, segments: list[str]) -> ResolvedTable:

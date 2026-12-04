@@ -62,7 +62,6 @@ from catalog.services.clone_ending_records import CloneEnding, EndingIntent
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.records import base_registry, clone_sources, table_rows
-from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage import conditional_records, objectfs
 from lakehouse.storage.options import StorageOptions
@@ -84,7 +83,6 @@ _STILL_ENDING: Final = (
 _UNREAD: Final = (
     OSError,
     ValueError,
-    base_registry.UnreadableBaseRecordError,
     conditional_records.RecordChangedError,
     conditional_records.RecordExistsError,
 )
@@ -104,9 +102,7 @@ class _Refused(Exception):
     """The finish leaves the ending, for the reason given."""
 
 
-def file_ending(
-    registry: BaseRegistry, claims: table_claims.TableClaims, location: str, *, table: str, forget_record: bool, door: str, filing: str
-) -> CloneEnding | None:
+def file_ending(claims: table_claims.TableClaims, location: str, *, table: str, forget_record: bool, door: str, filing: str) -> CloneEnding | None:
     """File the ending of ``table``, a clone at ``location`` its door is about to end; ``None`` for a table that is no
     clone, which holds no tag and needs none.
 
@@ -116,7 +112,7 @@ def file_ending(
     """
     database = claims.database
     try:
-        sources = base_registry.clone_source_locations(base_registry.read_base_record(registry, location))
+        sources = base_registry.clone_source_locations(base_registry.read_base_record(database, location))
         if not sources:
             return None
         held = database.read_blocking(partial(table_rows.at_path, location=location))
@@ -234,8 +230,7 @@ def _release_its_holds(settings: CatalogStore, claims: table_claims.TableClaims,
     so = settings.storage_options()
     released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=so)
     if ending.forget_record and not _bytes_stand(ending.location, so):
-        registry = BaseRegistry(control_root=settings.registry_root, storage_options=so)
-        base_registry.forget_base_record(registry, claims.database, ending.location, uuid=ending.uuid)
+        base_registry.forget_base_record(claims.database, ending.location, uuid=ending.uuid, storage_options=so)
     if destroyed and ending.uuid is not None:
         object_endings.end_a_destroyed_table(settings, claims.database, uuid=ending.uuid)
     clone_ending_records.remove(claims, ending)
@@ -254,7 +249,7 @@ def release_the_tags(settings: CatalogStore, claims: ControlRoot, ending: CloneE
     return FinishOutcome(table=ending.table, uuid=ending.uuid, released=released)
 
 
-def _settle_a_registration(settings: CatalogStore, claims: ControlRoot, ending: CloneEnding) -> FinishOutcome:
+def _settle_a_registration(settings: CatalogStore, claims: table_claims.TableClaims, ending: CloneEnding) -> FinishOutcome:
     """Settle the ending a registration left while the clone it registered stands at its location.
 
     A clone whose base record names every source the ending does was admitted, and its own end files an ending from
@@ -264,14 +259,12 @@ def _settle_a_registration(settings: CatalogStore, claims: ControlRoot, ending: 
     a registration at a held location is refused anyway.
 
     Raises:
-        base_registry.UnreadableBaseRecordError: The clone's base record could not be read; the ending stays.
+        ServiceUnavailableError: The catalog's database did not answer a read of the clone's base record; the ending
+            stays.
         OSError: A tag could not be released; the ending stays.
     """
-    so = settings.storage_options()
-    registry = BaseRegistry(control_root=settings.registry_root, storage_options=so)
-    recorded = {
-        clone_sources.location_digest(source) for source in base_registry.clone_source_locations(base_registry.read_base_record(registry, ending.location))
-    }
+    record = base_registry.read_base_record(claims.database, ending.location)
+    recorded = {clone_sources.location_digest(source) for source in base_registry.clone_source_locations(record)}
     if {clone_sources.location_digest(source) for source in ending.sources} <= recorded:
         clone_ending_records.remove(claims, ending)
         return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)

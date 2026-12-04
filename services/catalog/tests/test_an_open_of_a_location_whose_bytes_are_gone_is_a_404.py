@@ -25,7 +25,7 @@ from tables_by_name import open_by_name
 
 from catalog.core.namespace import open_resolved_dataset
 from catalog.services.tables.creation import create_table
-from lakehouse.records.control_root import ControlRoot
+from lakehouse.database import Database
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import record_judge
 
@@ -41,11 +41,11 @@ def _table() -> pa.Table:
 def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, runtime-only
     namespace = connect("dir", {"root": str(tmp_path)})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
-    create_table(namespace, StorageOptions(), TABLE_ID, table=_table(), root=str(tmp_path), mode="create", registry=None)
+    create_table(namespace, StorageOptions(), TABLE_ID, table=_table(), root=str(tmp_path), mode="create", control=None)
     return namespace
 
 
-def test_a_registration_whose_bytes_are_gone_is_a_404(ns, tmp_path: Path) -> None:  # noqa: ANN001
+def test_a_registration_whose_bytes_are_gone_is_a_404(ns, catalog_pool: Database) -> None:  # noqa: ANN001
     """The live shape: the table is registered, the location resolves, and nothing is there."""
     uri = open_by_name(ns, StorageOptions(), TABLE_ID).uri
     versions = Path(urlparse(uri).path) / "_versions"
@@ -54,4 +54,4 @@ def test_a_registration_whose_bytes_are_gone_is_a_404(ns, tmp_path: Path) -> Non
     versions.rmdir()
 
     with pytest.raises(TableNotFoundError, match=Path(urlparse(uri).path).name):
-        open_resolved_dataset(uri, StorageOptions(), TABLE_ID, judge=record_judge(ControlRoot(control_root=str(tmp_path / "control"))))
+        open_resolved_dataset(uri, StorageOptions(), TABLE_ID, judge=record_judge(catalog_pool))

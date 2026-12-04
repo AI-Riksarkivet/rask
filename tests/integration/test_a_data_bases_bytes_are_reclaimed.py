@@ -89,7 +89,6 @@ class _Estate:
         self.data_base = f"s3://{second}/data"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-        self.registry = base_registry.BaseRegistry(control_root=self.root, storage_options=self.key)
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     def create(self, table: str, rows: pa.Table, *, mode: str | None = None) -> str:
@@ -107,7 +106,7 @@ class _Estate:
 
     def directory(self, location: str) -> str:
         """The one data directory the table at ``location`` holds, as its base record names it."""
-        record = base_registry.read_base_record(self.registry, location)
+        record = base_registry.read_base_record(self.database, location)
         assert record is not None, "precondition: the create recorded the table's bases"
         directories = [entry.path for entry in record.entries if entry.role is base_registry.BaseRole.DATA]
         assert len(directories) == 1, f"precondition: one data directory, under the approved base: {record}"
@@ -258,7 +257,6 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
                 database=maintenance_database,
                 report=_clean_report(),
-                control_root=estate.root,
                 data_roots={estate.root},
             )
         )
@@ -267,10 +265,10 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
     assert [(purged.id, purged.files_deleted, purged.bytes_deleted) for purged in out.purged] == [(table, len(held), sum(held.values()))]
     assert (estate.keys(estate.bucket, root_prefix), estate.files(directory)) == ({}, {}), "the purge left bytes of the table it reclaimed"
     assert sorted(path for path in _deleted(caplog) if path in removed) == removed, "a file the purge removed has no delete line of its own"
-    # The reclaim session gets and deletes the base record and puts nothing under `_bases/`, so a store that matches the
-    # session's grant as AWS does refuses the marker a record delete would write, and the purge writes none ([[LH-535]]).
+    # A store that matches the reclaim session's grant as AWS does refuses a directory marker, and the purge writes none
+    # ([[LH-535]]).
     assert {key for key in estate.keys(estate.bucket, "") if key.endswith("/")} <= markers, "the purge wrote a directory marker"
-    assert base_registry.read_base_record(estate.registry, location) is None, "the base record outlived the bytes it named"
+    assert base_registry.read_base_record(estate.database, location) is None, "the base record outlived the bytes it named"
     assert seeding.data_directory_holder(catalog_database.url, directory) is None
 
 
@@ -281,10 +279,8 @@ def test_the_purge_leaves_a_directory_no_row_holds_for_its_table_and_still_purge
     location = estate.create(table, _ids(0, 3))
     root_prefix = f"{location.removeprefix(f'{estate.root}/')}/"
     # The record as a create wrote it before [[LH-252]]: the approved base itself, which no row holds for the table.
-    held = seeding.table_at(catalog_database.url, location)
-    assert held is not None, "precondition: the create's row holds the table's location"
-    base_registry.forget_base_record(estate.registry, maintenance_database, location, uuid=held.uuid)
-    base_registry.claim_bases(estate.registry, location, [RecordedBase(path=estate.data_base, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
+    seeding.end_base_record(catalog_database.url, location)
+    seeding.put_base_record(catalog_database.url, location, [RecordedBase(path=estate.data_base, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
     estate.door(table, "drop")
     on_the_base = estate.keys(estate.second, "data/")
     _expired(catalog_database.url, table)
@@ -295,14 +291,13 @@ def test_the_purge_leaves_a_directory_no_row_holds_for_its_table_and_still_purge
                 estate.maintenance(trash_purge_enabled=True, catalog_url=CATALOG_URL),
                 database=maintenance_database,
                 report=_clean_report(),
-                control_root=estate.root,
                 data_roots={estate.root},
             )
         )
 
     assert (out.refused, [purged.id for purged in out.purged]) == ([], [table]), out
     assert (estate.keys(estate.bucket, root_prefix), estate.keys(estate.second, "data/")) == ({}, on_the_base), "the purge reached the shared base"
-    assert base_registry.read_base_record(estate.registry, location) is None
+    assert base_registry.read_base_record(estate.database, location) is None
 
 
 class _Warehoused(_Estate):
@@ -318,7 +313,6 @@ class _Warehoused(_Estate):
         self.data_base = f"s3://{second}/data"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3 = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-        self.registry = base_registry.BaseRegistry(control_root=self.root, storage_options=self.key)
         suffix = uuid.uuid4().hex[:8]
         self.warehouse = f"wh{suffix}"
         self.namespace = f"{self.warehouse}$ns{suffix}"
@@ -406,7 +400,7 @@ def test_every_door_that_ends_a_tables_bytes_ends_its_data_directory_with_them( 
     if door in {"table", "namespace"}:
         assert sorted(path for path in _deleted(caplog) if path in removed) == removed, "a file the drop removed has no delete line of its own"
     # [[LH-279]] Only a detach that keeps the bytes keeps the record vouching for their bases; a trashed table's goes with its trash.
-    assert (base_registry.read_base_record(warehoused.registry, location) is not None) == (not purge and not trashed)
+    assert (base_registry.read_base_record(warehoused.database, location) is not None) == (not purge and not trashed)
 
 
 def test_a_purging_warehouse_cascade_whose_directory_delete_fails_finishes_it_when_reissued(warehoused: _Warehoused, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,4 +424,4 @@ def test_a_purging_warehouse_cascade_whose_directory_delete_fails_finishes_it_wh
 
     assert answer.status_code == 200, answer.text
     assert warehoused.files(directory) == {}, "the re-issued cascade left the data directory the failed one did not delete"
-    assert base_registry.read_base_record(warehoused.registry, location) is None
+    assert base_registry.read_base_record(warehoused.database, location) is None

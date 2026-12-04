@@ -46,6 +46,7 @@ from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.process.supervision import is_fault
 from lakehouse.records import base_registry, commit_records, file_identities
 from lakehouse.records import table_rows as lakehouse_rows
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.errors import store_call
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import s3_object
@@ -413,7 +414,7 @@ def create_table(
     properties: dict[str, str] | None = None,
     external_blob_bases: list[str] | None = None,
     data_bases: list[str] | None = None,
-    registry: base_registry.BaseRegistry | None,
+    control: ControlRoot | None,
     claims: table_claims.TableClaims | None = None,
     holder: str = "",
     transaction_properties: dict[str, str] | None = None,
@@ -455,15 +456,15 @@ def create_table(
     the declaration is a RegisterTable, which keeps none, as the spec allows (`lance_docs/ns_catalog/spec.yaml:2719-2724`),
     so the response names none either.
 
-    ``registry`` is where a fresh write records the bases it registers ([[LH-279]]): the record is the
-    catalog's word on which foreign bases the table may declare, written BEFORE the manifest and removed
-    again when the write fails. Required and never defaulted — the governed door passes the control root;
-    ``None`` is an explicit choice for a caller outside governance (a test building a fixture), which
-    leaves the table with no record at all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is
+    ``control`` is the control root a governed write records its committed files and author on; with it, a fresh write
+    records the bases it registers in the catalog's database ([[LH-279]]): the record is the catalog's word on which
+    foreign bases the table may declare, written BEFORE the manifest and removed again when the write fails. Required
+    and never defaulted — the governed door passes it; ``None`` is an explicit choice for a caller outside governance (a
+    test building a fixture), which leaves the table with no record at all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is
     read from ``claims``: a table this call declares is given the uuid its location is named after, and one an earlier
     request declared keeps the uuid its row records. The create stays owed on the row through the first write and is
     settled once it lands; a failed first write ends the row with the name it drops. ``holder`` is the table's canonical
-    id, required whenever ``registry`` is given.
+    id, required whenever ``control`` is given.
 
     ``transaction_properties`` ride the commit that writes the data (the run a governed create names).
     ``recorded_author`` is the caller the door authorized the write for, recorded as its author once it lands (ADR 0187);
@@ -483,9 +484,9 @@ def create_table(
     Raises:
         ConcurrentModificationError: The table an ``Overwrite`` resolved changed since.
     """
-    if registry is not None and not holder:
+    if control is not None and not holder:
         raise ValueError("a governed create names the table that holds its location and data directories")
-    if registry is not None and claims is None:
+    if control is not None and claims is None:
         raise ValueError("a governed create reads the table's row")
     external_blob_bases = external_blob_bases or []
     normalized = CreateMode.parse(mode)
@@ -503,7 +504,7 @@ def create_table(
                     claims=claims,
                     overwriting=overwriting,
                     holder=holder,
-                    registry=registry,
+                    control=control,
                     external_blob_bases=external_blob_bases,
                     data_bases=data_bases,
                     properties=properties,
@@ -535,7 +536,7 @@ def create_table(
                 properties=properties,
                 external_blob_bases=external_blob_bases,
                 data_bases=data_bases,
-                registry=registry,
+                control=control,
                 claims=claims,
                 owed=owed,
                 transaction_properties=transaction_properties,
@@ -566,7 +567,7 @@ def create_table(
             properties=properties,
             external_blob_bases=external_blob_bases,
             data_bases=data_bases,
-            registry=registry,
+            control=control,
             claims=claims,
             owed=declared.owed,
             transaction_properties=transaction_properties,
@@ -586,7 +587,7 @@ class _Overwriting(BaseModel):
     claims: SkipValidation[table_claims.TableClaims | None]
     overwriting: SkipValidation[table_claims.DoorTable | None]
     holder: str
-    registry: SkipValidation[base_registry.BaseRegistry | None]
+    control: ControlRoot | None
     external_blob_bases: list[str]
     data_bases: list[str] | None
     properties: dict[str, str] | None
@@ -625,7 +626,7 @@ def _overwrite(table: pa.Table, existing: str, *, so: StorageOptions, segments: 
         properties=writing.properties,
         transaction_properties=writing.transaction_properties,
     )
-    _record_written(writing.registry, existing, so, written=dataset, author=writing.recorded_author, table_uuid=table_uuid)
+    _record_written(writing.control, existing, so, written=dataset, author=writing.recorded_author, table_uuid=table_uuid)
     return CreatedTable(response=CreateTableResponse(location=existing, version=dataset.version), committed=True)
 
 
@@ -664,22 +665,22 @@ def _before_commit(hook: Callable[[str, str], None] | None, location: str, table
 
 
 def _record_written(
-    registry: base_registry.BaseRegistry | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None, table_uuid: str | None
+    control: ControlRoot | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None, table_uuid: str | None
 ) -> None:
     """Record what the create door's write added ([[LH-419]]) and the author it was made for (ADR 0187), under the table's
     uuid; nothing for a caller outside governance. ``write_dataset`` writes and commits in one call, so both are recorded
     once it lands (:func:`committed_files.record_landed`, :func:`commit_authors.record_landed`)."""
-    if registry is None or table_uuid is None:
+    if control is None or table_uuid is None:
         return
 
     def record_files(committed: file_identities.CommittedFiles) -> None:
-        file_identities.record(registry.control_root, registry.storage_options, table_uuid, committed=committed)
+        file_identities.record(control.control_root, control.storage_options, table_uuid, committed=committed)
 
     def record_author(transaction_uuid: str, version: int) -> None:
         if author is not None:
             commit_records.record_author(
-                registry.control_root,
-                registry.storage_options,
+                control.control_root,
+                control.storage_options,
                 table_uuid,
                 transaction_uuid=transaction_uuid,
                 version=version,
@@ -715,7 +716,7 @@ def _write_blob_into(
     properties: dict[str, str] | None,
     external_blob_bases: list[str],
     data_bases: list[str] | None = None,
-    registry: base_registry.BaseRegistry | None,
+    control: ControlRoot | None,
     claims: table_claims.TableClaims | None,
     owed: table_claims.Marked | None,
     transaction_properties: dict[str, str] | None = None,
@@ -749,25 +750,19 @@ def _write_blob_into(
     claim: base_registry.BaseClaim | None = None
     directories: list[str] = []
     table_uuid = owed.row.uuid if owed is not None else None
+    # The table's records are kept only for a governed write, which reads its row from ``claims``.
+    governed = claims if control is not None else None
     try:
         # ONE DIRECTORY PER TABLE under each approved base ([[LH-252]]), minted here because the record
         # below and the manifest must name the same path.
         own_bases = table_data_bases(data_bases or [], uuid.uuid4().hex)
-        if registry is not None:
+        if governed is not None:
             entries = table_bases.create_entries(external_blob_bases, [(base.path, base.name) for base in own_bases])
-            directories = _claim_directories(claims, owed, entries)
-            claim = base_registry.claim_bases(registry, location, entries)
-        # STAMPED ON THE TABLE, not only on the manifest row and the reply. The spec's "properties at create" was true of
-        # `declare_table` and of the response echo and false of the Lance file, so a client that created with
-        # `{"owner": …}` and then asked the TABLE got nothing back and no error saying why. Written as the table's schema
-        # metadata IN THE DATA'S COMMIT, the one that carries the writer's run and author ([[LH-503]]): a commit of
-        # their own after it would be a version naming neither. MERGED over the payload's own metadata, the property
-        # winning, as `update_schema_metadata` merges.
-        if properties:
-            table = table.replace_schema_metadata({**(table.schema.metadata or {}), **{key.encode(): value.encode() for key, value in properties.items()}})
+            directories = _claim_directories(governed, owed, entries)
+            claim = base_registry.claim_bases(governed.database, location, entries)
         _before_commit(before_commit, location, table_uuid, file_commit=file_commit)
         dataset = _write_blob(
-            table,
+            _stamped(table, properties),
             location,
             so,
             mode="create",
@@ -778,23 +773,36 @@ def _write_blob_into(
         )
     except BaseException as exc:
         if isinstance(exc, TableAlreadyExistsError) and holds_a_version(location, so):
-            if registry is not None:
-                _release_what_only_this_write_took(registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
+            if governed is not None:
+                _release_what_only_this_write_took(governed, location=location, claim=claim, directories=directories, owed=owed)
             if claims is not None:
                 settle_the_create(claims.database, owed)
             raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}") from exc
         # A Rust PANIC is a pyo3 `PanicException`, which derives from BaseException, so `except Exception` would skip
         # the rollback and leave the name declared with no dataset behind it ([[LH-302]]).
-        _roll_back_the_write(ns, segments, registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
+        _roll_back_the_write(ns, segments, governed, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
         if isinstance(exc, Exception | KeyboardInterrupt | SystemExit | GeneratorExit):
             if isinstance(exc, OSError) and _UNSUPPORTED_TYPE_MARKER in str(exc):
                 raise InvalidInputError(f"the table's schema holds a type Lance does not store: {clean_lance_message(str(exc))}") from exc
             raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
-    _record_written(registry, location, so, written=dataset, author=recorded_author, table_uuid=table_uuid)
+    _record_written(control, location, so, written=dataset, author=recorded_author, table_uuid=table_uuid)
     if claims is not None:
         settle_the_create(claims.database, owed)
     return CreateTableResponse(location=location, version=dataset.version)
+
+
+def _stamped(table: pa.Table, properties: dict[str, str] | None) -> pa.Table:
+    """``table`` with ``properties`` merged over its schema metadata, the property winning, as ``update_schema_metadata``
+    merges.
+
+    STAMPED ON THE TABLE, not only on the manifest row and the reply: a client that created with ``{"owner": …}`` and then
+    asked the TABLE must get it back. Written as the table's schema metadata IN THE DATA'S COMMIT, the one that carries
+    the writer's run and author ([[LH-503]]): a commit of their own after it would be a version naming neither.
+    """
+    if not properties:
+        return table
+    return table.replace_schema_metadata({**(table.schema.metadata or {}), **{key.encode(): value.encode() for key, value in properties.items()}})
 
 
 def _claim_directories(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, entries: list[base_registry.RecordedBase]) -> list[str]:
@@ -840,7 +848,7 @@ def settle_the_create(database: Database, owed: table_claims.Marked | None) -> N
 def _roll_back_the_write(  # noqa: PLR0913 — what the failed write took, each released on its own
     ns: LanceNamespace,
     segments: list[str],
-    registry: base_registry.BaseRegistry | None,
+    governed: table_claims.TableClaims | None,
     *,
     location: str,
     claim: base_registry.BaseClaim | None,
@@ -854,10 +862,10 @@ def _roll_back_the_write(  # noqa: PLR0913 — what the failed write took, each 
     write error stays what the caller is told."""
     if _end_the_row(claims, owed, location=location):
         _drop_the_declared_name(ns, segments, location=location)
-        if registry is not None:
-            _release_the_base_record(registry, location=location, claim=claim)
-    elif registry is not None:
-        _release_what_only_this_write_took(registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
+        if governed is not None:
+            _release_the_base_record(governed.database, location=location, claim=claim)
+    elif governed is not None:
+        _release_what_only_this_write_took(governed, location=location, claim=claim, directories=directories, owed=owed)
 
 
 def _end_the_row(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, *, location: str) -> bool:
@@ -877,23 +885,22 @@ def _end_the_row(claims: table_claims.TableClaims | None, owed: table_claims.Mar
     return ended
 
 
-def _release_the_base_record(registry: base_registry.BaseRegistry, *, location: str, claim: base_registry.BaseClaim | None) -> None:
+def _release_the_base_record(database: Database, *, location: str, claim: base_registry.BaseClaim | None) -> None:
     """Release the base record a failed first write took, logging a release that fails."""
     if claim is None:
         return
     try:
-        base_registry.release_claim(registry, claim)
+        base_registry.release_claim(database, claim)
     except Exception as release_exc:  # noqa: BLE001 — the write error is what the caller is told
         log.error("create_base_record_release_failed", extra={"location": location, "error": str(release_exc)[:300]})
 
 
 def _release_what_only_this_write_took(
-    registry: base_registry.BaseRegistry,
+    claims: table_claims.TableClaims,
     *,
     location: str,
     claim: base_registry.BaseClaim | None,
     directories: list[str],
-    claims: table_claims.TableClaims | None,
     owed: table_claims.Marked | None,
 ) -> None:
     """Release the data directories a first write minted for a table it did not write, with their entries in the
@@ -902,8 +909,8 @@ def _release_what_only_this_write_took(
     try:
         if claim is not None:
             minted = [entry for entry in claim.added if entry.role is base_registry.BaseRole.DATA and entry.path in directories]
-            base_registry.release_claim(registry, base_registry.BaseClaim(location=claim.location, created=False, added=minted))
-        if claims is not None and owed is not None:
+            base_registry.release_claim(claims.database, base_registry.BaseClaim(location=claim.location, created=False, added=minted))
+        if owed is not None:
             table_claims.remove_directories(claims.database, owed, directories)
     except Exception as release_exc:  # noqa: BLE001 — the conflict is what the caller is told
         log.error("create_lost_write_release_failed", extra={"location": location, "error": str(release_exc)[:300]})

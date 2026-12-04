@@ -33,12 +33,12 @@ from catalog.services.owed_control import NoControl
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
-from lakehouse.records.base_registry import BaseRegistry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 pytest.importorskip("lance")
@@ -67,7 +67,7 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     warehouses.ensure_catalog_row(ns, "lance_catalog")
     ns.create_namespace(CreateNamespaceRequest(id=NS.split("$"), properties=with_minted_uuid(None)))
     control = tmp_path / "control"
-    registry = BaseRegistry(control_root=str(control), storage_options={})
+    registry = ControlRoot(control_root=str(control), storage_options={})
     for table_id in TABLES:
         rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
         create_table(
@@ -77,8 +77,8 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
             table=rows,
             root=str(tmp_path / "data"),
             mode="create",
-            registry=registry,
-            claims=judged_at(registry, catalog_pool),
+            control=registry,
+            claims=judged(registry, catalog_pool),
             holder="$".join(table_id),
         )
 

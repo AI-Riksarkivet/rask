@@ -18,7 +18,6 @@ from typing import Final
 
 __all__ = [
     "BACKUPS",
-    "BASES",
     "CLONE_ENDINGS",
     "COMMIT_AUTHORS",
     "COMMIT_MARKS",
@@ -45,7 +44,6 @@ __all__ = [
 
 # The records: one object each, the estate's governance and bookkeeping.
 POLICIES: Final = "_policies"
-BASES: Final = "_bases"
 MAINTENANCE_DUE: Final = "_maintenance_due"
 COMMIT_AUTHORS: Final = "_commit_authors"
 COMMIT_MARKS: Final = "_commit_marks"
@@ -79,7 +77,6 @@ BACKUPS: Final = "_backups"
 RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
     {
         POLICIES,
-        BASES,
         MAINTENANCE_DUE,
         COMMIT_AUTHORS,
         COMMIT_MARKS,

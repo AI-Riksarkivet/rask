@@ -39,10 +39,10 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import read_arrow_body
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import BODY_LIMIT, judged_at
+from tests.door_tables import BODY_LIMIT, judged
 
 
 _TABLE_ID = ["db", "subjects"]
@@ -572,7 +572,7 @@ def _table(root: Path, first: pa.Table, *more: pa.Table, catalog_pool: Database)
     """``subjects`` through the catalog's own create path, one fragment per batch, its claim on the control root."""
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
-    registry = base_registry.BaseRegistry(control_root=str(_control(root)))
+    registry = ControlRoot(control_root=str(_control(root)))
     create_table(
         ns,
         StorageOptions(),
@@ -580,8 +580,8 @@ def _table(root: Path, first: pa.Table, *more: pa.Table, catalog_pool: Database)
         table=first,
         root=str(root),
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="$".join(_TABLE_ID),
     )
     for batch in more:
@@ -703,8 +703,8 @@ def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool, c
         table=payload,
         root=str(root),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(_control(root))),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(_control(root))), catalog_pool),
+        control=ControlRoot(control_root=str(_control(root))),
+        claims=judged(ControlRoot(control_root=str(_control(root))), catalog_pool),
         holder="$".join(_TABLE_ID),
         external_blob_bases=bases if external else None,
         data_bases=None if external else bases,

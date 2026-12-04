@@ -41,7 +41,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
         table=pa.table({"id": pa.array([1], pa.int64()), "s": pa.array(["a"])}, schema=SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=None,
+        control=None,
     )
     return namespace
 

@@ -213,7 +213,6 @@ def _run(
             database=estate.database,
             report=report or _clean_report(),
             control=cast(Any, control) if control is not None else None,
-            control_root=estate.control_root,
             data_roots=data_roots if data_roots is not None else {estate.data_root},
         )
     )
@@ -430,7 +429,7 @@ def test_a_control_prefix_location_is_refused(maintenance_database: Database, ca
     estate.put_record("evil_manifest", location=f"{estate.data_root}/__manifest")
     estate.put_record("evil_nested", location=f"{estate.data_root}/_file_identities/some-record.json")
     # [[LH-279]] The catalog's base records: purging one would un-sanction a recorded clone source.
-    estate.put_record("evil_bases", location=f"{estate.data_root}/_bases")
+    estate.put_record("evil_policies", location=f"{estate.data_root}/_policies")
     estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Ffile_identities/another-record.json")
     estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_file_identities")
 
@@ -438,8 +437,8 @@ def test_a_control_prefix_location_is_refused(maintenance_database: Database, ca
 
     assert out.purged == []
     reasons = {r.id: r.reason for r in out.refused}
-    assert sorted(reasons) == ["evil_bases", "evil_dotdot", "evil_encoded", "evil_manifest", "evil_nested"]
-    assert all("control prefix" in reasons[record] for record in ("evil_bases", "evil_encoded", "evil_manifest", "evil_nested")), reasons
+    assert sorted(reasons) == ["evil_dotdot", "evil_encoded", "evil_manifest", "evil_nested", "evil_policies"]
+    assert all("control prefix" in reasons[record] for record in ("evil_encoded", "evil_manifest", "evil_nested", "evil_policies")), reasons
     assert "names no single place" in reasons["evil_dotdot"], reasons["evil_dotdot"]
     assert _fingerprint(estate.data) == before
 
@@ -474,7 +473,7 @@ def test_a_deactivated_warehouses_bucket_is_outside_the_maintained_estate(
 
 
 def _purges(estate: _Estate) -> tuple[bool, str | None]:
-    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), database=estate.database, report=_clean_report(), control_root=estate.control_root))
+    out = asyncio.run(mod.purge_expired_trash(_settings(estate.tmp_path), database=estate.database, report=_clean_report()))
     return out.ran, out.reason
 
 
@@ -796,17 +795,6 @@ def _a_refusal_the_catalog_cannot_note(estate: _Estate, doors: respx.MockRouter,
     return canonical, None
 
 
-def _a_base_record_that_is_no_record(estate: _Estate, _doors: respx.MockRouter, _monkeypatch: pytest.MonkeyPatch) -> tuple[str, str | None]:
-    """The first record's table has a base record that is no record (written by hand), which its purge reads before it
-    deletes a byte; the second is an ordinary drop."""
-    broken, location = estate.drop_recoverably("team", "a", dropped_at=_NOW - timedelta(days=60))
-    record = estate.tmp_path / "control" / base_registry.record_key_for(location)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text(json.dumps({"bases": 7}))
-    ordinary, _ = estate.drop_recoverably("team", "b", dropped_at=_NOW - timedelta(days=30))
-    return broken, ordinary
-
-
 def _a_row_read_the_database_does_not_answer(estate: _Estate, _doors: respx.MockRouter, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str | None]:
     """The first record's read of which data directories its table's row holds is not answered by the catalog's
     database, as a statement timing out on that one read; the second is an ordinary drop."""
@@ -814,10 +802,10 @@ def _a_row_read_the_database_does_not_answer(estate: _Estate, _doors: respx.Mock
     ordinary, _ = estate.drop_recoverably("team", "b", dropped_at=_NOW - timedelta(days=30))
     read = mod.directories_to_end
 
-    def _unanswered_for_the_first(registry: base_registry.BaseRegistry, database: Database, at: str, *, uuid: str) -> list[base_registry.RecordedBase]:
+    def _unanswered_for_the_first(database: Database, at: str, *, uuid: str) -> list[base_registry.RecordedBase]:
         if at == location:
             raise ServiceUnavailableError("the catalog's database did not answer")
-        return read(registry, database, at, uuid=uuid)
+        return read(database, at, uuid=uuid)
 
     monkeypatch.setattr(mod, "directories_to_end", _unanswered_for_the_first)
     return broken, ordinary
@@ -828,7 +816,6 @@ def _a_row_read_the_database_does_not_answer(estate: _Estate, _doors: respx.Mock
     [
         pytest.param(_a_refusal_the_catalog_cannot_note, "still registered", id="a-refusal-the-catalog-cannot-note"),
         pytest.param(_a_row_read_the_database_does_not_answer, "ServiceUnavailableError", id="a-records-row-read-is-not-answered"),
-        pytest.param(_a_base_record_that_is_no_record, "UnreadableBaseRecordError", id="a-records-purge-fails-on-a-store-record"),
     ],
 )
 def test_one_records_failure_is_its_refusal_and_the_run_goes_on(

@@ -43,8 +43,8 @@ class Discovery(BaseModel):
 #: `IncompleteScan` — and `report_is_clean` refuses to certify an estate with anything incomplete, which
 #: gates the #79 purge. Measured on the deployed release 2026-09-16: three incomplete entries, all
 #: backup snapshots, against 932 orphan files across 8 datasets the purge could not touch.
-#: `_bases` holds the catalog's per-table base records ([[LH-279]]) and `_maintenance_due` maintenance's own due records
-#: (ADR 0162): control-root JSON, never a dataset.
+#: `_file_identities` holds the catalog's per-table file records ([[LH-419]]) and `_maintenance_due` maintenance's own due
+#: records (ADR 0162): control-root JSON, never a dataset.
 #: The set is the estate's one list (:data:`lakehouse.records.control_prefixes.CONTROL_PREFIXES`), which the
 #: catalog's destructive drop and the purge refuse a location crossing.
 
@@ -97,7 +97,7 @@ def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -
     (bounded by ``max_depth``). Nothing inside a dataset is walked, its branches included: a branch is part of its
     table, whose pass lists its branches through Lance's own ``branches.list()`` and maintains each
     (``table_pass._datasets_of``), and the drift report judges a table by its root. Skips ``__`` bookkeeping dirs (the
-    catalog's ``__manifest``) and the control-plane registries (``_policies``, ``_trash``, ``_bases`` …) — no dataset
+    catalog's ``__manifest``) and the control-plane registries (``_policies``, ``_file_identities``, ``_maintenance_due`` …) — no dataset
     ever lives under them, and probing them is wasted S3 round-trips on the hot discovery path.
 
     The catalog lays top-level tables out as ``<uuid>_<table_id>/``, but a registered table's dataset

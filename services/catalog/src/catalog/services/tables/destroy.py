@@ -25,7 +25,7 @@ from catalog.services import table_claims
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_in_store, normalise, store_of
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, clone_sources, data_directories
+from lakehouse.records import clone_sources, data_directories
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
@@ -114,7 +114,7 @@ def destroy_table(
     holds_a_dataset = _require_destroyable(location, so, stored, spelled=spelled, estate_roots=estate_roots)
     table = CATALOG_DELIMITER.join(segments)
     require_no_clone_reading(location, so, table=table)
-    directories = _data_directories_of(claims, location, table, uuid=table_uuid)
+    directories = data_directories.directories_to_end(claims.database, location, uuid=table_uuid)
     if before_removal is not None:
         before_removal(holds_a_dataset)
     removed = _deregister_row(ns, segments, table=table, location=location)
@@ -142,21 +142,6 @@ def _deregister_row(ns: LanceNamespace, segments: list[str], *, table: str, loca
             raise
         log.warning("drop_deregister_answer_lost", extra={"table": table, "location": location, "error": str(exc)[:300]})
         return None
-
-
-def _data_directories_of(claims: table_claims.TableClaims, location: str, table: str, *, uuid: str) -> list[base_registry.RecordedBase]:
-    """The data directories a drop of ``table`` (the table ``uuid``) at ``location`` deletes with its root, read before
-    anything changes.
-
-    Raises:
-        ServiceUnavailableError: The base record could not be read, or the catalog's database did not answer.
-    """
-    registry = base_registry.BaseRegistry(control_root=claims.control_root, storage_options=claims.storage_options)
-    try:
-        return data_directories.directories_to_end(registry, claims.database, location, uuid=uuid)
-    except (base_registry.UnreadableBaseRecordError, OSError, ValueError) as exc:
-        log.error("drop_data_directories_unread", extra={"table": table, "location": location, "error": str(exc)[:300]})
-        raise ServiceUnavailableError(f"the data directories of {table} could not be read, so nothing was dropped") from exc
 
 
 def _still_described(ns: LanceNamespace, segments: list[str]) -> bool:

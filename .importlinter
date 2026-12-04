@@ -227,7 +227,6 @@ ignore_imports =
     lakehouse.records.base_registry -> lakehouse.database
     lakehouse.records.base_registry -> lakehouse.lancekit.base_refs
     lakehouse.records.base_registry -> lakehouse.lancekit.features
-    lakehouse.records.base_registry -> lakehouse.storage.conditional_records
     lakehouse.records.base_registry -> lakehouse.storage.options
     lakehouse.records.clone_sources -> lakehouse.lancekit.base_refs
     lakehouse.records.clone_sources -> lakehouse.lancekit.branch_layout

@@ -1,15 +1,15 @@
 """What a create or a register may leave a table declaring, and where a table may be registered ([[LH-279]]).
 
-The catalog's two table-making doors are the only writers of the ``_bases/`` record
+The catalog's two table-making doors are the only writers of a table's base record, its rows in the catalog's database
 (:mod:`lakehouse.records.base_registry`), and this is their half of it: the entries each door records,
 the register door's judge of the bases a dataset arrives declaring, and the location-exclusivity rule
 that keeps every table prefix — and so every vended session policy — off the control root.
 
 LOCATION-EXCLUSIVITY (no table location may equal, contain or sit under another table, the namespace root, or a
 control prefix) is enforced here because the ``dir`` backend enforces none of it: measured on pylance 12.0.0 (lh279 m4) it accepts a register at
-``.``, at ``_bases`` and at another table's directory. A write vend is scoped to the table's prefix, so a
-table registered at ``.`` is vended ``<bucket>/*`` and one at ``_bases`` is vended the record store itself
-(lh279 s1). The rule is what makes the record unreachable by any vend.
+``.``, at a control prefix and at another table's directory. A write vend is scoped to the table's prefix, so a
+table registered at ``.`` is vended ``<bucket>/*`` and one at a control prefix is vended that record store itself
+(lh279 s1). The rule is what keeps every control record unreachable by any vend.
 """
 
 import logging
@@ -143,8 +143,8 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
       the table's object-store prefix, which every vended session policy names, where IAM reads a wildcard as widening
       the credential to sibling objects and ``${`` as a policy variable it substitutes
       (:data:`catalog.core.vending.IAM_POLICY_SYNTAX`, [[LH-437]], [[LH-526]]);
-    - no segment may begin with ``_`` once decoded: every control-root prefix does (``_bases``,
-      ``_policies``, ``_trash``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
+    - no segment may begin with ``_`` once decoded: every control-root prefix does (``_policies``,
+      ``_file_identities``, ``_commit_authors``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
       every vend without anyone remembering to list it. Judged decoded, so a ``%5F`` is refused on this
       door's own word rather than on the backend re-encoding it;
     - its first segment, the directory directly under the namespace root, may not be spelled as a uuid once decoded
@@ -331,7 +331,7 @@ def clone_of(reference: clone_sources.CloneReference | None, bases: Sequence[Bas
     foreign = [ref for ref in bases if ref.is_dataset_root and not base_registry.is_own(location, ref)]
     if not foreign:
         return CloneAdmission()
-    judge = BaseJudge(registry=context.registry, configured=list(context.configured), governed=context.governed)
+    judge = BaseJudge(database=context.database, configured=list(context.configured), governed=context.governed)
     pins = _pins(reference, foreign, location=location, judge=judge)
     sources: list[clone_sources.CloneSource] = []
     for pin in pins:
@@ -392,7 +392,7 @@ def entries_for_registration(
     location: str,
     bases: Sequence[BasePathRef],
     *,
-    registry: base_registry.BaseRegistry,
+    database: Database,
     configured: Sequence[str],
     data_allowlist: Sequence[str],
     governed: GovernedStorage | None = None,
@@ -413,13 +413,13 @@ def entries_for_registration(
 
     Raises:
         InvalidInputError: A declared base is sanctioned by none of those.
-        ServiceUnavailableError: The table's existing record could not be read, or its store did not answer.
+        ServiceUnavailableError: The catalog's database did not answer a read of the table's existing record.
     """
     state: dict[str, base_registry.BaseRecord | None] = {}
-    judge = BaseJudge(registry=registry, configured=list(configured), governed=governed)
+    judge = BaseJudge(database=database, configured=list(configured), governed=governed)
 
     def _load() -> base_registry.BaseRecord | None:
-        # The judge's reader: a record that cannot be read, or a store that does not answer, is a typed 503.
+        # The judge's reader: a database that does not answer is a typed 503.
         state["record"] = judge.read_record(location)
         return state["record"]
 
@@ -486,8 +486,8 @@ class RegistrationContext(BaseModel):
 
     #: The namespace root the backend resolved the relative location against.
     root: str
-    #: Where the base records live.
-    registry: base_registry.BaseRegistry
+    #: Where a clone's ending and its sources' tags' history fences are kept.
+    control: ControlRoot
     #: The ``LANCE_EXTERNAL_BLOB_BASES`` entries approved for the registering table's warehouse ([[LH-410]]).
     configured: list[str]
     #: ``LANCE_MULTIBASE_DATA_BASES`` — admitted while the record is first written.
@@ -569,7 +569,7 @@ def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: lis
     entries = entries_for_registration(
         location,
         facts.bases,
-        registry=context.registry,
+        database=context.database,
         configured=context.configured,
         data_allowlist=context.data_allowlist,
         governed=context.governed,
@@ -660,7 +660,7 @@ def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, 
             _tag(source, clone_location=verdict.location, so=so, context=context)
             admitted.tagged.append(source.location)
         admitted.directories = claim_registered_directories(context, verdict.entries, table_uuid=clone_uuid)
-        admitted.claim = base_registry.claim_bases(context.registry, verdict.location, verdict.entries) if verdict.holds_dataset else None
+        admitted.claim = base_registry.claim_bases(context.database, verdict.location, verdict.entries) if verdict.holds_dataset else None
         if verdict.sources:
             clone = provenance.SeenTable(uuid=UUID(clone_uuid), name=context.holder, location=verdict.location)
             sources = [provenance.SeenTable(uuid=UUID(source.table_uuid), name=source.table, location=source.location) for source in verdict.sources]
@@ -686,7 +686,7 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
         ServiceUnavailableError: The store did not answer the filing; the registration refuses before any tag is taken.
         InternalError: The ending could not be filed otherwise; the registration refuses before any tag is taken.
     """
-    claims = _control_root(context)
+    claims = context.control
     intent = clone_ending_records.EndingIntent(
         location=verdict.location,
         table=context.holder,
@@ -705,10 +705,6 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
         raise store_refusal(exc, reading=f"filing the record of what {context.holder} holds as a clone", so="it was not registered") from exc
 
 
-def _control_root(context: RegistrationContext) -> ControlRoot:
-    return ControlRoot(control_root=context.registry.control_root, storage_options=context.registry.storage_options)
-
-
 def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None:
     """Remove the ending of a registration admitted for good, or undone in full: the clone's own end files one of its own
     from its base record. Logged, never raised: an ending left standing is removed by the finish, which finds the clone
@@ -716,14 +712,14 @@ def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None
     if admitted.ending is None:
         return
     try:
-        clone_ending_records.remove(_control_root(context), admitted.ending)
+        clone_ending_records.remove(context.control, admitted.ending)
     except OSError as exc:
         log.warning("clone_ending_left_standing", extra={"location": admitted.ending.location, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
 def _tag(source: clone_sources.CloneSource, *, clone_location: str, so: StorageOptions, context: RegistrationContext) -> None:
     try:
-        clone_sources.take(source, clone_location=clone_location, control_root=context.registry.control_root, storage_options=so)
+        clone_sources.take(source, clone_location=clone_location, control_root=context.control.control_root, storage_options=so)
     except clone_sources.CloneSourceGoneError as exc:
         raise InvalidInputError(
             f"the clone reads version {source.version} of {source.table}, which the source no longer keeps; clone a version it still holds, "
@@ -752,7 +748,7 @@ def release_admitted(admitted: Admitted, *, clone_location: str, so: StorageOpti
 
     if admitted.claim is not None:
         claim = admitted.claim
-        _attempt(lambda: base_registry.release_claim(context.registry, claim))
+        _attempt(lambda: base_registry.release_claim(context.database, claim))
     _attempt(lambda: context.database.write_blocking(partial(catalog_rows.remove_directories, table_uuid=admitted.uuid, directories=admitted.directories)))
     for source in admitted.tagged:
         _attempt(lambda source=source: clone_sources.release(source, clone_location=clone_location, storage_options=so))

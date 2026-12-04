@@ -63,7 +63,7 @@ def test_a_property_set_at_create_is_readable_off_the_table(real_ns: LanceNamesp
         table=_table(),
         root=str(tmp_path),
         properties={"owner": "team-a", "tier": "served"},
-        registry=None,
+        control=None,
         transaction_properties=run,
     )
 
@@ -82,6 +82,6 @@ def test_a_property_set_at_create_is_readable_off_the_table(real_ns: LanceNamesp
 
 def test_creating_without_properties_writes_no_metadata(real_ns: LanceNamespace, tmp_path: Path) -> None:
     """A create that names nothing must not invent a key — the boundary the merge could get wrong."""
-    created = creation.create_table(real_ns, StorageOptions(), ["db", "no_props"], table=_table(), root=str(tmp_path), registry=None)
+    created = creation.create_table(real_ns, StorageOptions(), ["db", "no_props"], table=_table(), root=str(tmp_path), control=None)
 
     assert schema.user_schema_metadata(lance.dataset(str(created.response.location)).schema) == {}

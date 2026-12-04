@@ -202,7 +202,6 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
                 reclaim.settings(),
                 database=maintenance_database,
                 report=_clean_report(),
-                control_root=f"s3://{reclaim.control}",
                 data_roots={f"s3://{reclaim.data}"},
             )
         )

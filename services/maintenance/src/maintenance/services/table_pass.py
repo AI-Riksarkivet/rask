@@ -158,16 +158,6 @@ def emit_zero_baselines() -> None:
     record_unrecorded_bases(0)
 
 
-def base_record_reader(settings: MaintenanceStore, options: StorageOptions) -> Callable[[str], base_registry.BaseRecord | None]:
-    """How this service reads the catalog's base record for a table root ([[LH-279]]).
-
-    The reader RAISES on a record it cannot read: answering "no record" would hand a table's data directories to a pass
-    that cannot tell which of them it holds.
-    """
-    registry = base_registry.BaseRegistry(control_root=settings.resolved_control_root, storage_options=options)
-    return partial(base_registry.read_base_record, registry)
-
-
 def _probe_before_vending(
     uri: str, options: StorageOptions, *, policy: ExpiryPolicy, directories: list[base_registry.RecordedBase], now: datetime, opened: DatasetOpener
 ) -> WriteProbe:
@@ -313,9 +303,7 @@ def _stopped_by_vend(probe: WriteProbe, target: ExpiryTarget, exc: Exception) ->
     return stopped
 
 
-def _data_directories(
-    uri: str, *, uuid: str, readings: PassReadings, settings: MaintenanceStore, options: StorageOptions, opened: DatasetOpener
-) -> list[base_registry.RecordedBase]:
+def _data_directories(uri: str, *, uuid: str, readings: PassReadings, opened: DatasetOpener) -> list[base_registry.RecordedBase]:
     """The data directories the table ``uuid`` at ``uri`` holds, as its base record names them ([[LH-286]]).
 
     None for a branch, whose files are its table's, and none for a table whose manifest declares no plain base outside
@@ -335,9 +323,9 @@ def _data_directories(
     if not any(not ref.is_dataset_root and not base_refs.location_in_store(uri, ref.path) for ref in declared):
         return []
     try:
-        recorded = data_directories.recorded_directories(base_record_reader(settings, options)(uri))
+        recorded = data_directories.recorded_directories(base_registry.read_base_record(readings.database, uri))
         held = [directory for directory in recorded if data_directories.claimed_by(readings.database, directory, uuid)]
-    except (base_registry.UnreadableBaseRecordError, OSError, ValueError, LanceNamespaceError) as exc:
+    except LanceNamespaceError as exc:
         log.warning("maintenance_base_record_unreadable", extra={"uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return []
     if unheld := [directory.path for directory in recorded if directory not in held]:
@@ -369,7 +357,7 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
     table = named.table
     options = settings.storage_options()
     policy = _expiry_policy(uri, plan, settings=settings, opened=opened)
-    directories = _data_directories(uri, uuid=named.owners.table_uuid, readings=readings, settings=settings, options=options, opened=opened)
+    directories = _data_directories(uri, uuid=named.owners.table_uuid, readings=readings, opened=opened)
     now = readings.context.now
     probe = _probe_before_vending(uri, options, policy=policy, directories=directories, now=now, opened=opened)
     target = ExpiryTarget(uri=uri, storage_options=options, table_id=table, data_directories=directories, now=now)
@@ -464,7 +452,7 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
         question = plan.due_question(table=named.table, uuid=named.owners.table_uuid, location=uri)
         result.due = refresh_due(question, settings, now=readings.context.now, opened=after)
         _check_committed_files(result, named, settings=settings, opened=after, vends=readings.vends)
-        _report_unrecorded_bases(uri, settings=settings, opened=after)
+        _report_unrecorded_bases(uri, settings=settings, database=readings.database, opened=after)
     else:
         result.due = "unnamed"
     _finish(result, named=named, plan=plan, now=readings.context.now, settings=settings)
@@ -502,7 +490,7 @@ def _check_committed_files(
         _forget_reclaimed(result, table=named.table, table_uuid=named.owners.table_uuid, reclaimed=found.reclaimed, settings=settings, vends=vends)
 
 
-def _report_unrecorded_bases(uri: str, *, settings: MaintenanceStore, opened: DatasetOpener) -> None:
+def _report_unrecorded_bases(uri: str, *, settings: MaintenanceStore, database: Database, opened: DatasetOpener) -> None:
     """Count and name each base the table's manifest declares that nothing sanctions ([[LH-279]]).
 
     A planted base protects nothing and every door refuses it (`base_registry.judge_bases`, the predicate the vend, read
@@ -510,13 +498,12 @@ def _report_unrecorded_bases(uri: str, *, settings: MaintenanceStore, opened: Da
     external blob base, is sanctioned without a read, so the common table reads no base record. An unreadable manifest
     or record reports nothing this pass.
     """
-    options = settings.storage_options()
     try:
         declared = manifest_base_path_refs(opened())
         judged = base_registry.judge_bases(
-            uri, declared, configured=settings.external_blob_base_list, load_record=lambda: base_record_reader(settings, options)(uri)
+            uri, declared, configured=settings.external_blob_base_list, load_record=partial(base_registry.read_base_record, database, uri)
         )
-    except (base_registry.UnreadableBaseRecordError, OSError, ValueError) as exc:
+    except (OSError, ValueError, LanceNamespaceError) as exc:
         log.warning("maintenance_bases_unjudged", extra={"uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return
     unrecorded = [decoded_path(judgement.ref.path) for judgement in judged if judgement.standing is base_registry.BaseStanding.UNRECORDED]

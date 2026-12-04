@@ -80,7 +80,7 @@ def _door(location: str, database: Database, database_url: str) -> DoorTable:
         cast("Any", _Namespace(location)),
         judged(store, database),
         resolved,
-        judge=record_judge(store),
+        judge=record_judge(database),
         file_commit=None,
         database=database,
     )

@@ -9,15 +9,14 @@ first — its own root, or the catalog's record — and refuse the rest with
 ``InvalidTableStateError`` (code 19, 409): the caller holds the rung, the TABLE is in a state no read
 should serve. A 403 would send an operator to FGA tuples that are not what is wrong.
 
-THE JUDGE IS DEPLOYMENT CONFIGURATION: the control root the records live on. ``LANCE_EXTERNAL_BLOB_BASES`` approves
+THE JUDGE READS THE RECORD FROM THE CATALOG'S DATABASE (:mod:`lakehouse.records.base_registry`). ``LANCE_EXTERNAL_BLOB_BASES`` approves
 each external base for named warehouses, which is asked where a base is admitted (a create naming one, a registration)
 and recorded there ([[LH-410]]); the doors that read or vend judge by the record alone, so a base inside an approved entry
 that no door admitted has no standing. Whatever holds the catalog's ``Settings`` builds the judge through
 :meth:`BaseJudge.from_settings`, handed the read of whether a warehouse holds a bucket, and hands it on: a door to the table
 it acts on, and every caller of the dataset seam in :mod:`catalog.core.namespace` to that seam. A judge is built where it
-is asked, never once for the process, because it holds the storage options its record reads sign with, and a judge kept
-from boot would keep signing with a pair the store has since replaced ([[XC-082]]). A dataset declaring only bases inside
-its own root is answered without asking it.
+is asked, with the pool of whoever builds it. A dataset declaring only bases inside its own root is answered without
+asking it.
 """
 
 import logging
@@ -25,9 +24,10 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING
 
-from lance_namespace import InvalidTableStateError, ServiceUnavailableError
-from pydantic import BaseModel
+from lance_namespace import InvalidTableStateError
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
+from lakehouse.database import Database
 from lakehouse.lancekit import base_refs
 from lakehouse.lancekit.features import BasePathRef
 from lakehouse.records import base_registry
@@ -80,7 +80,11 @@ class BaseJudge(BaseModel):
     """What a declared base is judged against: the catalog's record, and, where a registration is being admitted, the
     external blob bases approved for its warehouse."""
 
-    registry: base_registry.BaseRegistry
+    # A pool is no pydantic type; the judge reads the record through the pool it was handed.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    #: Where the catalog's base records are read.
+    database: SkipValidation[Database]
     #: The ``LANCE_EXTERNAL_BLOB_BASES`` entries a plain (pointer) base may be admitted inside: those approved for the
     #: registering table's warehouse at the register door, none at a door that reads or vends.
     configured: list[str]
@@ -92,24 +96,16 @@ class BaseJudge(BaseModel):
         """The base record of the table rooted at ``location``; ``None`` when it has none.
 
         Raises:
-            ServiceUnavailableError: The record exists and cannot be read, or the store holding it did not
-                answer (a throttle, a denied or failed GET) — never answered as "no record", which would demote
-                a recorded clone source and let its bytes be rewritten. Retryable: nothing was judged.
+            ServiceUnavailableError: The catalog's database did not answer — never answered as "no record", which would
+                demote a recorded clone source and let its bytes be rewritten. Retryable: nothing was judged.
         """
-        try:
-            return base_registry.read_base_record(self.registry, location)
-        except base_registry.UnreadableBaseRecordError as exc:
-            log.error("table_base_record_unreadable", extra={"location": location, "error": str(exc)[:300]})
-            raise ServiceUnavailableError("a table's base record could not be read, so its declared bases were not judged") from exc
-        except OSError as exc:
-            log.error("table_base_record_store_unavailable", extra={"location": location, "error": f"{type(exc).__name__}: {exc}"[:300]})
-            raise ServiceUnavailableError("the store holding a table's base record did not answer, so its declared bases were not judged") from exc
+        return base_registry.read_base_record(self.database, location)
 
     @classmethod
-    def from_settings(cls, settings: Settings, *, held: BucketHeld) -> BaseJudge:
+    def from_settings(cls, settings: Settings, database: Database, *, held: BucketHeld) -> BaseJudge:
         """The judge a catalog configured by ``settings`` answers with — the lifespan's and every door's."""
         return cls(
-            registry=base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options()),
+            database=database,
             # The record alone ([[LH-410]]): an approved external base is approved for named warehouses, and that is
             # asked where a base is admitted (a create naming one, a registration), which records it. A base no record
             # holds is one no door admitted, whatever approved entry it lies inside.
@@ -154,7 +150,7 @@ def require_sanctioned_bases(location: str, refs: Sequence[BasePathRef], *, judg
             entries, inside one). The
             message names the bases and the remedy: restore the table to a version before the base
             arrived (``Restore`` rolls the base list back), or drop it.
-        ServiceUnavailableError: The table's record exists and cannot be read.
+        ServiceUnavailableError: The catalog's database did not answer a read of the table's record.
     """
     if not _foreign(location, refs):
         return [base_registry.BaseJudgement(ref=ref, standing=base_registry.BaseStanding.OWN) for ref in refs]

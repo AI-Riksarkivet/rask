@@ -122,7 +122,7 @@ def maintenance() -> dict:
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "__manifest/data/0-a.lance", True, id="reads-a-roots-index"),
         # pyarrow asks whether a directory is there by a HEAD of its bare key before it lists it.
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_versions", True, id="probes-a-dataset-root"),
-        pytest.param("s3:GetObject", CONTROL_BUCKET, "_bases/table-x.json", True, id="reads-the-records-it-judges-by"),
+        pytest.param("s3:GetObject", CONTROL_BUCKET, "_file_identities/table-x.json", True, id="reads-the-records-it-judges-by"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/data/0-a.lance", False, id="reads-no-data-file"),
         # A grant's `*` spans `/`, so each history grant is anchored on its file's suffix: a writer's data directory may be
         # named `_versions`, and no data, deletion, index or blob file ends in `.manifest`, `.json` or `.txn`.

@@ -171,10 +171,8 @@ class _Tenant:
         return [row["location"] for table in tables for row in held if row["dropped_as"] == table]
 
     def base_recorded(self, locations: list[str]) -> list[str]:
-        """Those of ``locations`` the base registry still holds a record for."""
-        settings = get_settings()
-        registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
-        return [location for location in locations if base_registry.read_base_record(registry, location) is not None]
+        """Those of ``locations`` the catalog's database still keeps a base record for."""
+        return [location for location in locations if base_registry.read_base_record(app_of(self.client).state.database, location) is not None]
 
     def has_policy(self, table: str) -> bool:
         """Whether the policy :meth:`set_policy` set on ``table`` still stands, read under the uuid it is kept by."""
@@ -449,9 +447,7 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
     released and records on the audit trail which clone it ended, and the warehouse is then purged with its source."""
     source, clone, key = _registered_clone(tenant, moto_url)
     clone_uuid = str(tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).json()["properties"][UUID_PROPERTY])
-    settings = get_settings()
-    registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
-    sources = base_registry.clone_source_locations(base_registry.read_base_record(registry, clone))
+    sources = base_registry.clone_source_locations(base_registry.read_base_record(app_of(tenant.client).state.database, clone))
     real_delete = clone_sources.delete_tag
     tenant.monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
 

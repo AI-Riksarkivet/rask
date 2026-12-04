@@ -43,11 +43,11 @@ from catalog.core import version_retention
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
-from lakehouse.records import base_registry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 lance = pytest.importorskip("lance")
@@ -61,9 +61,9 @@ def _rows(start: int) -> pa.Table:
     return pa.table({"id": pa.array([start], pa.int64())})
 
 
-def _registry(tmp_path: Path) -> base_registry.BaseRegistry:
+def _registry(tmp_path: Path) -> ControlRoot:
     """The control root the doors read, so the table holds its location under a uuid as every table does (ADR 0173 §6)."""
-    return base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
+    return ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
 
 
 @pytest.fixture
@@ -78,8 +78,8 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=_rows(0),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=_registry(tmp_path),
-        claims=judged_at(_registry(tmp_path), catalog_pool),
+        control=_registry(tmp_path),
+        claims=judged(_registry(tmp_path), catalog_pool),
         holder="db$rows",
     )
     open_by_name(ns, StorageOptions(), TABLE_ID).insert(_rows(1))

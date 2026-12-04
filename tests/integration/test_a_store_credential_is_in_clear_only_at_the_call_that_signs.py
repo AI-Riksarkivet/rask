@@ -28,7 +28,7 @@ from catalog.api import idempotency
 from catalog.core.config import Settings
 from catalog.services import table_claims
 from lakehouse.process.log_handler import DiagnosticFormatter
-from lakehouse.records.base_registry import BaseRegistry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import TableHistory
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
@@ -120,7 +120,7 @@ def _control_root(rig: _Rig) -> BaseModel:
 
 def _base_registry(rig: _Rig) -> BaseModel:
     """As the table doors build it."""
-    return BaseRegistry(control_root=rig.catalog.registry_root, storage_options=rig.catalog.storage_options())
+    return ControlRoot(control_root=rig.catalog.registry_root, storage_options=rig.catalog.storage_options())
 
 
 def _keyed_door(rig: _Rig) -> BaseModel:

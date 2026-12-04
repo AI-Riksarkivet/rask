@@ -23,10 +23,9 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table, judged_at
+from tests.door_tables import door_table, judged
 
 
 TABLE_ID = ["wh", "busy"]
@@ -44,8 +43,8 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
         table=pa.table({"id": pa.array([1], pa.int64())}),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     table = door_table(namespace, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)

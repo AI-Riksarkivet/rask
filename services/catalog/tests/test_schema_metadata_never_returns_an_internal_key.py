@@ -20,10 +20,9 @@ from lance_namespace import CreateNamespaceRequest, connect
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import creation, schema
 from lakehouse.database import Database
-from lakehouse.records import base_registry
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table, judged_at
+from tests.door_tables import door_table, judged
 
 
 lance = pytest.importorskip("lance")
@@ -46,8 +45,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1], pa.int64())}, schema=SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
-        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
+        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     schema.update_schema_metadata(

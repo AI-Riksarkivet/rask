@@ -32,12 +32,12 @@ from catalog.services import warehouses
 from catalog.services.tables.creation import create_table
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records.base_registry import BaseRegistry
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
 from tests.control_emitter_double import ControlEmitterDouble
-from tests.door_tables import judged_at
+from tests.door_tables import judged
 
 
 _TABLE_ID = ["lance_catalog", "db", "subjects"]
@@ -61,7 +61,7 @@ def _create(ns: LanceNamespace, root: str, table_id: list[str], catalog_pool: Da
 
     The create takes the table's claim on the control root, which mints the uuid every record kept for it is keyed by.
     """
-    registry = BaseRegistry(control_root=str(_control(root)), storage_options={})
+    registry = ControlRoot(control_root=str(_control(root)), storage_options={})
     create_table(
         ns,
         StorageOptions(),
@@ -69,8 +69,8 @@ def _create(ns: LanceNamespace, root: str, table_id: list[str], catalog_pool: Da
         table=rows("bob", SUBJECT),
         root=root,
         mode="create",
-        registry=registry,
-        claims=judged_at(registry, catalog_pool),
+        control=registry,
+        claims=judged(registry, catalog_pool),
         holder="$".join(table_id),
     )
     open_by_name(ns, StorageOptions(), table_id).create_scalar_index("pii", "BTREE")

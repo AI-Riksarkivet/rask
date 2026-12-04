@@ -191,7 +191,7 @@ def test_the_data_plane_refuses_it_without_the_door(tmp_path: Path, branch: str 
     having parsed first: handed the raw value, pylance's `insert` answers a bare ValueError, which is a 500."""
     ns = connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
-    create_table(ns, StorageOptions(), ["db", "t"], table=_id_table(), root=str(tmp_path / "data"), mode="create", registry=None)
+    create_table(ns, StorageOptions(), ["db", "t"], table=_id_table(), root=str(tmp_path / "data"), mode="create", control=None)
     table = door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), ["db", "t"], database=catalog_pool)
     if branch is not None:
         table.open(StorageOptions()).create_branch(branch, None)
