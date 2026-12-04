@@ -3,15 +3,12 @@ and a stored record no reader can parse is refused as its registry's own unreada
 """
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from lakehouse.records import trash
 from lakehouse.records.base_registry import BaseRegistry, UnreadableBaseRecordError, read_base_record, record_key_for
-from lakehouse.records.record_store import UnreadableRecordError
-from lakehouse.records.trash import UnreadableTrashRecordError
+from lakehouse.records.record_store import UnreadableRecordError, read_record
 from lakehouse.storage.options import StorageOptions
 
 
@@ -36,23 +33,20 @@ def _a_base_record(root: Path) -> object:
     return read_base_record(BaseRegistry(control_root=str(root), storage_options=StorageOptions()), location)
 
 
-def _a_trash_record(_root: Path) -> object:
-    return trash.read({"id": 7}, at="_trash/table-x.json")
-
-
-@pytest.mark.parametrize(
-    ("reader", "refusal"),
-    [
-        pytest.param(_a_base_record, UnreadableBaseRecordError, id="base"),
-        pytest.param(_a_trash_record, UnreadableTrashRecordError, id="trash"),
-    ],
-)
-def test_every_registry_refuses_a_record_it_cannot_read_as_its_own_unreadable_record_error(
-    tmp_path: Path, reader: Callable[[Path], object], refusal: type[UnreadableRecordError]
-) -> None:
+def test_the_base_registry_refuses_a_record_it_cannot_read_as_its_own_unreadable_record_error(tmp_path: Path) -> None:
     """One family for a stored record no reader can parse, a ``ValueError`` by its kind: invalid input to the reader."""
     with pytest.raises(UnreadableRecordError) as caught:
-        reader(tmp_path)
+        _a_base_record(tmp_path)
 
-    assert type(caught.value) is refusal
+    assert type(caught.value) is UnreadableBaseRecordError
     assert isinstance(caught.value, ValueError)
+
+
+def test_a_record_whose_body_is_json_null_is_refused_and_never_read_as_absent(tmp_path: Path) -> None:
+    """A stored record that parses as JSON and is no object decides nothing a reader may act on: absent would let a door
+    proceed as though nothing were recorded."""
+    (tmp_path / "_bases").mkdir()
+    (tmp_path / "_bases" / "x.json").write_text("null")
+
+    with pytest.raises(ValueError, match="not a JSON object"):
+        read_record(str(tmp_path), StorageOptions(), "_bases/x.json")

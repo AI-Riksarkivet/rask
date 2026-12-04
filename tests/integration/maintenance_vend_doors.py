@@ -1,6 +1,6 @@
 """The catalog's doors as maintenance asks them: the maintain tier, answered over each table's own location, the maintainer
-doors, answered by a real catalog app ([[LH-575]]), and the trash doors, answered as the catalog's own act on a trash
-record ([[XC-084]]).
+doors, answered by a real catalog app ([[LH-575]]), and the trash doors, answered as the catalog's own act on a trashed
+object's row ([[XC-084]]).
 
 Maintenance signs every write with its table's vend ([[LH-219]]), and the trash is the catalog's to end record by record.
 The answers here are shaped as the catalog's are (`mode`, `credentials.storage_options`, `location`; a release's and an
@@ -14,16 +14,17 @@ about it: a pass that asks nothing leaves its route uncalled, and every other re
 import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from typing import LiteralString
 from urllib.parse import quote, unquote
 
 import httpx
 import httpx2
+import psycopg
 import respx
 from fastapi.testclient import TestClient
 
-from lakehouse.records import trash
+from lakehouse.database import SCHEMA
 from lakehouse.records.trash import TrashKind
-from lakehouse.storage.options import StorageOptions
 from tests.vend_answers import vended
 
 
@@ -93,57 +94,59 @@ def _kind(value: str) -> TrashKind:
 
 
 def _no_record(kind: TrashKind, uuid: str) -> httpx.Response:
-    """The catalog's answer for a uuid no trash record holds."""
+    """The catalog's answer for a uuid no trashed object holds."""
     return httpx.Response(404, json={"code": 1 if kind == "namespace" else 4, "detail": f"no trashed {kind} holds the uuid {uuid}"})
 
 
-def end_door(control_root: str, storage_options: StorageOptions) -> Callable[[httpx.Request, str, str], httpx.Response]:
-    """The end door `trash_doors` answers with: it ends a record and what it keeps (`lakehouse.records.trash.end`), as the
-    catalog's `DELETE /management/v1/trash/{kind}/{uuid}` does once it judges the record's place empty."""
+def _changed(database_url: str, change: LiteralString, *, kind: str, uuid: str, **values: str) -> tuple[object, ...] | None:
+    """Run ``change``, one statement on the trashed ``kind`` object ``uuid`` names that returns its row, as the server's
+    superuser; ``None`` when the trash holds no such object."""
+    statement = f"{change} WHERE object_uuid = %(uuid)s AND kind = %(kind)s AND dropped_at IS NOT NULL RETURNING refusals"  # noqa: S608 — every caller's own text
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        return connection.execute(statement, {"uuid": uuid, "kind": _kind(kind), **values}).fetchone()
+
+
+def end_door(database_url: str) -> Callable[[httpx.Request, str, str], httpx.Response]:
+    """The end door `trash_doors` answers with: it deletes the object's row, as the catalog's
+    `DELETE /management/v1/trash/{kind}/{uuid}` does once it judges the object's place empty."""
 
     def _end(_request: httpx.Request, kind: str, uuid: str) -> httpx.Response:
-        if (record := trash.get(control_root, storage_options, uuid, kind=_kind(kind))) is None:
+        if _changed(database_url, f"DELETE FROM {SCHEMA}.governed_objects", kind=kind, uuid=uuid) is None:
             return _no_record(_kind(kind), uuid)
-        trash.end(control_root, storage_options, record, kind=_kind(kind), uuid=uuid)
         return httpx.Response(200, json={"tuples_revoked": 0})
 
     return _end
 
 
 @contextmanager
-def trash_doors(control_root: str, storage_options: StorageOptions) -> Generator[respx.MockRouter]:
-    """Answer each trash door maintenance asks `CATALOG_URL`, acting on the trash at ``control_root`` as the catalog's
-    doors act, with no catalog running: the reclaim session is the vend's pair, a release stamps the record (no grant is
-    revoked: these suites run with authorization off), an end ends the record and what it keeps (`lakehouse.records.trash.end`)
-    and a refusal's note counts it (`lakehouse.records.trash.note_refusal`); a uuid no record holds is answered 404, as the
-    catalog answers it.
+def trash_doors(database_url: str) -> Generator[respx.MockRouter]:
+    """Answer each trash door maintenance asks `CATALOG_URL`, acting on the trash the catalog's database at
+    ``database_url`` holds as the catalog's doors act, with no catalog running: the reclaim session is the vend's pair, a
+    release stamps the object's row (no grant is revoked: these suites run with authorization off), an end deletes it and
+    a refusal's note counts on it; a uuid no trashed object holds is answered 404, as the catalog answers it.
 
     Whether the catalog would act (its judgement) is its own tests' claim
     (`tests/integration/test_a_write_vend_reaches_only_what_its_rung_may_change.py`). The routes are named
     (`credentials`, `release`, `end`, `refusals`), so a test can answer one otherwise.
     """
-
-    def _absent(kind: TrashKind, uuid: str) -> httpx.Response | None:
-        if trash.get(control_root, storage_options, uuid, kind=kind) is not None:
-            return None
-        return _no_record(kind, uuid)
+    objects = f"UPDATE {SCHEMA}.governed_objects"
 
     def _release(_request: httpx.Request, kind: str, uuid: str) -> httpx.Response:
-        if (absent := _absent(_kind(kind), uuid)) is not None:
-            return absent
-        stamped = trash.mark_released(control_root, storage_options, uuid, kind=_kind(kind))
-        return httpx.Response(200, json={"tuples_revoked": 0, "stamped": stamped})
+        if _changed(database_url, f"{objects} SET released_at = coalesce(released_at, clock_timestamp())", kind=kind, uuid=uuid) is None:
+            return _no_record(_kind(kind), uuid)
+        return httpx.Response(200, json={"tuples_revoked": 0, "stamped": True})
 
     def _note(request: httpx.Request, kind: str, uuid: str) -> httpx.Response:
-        if (absent := _absent(_kind(kind), uuid)) is not None:
-            return absent
         reason = str(json.loads(request.content)["reason"])
-        return httpx.Response(200, json={"attempts": trash.note_refusal(control_root, storage_options, uuid, kind=_kind(kind), reason=reason)})
+        noted = _changed(
+            database_url, f"{objects} SET refusals = refusals + 1, refused_at = clock_timestamp(), refusal = %(reason)s", kind=kind, uuid=uuid, reason=reason
+        )
+        return _no_record(_kind(kind), uuid) if noted is None else httpx.Response(200, json={"attempts": noted[0]})
 
     with respx.mock(assert_all_called=False) as router:
         router.post(url__regex=rf"{_TRASH_DOOR}/credentials$", name="credentials").mock(return_value=httpx.Response(200, json=_RECLAIM_SESSION))
         router.post(url__regex=rf"{_TRASH_DOOR}/release$", name="release").mock(side_effect=_release)
-        router.delete(url__regex=rf"{_TRASH_DOOR}$", name="end").mock(side_effect=end_door(control_root, storage_options))
+        router.delete(url__regex=rf"{_TRASH_DOOR}$", name="end").mock(side_effect=end_door(database_url))
         router.post(url__regex=rf"{_TRASH_DOOR}/refusals$", name="refusals").mock(side_effect=_note)
         router.route().pass_through()
         yield router

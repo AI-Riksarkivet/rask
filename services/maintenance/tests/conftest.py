@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from lance_namespace import connect
 from tests.postgres_server import PostgresDatabase
 
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import location_claims
@@ -56,7 +57,7 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestCli
 
 
 @pytest.fixture
-def maintain_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., DatasetResult]:
+def maintain_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Callable[..., DatasetResult]:
     """One dataset's pass through the table pass's real per-dataset path (`table_pass.maintain_dataset`), outside a task.
 
     ``plan`` stands in for what the policy registry resolves to, and ``table_id`` for the table the catalog's
@@ -81,6 +82,7 @@ def maintain_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..
             context=PlanContext(policies=[], now=now, older_than=timedelta(days=settings.older_than_days)),
             table=table_id,
             owners=policy_owners(ids, table_id, claims=claims),
+            database=maintenance_database,
         )
         return table_pass.maintain_dataset(uri, readings=readings, settings=settings)
 

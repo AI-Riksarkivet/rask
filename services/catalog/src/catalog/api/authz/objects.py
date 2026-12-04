@@ -7,7 +7,7 @@ A table or namespace is asked about as the object its grants are held by, ``tabl
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Literal
 
 from fastapi.concurrency import run_in_threadpool
@@ -19,9 +19,9 @@ from catalog.core import write_judge
 from catalog.core.config import CatalogStore
 from catalog.services import object_uuids, table_claims
 from catalog.services.governed_object import GovernedObject
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.governed.settings import FgaSettings
-from lakehouse.problems.outage import store_refusal
 from lakehouse.records import trash
 from lakehouse.records.trash import TrashKind
 
@@ -39,8 +39,8 @@ __all__ = [
     "rung_on",
     "standing",
     "standing_ancestors",
+    "trashed_among",
     "trashed_at_or_above",
-    "trashed_objects",
 ]
 
 
@@ -212,22 +212,13 @@ async def namespace_parent(resolver: Resolver, settings: FgaSettings, segments: 
     return parent
 
 
-def trashed_objects(settings: CatalogStore) -> set[str]:
-    """The FGA objects of every table and namespace in the trash, by the uuid each record keeps.
-
-    Read whole ([[LH-572]]): a record that cannot be read may be a trashed object of the subtree, whose grants and
-    records stay for its undrop, so the walk refuses rather than ending them.
+async def trashed_among(database: Database, objects: Collection[str]) -> set[str]:
+    """Which of the FGA objects ``objects`` name a table or namespace a drop keeps, whose grants and records stay for its
+    undrop.
 
     Raises:
-        ServiceUnavailableError: The store did not answer a read of the trash.
-        InternalError: A trash record is there and cannot be read as one.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    try:
-        records = trash.every_record(settings.registry_root, settings.storage_options())
-    except (OSError, ValueError) as exc:
-        raise store_refusal(exc, reading="reading the trash", so="no object found only by its container's edge was ended") from exc
-    objects: set[str] = set()
-    for record in records:
-        if (uuid := record.uuid) is not None:
-            objects.add(fga_ids.object_of(str(record.kind or "table"), uuid))
-    return objects
+    uuids = {obj.partition(":")[2]: obj for obj in objects if obj.startswith(("table:", "namespace:"))}
+    async with database.reading() as session:
+        return {uuids[kept] for kept in await trash.kept_among(session, uuids)}

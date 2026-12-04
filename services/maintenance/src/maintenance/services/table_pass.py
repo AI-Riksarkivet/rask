@@ -32,7 +32,7 @@ import lance
 from lance_namespace import LanceNamespaceError
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from lakehouse.database import Database
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
@@ -112,8 +112,13 @@ class PassReadings(BaseModel):
     """What a pass reads once before it touches a dataset: the ids its bucket's ``__manifest`` holds, the uuids its
     table's policy is kept under, and the policies and clock its plan is resolved under."""
 
+    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     table_ids: TableIds
     context: PlanContext
+    #: The catalog's database, whose row for the table says whether a drop keeps it.
+    database: SkipValidation[Database]
     #: The table the pass is of, and the uuids its policy was read under; ``None`` when they, or the policy they name,
     #: could not be read, which refuses each of its datasets. Read once, so the policy in ``context`` is the one these
     #: uuids name: a second read that succeeded where the first failed would name the table with no policy read for it.
@@ -377,7 +382,7 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
         return _stopped_by_vend(probe, target, exc)
     disarm = _disarm(uri, table, readings=readings, settings=settings) if probe.armed else DisarmOutcome()
     history = TableHistory(control_root=settings.resolved_control_root, storage_options=vended, table_uuid=named.owners.table_uuid)
-    held = {"write_options": vended, "history": history, "table_uuid": named.owners.table_uuid, "control_root": settings.resolved_control_root}
+    held = {"write_options": vended, "history": history, "table_uuid": named.owners.table_uuid, "database": readings.database}
     return disarm.onto(expire_versions(target.model_copy(update=held), policy))
 
 
@@ -770,7 +775,7 @@ def read_for(location: str, held: location_claims.LocationClaim, settings: Maint
             return None
         policies = [policy] if policy is not None else []
     context = PlanContext(policies=policies, now=now, older_than=timedelta(days=settings.older_than_days))
-    return PassReadings(table_ids=ids, context=context, table=held.table, owners=owners)
+    return PassReadings(table_ids=ids, context=context, table=held.table, owners=owners, database=database)
 
 
 def held_location(location: str) -> str:
@@ -806,6 +811,16 @@ def _datasets_of(location: str, settings: MaintenanceStore) -> list[str] | None:
     return [location, *(f"{location.rstrip('/')}/{BRANCH_CONTAINER}/{name}" for name in branches)]
 
 
+def _kept_by_the_trash(database: Database, table_uuid: str) -> bool | None:
+    """Whether a drop keeps the table ``table_uuid`` names in the trash; ``None`` when the catalog's database does not
+    answer, which decides nothing and the pass retries."""
+    try:
+        return database.read_blocking(partial(trash.keeps, uuid=table_uuid))
+    except LanceNamespaceError as exc:
+        log.warning("maintenance_trash_unreadable", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
+        return None
+
+
 def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> PassOutcome:
     """One table's pass: the table and each branch, then when it next needs one. Never raises for one dataset's failure,
     which its result carries; a store that cannot be read to decide whether the task's table still stands raises, so the
@@ -822,7 +837,9 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
         # names is gone, and its due record is left to its own pass.
         log.warning("maintenance_task_names_anothers_location", extra={"uuid": task.uuid, "location": task.location, "held_by": held.uuid})
         return PassOutcome(ended="gone")
-    if trash.keeps(settings.resolved_control_root, options, task.uuid):
+    if (trashed := _kept_by_the_trash(database, task.uuid)) is None:
+        return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
+    if trashed:
         log.info("maintenance_task_table_trashed", extra={"uuid": task.uuid, "table": held.table})
         delete_due(settings.resolved_control_root, options, task.uuid)
         return PassOutcome(ended="trashed")

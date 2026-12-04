@@ -32,7 +32,7 @@ from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
+from tests.door_tables import door_table, judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -53,12 +53,22 @@ def _table(ids: list[int], label: str) -> pa.Table:
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace is runtime-only
     root = str(tmp_path / "data")
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
-    create_table(namespace, StorageOptions(), TABLE_ID, table=_table([1, 2, 3], "main"), root=root, mode="create", registry=registry, holder="$".join(TABLE_ID))
+    create_table(
+        namespace,
+        StorageOptions(),
+        TABLE_ID,
+        table=_table([1, 2, 3], "main"),
+        root=root,
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="$".join(TABLE_ID),
+    )
     dataset = open_by_name(namespace, StorageOptions(), TABLE_ID)
     dataset.create_branch(BRANCH) if hasattr(dataset, "create_branch") else pytest.skip("pylance has no branch API here")
     return namespace

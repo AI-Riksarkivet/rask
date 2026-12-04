@@ -13,6 +13,7 @@ router's own dependency, as the decision door's is.
 """
 
 from functools import partial
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
@@ -21,15 +22,15 @@ from lance_namespace import InvalidTableStateError, NamespaceNotFoundError, Tabl
 from catalog.api import announcing
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, object_grants
-from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import ClockDep, DatabaseDep, Resolver, ResolverDep, SettingsDep, VendorDep
+from catalog.api.authz.context import AuthzContext, AuthzContextDep
+from catalog.api.dependencies import DatabaseDep, Resolver, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import Caller, CurrentSubject, CurrentToken, actor_of
-from catalog.core.config import CatalogStore
 from catalog.core.identifiers import parse_identifier
 from catalog.core.vending import reclaim_or_refuse, role_session_name
 from catalog.schemas import CredentialResponse, VendedCredentials
-from catalog.services import object_endings, trash_reclaim
+from catalog.services import object_endings, trash_reclaim, trashing
 from catalog.services.announcement_intents import Announcement
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -55,42 +56,73 @@ async def release_trash(
     resolver: ResolverDep,
     context: AuthzContextDep,
     announcer: AnnouncerDep,
-    clock: ClockDep,
+    database: DatabaseDep,
 ) -> TrashReleaseResponse:
     """Release a drop past its deadline (ADR 0146): revoke every grant on its object, tell each person who lost one, and
-    stamp the record released; its bytes wait for the purge. What it tells is filed before the revoke, so a release that
+    stamp its row released; its bytes wait for the purge. What it tells is filed before the revoke, so a release that
     fails after the revoke still tells them ([[LH-576]]).
 
-
-    Refused 409 (code 19) until the deadline has settled (``lakehouse.records.trash.RELEASE_SETTLE``), while a door's
-    announcements on the object stand unsent, and while a live object holds the record's place or name again: an undrop
-    registers before it clears its record. Audited as it lands or as it
-    fails (``trash_release``): it revokes grants on the catalog's own session, for whoever asked.
+    The release claims the object's row in one statement whose condition is its whole judgement, on the database's
+    clock: past its deadline, unreleased, owed no step. An undrop claims the same row the same way, so of the two racing
+    at the deadline exactly one acts (ADR 0230 §1). Refused 409 (code 19) short of the deadline, while another request's
+    step on the object is owed, while a door's announcements on the object stand unsent, and while a live object holds
+    the record's place or name again. Audited as it lands or as it fails (``trash_release``): it revokes grants on the
+    catalog's own session, for whoever asked.
     """
     try:
-        record = await run_in_threadpool(trash_reclaim.read_record, context.settings, kind, uuid)
-        # A wait for the relay, not a judgement of the record, so nothing is noted on it: the relay orders a record
-        # against a filing by the store's stamp of the record's last write, and a note written now would read as a drop
-        # of the table since the filing, which loses a dead deregister's announcement.
-        if (waiting := await _unannounced_refusal(announcer, kind=kind, uuid=uuid)) is not None:
-            raise InvalidTableStateError(waiting)
-        claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
-        if (reason := trash_reclaim.release_refusal(record, now=clock()) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
-            raise await _noted(context.settings, kind=kind, uuid=uuid, reason=reason)
-        obj = fga_ids.object_of(kind, uuid)
-        held = await fga_reads.read_object_tuples(wired, obj) if (wired := decisions.wired(context.settings, context.client)) is not None else []
-        told = {
-            (t.object, t.relation, t.user): _revoked(t, record, uuid=uuid, actor=actor_of(context.token)) for t in held if fga_ids.names_someone(str(t.user))
-        }
-        async with announcer.announcing(door="trash_release", target=obj, announcements=list(told.values())) as filing:
-            removed = await object_grants.revoke_expired_object(context, obj)
-            await _tell_who_lost_a_grant(filing, removed, told, record=record, uuid=uuid, token=context.token)
-            stamped = await run_in_threadpool(partial(trash_reclaim.stamp_released, context.settings, kind=kind, uuid=uuid, now=clock()))
+        removed, stamped = await _release(kind, uuid, resolver=resolver, context=context, announcer=announcer, database=database)
     except Exception as failed:
         _audited(AuditAction.TRASH_RELEASE, AuditOutcome.FAILURE, context.token, kind=kind, uuid=uuid, reason=f"{type(failed).__name__}: {failed}"[:300])
         raise
-    _audited(AuditAction.TRASH_RELEASE, AuditOutcome.SUCCESS, context.token, kind=kind, uuid=uuid, tuples_revoked=len(removed), stamped=stamped)
-    return TrashReleaseResponse(tuples_revoked=len(removed), stamped=stamped)
+    _audited(AuditAction.TRASH_RELEASE, AuditOutcome.SUCCESS, context.token, kind=kind, uuid=uuid, tuples_revoked=removed, stamped=stamped)
+    return TrashReleaseResponse(tuples_revoked=removed, stamped=stamped)
+
+
+async def _release(kind: TrashKind, uuid: str, *, resolver: Resolver, context: AuthzContext, announcer: Announcer, database: Database) -> tuple[int, bool]:
+    """Release the trashed ``kind`` object ``uuid`` names: how many grants went, and whether its row is stamped released.
+
+    Raises:
+        TableNotFoundError: No trashed table holds that uuid.
+        NamespaceNotFoundError: No trashed namespace holds that uuid.
+        InvalidTableStateError: The release is refused; the refusal is counted on the row unless it waits for the relay.
+    """
+    async with database.reading() as session:
+        record = await trash_reclaim.read_record(session, kind, uuid)
+    # A wait for the relay, not a judgement of the record, so nothing is noted on it.
+    if (waiting := await _unannounced_refusal(announcer, kind=kind, uuid=uuid)) is not None:
+        raise InvalidTableStateError(waiting)
+    claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
+    if (reason := trash_reclaim.release_refusal(record) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
+        raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
+    # A row released already keeps its stamp: its grants are revoked again, which finds what a failed release left.
+    if record.is_released:
+        return await _revoke_and_tell(record, uuid=uuid, kind=kind, context=context, announcer=announcer), True
+    release = uuid4().hex
+    async with database.writing() as session:
+        claimed = await trashing.claim_release(session, uuid, kind=kind, by=release)
+    if claimed is None:
+        raise await _noted(database, kind=kind, uuid=uuid, reason="the record changed while its release was judged: an undrop or another release holds it")
+    try:
+        removed = await _revoke_and_tell(record, uuid=uuid, kind=kind, context=context, announcer=announcer)
+    except Exception:
+        # The grants may be partly revoked: the claim is given up so the next release finishes it, and one this
+        # withdrawal fails to give up is withdrawn by the catalog within its lease.
+        async with database.writing() as session:
+            await trashing.withdraw_step(session, [uuid], step="release", by=release)
+        raise
+    async with database.writing() as session:
+        return removed, await trashing.confirm_release(session, uuid, by=release)
+
+
+async def _revoke_and_tell(record: TrashRecord, *, uuid: str, kind: TrashKind, context: AuthzContext, announcer: Announcer) -> int:
+    """Revoke every grant on the released object and tell each person who lost one; how many grants went."""
+    obj = fga_ids.object_of(kind, uuid)
+    held = await fga_reads.read_object_tuples(wired, obj) if (wired := decisions.wired(context.settings, context.client)) is not None else []
+    told = {(t.object, t.relation, t.user): _revoked(t, record, uuid=uuid, actor=actor_of(context.token)) for t in held if fga_ids.names_someone(str(t.user))}
+    async with announcer.announcing(door="trash_release", target=obj, announcements=list(told.values())) as filing:
+        removed = await object_grants.revoke_expired_object(context, obj)
+        await _tell_who_lost_a_grant(filing, removed, told, record=record, uuid=uuid, token=context.token)
+    return len(removed)
 
 
 async def _tell_who_lost_a_grant(
@@ -120,7 +152,7 @@ async def vend_reclaim_credentials(
     token: CurrentToken,
     subject: CurrentSubject,
     vendor: VendorDep,
-    clock: ClockDep,
+    database: DatabaseDep,
 ) -> CredentialResponse:
     """Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in
     its own data directories, and nothing on the control root.
@@ -129,14 +161,15 @@ async def vend_reclaim_credentials(
     prefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at
     ``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.
     """
-    record = await run_in_threadpool(trash_reclaim.read_record, settings, kind, uuid)
+    async with database.reading() as session:
+        record = await trash_reclaim.read_record(session, kind, uuid)
     claim = await run_in_threadpool(trash_reclaim.location_claim, settings, record)
     if (
-        reason := trash_reclaim.vend_refusal(record, claim, kind=kind, uuid=uuid, now=clock())
+        reason := trash_reclaim.vend_refusal(record, claim, kind=kind, uuid=uuid)
         or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)
         or await run_in_threadpool(trash_reclaim.clone_refusal, settings, record)
     ) is not None:
-        raise await _noted(settings, kind=kind, uuid=uuid, reason=reason)
+        raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
     scope = await run_in_threadpool(partial(trash_reclaim.scope_of, settings, record, uuid=uuid))
     vended = await run_in_threadpool(partial(reclaim_or_refuse, vendor, scope, session_name=role_session_name(subject)))
     if vended is None:
@@ -154,7 +187,7 @@ async def vend_reclaim_credentials(
 
 
 @management_router.delete("/{kind}/{uuid}")
-async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, context: AuthzContextDep, database: DatabaseDep, clock: ClockDep) -> TrashEndResponse:
+async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, context: AuthzContextDep, database: DatabaseDep) -> TrashEndResponse:
     """End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under
     its uuid, a table's claim and base record, and the record last.
 
@@ -164,11 +197,12 @@ async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, contex
     it revokes grants and ends records on the catalog's own session, for whoever asked.
     """
     try:
-        record = await run_in_threadpool(trash_reclaim.read_record, context.settings, kind, uuid)
+        async with database.reading() as session:
+            record = await trash_reclaim.read_record(session, kind, uuid)
         claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
-        judged = partial(trash_reclaim.end_refusal, context.settings, record, claim, kind=kind, uuid=uuid, now=clock())
+        judged = partial(trash_reclaim.end_refusal, context.settings, record, claim, kind=kind, uuid=uuid)
         if (reason := await run_in_threadpool(judged) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
-            raise await _noted(context.settings, kind=kind, uuid=uuid, reason=reason)
+            raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
         revoked = await object_grants.revoke_removed_object(context, fga_ids.object_of(kind, uuid))
         await object_endings.end_trashed(context.settings, database, record, kind=kind, uuid=uuid)
     except Exception as failed:
@@ -179,11 +213,12 @@ async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, contex
 
 
 @management_router.post("/{kind}/{uuid}/refusals")
-async def note_trash_refusal(*, kind: TrashKind, uuid: str, body: TrashRefusalRequest, settings: SettingsDep) -> TrashRefusalResponse:
+async def note_trash_refusal(*, kind: TrashKind, uuid: str, body: TrashRefusalRequest, database: DatabaseDep) -> TrashRefusalResponse:
     """Note maintenance's own refusal of a trash record, so a record refused tick after tick sorts behind the ones that
     move. Bookkeeping the catalog never judges on."""
-    await run_in_threadpool(trash_reclaim.read_record, settings, kind, uuid)
-    attempts = await run_in_threadpool(partial(trash_reclaim.note_refusal, settings, kind=kind, uuid=uuid, reason=body.reason))
+    async with database.writing() as session:
+        await trash_reclaim.read_record(session, kind, uuid)
+        attempts = await trashing.note_refusal(session, uuid, kind=kind, reason=body.reason)
     return TrashRefusalResponse(attempts=attempts)
 
 
@@ -192,9 +227,11 @@ def _audited(action: AuditAction, outcome: AuditOutcome, token: Caller | None, *
     audit(action, outcome, subject=caller_subject(token), resource=fga_ids.object_of(kind, uuid), **fields)
 
 
-async def _noted(settings: CatalogStore, *, kind: TrashKind, uuid: str, reason: str) -> InvalidTableStateError:
-    """Note ``reason`` on the record, as maintenance's refusals are noted, and return the refusal for the door to raise."""
-    await run_in_threadpool(partial(trash_reclaim.note_refusal, settings, kind=kind, uuid=uuid, reason=reason))
+async def _noted(database: Database, *, kind: TrashKind, uuid: str, reason: str) -> InvalidTableStateError:
+    """Count ``reason`` on the object's row, as maintenance's refusals are counted, and return the refusal for the door
+    to raise."""
+    async with database.writing() as session:
+        await trashing.note_refusal(session, uuid, kind=kind, reason=reason)
     return InvalidTableStateError(reason)
 
 

@@ -2296,12 +2296,12 @@ def test_two_contract_sets_at_once_have_one_winner_and_a_refused_one_leaves_the_
     reads: dict[str, int] = {}
     held, release = threading.Event(), threading.Event()
 
-    def described(door_table: table_claims.DoorTable, so: StorageOptions, contract: contracts.Contract) -> None:
+    def described(door_table: table_claims.DoorTable, so: StorageOptions, contract: contracts.Contract, *, trashed: bool | None = None) -> None:
         reads[contract.version] = reads.get(contract.version, 0) + 1
         if contract.version == first["version"] and reads[contract.version] == 2:
             held.set()
             assert release.wait(30), "the first set was never released"
-        reading(door_table, so, contract)
+        reading(door_table, so, contract, trashed=trashed)
 
     monkeypatch.setattr(contract_doors, "_require_described", described)
     dropped = None

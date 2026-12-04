@@ -135,7 +135,6 @@ def maintenance() -> dict:
         pytest.param("s3:PutObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", False, id="writes-no-ref"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/table-x.json", False, id="writes-no-policy"),
         pytest.param("s3:DeleteObject", CONTROL_BUCKET, "_erasure_obligations/x.json", False, id="ends-no-erasure"),
-        pytest.param("s3:DeleteObject", CONTROL_BUCKET, "_trash/table-x.json", False, id="ends-no-trash-record"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_history_fences/table-x.json", False, id="holds-no-fence"),
     ],
 )

@@ -20,7 +20,7 @@ from lance_namespace import PermissionDeniedError
 
 from catalog.api.authz import decisions, door_gates, object_grants
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep, namespace_for_table
+from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep, get_database, namespace_for_table
 from catalog.core.config import Settings
 from catalog.services import grant_reconcile, table_claims
 from lakehouse.governed import fga_reads, fga_writes
@@ -77,7 +77,7 @@ async def _claim_refusal(request: Request, settings: Settings, claim: location_c
     Raises:
         ServiceUnavailableError: The backend could not tell whether the table stands.
     """
-    store = table_claims.claim_store(settings)
+    store = table_claims.judged_claims(settings, await get_database(request))
     now = await run_in_threadpool(location_claims.store_now, store, claim.location)
     try:
         ns = await namespace_for_table(request, settings, claim.segments)

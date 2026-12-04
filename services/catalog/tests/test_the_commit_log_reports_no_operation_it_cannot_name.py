@@ -33,7 +33,7 @@ from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import record_judge
+from tests.door_tables import judged, record_judge
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     store = ClaimStore(control_root=str(tmp_path / "control"))
     return DoorTable(
         cast(Any, None),
-        store,
+        judged(store, catalog_pool),
         ResolvedTable(segments=["db", "t"], location=uri),
         judge=record_judge(store),
         file_commit=None,

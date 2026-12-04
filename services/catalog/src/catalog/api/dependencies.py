@@ -438,9 +438,10 @@ class Resolver:
         key = (kind, tuple(segments))
         if key not in self._trashed:
             canonical = fga_ids.canonical_object_id(segments)
-            records = await run_in_threadpool(trash.named, self._settings.registry_root, self._settings.storage_options(), canonical, kind=kind)
+            async with (await get_database(self._request)).reading() as session:
+                records = await trash.named(session, canonical, kind=kind)
             wanted = self._request.query_params.get("uuid")
-            self._trashed[key] = [r for r in records if (uuid := r.uuid) is not None and wanted in (None, uuid)]
+            self._trashed[key] = [record for record in records if wanted in (None, record.uuid)]
         return self._trashed[key]
 
     async def trashed_as_transaction(self, segments: list[str]) -> list[TrashRecord]:
@@ -518,7 +519,7 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
     """A door's table, which records the author of each write it commits (ADR 0187)."""
     return DoorTable(
         ns,
-        table_claims.claim_store(settings),
+        table_claims.judged_claims(settings, database),
         resolved,
         judge=declared_base_judge(settings, database),
         file_commit=door_commit_filer(settings),

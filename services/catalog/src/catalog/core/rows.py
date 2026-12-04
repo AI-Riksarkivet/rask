@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Identity, Text, UniqueConstraint, Uuid, false, func
+from sqlalchemy import BigInteger, Column, DateTime, Identity, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -19,7 +19,6 @@ __all__ = [
     "EventOwedRow",
     "EventState",
     "EventTopic",
-    "GovernedObjectRow",
     "PrincipalRow",
     "ProvenanceLinkRow",
     "ProvenanceRow",
@@ -74,22 +73,6 @@ class ContractRow(SQLModel, table=True):
     version: int = Field(sa_column=Column(BigInteger, nullable=False))
     set_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     set_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
-
-
-class GovernedObjectRow(SQLModel, table=True):
-    """A governed table or namespace (ADR 0230 §1), keyed by the uuid the catalog minted for it (ADR 0173 §8), so a rename
-    keeps its row and its ending deletes it. The row is written the first time its object's protection is armed, so a
-    missing row is an object nobody protected (ADR 0230 §13); each arm names its caller as the armer."""
-
-    __tablename__ = "governed_objects"
-    __table_args__ = ({"schema": SCHEMA},)
-
-    object_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    #: Held to these two by the table's CHECK as well.
-    kind: Literal["table", "namespace"] = Field(sa_column=Column(Text, nullable=False))
-    protected: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
-    #: Who armed the protection, the OpenFGA user they are; set exactly while it is armed (the table's CHECK).
-    protected_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class DeclaredGrantRow(SQLModel, table=True):

@@ -99,65 +99,100 @@ database's clock (`clock_timestamp()` in the statement that decides), so every r
 
 ## Change 2: the trash is the row
 
+Revision 0012 adds the trash columns to `rask.governed_objects`, with `owed_step` (`drop`, `undrop` or `release`) beside
+`owed_by` and `owed_since`, the checks above, the five partial indexes, and `SELECT` for maintenance. The row model is
+`lakehouse.records.governed_objects.GovernedObjectRow`; the reads are `lakehouse.records.trash` (`get`, `named`,
+`under`, `of_cascade`, `keeps`, `kept_among`, `every`, `due_for_release`, `due_for_purge`), each carrying the database's
+clock as `TrashRecord.read_at`; every change is the catalog's, in `catalog.services.trashing`. No transaction is held
+across a `__manifest` call or an OpenFGA write (ADR 0230 §10): each step outside the database is claimed on the row in
+one statement whose condition is the whole judgement, taken, and confirmed in a second statement. While a step is owed
+no other request acts on the object. Nothing is migrated: a `_trash/` object left on a control root is read by nothing,
+and the catalog's and maintenance's store policies grant no `_trash/*`.
+
 ### Drop (AC1, AC3)
 
-Order, for a recoverable drop:
+**The mark is the drop.** For a recoverable drop:
 
-1. Fence the location's claim (as today; the claim is #869's).
-2. File the drop's announcements `intended` with `TrashedUnder(uuid, drop)` evidence (as today).
-3. **One transaction**: `INSERT … ON CONFLICT (object_uuid) DO UPDATE SET <trash columns>, protected = false,
-   owed_by = <drop>, owed_since = now() WHERE (NOT governed_objects.protected OR :force) AND
-   governed_objects.dropped_at IS NULL RETURNING object_uuid`, then mark its announcements owed in that transaction (kind 1).
-   No row back: re-read it in the same transaction (the conflict locked it) and answer the protected table's 409 (code
-   19), or the table that changed 409 (code 14). This statement is the drop's commit point.
-4. `DeregisterTable`, while the drop holds its fence.
-5. `UPDATE … SET owed_by = NULL, owed_since = NULL WHERE object_uuid = :u AND owed_by = :drop`; lift the fence.
+1. Fence the location's claim under the drop's id.
+2. **One transaction**: `trashing.mark_dropped`, an `INSERT … ON CONFLICT (object_uuid) DO UPDATE … WHERE dropped_at IS
+   NULL [AND NOT protected unless force] RETURNING object_uuid`, writes the trash columns, ends the protection it
+   overrode, and owes the detach on the row (`owed_step = 'drop'`, `owed_by` the drop's id, `owed_since` the
+   statement's time; the deadline is that time plus the grace exactly). The drop's announcement is owed in the same
+   transaction. No row back: `trashing.refused_as` reads why, and the drop answers the protected table's 409 (code 19)
+   or the table that changed 409 (code 14), nothing changed. This statement is the drop's commit point.
+3. `DeregisterTable` under the fence.
+4. `trashing.confirm_drops` clears the owed step where this drop still owes it; the fence is lifted.
 
-A drop cut before 3 commits leaves nothing: no row changed, and the relay finds no row under the drop's id and deletes its
-filing unannounced. A drop cut after 3 is completed by the catalog (AC3): a new timer, `catalog-owed-steps`, always on
-like the relay, takes each row whose step is owed `FOR UPDATE SKIP LOCKED`, skips it while the drop's fence stands
-inside its lease (the door may still be acting, judged on the store's clock as the door judges itself), and otherwise,
-holding the row, deregisters the name `dropped_as` if it still resolves to this uuid, clears the owed step and lifts the
-fence. Holding the row across the `DeregisterTable` is what excludes an undrop (decision 10: "unless the step's order
-requires it"). The drop's events were owed in its transaction, so the relay sends them whatever the deregister does.
+A drop is completed, never undone. A request that fails after its mark hands its step to the catalog at once
+(`trashing.leave_to_the_catalog` moves `owed_since` before any lease) and answers an error for a drop that will finish.
+A request that stops leaves the step owed, and the catalog's timer `catalog-owed-steps` (`catalog.api.owed_steps.tick`,
+always on, every `LANCE_OWED_STEPS_PERIOD_SECONDS`, default 30 s) settles each step owed for longer than the lease
+(`location_claims.LEASE`, 15 min), at most 200 a tick, the longest owed first: a table still registered under the uuid
+(at the name it was dropped as, or the name its location's claim holds it under) is deregistered, a namespace still
+standing is dropped (one still holding something stays owed for the next tick), the drop's fence is lifted, and the
+mark confirmed (`trashing.settle`). The drop's events were owed with the mark, so the relay sends them whatever the
+detach does. Counted on `catalog.owed_steps.settled` and `catalog.owed_steps.failed`.
 
-The judge of `TrashedUnder` becomes one query: landed if and only if a row holds that drop id. Deleted with it: the
-record's stamp (`stamp_detached`), its withdrawal under a judge's fence, `retirement._settle_a_failed_drop`, `_stamp_the_drop`'s
-refiling, and the store-clock comparison in `_unregistered`.
+What the review rounds added. A request detaches by name only while it holds its step (`trashing.step_held_for`, read
+once per drop or cascade on the database's clock; `retirement.STEP_HELD` is the lease less a minute), and answers 409
+code 14 past it: the catalog may have settled the step, and the name may name another object. The mark stamps the
+transaction's start, so a cascade marked over several statements owes every step from one instant. The tick ends the
+row of a destroyed table whose location holds only a declaration's marker (the purge refuses such a place) and settles
+one the destroy emptied, for the purge to end with its data directories and base record. A namespace's drop the
+backend refuses as not empty waits while everything standing in it is owed a drop, and is withdrawn (row deleted,
+`namespace_undropped` owed in that transaction) where an object no drop marked stands in it; what the cascade had
+detached stays in the trash under its drop id. A step that cannot settle moves behind the others owed. A namespace's
+undrop gathers its cascade by root and drop id, so an earlier cascade's leftovers under the same root are not its own.
 
-Between steps 3 and 4 the name still resolves in `__manifest` (the issue's names flag). A commit to the table is refused
-(the trash state joins `table_governance`'s read, the consequence ADR 0230 names), and a create of the name meets the
-backend's 409 until the deregister lands. A door that commits nothing does not read the row (ADR 0230 consequences).
+The judge of `TrashedUnder` is one read: landed if and only if the row is marked by that drop's id. The record's stamp,
+its withdrawal under a judge's fence and the store-clock comparison in `_unregistered` are gone with the records.
+
+Arming protection on an object a drop has marked answers 409 (code 14): `protections.arm` is one statement conditioned
+on `dropped_at IS NULL`, so of an arming and a drop racing, the one the database takes first decides the other.
+
+### Destroying drop
+
+A destroying drop (`purge=true`, or a grace of 0) marks its table's row as residue (`residue = true`, grace 0) in the
+statement that judges its protection, right before its `__manifest` row goes (`destroy_table`'s `before_removal`). The
+residue's claim stays held (`table_claims.kept_in_trash`), no undrop restores it, and bytes a failed delete leaves wait
+for the purge; once the bytes are gone the door ends the row with the rest the table kept
+(`object_endings.end_what_it_keeps`). A clone a destroying drop marked and did not end is finished by maintenance's
+clone-ending finish (`catalog.services.clone_endings`): with a dataset still at the location it releases the tags and
+leaves the bytes, record and claim to the purge; with none it ends the table's row too
+(`object_endings.end_a_destroyed_table`).
 
 ### Undrop and release (AC2)
 
-- Undrop: one transaction holds the row `FOR UPDATE`, judges it restorable on the database's clock (dropped, not
-  released, deadline ahead, not residue, no step owed), re-registers the name (the backend's put-if-absent arbitrates
-  the name, so a table holding it refuses the undrop), deletes the row, owes `table_undropped` and the register marker,
-  commits. While a drop's step is owed it answers 409 (code 14), as today.
-- Release: one transaction holds the row `FOR UPDATE`, judges it releasable (dropped, not released, deadline passed, no
-  step owed), revokes the object's grants in OpenFGA while holding it, stamps `released_at`, commits. Whoever holds the
-  row first wins; the other judges the row the winner left and is refused. `RELEASE_SETTLE` goes: the settle existed
-  only to let an undrop admitted at the deadline finish before the release, which the row lock now decides.
-- Stated bound, as today: an undrop whose process ends between its `RegisterTable` and its commit leaves the name
-  registered while the row says dropped. Its retry converges (`TableAlreadyExists` on its own uuid), and maintenance's
-  release and purge refuse a registered table. #869's owed undrop step closes it.
+- Undrop: `trashing.claim_undrop` claims the row in one statement where it is restorable on the database's clock
+  (dropped, owed no step, not released, not residue, deadline ahead), takes the location's claim back, re-registers
+  the name, and `trashing.finish_undrop` deletes the row, owing `table_undropped` in that transaction. A failure before
+  the registration withdraws the claim (`trashing.withdraw_step`); one after it leaves the claim for the timer, which
+  finishes the undrop where the object resolves to its uuid again and withdraws it where it does not. A claim that
+  finds the row not restorable answers what the row says: 404 gone, 409 (code 14) while another step is owed, 409
+  (code 19) past the deadline or for a residue. The namespace undrop claims every row of its cascade the same way.
+- Release: `trashing.claim_release` claims the row in one statement where its deadline has passed on the database's
+  clock, it is unreleased and owed no step; the catalog revokes the object's grants, tells each person who lost one,
+  and `trashing.confirm_release` stamps `released_at`. A failed revoke withdraws the claim, and the next release
+  finishes it. Of an undrop and a release racing at the deadline exactly one statement finds its condition true, so no
+  settle period follows the deadline.
 
 ### The cascade and the warehouse delete
 
-- The recoverable cascade inserts a row for each object of the subtree (`ON CONFLICT DO NOTHING`), then locks them all
-  `FOR UPDATE ORDER BY object_uuid` before it checks protection, and marks them in the same transaction (the issue: "locks its
-  subtree's rows before checking"); a namespace's properties ride its row.
-- The namespace undrop reads its cascade's rows by `cascade` and restores them shallowest first, each row deleted in
-  the transaction that re-registers it.
-- The warehouse delete reads its trash by `dropped_as`'s prefix and ends each row with the rest of what the warehouse
-  holds.
+- The recoverable cascade fences each listed table's claim, describes each namespace (its properties ride its row),
+  and marks every object of the subtree in one transaction with the cascade's announcement owed, `cascade` naming its
+  root: a descendant protected or dropped since the door's check refuses the cascade with nothing changed. The detach
+  and confirm follow as at the table door, and the timer completes a cascade that stopped.
+- The namespace undrop reads its cascade's rows by `cascade` (`trash.of_cascade`).
+- The warehouse delete reads its trash by the prefix of `dropped_as` (`warehouses.trash_owned_by`, `trash.under`) and ends
+  each row last, after what the object kept.
 
 ### Purge and end (AC4)
 
-The release backstop and the purge read their due rows with `ORDER BY refusals, deadline, object_uuid LIMIT :cap` from the
-partial indexes above; a refusal is `refusals = refusals + 1, refused_at, refusal` at the catalog's reclaim door.
-`drain_order` and the in-memory sort go.
+The release backstop reads `trash.due_for_release` (least refused, then longest due, paged after the last row read) and
+the purge `trash.due_for_purge`, both ordered by the partial indexes above, each with a count of what is due. A refusal
+is counted on the row by the catalog (`trashing.note_refusal`: `refusals + 1`, `refused_at`, `refusal`), at the reclaim
+doors and for maintenance's own. The end deletes the row last (`object_endings.end_trashed`, its final
+`protections.forget`), so a failure before it leaves the row for the next attempt.
 
 ## Change 3: a table's bytes are deleted by a task (AC5)
 
@@ -174,7 +209,7 @@ that answer, which the row forbids.
 | --- | --- | --- |
 | 1 | a protect and a drop of one table, one held in its transaction until the database reports the other waiting, both ways: one winner, never a dropped table that was protected | — (new guarantee) |
 | 2 | an undrop and a release of one row, one held until the database reports the other waiting, both ways: one winner | — (new guarantee) |
-| 3 | a drop stopped after its transaction commits is finished by the owed-steps timer; one stopped before leaves the table live and nothing announced | `test_a_recoverable_drop_that_stopped_is_announced_only_where_it_detached_the_table`, `…_that_stalled_past_its_fence_…` |
+| 3 | a drop stopped after its transaction commits is finished by the owed-steps timer; one stopped before leaves the table live and nothing announced | `test_a_recoverable_drop_that_stopped_is_announced_only_where_it_detached_the_table`, `…_that_stalled_past_its_fence_…`; now `test_a_drop_cut_before_its_mark_commits_leaves_nothing`, `test_a_drop_cut_after_its_mark_commits_is_completed_by_the_catalog`, `test_the_catalog_settles_each_step_a_stopped_request_left_owed`, `test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name` |
 | 4 | maintenance's release and purge take the least refused rows first, from the query (maintenance's step seam) | `test_a_permanent_refusal_does_not_starve_the_purge` |
 | 5 | a destroying drop answers as today and leaves the bytes to the purge | the destroy tests in `test_a_recoverable_drop_and_its_undrop.py` |
 | 6 | deletion: the record modules, the stamp and withdrawal, and their tests | — |

@@ -10,6 +10,7 @@ Against the catalog as deployed, a loopback Dex signing callers in and a real Op
 store of the test's own ([[LH-235]]).
 """
 
+from datetime import UTC
 from typing import Any
 
 import pyarrow as pa
@@ -19,7 +20,8 @@ from catalog.api.dependencies import request_settings
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import trash
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 PROJECT, HERE, ELSEWHERE = "acme", "wh-here", "wh-elsewhere"
@@ -119,17 +121,15 @@ def test_the_trash_lists_exactly_the_drops_its_caller_holds_a_grant_on(
     assert sorted(listed) == sorted((kind, name, uuids[key]) for kind, name, key in expected)
 
 
-def test_each_drop_time_is_the_text_its_record_keeps_and_an_unreadable_one_is_left_out(estate: tuple[Any, dict[str, str]]) -> None:
-    """A record's ``isoformat`` instants are answered as stored (``+00:00``, not ``Z``); one whose instants do not read is
-    answered without them, and as not expired, rather than failing the listing."""
+def test_each_drop_time_is_answered_as_its_row_keeps_it(estate: tuple[Any, dict[str, str]], catalog_database: PostgresDatabase) -> None:
+    """A drop's two instants are answered as ``isoformat`` text in UTC (``+00:00``, not ``Z``), to the microsecond its
+    row keeps."""
     catalog, uuids = estate
-    settings = get_settings()
-    kept = trash.get(settings.registry_root, settings.storage_options(), uuids["sales$shared"])
-    undated = trash.get(settings.registry_root, settings.storage_options(), uuids["sales$mine"])
-    assert kept is not None and undated is not None
-    trash.put(settings.registry_root, settings.storage_options(), undated.model_copy(update={"dropped_at": "", "expires_at": "not-a-date"}))
+    kept = seeding.read_trash(catalog_database.url, uuids["sales$shared"])
+    assert kept is not None
 
     body = _ok(catalog, "GET", f"/management/v1/warehouses/{HERE}/trash", params={"namespace": f"{HERE}$sales"}).json()
 
-    answered = {entry["uuid"]: (entry.get("dropped_at"), entry.get("expires_at"), entry["expired"]) for entry in body["objects"]}
-    assert answered == {kept.uuid: (kept.dropped_at, kept.expires_at, False), undated.uuid: (None, None, False)}
+    answered = {entry["uuid"]: (entry["dropped_at"], entry["expires_at"], entry["expired"]) for entry in body["objects"]}
+    assert answered[uuids["sales$shared"]] == (kept["dropped_at"].astimezone(UTC).isoformat(), kept["deadline"].astimezone(UTC).isoformat(), False)
+    assert all(text.endswith("+00:00") for dropped, expires, _ in answered.values() for text in (dropped, expires))

@@ -1,19 +1,18 @@
-"""A trash record's reclaim session lets the purge delete its table's bytes on RustFS, and nothing else ([[XC-084]]).
+"""A trashed table's reclaim session lets the purge delete its bytes on RustFS, and nothing else ([[XC-084]]).
 
-Maintenance holds no write of its own: the catalog vends it a session for one record, under the policy
-`catalog.core.vending.ReclaimScope` writes, and the purge deletes the table's bytes under it; the record and what it keeps
-on the control root are then the catalog's to end under its own identity. moto enforces no session policy, so the
+Maintenance holds no write of its own: the catalog vends it a session for one trashed table, under the policy
+`catalog.core.vending.ReclaimScope` writes, and the purge deletes the table's bytes under it; the table's row and what it
+keeps on the control root are then the catalog's to end under its own identity. moto enforces no session policy, so the
 catalog's tests judge that policy with an IAM evaluator; whether RustFS's STS lets the purge's own calls through under
-it, and refuses one outside it (another table's bytes, the record the catalog judges on, a record an erasure reads), is
-this lane's. A session policy is enforced as an intersection with its parent's (measured 2026-10-18, R2), a resource's
+it, and refuses one outside it (another table's bytes, a record an erasure reads), is this lane's. A session policy is enforced as an intersection with its parent's (measured 2026-10-18, R2), a resource's
 trailing `*` matches no empty suffix (`rask-rustfs` § Traps), and `s3:prefix` conditions gate the listings the purge
 makes, so a grant that reads right can still miss a call the purge makes.
 
 The parent is a user holding the whole data plane, the shape of the catalog's own policy, and the session is minted by
-AssumeRole with the policy the catalog builds; the doors that would hand it over and end the record are stood in for (the
-end by `lakehouse.records.trash.end`, the catalog's own ending, under the parent's pair), as the catalog's judgement of which
-record is due is its own tests' claim. The table is written by pylance under a name that needs an escape, so its bytes
-and its reservation marker sit under two spellings of its location ([[LH-319]]).
+AssumeRole with the policy the catalog builds; the doors that would hand it over and end the table are stood in for (the
+end by `lakehouse.records.object_records.end_object_records` under the parent's pair and the row's delete), as the
+catalog's judgement of which drop is due is its own tests' claim. The table is written by pylance under a name that
+needs an escape, so its bytes and its reservation marker sit under two spellings of its location ([[LH-319]]).
 
 Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`) against the throwaway RustFS it binds.
 """
@@ -37,7 +36,7 @@ from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
-from lakehouse.records import trash
+from lakehouse.records import object_records
 from lakehouse.records.record_store import put_record, record_key
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -45,6 +44,8 @@ from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 pytestmark = pytest.mark.rustfs_provisioning
@@ -114,7 +115,7 @@ def _sts(store: ThrowawayStore, access_key: str, secret_key: str):  # noqa: ANN2
 
 
 @pytest.fixture
-def reclaim(rustfs_store: ThrowawayStore) -> _Reclaim:
+def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -> _Reclaim:
     suffix = uuid.uuid4().hex[:8]
     control, data = f"ctl-{suffix}", f"data-{suffix}"
     root = s3_client(rustfs_store, rustfs_store.root_access_key, rustfs_store.root_secret())
@@ -134,9 +135,17 @@ def reclaim(rustfs_store: ThrowawayStore) -> _Reclaim:
     s3_client(rustfs_store, parent, secret).put_object(Bucket=data, Key=f"ns/{quote(name)}/.lance-reserved", Body=b"")
     control_root, table_uuid, other_uuid = f"s3://{control}", str(uuid.uuid4()), str(uuid.uuid4())
     past = datetime.now(UTC) - timedelta(days=2)
-    # Released, as the catalog's release door leaves a record: the purge takes only released records (`purge.due_from`).
-    record = trash.make_record(f"lance_catalog$ns${name}", uuid=table_uuid, location=location, dropped_by=None, grace_days=1, now=past)
-    trash.put(control_root, own, record.model_copy(update={"released_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}))
+    # Released, as the catalog's release door leaves a drop: the purge takes only released ones (`purge.due_from`).
+    released_at = datetime.now(UTC) - timedelta(minutes=1)
+    seeding.put_trash(
+        postgres_database.url,
+        table_uuid,
+        name=f"lance_catalog$ns${name}",
+        location=location,
+        dropped_at=past,
+        deadline=past + timedelta(days=1),
+        released_at=released_at,
+    )
     for key in (
         record_key("_history_fences", "table", table_uuid),
         f"_file_identities/{table_uuid}/txn.json",
@@ -172,14 +181,15 @@ def _clean_report() -> ReconcileReport:
     )
 
 
-def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(reclaim: _Reclaim, maintenance_database: Database) -> None:
+def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
+    reclaim: _Reclaim, maintenance_database: Database, postgres_database: PostgresDatabase
+) -> None:
     vended = {"mode": "direct", "credentials": {"storage_options": _options(reclaim.store, *reclaim.issued).in_clear()}}
     parent = _options(reclaim.store, *reclaim.parent)
 
     def _ended(_request: httpx.Request) -> httpx.Response:
-        record = trash.get(f"s3://{reclaim.control}", parent, reclaim.uuid)
-        assert record is not None
-        trash.end(f"s3://{reclaim.control}", parent, record, kind="table", uuid=reclaim.uuid)
+        object_records.end_object_records(f"s3://{reclaim.control}", parent, "table", uuid=reclaim.uuid)
+        seeding.end_trash(postgres_database.url, reclaim.uuid)
         return httpx.Response(200, json={"tuples_revoked": 0})
 
     with respx.mock() as door:
@@ -205,12 +215,11 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(recl
     ("method", "place", "key"),
     [
         pytest.param("delete_object", "data", "ns/sibling/_versions/1.manifest", id="another-tables-bytes"),
-        pytest.param("put_object", "control", "trash", id="the-record-the-catalog-judges-on"),
         pytest.param("delete_object", "control", "commit-marks", id="a-record-kept-under-its-uuid"),
     ],
 )
 def test_a_reclaim_session_is_refused_a_write_outside_its_tables_bytes(reclaim: _Reclaim, method: str, place: str, key: str) -> None:
-    named = {"trash": trash.key(reclaim.uuid), "commit-marks": record_key("_commit_marks", "table", reclaim.uuid)}.get(key, key)
+    named = record_key("_commit_marks", "table", reclaim.uuid) if key == "commit-marks" else key
     body = {"Body": b"{}"} if method == "put_object" else {}
     write = partial(getattr(s3_client(reclaim.store, *reclaim.issued), method), Bucket=reclaim.data if place == "data" else reclaim.control, Key=named, **body)
 

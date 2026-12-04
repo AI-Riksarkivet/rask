@@ -13,6 +13,7 @@ The contract is checked where every commit passes (`catalog.services.contracts`)
 version, scan no row and run no timer.
 """
 
+from functools import partial
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body
@@ -26,6 +27,7 @@ from catalog.services import contracts
 from catalog.services.table_claims import DoorTable
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
+from lakehouse.records import trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -42,15 +44,17 @@ def _answer(table: DoorTable, record: contracts.ContractRecord | None) -> Contra
     )
 
 
-def _require_described(table: DoorTable, so: StorageOptions, contract: contracts.Contract) -> None:
+def _require_described(table: DoorTable, so: StorageOptions, contract: contracts.Contract, *, trashed: bool | None = None) -> None:
     """Refuse a contract the table does not meet now, on main or on a branch: every later commit would be refused for a
-    state its writer did not make.
+    state its writer did not make. ``trashed`` is the caller's reading, on the transaction it holds, of whether a drop
+    keeps the table.
 
     Raises:
         InvalidTableStateError: A ref's schema lacks a column the contract names, or holds it at another type or looser.
     """
-    main = table.open_unchecked(so)
-    for ref, dataset in [("main", main), *((name, table.open_unchecked(so, branch=name)) for name in sorted(main.branches.list()))]:
+    opened = table.open_unchecked if trashed is None else partial(table.open_within_a_transaction, trashed=trashed)
+    main = opened(so)
+    for ref, dataset in [("main", main), *((name, opened(so, branch=name)) for name in sorted(main.branches.list()))]:
         if broken := contracts.violations(contract, dataset.schema):
             raise InvalidTableStateError(
                 f"the table does not meet the contract on {ref}: {'; '.join(broken)}. A contract states what the table already is; "
@@ -120,7 +124,8 @@ async def set_table_contract(
         # ADR 0230 §10's exception: this read of Lance runs inside the transaction because the step's order needs it, since
         # only a refusal made before the commit leaves nothing to take back. Only a set holds its row and one pooled
         # connection for a read of Lance, and a second set waits on the row at most `contracts.keep`'s lock timeout.
-        await run_in_threadpool(_require_described, table, so, contract)
+        trashed = await trash.keeps(session, uuid)
+        await run_in_threadpool(partial(_require_described, table, so, contract, trashed=trashed))
     await control.send(owed)
     return _answer(table, record)
 

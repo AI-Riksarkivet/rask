@@ -40,7 +40,7 @@ from lakehouse.database import SCHEMA, Database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, record_store, trash
+from lakehouse.records import location_claims, record_store
 from lakehouse.storage.credential import S3KeyPair, StoreCredentialUnavailableError
 from lakehouse.storage.errors import StorageError, store_call
 from lakehouse.storage.objectfs import lance_storage_options
@@ -245,8 +245,8 @@ def _too_many_listed(*, moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPa
     _a_data_file(moto_url=moto_url, bucket=bucket)
 
 
-def _in_the_trash(*, task: Task, bucket: str, options: StorageOptions, **_: Any) -> None:
-    trash.put(f"s3://{bucket}", options, trash.make_record(TABLE, uuid=task.uuid, location=task.location, dropped_by=None, grace_days=7))
+def _in_the_trash(*, task: Task, database_url: str, **_: Any) -> None:
+    seeding.put_trash(database_url, task.uuid, name=TABLE, location=task.location)
 
 
 @pytest.mark.parametrize(
@@ -277,10 +277,11 @@ def test_a_check_holds_the_next_by_what_it_found(
     another_uuid: bool,
     next_check: tuple[int, timedelta] | None,
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     task = _table(bucket=bucket, options=store, registered=registered, uuid_=str(uuid.uuid4()) if another_uuid else None)
     task = task.model_copy(update={"interval_hours": ran_at})
-    shape(task=task, moto_url=moto_url, bucket=bucket, options=store, monkeypatch=monkeypatch)
+    shape(task=task, moto_url=moto_url, bucket=bucket, options=store, monkeypatch=monkeypatch, database_url=catalog_database.url)
     version = lance.dataset(task.location, storage_options=store.in_clear()).version
     started = datetime.now(UTC)
 

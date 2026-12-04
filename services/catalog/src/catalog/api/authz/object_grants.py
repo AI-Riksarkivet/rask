@@ -13,7 +13,7 @@ from openfga_sdk import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization, authorization, wired
-from catalog.api.authz.objects import GovernedObject, namespace_parent, owned_object, parent_object_of, trashed_objects
+from catalog.api.authz.objects import GovernedObject, namespace_parent, owned_object, parent_object_of, trashed_among
 from catalog.api.authz.rungs import moves_namespace
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
@@ -678,23 +678,18 @@ async def end_removed_subtree(
     """
     seen: set[str] = set()
     roots = [fga_ids.namespace_object(root_uuid)] if root_uuid is not None else []
-    in_trash: set[str] | None = None
-
-    async def trashed(obj: str) -> bool:
-        # Read once per walk, and only when an edge names an object the listing did not: a `child` edge names its
-        # object by uuid, and the trash record names its object by the uuid its claim or its properties keep.
-        nonlocal in_trash
-        if in_trash is None:
-            in_trash = await run_in_threadpool(trashed_objects, context.settings)
-        return obj in in_trash
 
     async def end_children(obj: str) -> AsyncIterator[int]:
-        # The objects a namespace's `child` edges name, each ended before the namespace holding the edge.
+        # The objects a namespace's `child` edges name, each ended before the namespace holding the edge. Read from the
+        # trash only where an edge names an object the listing did not: a `child` edge names its object by uuid, as
+        # the trash does.
         if (reading := wired(context.settings, context.client)) is None or not obj.startswith("namespace:"):
             return
-        for held in await fga_reads.read_object_tuples(reading, obj):
-            if held.relation == "child" and held.user and held.user not in seen and not await trashed(held.user):
-                async for count in end(held.user):
+        named = [held.user for held in await fga_reads.read_object_tuples(reading, obj) if held.relation == "child" and held.user and held.user not in seen]
+        kept = await trashed_among(database, named) if named else set()
+        for child in named:
+            if child not in seen and child not in kept:
+                async for count in end(child):
                     yield count
 
     async def end(obj: str) -> AsyncIterator[int]:
@@ -718,17 +713,18 @@ async def end_removed_subtree(
                 yield count
 
 
-async def orphaned_children(client: OpenFgaClient | None, settings: Settings, container: str, *, ended: set[str]) -> list[str]:
+async def orphaned_children(context: AuthzContext, database: Database, container: str, *, ended: set[str]) -> list[str]:
     """The uuids of the namespaces ``container``'s ``child`` edges name that ``ended`` does not, outside the trash.
 
     A lifecycle delete re-issued after a failure finds a namespace an earlier attempt removed by nothing but its
     container's edge: no listing names it and its uuid is recorded nowhere else ([[LH-524]]).
     """
-    if (client := wired(settings, client)) is None:
+    if (client := wired(context.settings, context.client)) is None:
         return []
-    in_trash = await run_in_threadpool(trashed_objects, settings)
-    return sorted(
-        held.user.removeprefix("namespace:")
+    named = [
+        held.user
         for held in await fga_reads.read_object_tuples(client, container)
-        if held.relation == "child" and held.user and held.user.startswith("namespace:") and held.user not in ended and held.user not in in_trash
-    )
+        if held.relation == "child" and held.user and held.user.startswith("namespace:") and held.user not in ended
+    ]
+    in_trash = await trashed_among(database, named) if named else set()
+    return sorted(child.removeprefix("namespace:") for child in named if child not in in_trash)

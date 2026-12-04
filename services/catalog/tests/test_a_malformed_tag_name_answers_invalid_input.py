@@ -36,7 +36,7 @@ from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
+from tests.door_tables import door_table, judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -51,7 +51,7 @@ def _registry(tmp_path: Path) -> base_registry.BaseRegistry:
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace is runtime-only
     root = str(tmp_path / "data")
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
@@ -63,6 +63,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
         root=root,
         mode="create",
         registry=_registry(tmp_path),
+        claims=judged_at(_registry(tmp_path), catalog_pool),
         holder="db$rows",
     )
     return namespace

@@ -66,7 +66,7 @@ from lakehouse.database import Database
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
+from tests.door_tables import door_table, judged
 
 
 lance = pytest.importorskip("lance")
@@ -111,7 +111,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``, holding its location under a uuid as every table does (ADR 0173 §6)."""
-    claims = ClaimStore(control_root=str(tmp_path / "control"))
+    claims = judged(ClaimStore(control_root=str(tmp_path / "control")), catalog_pool)
     location = door_table(ns, claims, TABLE_ID, database=catalog_pool).location
     table_claims.claim_new_table(ns, claims, location, table="db$rows", segments=TABLE_ID, table_uuid=str(uuid4()))
     return door_table(ns, claims, TABLE_ID, database=catalog_pool)

@@ -28,10 +28,9 @@ applies IAM's wildcard semantics and an explicit Deny's precedence. The store's 
 
 import json
 import re
-import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -46,10 +45,12 @@ from moto.sts.models import sts_backends
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities, history_fences, location_claims, trash
+from lakehouse.records import file_identities, history_fences, location_claims
 from lakehouse.records.record_store import record_key
+from tests import seeding
 from tests.iam_verdict import permits
 from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 
 
 _SCHEMA = pa.schema([("id", pa.int64()), lance.blob_field("payload")])
@@ -63,8 +64,8 @@ def _rows(ids: list[int], blob_bytes: int = 16) -> pa.Table:
 class _Estate:
     """The catalog on moto, one table and a branch of it created through the door, and every session policy vended."""
 
-    def __init__(self, client: httpx.Client, s3: Any, bucket: str) -> None:  # noqa: ANN401 — a boto3 S3 client
-        self.client, self.s3, self.bucket = client, s3, bucket
+    def __init__(self, client: httpx.Client, s3: Any, bucket: str, database_url: str) -> None:  # noqa: ANN401 — a boto3 S3 client
+        self.client, self.s3, self.bucket, self.database_url = client, s3, bucket, database_url
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         self.location = self.create(_TABLE)
         created = client.post(f"/v1/table/{_TABLE}/branches/create", json={"name": "b1"})
@@ -95,7 +96,7 @@ class _Estate:
 
 
 @pytest.fixture
-def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[_Estate]:
     bucket = f"lh202-{uuid.uuid4().hex[:10]}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     s3.create_bucket(Bucket=bucket)
@@ -121,7 +122,7 @@ def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
     from catalog.main import app
 
     with serve(app) as url, httpx.Client(base_url=url, timeout=120) as client:
-        yield _Estate(client, s3, bucket)
+        yield _Estate(client, s3, bucket, catalog_database.url)
     get_settings.cache_clear()
 
 
@@ -240,28 +241,22 @@ def _dropped(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, grace_days: st
     return str(described.json()["properties"][UUID_PROPERTY]), location
 
 
-def _record(estate: _Estate, uuid: str) -> trash.TrashRecord:
-    return trash.read(json.loads(estate.s3.get_object(Bucket=estate.bucket, Key=trash.key(uuid))["Body"].read()), at=trash.key(uuid))
+def _row(estate: _Estate, uuid: str) -> dict[str, Any]:
+    row = seeding.read_trash(estate.database_url, uuid)
+    assert row is not None, f"the trash holds no row for {uuid}"
+    return row
 
 
 def _due(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, name: str = "gone") -> tuple[str, str]:
     """A table dropped into the trash and past its deadline, by its uuid and location."""
-    uuid, location = _dropped(estate, monkeypatch, grace_days="0.00001", name=name)
-    deadline = time.monotonic() + 10
-    while not _record(estate, uuid).past_deadline():
-        assert time.monotonic() < deadline, "the drop's deadline never passed"
-        time.sleep(0.05)
+    uuid, location = _dropped(estate, monkeypatch, grace_days="7", name=name)
+    seeding.age_trash(estate.database_url, uuid, by=timedelta(days=8))
     return uuid, location
 
 
 def _released(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
-    """A table dropped into the trash and released through the catalog's door, the catalog's clock past the settle."""
+    """A table dropped into the trash and released through the catalog's door."""
     uuid, location = _due(estate, monkeypatch)
-    from catalog.api.dependencies import get_clock
-    from catalog.main import app
-
-    settled = datetime.now(UTC) + trash.RELEASE_SETTLE + timedelta(seconds=1)
-    monkeypatch.setitem(app.dependency_overrides, get_clock, lambda: lambda: settled)
     released = estate.client.post(f"/management/v1/trash/table/{uuid}/release")
     assert released.status_code == 200, released.text
     return uuid, location
@@ -280,8 +275,9 @@ def _emptied_before_its_release(estate: _Estate, monkeypatch: pytest.MonkeyPatch
 
 
 def _filed_at(estate: _Estate, uuid: str, location: str) -> None:
-    """Rewrite the record ``uuid`` keeps to name ``location``, as any writer of the record could."""
-    estate.s3.put_object(Bucket=estate.bucket, Key=trash.key(uuid), Body=json.dumps({**_record(estate, uuid).stored(), "location": location}).encode())
+    """Hold the row ``uuid`` names as one naming ``location``, its drop otherwise as it was."""
+    row = _row(estate, uuid)
+    seeding.put_trash(estate.database_url, uuid, name=row["dropped_as"], dropped_at=row["dropped_at"], deadline=row["deadline"], location=location)
 
 
 def _short_of_its_deadline(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -317,17 +313,17 @@ def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, door: str, arrange: Callable[[_Estate, pytest.MonkeyPatch], str]
 ) -> None:
     """[[XC-084]] Maintenance ends the trash only through the catalog's doors, which judge each record on what no session
-    can write: a drop still recoverable is released and vended nothing, a record past its deadline is vended nothing and
-    ended only once released (the settle an undrop admitted at the deadline needs, and the release that tells each person
-    who loses access, come first), a record's place must be the one its claim keeps for the record's own uuid (so no
-    record names its way to another table's bytes, trashed or held), and a record is ended only once its place holds
-    nothing. Each refusal is noted on the record, as maintenance's own are."""
+    can write: a drop still recoverable is neither released nor vended a session, a drop past its deadline is vended
+    nothing and ended only once released (the release that tells each person who loses access comes first), a drop's
+    place must be the one its claim keeps for its own uuid (so no row names its way to another table's bytes, trashed
+    or held), and a drop is ended only once its place holds nothing. Each refusal is counted on the row, as maintenance's
+    own are."""
     uuid = arrange(estate, monkeypatch)
     method, _, act = door.partition(" ")
 
     refused = estate.client.request(method, f"/management/v1/trash/table/{uuid}{act}")
 
-    assert (refused.status_code, refused.headers["content-type"], refused.json()["code"], _record(estate, uuid).attempts) == (
+    assert (refused.status_code, refused.headers["content-type"], refused.json()["code"], _row(estate, uuid)["refusals"]) == (
         409,
         "application/problem+json",
         ErrorCode.INVALID_TABLE_STATE,
@@ -335,22 +331,10 @@ def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
     ), refused.text
 
 
-def test_a_trash_door_answers_a_record_it_cannot_read_as_a_fault_and_never_as_absent(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A record filed for the uuid that is no trash record is not "no such trashed table": answered 404, maintenance would
-    take its object for undropped or ended. The door answers a fault of its own, whose cause stays in its log."""
-    uuid = _past_its_deadline(estate, monkeypatch)
-    estate.s3.put_object(Bucket=estate.bucket, Key=trash.key(uuid), Body=json.dumps({**_record(estate, uuid).stored(), "id": ["no", "text"]}).encode())
-
-    answer = estate.client.post(f"/management/v1/trash/table/{uuid}/credentials")
-
-    assert (answer.status_code, answer.headers["content-type"], answer.json()["code"]) == (500, "application/problem+json", ErrorCode.INTERNAL), answer.text
-
-
 def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """[[XC-084]] A released record is vended a session that deletes its table's bytes, and reaches nothing on
-    the control root (neither its own record, which the catalog alone writes and judges on, nor a record kept under its
-    uuid, such as the marks its commits are reconciled by), no put over its own table's bytes and no
-    other table's: maintenance holds no other write."""
+    the control root (no record kept under its uuid, such as the marks its commits are reconciled by), no put over its
+    own table's bytes and no other table's: maintenance holds no other write."""
     uuid, location = _released(estate, monkeypatch)
 
     vended = estate.client.post(f"/management/v1/trash/table/{uuid}/credentials")
@@ -361,7 +345,6 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
     asked = {
         "deletes-its-bytes": ("s3:DeleteObject", f"{_within(location, estate.bucket)}/data/f.lance"),
         "puts-none-of-its-bytes": ("s3:PutObject", f"{_within(location, estate.bucket)}/data/f.lance"),
-        "writes-no-trash-record": ("s3:PutObject", trash.key(uuid)),
         "deletes-no-record-kept-under-its-uuid": ("s3:DeleteObject", record_key("_commit_marks", "table", uuid)),
         "deletes-no-other-table": ("s3:DeleteObject", f"{_within(estate.location, estate.bucket)}/data/f.lance"),
     }
@@ -369,7 +352,6 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
     assert granted == {
         "deletes-its-bytes": True,
         "puts-none-of-its-bytes": False,
-        "writes-no-trash-record": False,
         "deletes-no-record-kept-under-its-uuid": False,
         "deletes-no-other-table": False,
     }, policy
@@ -384,9 +366,9 @@ def test_the_catalog_ends_a_trash_record_whose_place_holds_nothing(estate: _Esta
 
     ended = estate.client.delete(f"/management/v1/trash/table/{uuid}")
 
-    kept = estate.s3.list_objects_v2(Bucket=estate.bucket, Prefix=trash.key(uuid)).get("KeyCount", 0)
+    kept = seeding.read_trash(estate.database_url, uuid)
     claim = json.loads(estate.s3.get_object(Bucket=estate.bucket, Key=location_claims.claim_key(location))["Body"].read())
-    assert (ended.status_code, kept, claim["uuid"], claim["released_at"] is not None) == (200, 0, uuid, True), ended.text
+    assert (ended.status_code, kept, claim["uuid"], claim["released_at"] is not None) == (200, None, uuid, True), ended.text
 
 
 #: A final manifest, in either naming scheme: what only the catalog's finalize may write.

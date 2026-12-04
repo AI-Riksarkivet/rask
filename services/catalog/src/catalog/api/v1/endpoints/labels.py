@@ -314,17 +314,19 @@ async def _administered_project(id: str, context: AuthzContextDep, database: Dat
     return await _registered(database, project)
 
 
-async def _standing(settings: CatalogStore, found: Sequence[Attachment]) -> list[tuple[Attachment, str]]:
+async def _standing(settings: CatalogStore, database: Database, found: Sequence[Attachment]) -> list[tuple[Attachment, str]]:
     """Each of ``found`` whose object stands, with the name it holds now.
 
     An object in the trash keeps its records for an undrop and is addressed by nobody meanwhile, so it is neither listed
     nor counted as carrying a label; a table is named by its location's claim, which a rename moves, and one whose
     claim no longer names it is gone.
     """
-    root, so, store = settings.registry_root, settings.storage_options(), table_claims.claim_store(settings)
+    store = table_claims.claim_store(settings)
+    async with database.reading() as session:
+        in_trash = await trash.kept_among(session, [attachment.uuid for attachment in found])
 
     def judged(attachment: Attachment) -> str | None:
-        if trash.keeps(root, so, attachment.uuid, kind=attachment.kind):
+        if attachment.uuid in in_trash:
             return None
         if attachment.kind == "table":
             return table_claims.current_name(store, attachment.location, attachment.uuid) if attachment.location else None
@@ -385,7 +387,7 @@ async def delete_label_definition(*, id: str, name: str, context: AuthzContextDe
     deleted = await run_in_threadpool(object_labels.definition, root, so, project, name=object_labels.require_name(name))
     if deleted is None:
         raise TableNotFoundError(f"label not found: {name}")
-    carried = sorted(named for _, named in await _standing(context.settings, await run_in_threadpool(object_labels.carriers, root, so, deleted)))
+    carried = sorted(named for _, named in await _standing(context.settings, database, await run_in_threadpool(object_labels.carriers, root, so, deleted)))
     if carried:
         raise NamespaceNotEmptyError(f"label {name!r} is attached to {len(carried)} object(s) ({', '.join(carried[:5])}); remove it from each first")
     await run_in_threadpool(object_labels.delete_definition, root, so, deleted)
@@ -418,7 +420,7 @@ async def list_labelled_objects(
     defined = await _defined(context.settings, project)
     found = await run_in_threadpool(object_labels.attachments, context.settings.registry_root, so, project=project)
     candidates: list[tuple[str, ObjectLabelsResponse]] = []
-    for attachment, name in await _standing(context.settings, found):
+    for attachment, name in await _standing(context.settings, database, found):
         shown = object_labels.labels_shown(attachment, defined)
         if not shown or (label is not None and label not in shown):
             continue

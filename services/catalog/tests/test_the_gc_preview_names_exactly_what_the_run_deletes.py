@@ -41,11 +41,13 @@ from catalog.api.dependencies import get_namespace, get_storage_options, request
 from catalog.api.v1.endpoints import maintenance as door
 from catalog.core import version_retention
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records import base_registry
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -65,11 +67,21 @@ def _registry(tmp_path: Path) -> base_registry.BaseRegistry:
 
 
 @pytest.fixture
-def namespace(tmp_path: Path) -> LanceNamespace:
+def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
     """Main at v1..v6 and ``work`` at v2..v6, with one tag and one child branch pinning each ref."""
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
-    create_table(ns, StorageOptions(), TABLE_ID, table=_rows(0), root=str(tmp_path / "data"), mode="create", registry=_registry(tmp_path), holder="db$rows")
+    create_table(
+        ns,
+        StorageOptions(),
+        TABLE_ID,
+        table=_rows(0),
+        root=str(tmp_path / "data"),
+        mode="create",
+        registry=_registry(tmp_path),
+        claims=judged_at(_registry(tmp_path), catalog_pool),
+        holder="db$rows",
+    )
     open_by_name(ns, StorageOptions(), TABLE_ID).insert(_rows(1))
     open_by_name(ns, StorageOptions(), TABLE_ID).create_branch(BRANCH, 2)
     for i in range(2, 6):

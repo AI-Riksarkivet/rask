@@ -6,7 +6,7 @@ from lance_namespace import LanceNamespace
 
 from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
-from catalog.services.table_claims import DoorTable, commit_filer, resolve
+from catalog.services.table_claims import DoorTable, TableClaims, commit_filer, resolve
 from lakehouse.database import Database
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.location_claims import ClaimStore
@@ -25,11 +25,23 @@ def record_judge(store: ClaimStore) -> BaseJudge:
 def door_table(ns: LanceNamespace, store: ClaimStore, segments: list[str], *, database: Database) -> DoorTable:
     """The table ``segments`` names now, whose commits judge the contract the catalog's ``database`` holds for it
     (`catalog_pool`)."""
+    claims = judged(store, database)
     return DoorTable(
         ns,
-        store,
-        resolve(ns, store, segments),
+        claims,
+        resolve(ns, claims, segments),
         judge=record_judge(store),
         file_commit=commit_filer(store),
         database=database,
     )
+
+
+def judged(store: ClaimStore, database: Database) -> TableClaims:
+    """The claims ``store`` holds as a door takes, fences and hands them over: judged against the trash ``database``
+    keeps."""
+    return TableClaims(control_root=store.control_root, storage_options=store.storage_options, database=database)
+
+
+def judged_at(registry: BaseRegistry, database: Database) -> TableClaims:
+    """:func:`judged` for the claims kept beside the base records of ``registry``."""
+    return TableClaims(control_root=registry.control_root, storage_options=registry.storage_options, database=database)

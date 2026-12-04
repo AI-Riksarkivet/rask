@@ -12,6 +12,7 @@ The router guard leaves these paths to their handlers (``rungs._RESOURCES`` name
 router's own dependency, as the trash doors' is.
 """
 
+from functools import partial
 from typing import Annotated
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ from fastapi import APIRouter, Depends, Path
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import LanceNamespaceError
 
-from catalog.api.dependencies import NamespaceDep, SettingsDep
+from catalog.api.dependencies import DatabaseDep, NamespaceDep, SettingsDep
 from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints.trash_reclaim import require_can_reclaim_trash
 from catalog.services import clone_endings
@@ -47,7 +48,7 @@ async def list_clone_endings(settings: SettingsDep) -> CloneEndingsResponse:
 
 @management_router.post("/{digest}/{filing}/finish")
 async def finish_clone_ending(
-    *, digest: DigestPath, filing: FilingPath, ns: NamespaceDep, settings: SettingsDep, token: CurrentToken
+    *, digest: DigestPath, filing: FilingPath, ns: NamespaceDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken
 ) -> CloneEndingFinishResponse:
     """Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes
     went, its location's claim, fenced while the finish acts), and remove the ending last.
@@ -59,7 +60,7 @@ async def finish_clone_ending(
     """
     subject = caller_subject(token)
     try:
-        outcome = await run_in_threadpool(clone_endings.finish, ns, settings, digest, filing=filing, token=uuid4().hex)
+        outcome = await run_in_threadpool(partial(clone_endings.finish, ns, settings, database, digest=digest, filing=filing, token=uuid4().hex))
     except LanceNamespaceError as refused:
         audit(AuditAction.CLONE_ENDING_FINISH, AuditOutcome.FAILURE, subject=subject, resource=f"clone_ending:{digest}/{filing}", reason=str(refused)[:300])
         raise

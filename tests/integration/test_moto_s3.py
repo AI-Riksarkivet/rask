@@ -7,6 +7,7 @@ Lance data. This is the deterministic, infra-free counterpart to the Docker e2e.
 
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from typing import Any
 
 import boto3
@@ -22,6 +23,8 @@ from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -230,50 +233,32 @@ def test_undrop_restores_the_table_under_its_uuid_and_grants_the_undropper_nothi
     assert _uuid(moto_client_recoverable, "lance_catalog$f3u$t") == minted, "the undropped table answers another uuid"
 
 
-def test_undrop_converges_when_a_record_was_left_on_a_live_table(moto_client_recoverable: TestClient) -> None:
-    """The recovery door must not be able to destroy the means of recovery — the same invariant the
-    seed-ordering test used to hold, re-pointed at the failure that still EXISTS.
-
-    With the seed gone, the only step after the re-register is `trash.clear`. A crash in that window
-    leaves a record on a LIVE table, and that is not cosmetic since F6(d): the maintenance sweep
-    honours trash records, so the recovered table is silently excluded from compaction and version GC
-    for as long as the record stands. The obvious retry used to 409 `TableAlreadyExists` here and
-    leave the record forever; the namespace undrop has tolerated this since #96 and the table door
-    did not.
-
-    The crash is simulated at the seam — `trash.clear` raising AFTER the re-register — because the
-    residue cannot be reached through the API: `drop` always deregisters before it files the record,
-    so no sequence of public calls ever produces a record on a live table. A first version of this
-    test tried exactly that and was VACUOUS: it never entered the tolerance branch, and deleting the
-    branch left it green. Caught by the mutation pass, not by review.
-    """
-    import catalog.api.v1.endpoints.tables as tables_mod
+def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retry(moto_client_recoverable: TestClient) -> None:
+    """An undrop that ends between its registration and its row's deletion leaves a live table whose row still says
+    dropped, which maintenance leaves alone as a table the trash keeps. The retry answers 200 and deletes the row,
+    where the name it restores is already taken by the table itself."""
+    from catalog.services import trashing
 
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert moto_client_recoverable.post("/v1/namespace/lance_catalog$f3c/create", json={}).status_code == 200
     assert _create(moto_client_recoverable, "lance_catalog$f3c$t", rows).status_code == 200
     assert moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/drop", json={}).status_code == 200
 
-    # The crash: the table is re-registered, then the process dies before the record is cleared.
-    # `pytest.raises` rather than a 500 assertion — TestClient re-raises server exceptions by
-    # default, and an exception escaping the handler IS the thing being modelled.
     with pytest.MonkeyPatch.context() as mp:
 
         def _die(*_a: object, **_kw: object) -> None:
-            raise OSError("killed before the record was cleared")
+            raise OSError("ended before the row was deleted")
 
-        mp.setattr(tables_mod.trash, "clear", _die)
-        with pytest.raises(OSError, match="killed before the record was cleared"):
+        mp.setattr(trashing, "confirm_undrop", _die)
+        with pytest.raises(OSError, match="ended before the row was deleted"):
             moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
 
-    # The residue: the table is LIVE and its trash record still stands, so the sweep would exclude it
-    # from maintenance indefinitely (F6(d)) — which is why the retry has to converge, not 409.
     assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={}).text) == 1
     assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() != []
 
     retried = moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
     assert retried.status_code == 200, retried.text
-    assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() == [], "the record was never cleared"
+    assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() == [], "the row still says dropped"
     assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={}).text) == 1
 
 
@@ -503,13 +488,13 @@ def _age_the_claim(moto_endpoint: str, location: str) -> None:
     s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(claim).encode())
 
 
-def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(moto_client: TestClient, moto_endpoint: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(
+    moto_client: TestClient, moto_endpoint: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
     """[[LH-532]] A destructive drop files a residue trash record before the row goes and deletes ``_versions/`` last.
     When the store refuses the table's own deletes after its row is gone, the door answers 503 naming the table and
     its location, the residue record stands, and it keeps the location's claim once the drop's fence lapses: no
     register adopts the bytes, and no undrop restores them."""
-    from catalog.core.config import get_settings
-    from lakehouse.records import trash
     from lakehouse.storage import stored_objects
 
     prefix = uuid.uuid4().hex[:8]
@@ -540,9 +525,8 @@ def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(moto_clien
     left = _objects_under(moto_endpoint, stored)
     assert left, "the injected refusal deleted nothing less, so the residue would prove nothing"
     assert all(key.startswith(f"{stored}/_versions/") for key in left), f"an object was left beside _versions/: {left}"
-    settings = get_settings()
-    record = trash.get(settings.registry_root, settings.storage_options(), table_uuid)
-    assert record is not None and record.is_residue and decoded_path(record.location) == decoded_path(location), record
+    record = seeding.read_trash(catalog_database.url, table_uuid)
+    assert record is not None and record["residue"] and decoded_path(record["location"]) == decoded_path(location), record
     held = "equals, contains or sits under another table's location"
     fenced = moto_client.post(f"/v1/table/{namespace}$adopter/register", json={"location": relative})
     assert fenced.status_code == 400 and held in fenced.json()["detail"], f"a register adopted the bytes under the fence: {fenced.text}"
@@ -607,34 +591,7 @@ def test_a_drop_whose_base_record_the_store_fails_to_read_drops_nothing_and_answ
 # --------------------------------------------------------------------------- #
 
 
-def _expire_trash_record(moto_endpoint: str, table_uuid: str) -> None:
-    """Rewrite the trash deadline of the table ``table_uuid`` names into the past: a drop whose bytes await the purge.
-
-    Reaches into the object store rather than a local path: the control root here is the moto bucket.
-    The key comes from `record_store.record_key`, the estate's OWN deriver, rather than from listing
-    the prefix: `moto_endpoint` is module-scoped, so earlier tests in this file leave their own records
-    in the bucket and "the only record" is not a thing that exists. Using the real deriver also means a
-    change to the hashing scheme moves this test with it instead of silently mistargeting.
-    """
-    import json
-
-    from lakehouse.records.record_store import record_key
-    from lakehouse.records.trash import _TRASH_PREFIX
-
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=moto_endpoint,
-        aws_access_key_id="test",
-        aws_secret_access_key="test",
-        region_name="us-east-1",
-    )
-    key = record_key(_TRASH_PREFIX, "table", table_uuid)  # already the full `_trash/<kind>-<hash>.json` path
-    record = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
-    record["expires_at"] = "2000-01-01T00:00:00+00:00"
-    s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(record).encode())
-
-
-def test_an_expired_drop_does_not_undrop_while_its_bytes_await_the_purge(moto_client_recoverable: TestClient, moto_endpoint: str) -> None:
+def test_an_expired_drop_does_not_undrop_while_its_bytes_await_the_purge(moto_client_recoverable: TestClient, catalog_database: PostgresDatabase) -> None:
     """Past the deadline, before the purge, the bytes are there and the undrop is refused 409 naming the deadline, and
     the table stays dropped."""
     rows = pa.table({"id": pa.array([1, 2], pa.int64())})
@@ -643,7 +600,7 @@ def test_an_expired_drop_does_not_undrop_while_its_bytes_await_the_purge(moto_cl
     dropped = _uuid(moto_client_recoverable, "lance_catalog$exp$t")
     assert moto_client_recoverable.post("/v1/table/lance_catalog$exp$t/drop", json={}).status_code == 200
 
-    _expire_trash_record(moto_endpoint, dropped)
+    seeding.age_trash(catalog_database.url, dropped, by=timedelta(days=30))
 
     tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$exp$t/tasks").json()
     assert tasks and tasks[0]["expired"] is True
@@ -663,54 +620,3 @@ def test_a_live_deadline_is_not_reported_as_expired(moto_client_recoverable: Tes
     tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$live$t/tasks").json()
     assert tasks and tasks[0]["expired"] is False
     assert tasks[0]["expires_at"]
-
-
-def test_a_crash_mid_drop_leaves_the_table_recoverable_not_unreachable(moto_client_recoverable: TestClient) -> None:
-    """diff2 F6 leg (a) — the drop's crash window must not strand data.
-
-    The order was `deregister → file the trash record`, and a crash between them produced the worst
-    state in the plane: the manifest row gone, no record filed, and the bytes on storage unreachable
-    by everything. `undrop` 404s because it reads the record; the purge never sees it because it
-    enumerates records; and the obvious retry cannot converge either, because `describe_table` 404s
-    once the table is detached — so the drop door can never reach the write again. Only a hand-run
-    `register_table` recovers it.
-
-    Reversed, the same crash leaves a record on a LIVE table: visibly still there, still queryable,
-    and the retry simply completes the drop. That is the property asserted here — not that the crash
-    is prevented, but that what it leaves behind is recoverable by the caller rather than by an
-    operator with shell access.
-    """
-    import catalog.api.v1.endpoints.tables as tables_mod
-
-    rows = pa.table({"id": pa.array([1], pa.int64())})
-    assert moto_client_recoverable.post("/v1/namespace/lance_catalog$f6a/create", json={}).status_code == 200
-    assert _create(moto_client_recoverable, "lance_catalog$f6a$t", rows).status_code == 200
-
-    # The kill lands on `trash.put`, NOT on the deregister, and that choice is the whole test. Under
-    # the OLD order the put ran SECOND — after a successful deregister — so killing it is exactly the
-    # crash that stranded the table. Killing the deregister instead proves nothing: under the old
-    # order it ran first, so the failure happened before any window opened and both orders looked
-    # identical. (The first version of this test did that and passed against the mutant.)
-    with pytest.MonkeyPatch.context() as mp:
-        real_put = tables_mod.trash.put
-        fired = {"n": 0}
-
-        def _die_once(*a: Any, **kw: Any) -> Any:
-            if fired["n"] == 0:
-                fired["n"] = 1
-                raise OSError("killed at the trash write")
-            return real_put(*a, **kw)
-
-        mp.setattr(tables_mod.trash, "put", _die_once)
-        with pytest.raises(OSError, match="killed at the trash write"):
-            moto_client_recoverable.post("/v1/table/lance_catalog$f6a$t/drop", json={})
-
-    # THE POINT: the table is still LIVE and still readable — nothing was stranded.
-    assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f6a$t/count_rows", json={}).text) == 1
-    # …and the caller can simply finish the drop. Under the old order this retry was impossible:
-    # `describe_table` would have 404'd on an already-detached table.
-    retried = moto_client_recoverable.post("/v1/table/lance_catalog$f6a$t/drop", json={})
-    assert retried.status_code == 200, retried.text
-    # Recoverable, as a graced drop promises.
-    assert moto_client_recoverable.post("/management/v1/table/lance_catalog$f6a$t/undrop", json={}).status_code == 200
-    assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f6a$t/count_rows", json={}).text) == 1

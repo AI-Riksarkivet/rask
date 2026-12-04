@@ -20,6 +20,7 @@ Keyed on the BUCKET rather than the warehouse id, because the two are separate f
 record — keying on the id would report a record as orphaned while it is perfectly reachable.
 """
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -29,7 +30,8 @@ from maintenance.services.reconcile import _orphaned_trash
 
 
 def _record(canonical_id: str, location: str) -> TrashRecord:
-    return TrashRecord(id=canonical_id, uuid=str(uuid4()), kind="table", location=location)
+    now = datetime.now(UTC)
+    return TrashRecord(id=canonical_id, uuid=str(uuid4()), kind="table", location=location, dropped_at=now, deadline=now, read_at=now)
 
 
 @pytest.mark.parametrize(

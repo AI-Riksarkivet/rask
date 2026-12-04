@@ -7,7 +7,7 @@ request.
 """
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 import psycopg
@@ -16,7 +16,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from lakehouse.database import SCHEMA
-from lakehouse.records import maintenance_due, maintenance_policies, trash
+from lakehouse.records import maintenance_due, maintenance_policies
 from lakehouse.records.maintenance_due import DueRecord
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 from lakehouse.records.record_store import put_record
@@ -186,11 +186,58 @@ def put_cadence_stamp(
     put_record(control_root, storage_options, maintenance_policies.cadence_key(table_uuid, uri), record={**stamp, "last_maintained_at": at})
 
 
-def put_trash(control_root: str, storage_options: StorageOptions, record: dict[str, Any]) -> None:
-    """Hold ``record`` as a trash record under the uuid it names, whatever it holds: one no drop would file, such as a
-    record naming no uuid, is filed under the empty one."""
-    key = trash.key(str(record.get("uuid") or ""), kind="namespace" if record.get("kind") == "namespace" else "table")
-    put_record(control_root, storage_options, key, record=record)
+def put_trash(database_url: str, object_uuid: str, *, name: str, kind: Literal["table", "namespace"] = "table", **columns: Any) -> None:  # noqa: ANN401 — a column's value
+    """Hold the ``kind`` object ``object_uuid`` names as dropped under ``name``, the row the catalog's database at
+    ``database_url`` keeps for it, replacing any: dropped now and restorable for a week, unless ``columns`` (the row's
+    own, such as ``deadline``, ``location``, ``released_at`` or ``residue``) say otherwise."""
+    now = datetime.now(UTC)
+    row = {"kind": kind, "dropped_as": name, "dropped_at": now, "deadline": now + timedelta(days=7), "dropped_by": "dex~alice"} | columns
+    if isinstance(row.get("properties"), dict):
+        row["properties"] = Jsonb(row["properties"])
+    names = [sql.Identifier(each) for each in row]
+    statement = sql.SQL("INSERT INTO {table} (object_uuid, {names}) VALUES (%s, {values}) ON CONFLICT (object_uuid) DO UPDATE SET {updates}").format(
+        table=sql.Identifier(SCHEMA, "governed_objects"),
+        names=sql.SQL(", ").join(names),
+        values=sql.SQL(", ").join(sql.Placeholder() for _ in names),
+        updates=sql.SQL(", ").join(sql.SQL("{0} = excluded.{0}").format(each) for each in names),
+    )
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(statement, (object_uuid, *row.values()))
+
+
+def age_trash(database_url: str, object_uuid: str, *, by: timedelta) -> None:
+    """Move the drop of the object ``object_uuid`` names ``by`` into the past, its deadline and any owed step with it: the
+    row a drop made that long ago holds, where a test cannot wait a grace period or a lease out."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"UPDATE {SCHEMA}.governed_objects SET dropped_at = dropped_at - %(by)s, deadline = deadline - %(by)s,"  # noqa: S608 — the schema is a constant
+            " owed_since = owed_since - %(by)s WHERE object_uuid = %(uuid)s",
+            {"by": by, "uuid": object_uuid},
+        )
+
+
+def end_trash(database_url: str, object_uuid: str) -> None:
+    """Delete the row of the object ``object_uuid`` names, as the catalog's ending of a trashed object does last."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"DELETE FROM {SCHEMA}.governed_objects WHERE object_uuid = %s", (object_uuid,))  # noqa: S608 — the schema is a constant
+
+
+def read_trash(database_url: str, object_uuid: str) -> dict[str, Any] | None:
+    """The row the catalog's database at ``database_url`` keeps for the object ``object_uuid`` names while the trash holds
+    it, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s AND dropped_at IS NOT NULL",  # noqa: S608 — the schema is a constant
+            (object_uuid,),
+        ).fetchone()
+
+
+def trashed(database_url: str) -> list[dict[str, Any]]:
+    """Every row of an object the trash holds, in the order of the names they were dropped under."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            f"SELECT * FROM {SCHEMA}.governed_objects WHERE dropped_at IS NOT NULL ORDER BY dropped_as, object_uuid"  # noqa: S608 — the schema is a constant
+        ).fetchall()
 
 
 def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> DueRecord | None:

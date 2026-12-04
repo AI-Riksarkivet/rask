@@ -104,7 +104,8 @@ def test_a_request_that_writes_is_refused_through_the_window(read_only_catalog: 
 
 #: Every catalog timer's period, each set: a timer runs only where git gives it a period.
 TIMER_PERIODS = {
-    f"LANCE_{timer}_PERIOD_SECONDS": "60" for timer in ("EVENTS_RELAY", "ERASURE_RELEASE", "COMMIT_RECONCILE", "MANIFEST_RECLAIM", "DECLARATION_CONVERGE")
+    f"LANCE_{timer}_PERIOD_SECONDS": "60"
+    for timer in ("EVENTS_RELAY", "ERASURE_RELEASE", "COMMIT_RECONCILE", "MANIFEST_RECLAIM", "DECLARATION_CONVERGE", "OWED_STEPS")
 }
 
 

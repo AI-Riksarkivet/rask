@@ -31,12 +31,14 @@ from catalog.core.vending import ModeBVendor
 from catalog.services import warehouses
 from catalog.services.owed_control import NoControl
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 pytest.importorskip("lance")
@@ -60,7 +62,7 @@ def emitted() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> Iterator[TestClient]:
     ns = connect("dir", {"root": str(tmp_path / "data")})
     warehouses.ensure_catalog_row(ns, "lance_catalog")
     ns.create_namespace(CreateNamespaceRequest(id=NS.split("$"), properties=with_minted_uuid(None)))
@@ -68,7 +70,17 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     registry = BaseRegistry(control_root=str(control), storage_options={})
     for table_id in TABLES:
         rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
-        create_table(ns, StorageOptions(), table_id, table=rows, root=str(tmp_path / "data"), mode="create", registry=registry, holder="$".join(table_id))
+        create_table(
+            ns,
+            StorageOptions(),
+            table_id,
+            table=rows,
+            root=str(tmp_path / "data"),
+            mode="create",
+            registry=registry,
+            claims=judged_at(registry, catalog_pool),
+            holder="$".join(table_id),
+        )
 
     application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))

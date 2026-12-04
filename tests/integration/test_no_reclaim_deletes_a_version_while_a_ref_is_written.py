@@ -28,9 +28,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import history_fences, maintenance_due, maintenance_policies, trash
+from lakehouse.records import history_fences, maintenance_due, maintenance_policies
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage import conditional_records
 from lakehouse.storage.credential import S3KeyPair
@@ -43,6 +44,7 @@ from maintenance.services.naming import claim_store, policy_owners
 from maintenance.services.plan import PlanContext
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, described_by, maintain_tier_door
+from tests.postgres_server import PostgresDatabase
 
 
 TABLE = "lance_catalog$db$t"
@@ -51,8 +53,9 @@ TABLE = "lance_catalog$db$t"
 class _Estate:
     """The catalog on a fresh bucket that is also its control root, holding one table with three versions."""
 
-    def __init__(self, url: str, client: TestClient, bucket: str) -> None:
+    def __init__(self, url: str, client: TestClient, bucket: str, database: Database) -> None:
         self.url = url
+        self.database = database
         self.client = client
         self.root = f"s3://{bucket}"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
@@ -97,13 +100,14 @@ class _Estate:
             context=PlanContext(policies=list(policies or []), now=now, older_than=timedelta(0)),
             table=TABLE,
             owners=policy_owners(ids, TABLE, claims=claim_store(settings)),
+            database=self.database,
         )
         with maintain_tier_door(described_by(self.client)):
             return table_pass.maintain_dataset(self.location, readings=readings, settings=settings)
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Iterator[_Estate]:
     bucket = f"lh308-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for name, value in {
@@ -122,7 +126,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
     from catalog.main import app
 
     with TestClient(app) as client:
-        yield _Estate(moto_url, client, bucket)
+        yield _Estate(moto_url, client, bucket, maintenance_database)
     get_settings.cache_clear()
 
 
@@ -180,7 +184,7 @@ def test_a_reclaim_that_outlasts_one_hold_refuses_a_tag_on_a_version_it_deletes(
     assert "kept" not in lance.dataset(estate.location, storage_options=estate.key.in_clear()).tags.list()
 
 
-def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: _Estate) -> None:
+def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: _Estate, catalog_database: PostgresDatabase) -> None:
     """A recoverable drop can land after the table's pass read the trash, its vend already in hand: the pass reads the
     trash again once it holds the table's history, reclaims nothing from a table the trash now keeps, and leaves it as a
     table the trash keeps when its pass starts is left: off the due list, its policy's cadence unstamped."""
@@ -192,8 +196,7 @@ def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: 
     policy: dict[str, object] = {"kind": "table", "id": TABLE, "uuid": estate.table_uuid, "compact_enabled": True, "compact_interval_hours": 24}
     stale = maintenance_due.DueRecord(table=TABLE, uuid=estate.table_uuid, location=estate.location, version=1, evaluated_at=datetime.now(UTC))
     maintenance_due.write_due(estate.root, estate.key, stale)
-    record = trash.make_record(TABLE, uuid=estate.table_uuid, location=estate.location, dropped_by=None, grace_days=7)
-    trash.put(estate.root, estate.key, record)
+    seeding.put_trash(catalog_database.url, estate.table_uuid, name=TABLE, location=estate.location)
 
     result = estate.swept([policy])
 

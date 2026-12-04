@@ -527,14 +527,14 @@ async def list_warehouse_trash(
     await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
+        owned = await warehouses.trash_owned_by(session, warehouse_id) if record is not None else []
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
-    owned = await run_in_threadpool(warehouses.trash_owned_by, context.settings.registry_root, context.settings.storage_options(), warehouse_id)
     beneath = f"{namespace}{CATALOG_DELIMITER}" if namespace else ""
-    candidates = sorted(((trash_doors.listing_key(r), r) for r in owned if r.uuid and r.id.startswith(beneath)), key=lambda c: c[0])
+    candidates = sorted(((trash_doors.listing_key(r), r) for r in owned if r.id.startswith(beneath)), key=lambda c: c[0])
 
     async def judged_on(records: Sequence[TrashRecord]) -> list[str | None]:
-        return [fga_ids.object_of(r.kind, str(r.uuid)) for r in records]
+        return [fga_ids.object_of(r.kind, r.uuid) for r in records]
 
     page, next_token = await visible_pages.judged_page(
         decisions.authorization(context),
@@ -1127,7 +1127,8 @@ async def _plan_the_delete(
     # this warehouse's namespaces and report a clean delete having removed nothing.
     subtrees = await _cascade_subtrees(ns_conn, settings, held, database=database, force=asked.force) if ns_conn is not None else []
     # The warehouse's own trash: the records whose names begin with its id.
-    trashed = await run_in_threadpool(warehouses.trash_owned_by, settings.registry_root, so, warehouse_id)
+    async with database.reading() as session:
+        trashed = await warehouses.trash_owned_by(session, warehouse_id)
     if asked.purge_bucket:
         await warehouse_removal.require_no_outside_clones(ns_conn, settings, subtrees=subtrees, trashed=trashed)
     return _DeletePlan(ns_conn=ns_conn, subtrees=subtrees, trashed=trashed)
@@ -1145,7 +1146,7 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
         for item in subtree.descendants:
             if item.kind == "table":
                 detached[tuple(item.segments)] = Announcement(
-                    evidence=Unregistered(segments=item.segments, uuid=item.uuid, location=item.location, trashed=False),
+                    evidence=Unregistered(segments=item.segments, uuid=item.uuid, location=item.location),
                     message=announcer.marker(
                         item.segments,
                         author=token.subject if token is not None else None,
@@ -1218,7 +1219,7 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
     # A namespace an earlier attempt removed is named by nothing but this warehouse's `child` edge, so its subtree
     # is ended from there before the warehouse's own grants go.
     ended = {fga_ids.namespace_object(subtree.uuid) for subtree in delete.subtrees if subtree.uuid is not None}
-    for orphan in await object_grants.orphaned_children(context.client, context.settings, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
+    for orphan in await object_grants.orphaned_children(context, delete.database, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
         async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=orphan, removed=[]):
             yield _Step(landed=_Landed(revoked=count))
 
@@ -1261,7 +1262,9 @@ async def _remove_subtree(
         if item.kind != "table":
             continue
         # What the announcement names the table by, read while it still stands (ADR 0173 §10).
-        if await warehouse_removal.detach_table(ns_conn, context.settings, item.segments, purge=delete.purge_bucket, table_uuid=item.uuid):
+        if await warehouse_removal.detach_table(
+            ns_conn, context.settings, delete.database, segments=item.segments, purge=delete.purge_bucket, table_uuid=item.uuid
+        ):
             removed.append(item)
             yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=tuple(item.segments))
     # The namespaces deepest first, then what each object held ended.

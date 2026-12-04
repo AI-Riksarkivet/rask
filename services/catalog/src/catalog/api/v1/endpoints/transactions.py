@@ -34,7 +34,7 @@ async def describe_transaction(
         final = record.past_deadline() or record.is_released
         return DescribeTransactionResponse(
             status="Running" if final else "Queued",
-            properties={"operation": "drop_table", "dropped_at": record.dropped_at, "expires_at": record.expires_at or ""},
+            properties={"operation": "drop_table", "dropped_at": record.dropped_at.isoformat(), "expires_at": record.expires_at},
         )
     return await run_in_threadpool(door.read_natively, "describe_transaction", DescribeTransactionRequest(id=segments))
 

@@ -39,7 +39,7 @@ from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
+from tests.door_tables import door_table, judged_at
 
 
 @pytest.fixture
@@ -49,7 +49,17 @@ def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     backend.create_namespace(CreateNamespaceRequest(id=["db"]))
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
     rows = pa.table({"id": [1, 2, 3], "v": ["a", "b", "c"]})
-    creation.create_table(backend, StorageOptions(), ["db", "t"], table=rows, root=str(tmp_path), mode="create", registry=registry, holder="db$t")
+    creation.create_table(
+        backend,
+        StorageOptions(),
+        ["db", "t"],
+        table=rows,
+        root=str(tmp_path),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="db$t",
+    )
     return door_table(backend, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], database=catalog_pool)
 
 

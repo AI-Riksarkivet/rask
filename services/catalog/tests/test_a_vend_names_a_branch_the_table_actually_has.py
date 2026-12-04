@@ -43,7 +43,7 @@ from lakehouse.naming import ANONYMOUS
 from lakehouse.records import location_claims
 from lakehouse.records.location_claims import ClaimStore
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import record_judge
+from tests.door_tables import judged, record_judge
 from tests.vendor_double import RecordingVendor
 
 
@@ -76,7 +76,7 @@ def _door(location: str, database: Database) -> DoorTable:
     resolved = ResolvedTable(segments=["ns", "t"], location=location, claim=location_claims.read(store, location))
     return DoorTable(
         cast("Any", _Namespace(location)),
-        store,
+        judged(store, database),
         resolved,
         judge=record_judge(store),
         file_commit=None,

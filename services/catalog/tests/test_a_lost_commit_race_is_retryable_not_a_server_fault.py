@@ -43,7 +43,7 @@ from lakehouse.database import Database
 from lakehouse.records import base_registry, commit_records, file_identities
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table
+from tests.door_tables import door_table, judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -63,7 +63,7 @@ STAMP = {"rask.author": "alice", "rask.operation": "add_columns"}
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace is runtime-only
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
     create_table(
@@ -74,6 +74,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
         root=str(tmp_path / "data"),
         mode="create",
         registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
     return namespace
@@ -301,7 +302,17 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     answers none after the one planned on."""
     seeded = pa.table({"id": pa.array([0], pa.int64()), "v": pa.array([0], pa.int64()), "w": pa.array([0], pa.int64())})
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
-    create_table(ns, StorageOptions(), APPENDED_TO, table=seeded, root=str(tmp_path / "data"), mode="create", registry=registry, holder="$".join(APPENDED_TO))
+    create_table(
+        ns,
+        StorageOptions(),
+        APPENDED_TO,
+        table=seeded,
+        root=str(tmp_path / "data"),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="$".join(APPENDED_TO),
+    )
     stop = threading.Event()
     appended: list[int] = []
     failed: list[BaseException] = []

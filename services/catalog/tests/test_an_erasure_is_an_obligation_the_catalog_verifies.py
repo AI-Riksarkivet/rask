@@ -31,11 +31,13 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.services import warehouses
 from catalog.services.tables.creation import create_table
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.door_tables import judged_at
 
 
 _TABLE_ID = ["lance_catalog", "db", "subjects"]
@@ -54,21 +56,31 @@ def _control(root: str | Path) -> Path:
     return Path(root).parent / "control"
 
 
-def _create(ns: LanceNamespace, root: str, table_id: list[str]) -> None:
+def _create(ns: LanceNamespace, root: str, table_id: list[str], catalog_pool: Database) -> None:
     """``table_id`` through the catalog's create path at ``root``: the subject beside bob in one fragment, ``pii`` BTREE-indexed.
 
     The create takes the table's claim on the control root, which mints the uuid every record kept for it is keyed by.
     """
     registry = BaseRegistry(control_root=str(_control(root)), storage_options={})
-    create_table(ns, StorageOptions(), table_id, table=rows("bob", SUBJECT), root=root, mode="create", registry=registry, holder="$".join(table_id))
+    create_table(
+        ns,
+        StorageOptions(),
+        table_id,
+        table=rows("bob", SUBJECT),
+        root=root,
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="$".join(table_id),
+    )
     open_by_name(ns, StorageOptions(), table_id).create_scalar_index("pii", "BTREE")
 
 
-def _subjects(root: Path) -> LanceNamespace:
+def _subjects(root: Path, catalog_pool: Database) -> LanceNamespace:
     ns = lance_namespace.connect("dir", {"root": str(root)})
     warehouses.ensure_catalog_row(ns, _TABLE_ID[0])
     ns.create_namespace(lance_namespace.CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
-    _create(ns, str(root), _TABLE_ID)
+    _create(ns, str(root), _TABLE_ID, catalog_pool=catalog_pool)
     return ns
 
 
@@ -100,9 +112,9 @@ def _view(client: TestClient, obligation_id: str) -> dict[str, Any]:
     return view
 
 
-def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path) -> None:
+def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, catalog_pool: Database) -> None:
     """The door is the requester's act; every rewrite is the job's. Its record keeps no trace of the subject."""
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     history = [entry["version"] for entry in lance.dataset(location).versions()]
 
@@ -126,10 +138,12 @@ def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path) -> N
         pytest.param(("delete", "compact", "rebuild_indices"), "index:main", id="an-index-rebuilt-rather-than-dropped"),
     ],
 )
-def test_a_job_that_skips_a_surface_leaves_the_obligation_open_naming_it(tmp_path: Path, erasure_job: Any, steps: tuple[str, ...], named: str) -> None:  # noqa: ANN401 — conftest.ErasureJob
+def test_a_job_that_skips_a_surface_leaves_the_obligation_open_naming_it(
+    tmp_path: Path, erasure_job: Any, steps: tuple[str, ...], named: str, catalog_pool: Database
+) -> None:  # noqa: ANN401 — conftest.ErasureJob
     """Each step the job owes is judged on the head's bytes, never taken on the job's word: an index it rebuilt is a
     segment committed since the obligation was recorded, whose provenance is the job's own claim, so it proves nothing."""
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     with _catalog(ns, tmp_path / "control", _Clock()) as client:
         obligation = _record(client)
@@ -147,21 +161,21 @@ def test_a_job_that_skips_a_surface_leaves_the_obligation_open_naming_it(tmp_pat
 type _Refused = Callable[[], Any]
 
 
-def _another_predicate(client: TestClient, ns: LanceNamespace, erasure_job: Any) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
+def _another_predicate(client: TestClient, ns: LanceNamespace, erasure_job: Any, _pool: Database) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
     """A predicate nothing matches would verify clean and release the obligation while the subject stays."""
     obligation = _record(client)["obligation_id"]
     return obligation, lambda: _verify(client, obligation, predicate="pii = 'nobody'")
 
 
-def _another_tables(client: TestClient, ns: LanceNamespace, erasure_job: Any) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
+def _another_tables(client: TestClient, ns: LanceNamespace, erasure_job: Any, catalog_pool: Database) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
     """An obligation is verified on the table it was recorded on, whatever table the caller may maintain."""
     root = open_by_name(ns, StorageOptions(), _TABLE_ID).uri.rsplit("/", 1)[0]  # the root `subjects` was declared under
-    _create(ns, root, ["lance_catalog", "db", "others"])
+    _create(ns, root, ["lance_catalog", "db", "others"], catalog_pool=catalog_pool)
     obligation = _record(client, "lance_catalog$db$others")["obligation_id"]
     return obligation, lambda: _verify(client, obligation)
 
 
-def _a_released_one(client: TestClient, ns: LanceNamespace, erasure_job: Any) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
+def _a_released_one(client: TestClient, ns: LanceNamespace, erasure_job: Any, _pool: Database) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
     """A released obligation's digest is gone, and nothing reopens it."""
     obligation = _record(client)["obligation_id"]
     erasure_job(open_by_name(ns, StorageOptions(), _TABLE_ID).uri, PREDICATE).run()
@@ -180,12 +194,13 @@ def _a_released_one(client: TestClient, ns: LanceNamespace, erasure_job: Any) ->
 def test_a_verification_the_obligation_does_not_admit_is_refused_and_changes_nothing(
     tmp_path: Path,
     erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
-    arrange: Callable[[TestClient, LanceNamespace, Any], tuple[str, _Refused]],
+    arrange: Callable[[TestClient, LanceNamespace, Any, Database], tuple[str, _Refused]],
     answer: tuple[int, int],
+    catalog_pool: Database,
 ) -> None:
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     with _catalog(ns, tmp_path / "control", _Clock()) as client:
-        obligation, attempt = arrange(client, ns, erasure_job)
+        obligation, attempt = arrange(client, ns, erasure_job, catalog_pool)
         before = _view(client, obligation)
         response = attempt()
         after = _view(client, obligation)
@@ -195,10 +210,10 @@ def test_a_verification_the_obligation_does_not_admit_is_refused_and_changes_not
     assert after == before
 
 
-def test_each_tag_the_verification_drops_is_announced_on_the_control_lane(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
+def test_each_tag_the_verification_drops_is_announced_on_the_control_lane(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
     """[[LH-332]] Once every head is clean the verification drops each tag pinning the subject, and announces each one as
     the tag door announces a deletion: untargeted, naming the tag and the ref it pinned, beside the obligation."""
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     lance.dataset(location).tags.create("trained", 2)
     lance.dataset(location).create_branch("work", 2)
@@ -222,10 +237,10 @@ def test_each_tag_the_verification_drops_is_announced_on_the_control_lane(tmp_pa
     ]
 
 
-def test_an_obligation_following_one_the_catalog_never_recorded_is_refused_and_nothing_is_recorded(tmp_path: Path) -> None:
+def test_an_obligation_following_one_the_catalog_never_recorded_is_refused_and_nothing_is_recorded(tmp_path: Path, catalog_pool: Database) -> None:
     """[[LH-332]] An obligation following no recorded one would leave the source's obligation open for ever while its
     requester reads this table as followed, so the door refuses it before it disarms or records anything."""
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     with _catalog(ns, tmp_path / "control", _Clock()) as client:
         response = client.post("/management/v1/table/lance_catalog$db$subjects/erasure", json={"predicate": PREDICATE, "follows": "0" * 32})
         listed = client.get("/management/v1/erasures").json()["obligations"]
@@ -302,9 +317,9 @@ def test_a_derived_table_is_named_only_to_a_reader_who_may_see_it(
     assert shown == {(f"derived:{derived}" if named else "derived", "failed")}
 
 
-def test_an_obligation_open_past_its_deadline_is_listed_overdue_and_nothing_acts_on_it(tmp_path: Path) -> None:
+def test_an_obligation_open_past_its_deadline_is_listed_overdue_and_nothing_acts_on_it(tmp_path: Path, catalog_pool: Database) -> None:
     """A missed deadline is visible on the obligation; the catalog never does the job's work itself."""
-    ns = _subjects(tmp_path / "data")
+    ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     clock = _Clock()
     with _catalog(ns, tmp_path / "control", clock) as client:

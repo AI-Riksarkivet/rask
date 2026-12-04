@@ -32,7 +32,7 @@ import logging
 from typing import Any
 
 import pyarrow.fs as pafs
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from lakehouse.storage import stored_objects
 from lakehouse.storage.errors import store_call
@@ -49,7 +49,6 @@ __all__ = [
     "get_record",
     "list_every_record",
     "list_records",
-    "parse_record",
     "put_record",
     "read_listing",
     "read_record",
@@ -63,20 +62,6 @@ log = logging.getLogger(__name__)
 
 class UnreadableRecordError(ValueError):
     """Raised when a record is stored and cannot be read as one: what it decides is unknown, so it is never read as absent."""
-
-
-def parse_record[M: BaseModel](model: type[M], raw: object, *, at: str, error: type[UnreadableRecordError]) -> M:
-    """``raw`` as a ``model`` record; ``at`` names where it sits, and ``error`` is the registry's own refusal.
-
-    Raises:
-        UnreadableRecordError: ``raw`` is no ``model`` record, raised as ``error``, naming ``at`` and the fields that are
-            not a record's.
-    """
-    try:
-        return model.model_validate(raw)
-    except ValidationError as exc:
-        fields = ", ".join(sorted({".".join(str(part) for part in problem["loc"]) or "the record" for problem in exc.errors(include_url=False)}))
-        raise error(f"the record at {at} cannot be read as one: {fields} is not what a record holds") from exc
 
 
 def record_name(kind: str, canonical_id: str) -> str:

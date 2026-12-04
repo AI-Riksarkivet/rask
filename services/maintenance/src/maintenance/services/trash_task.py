@@ -1,16 +1,17 @@
 """A trashed object's task (ADR 0198 §2): its release at its deadline, and the pass of a table an undrop restored.
 
-The commit lane queues the task when the catalog announces a table's drop (``drop_table``, filed after its record), and
-the audit queues it for any record no task or schedule holds, a namespace's among them. The task holds itself until the
-record's deadline and :data:`lakehouse.records.trash.RELEASE_SETTLE` (a schedule), then asks the catalog to release this record
-alone, read by its key (:func:`maintenance.services.trash_release.release_record`): the release deletes no byte, and the purge of
-the bytes stays the daily scan's, gated on the drift report that scan produced. A record gone by the time its task runs was undropped or
-ended; a table undropped stands again under the same uuid, so it gets a table task, as a table the catalog makes does.
-A drop that filed no record, a destructive one, leaves its task nothing to read past that.
+The commit lane queues the task when the catalog announces a table's drop (``drop_table``, owed with the drop's mark),
+and the audit queues it for any trashed object no task or schedule holds, a namespace among them. The task holds itself
+until the object's deadline (a schedule), then asks the catalog to release this object alone, read by its uuid
+(:func:`maintenance.services.trash_release.release_record`): the release deletes no byte, and the purge of the bytes
+stays the daily scan's, gated on the drift report that scan produced. An object no longer trashed by the time its task
+runs was undropped or ended; a table undropped stands again under the same uuid, so it gets a table task, as a table the
+catalog makes does. What a destroying drop left to delete is past its deadline from the start, so its task releases it
+once the drop is confirmed.
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from fastapi.concurrency import run_in_threadpool
 
@@ -27,40 +28,40 @@ log = logging.getLogger(__name__)
 
 
 class TrashUnreadableError(RuntimeError):
-    """The trash, or the registry its release reads, could not be read: the task is tried again."""
+    """The registry or the estate a release reads could not be read: the task is tried again."""
 
 
-async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database, now: datetime | None = None) -> None:
-    """Release ``task``'s record once its deadline has settled, holding the task until then.
+async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database) -> None:
+    """Release the object ``task`` names once its deadline has passed, holding the task until then.
 
     Raises:
-        TrashUnreadableError: The trash or the warehouse registry could not be read, so nothing was decided.
+        ServiceUnavailableError: The catalog's database did not answer, so nothing was decided.
+        TrashUnreadableError: The warehouse registry or the estate could not be read, so nothing was decided.
     """
-    now = now or datetime.now(UTC)
-    options = settings.storage_options()
-    try:
-        record = await run_in_threadpool(trash.get, settings.resolved_control_root, options, task.uuid, kind=task.trashed)
-    except trash.UnreadableTrashRecordError as exc:
-        raise TrashUnreadableError(str(exc)) from exc
+    async with database.reading() as session:
+        record = await trash.get(session, task.uuid, kind=task.trashed)
     if record is None:
         await _pass_a_restored_table(task, settings=settings, queue=queue)
         return
     if record.is_released:
         return
-    # Held with the record's location, which a drop's announcement does not name: when it fires on a record an undrop
-    # cleared, the location is how the restored table's claim is found.
+    # Held with the object's location, which a drop's announcement does not name: when it fires on an object an undrop
+    # restored, the location is how the restored table's claim is found.
     task = task if task.location else task.model_copy(update={"location": record.location})
-    if (due := record.release_at) is None:
+    if not record.past_deadline():
+        await queue.schedule_at(task, record.deadline)
         return
-    if due > now:
-        await queue.schedule_at(task, due)
+    retry_at = record.read_at + timedelta(seconds=settings.retry_seconds)
+    if record.owed_step is not None:
+        # A request holds the object for a step of its own, which it confirms or the catalog settles.
+        await queue.schedule_at(task, retry_at)
         return
-    released = await release_record(record, settings, database=database, now=now)
+    released = await release_record(record, settings, database=database)
     if not released.ran:
-        raise TrashUnreadableError(released.reason or "the trash could not be read")
+        raise TrashUnreadableError(released.reason or "the estate could not be read")
     if released.kept:
         # Kept for a reason a later read may clear: a manifest unreadable now, a table registered again meanwhile.
-        await queue.schedule_at(task, now + timedelta(seconds=settings.retry_seconds))
+        await queue.schedule_at(task, retry_at)
 
 
 async def _pass_a_restored_table(task: Task, *, settings: MaintenanceStore, queue: TaskQueue) -> None:

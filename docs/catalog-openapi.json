@@ -12623,16 +12623,9 @@
         "description": "One recoverable drop \u2014 what the owner needs to decide whether to undrop before the deadline.",
         "properties": {
           "dropped_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dropped At"
+            "format": "date-time",
+            "title": "Dropped At",
+            "type": "string"
           },
           "dropped_by": {
             "title": "Dropped By",
@@ -12644,16 +12637,9 @@
             "type": "boolean"
           },
           "expires_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expires At"
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
           },
           "id": {
             "title": "Id",
@@ -12681,7 +12667,9 @@
           "id",
           "uuid",
           "location",
-          "dropped_by"
+          "dropped_by",
+          "dropped_at",
+          "expires_at"
         ],
         "title": "TrashEntry",
         "type": "object"
@@ -18309,7 +18297,7 @@
     },
     "/management/v1/namespace/{id}/undrop": {
       "post": {
-        "description": "Recover a cascade-dropped SUBTREE from the trash (#96) \u2014 the plural undrop.\n\nThe unit of a cascade is the subtree, so the unit of its recovery is too: every trashed\nnamespace under (and including) ``id`` is re-created shallowest-first, then every trashed table\nis re-registered at its old id from its still-present bytes, and each record is cleared as its\nobject recovers. Owner-gated like the table door (``undrop`` maps to the delete rung).\n\nResumable, not atomic: namespace creates run ``exist_ok`` and an already-registered table is\ntreated as recovered, so a rerun after a mid-recovery failure finishes the job instead of\n409-ing on what the first attempt already rebuilt. 404 when there is no trash record: an expired\nor never-trashed drop is genuinely unrecoverable, and saying so beats a 200 that recovers\nnothing. A declared-only table (empty recorded location) is skipped with a warning \u2014 there were\nno bytes to lose.\n\nTHE UNDROP RESTORES ONE CASCADE ([[LH-525]], ADR 0173 \u00a79). A name is free once its namespace is dropped, so the door\nrestores the namespace its caller names (``?uuid=`` when several held the name, 409 listing each one's uuid and\ndeadline otherwise) and what the cascade that dropped it filed under it, each object under its own uuid. While\nanother namespace holds the name, or the parent's name is held by a namespace other than the one it was dropped\nfrom, it answers 409.",
+        "description": "Recover a cascade-dropped SUBTREE from the trash (#96) \u2014 the plural undrop.\n\nThe unit of a cascade is the subtree, so the unit of its recovery is too. The door claims every row the cascade\nmarked under (and including) ``id`` in one statement, each where it is still restorable, so an undrop and the\ntrash's release of the same subtree have one winner (ADR 0230 \u00a71). It then re-creates each namespace\nshallowest-first and re-registers each table at its old id from its still-present bytes, and deletes the rows, the\nobjects being live again, in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps\nto the delete rung).\n\nNot atomic: an undrop that fails part-way finishes what it restored and gives the rest back to the trash, where\neach branch and table is restored by an undrop of its own; one that stops is settled so by the catalog\n(`catalog.api.owed_steps`). Namespace creates keep a namespace already there and an already-registered table is\ntreated as recovered. 404 when no drop keeps the namespace: an expired or never-trashed drop is unrecoverable, and\nsaying so beats a 200 that recovers nothing. A declared-only table (no recorded location) is skipped with a\nwarning: there were no bytes to lose.\n\nTHE UNDROP RESTORES ONE CASCADE ([[LH-525]], ADR 0173 \u00a79). A name is free once its namespace is dropped, so the door\nrestores the namespace its caller names (``?uuid=`` when several held the name, 409 listing each one's uuid and\ndeadline otherwise) and what the cascade that dropped it filed under it, each object under its own uuid. While\nanother namespace holds the name, or the parent's name is held by a namespace other than the one it was dropped\nfrom, it answers 409.",
         "operationId": "undrop_namespace_management_v1_namespace__id__undrop_post",
         "parameters": [
           {
@@ -25174,7 +25162,7 @@
     },
     "/management/v1/trash/{kind}/{uuid}/release": {
       "post": {
-        "description": "Release a drop past its deadline (ADR 0146): revoke every grant on its object, tell each person who lost one, and\nstamp the record released; its bytes wait for the purge. What it tells is filed before the revoke, so a release that\nfails after the revoke still tells them ([[LH-576]]).\n\n\nRefused 409 (code 19) until the deadline has settled (``lakehouse.records.trash.RELEASE_SETTLE``), while a door's\nannouncements on the object stand unsent, and while a live object holds the record's place or name again: an undrop\nregisters before it clears its record. Audited as it lands or as it\nfails (``trash_release``): it revokes grants on the catalog's own session, for whoever asked.",
+        "description": "Release a drop past its deadline (ADR 0146): revoke every grant on its object, tell each person who lost one, and\nstamp its row released; its bytes wait for the purge. What it tells is filed before the revoke, so a release that\nfails after the revoke still tells them ([[LH-576]]).\n\nThe release claims the object's row in one statement whose condition is its whole judgement, on the database's\nclock: past its deadline, unreleased, owed no step. An undrop claims the same row the same way, so of the two racing\nat the deadline exactly one acts (ADR 0230 \u00a71). Refused 409 (code 19) short of the deadline, while another request's\nstep on the object is owed, while a door's announcements on the object stand unsent, and while a live object holds\nthe record's place or name again. Audited as it lands or as it fails (``trash_release``): it revokes grants on the\ncatalog's own session, for whoever asked.",
         "operationId": "release_trash_management_v1_trash__kind___uuid__release_post",
         "parameters": [
           {

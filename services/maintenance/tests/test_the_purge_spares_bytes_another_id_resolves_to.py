@@ -23,19 +23,21 @@ from fastapi.testclient import TestClient
 from lance_namespace import CreateNamespaceRequest, CreateTableRequest, DeregisterTableRequest, DescribeTableRequest, RegisterTableRequest, connect
 from pydantic import SecretStr
 from tests.postgres_fixtures import OpenedPool
+from tests.postgres_server import PostgresDatabase
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.records import trash
-from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
+from tests import seeding
 
 
 CATALOG = "http://catalog.test"
 
 
-def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_path: Path, opened_maintenance_pool: OpenedPool) -> None:
+def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(
+    tmp_path: Path, opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase
+) -> None:
     data = tmp_path / "data"
     control_root = f"file://{tmp_path / 'control'}"
     ns = connect("dir", {"root": str(data)})
@@ -44,11 +46,17 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_pat
     ns.create_table(CreateTableRequest(id=["lance_catalog", "team", "orders"]), encode_arrow_stream(pa.table({"a": [1, 2, 3]})))
     location = str(ns.describe_table(DescribeTableRequest(id=["lance_catalog", "team", "orders"])).location)
     ns.deregister_table(DeregisterTableRequest(id=["lance_catalog", "team", "orders"]))
-    record = trash.make_record(
-        "lance_catalog$team$orders", uuid=str(uuid4()), location=location, dropped_by="user:alice", grace_days=7, now=datetime.now(UTC) - timedelta(days=30)
+    dropped_at = datetime.now(UTC) - timedelta(days=30)
+    # Released, as the catalog's release door leaves a row the purge may act on.
+    seeding.put_trash(
+        catalog_database.url,
+        str(uuid4()),
+        name="lance_catalog$team$orders",
+        location=location,
+        dropped_at=dropped_at,
+        deadline=dropped_at + timedelta(days=7),
+        released_at=datetime.now(UTC) - timedelta(days=1),
     )
-    # Released, as the catalog's release door leaves a record the purge may act on.
-    trash.put(control_root, StorageOptions(), record.model_copy(update={"released_at": (datetime.now(UTC) - timedelta(days=1)).isoformat()}))
     ns.register_table(RegisterTableRequest(id=["lance_catalog", "team", "renamed"], location=location.rstrip("/").rsplit("/", 1)[-1]))
     report = ReconcileReport(
         checked_at=datetime.now(UTC).isoformat(),
@@ -67,7 +75,7 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(tmp_pat
     assert out.purged == [], f"the purge deleted bytes table lance_catalog$team$renamed resolves to: {out.purged}"
     assert [(refused.id, "still registered" in refused.reason) for refused in out.refused] == [("lance_catalog$team$orders", True)], out.refused
     assert Path(location.removeprefix("file://"), "_versions").is_dir()
-    assert [record.id for record in trash.named(control_root, StorageOptions(), "lance_catalog$team$orders")] == ["lance_catalog$team$orders"]
+    assert [row["dropped_as"] for row in seeding.trashed(catalog_database.url)] == ["lance_catalog$team$orders"]
 
 
 @pytest.mark.parametrize(

@@ -986,12 +986,10 @@ class TrashEntry(BaseModel):
     uuid: str
     location: str
     dropped_by: str
-    #: ``None``, left out of the answer, for a record that keeps no readable drop time.
-    dropped_at: StoredInstant | None = None
+    dropped_at: StoredInstant
     #: When recovery ends (ADR 0146): past it the undrop is refused, the object's grants are revoked, and its
-    #: bytes wait for the purge. ``None``, left out of the answer, for a record that keeps no readable deadline, which
-    #: reads as not yet passed.
-    expires_at: StoredInstant | None = None
+    #: bytes wait for the purge.
+    expires_at: StoredInstant
     #: True once `expires_at` has passed: the drop is final, though its bytes may stand until the purge.
     expired: bool = False
 

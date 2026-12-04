@@ -59,7 +59,7 @@ from lance_namespace import DescribeTableRequest, NamespaceNotFoundError, Permis
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
-from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, namespace_for_table
+from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, get_database, namespace_for_table
 from catalog.api.signing_gate import commit_ids_of
 from catalog.api.ticks import Tick
 from catalog.core import native
@@ -75,7 +75,7 @@ from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.process.correlation import continuing
-from lakehouse.records import commit_records, location_claims
+from lakehouse.records import commit_records, location_claims, trash
 from lakehouse.records.location_claims import ClaimStore, LocationClaim
 from lakehouse.storage.options import StorageOptions
 
@@ -170,12 +170,13 @@ async def _live_tables(request: Request, settings: Settings, claims: list[Locati
     describes to it (a rename or a drop in flight), names no live table this tick. A describe that failed otherwise is
     no answer about the name, so it is logged with its cause and counted, as an unreadable ref is.
     """
-    store = table_claims.claim_store(settings)
+    async with (await get_database(request)).reading() as session:
+        in_trash = await trash.kept_among(session, [claim.uuid for claim in claims if claim.uuid is not None])
     live = _LiveTables()
     # One reading of each namespace for the tick, as a request keeps one for itself.
     uuids = ObjectUuids(request, settings, resolver=Resolver(request, settings))
     for claim in claims:
-        if claim.uuid is None or not claim.segments or await run_in_threadpool(table_claims.kept_in_trash, store, claim):
+        if claim.uuid is None or not claim.segments or claim.uuid in in_trash:
             continue
         try:
             ns = await namespace_for_table(request, settings, claim.segments)

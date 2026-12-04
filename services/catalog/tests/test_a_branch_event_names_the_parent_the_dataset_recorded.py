@@ -39,12 +39,14 @@ from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints import branches as branch_door
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records import base_registry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -62,14 +64,22 @@ def _table(start: int) -> pa.Table:
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, a runtime-only type
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace, a runtime-only type
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE[:-1], properties=with_minted_uuid(None)))
     # With its location's claim recording the table's uuid on the control root, as the create door takes it: the
     # event names the table by that uuid (ADR 0173 §8).
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
     created = create_table(
-        namespace, StorageOptions(), TABLE, table=_table(1), root=str(tmp_path / "data"), mode="create", registry=registry, holder=TABLE_PATH
+        namespace,
+        StorageOptions(),
+        TABLE,
+        table=_table(1),
+        root=str(tmp_path / "data"),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder=TABLE_PATH,
     )
     # A SECOND VERSION, so "the parent is main's current version" is a number the request could not
     # have guessed and a null could not stand in for. With one version, 1 and "unset" are too close

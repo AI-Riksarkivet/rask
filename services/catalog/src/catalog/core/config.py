@@ -311,6 +311,10 @@ class CatalogControlBusSettings(BaseSettings):
     events_relay_grace_seconds: float = Field(default=5, ge=0, alias="LANCE_EVENTS_RELAY_GRACE_SECONDS")
     #: How many days a sent event's row is kept before the relay prunes it.
     events_sent_retention_days: float = Field(default=7, gt=0, alias="LANCE_EVENTS_SENT_RETENTION_DAYS")
+    #: Seconds between two ticks of the timer that settles each step a request claimed on a trashed object and never
+    #: finished (`catalog/api/owed_steps.py`, ADR 0230 §10). Always on: with none, a drop cut after its mark is never
+    #: detached, and its object answers 409 to every undrop and release for good.
+    owed_steps_period_seconds: float = Field(default=30, gt=0, alias="LANCE_OWED_STEPS_PERIOD_SECONDS")
 
 
 class CatalogLineageSettings(BaseSettings):
@@ -581,8 +585,8 @@ class Settings(
         """The approved multi-base data-distribution base URIs (parsed from the comma-separated allowlist)."""
         return [b.strip() for b in self.multibase_data_bases.split(",") if b.strip()]
 
-    # #75 drop→undrop grace: how long a dropped table stays recoverable in `_trash/`. Stamped onto the
-    # record AT DROP TIME (never read at expiry), so shortening this can't retroactively destroy a
+    # #75 drop→undrop grace: how long a dropped table stays recoverable in the trash. Stamped onto its
+    # row AT DROP TIME (never read at expiry), so shortening this can't retroactively destroy a
     # window a user is still inside.
     #
     # DEFAULT 0 = OFF, and that is a deliberate choice rather than timidity. With a grace period a

@@ -17,31 +17,34 @@ table whose undrop crashed before clearing its record are the controls: the audi
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, LiteralString, cast
 
+import psycopg
 import pytest
 
-from catalog.core.config import get_settings as catalog_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import trash
 from maintenance.core.config import get_settings as maintenance_settings
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
-from maintenance.services.trash_task import TrashUnreadableError, run_trash_task
+from maintenance.services.trash_task import run_trash_task
 from tests import seeding
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, StoreTuples
 from tests.integration.catalog_and_maintenance import TwoServices, audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
 from tests.integration.store_requests import counted
+from tests.postgres_server import PostgresDatabase
 
 
 PROJECT = "acme"
@@ -50,7 +53,8 @@ PROJECT = "acme"
 class _Estate:
     """Project ``acme``, driven by its admin through the catalog, and the maintenance service beside it."""
 
-    def __init__(self, both: TwoServices, control: ControlEmitterDouble) -> None:
+    def __init__(self, both: TwoServices, control: ControlEmitterDouble, database_url: str) -> None:
+        self.database_url = database_url
         self.catalog = both.catalog
         self.maintenance = both.maintenance
         assert isinstance(both.store, StoreTuples), "the estate decides on a real OpenFGA store"
@@ -79,19 +83,13 @@ class _Estate:
     def location(self, table: str) -> str:
         return str(self.post(f"/v1/table/{table}/describe")["location"])
 
-    def record(self, object_uuid: str, *, kind: trash.TrashKind = "table") -> trash.TrashRecord | None:
-        settings = catalog_settings()
-        return trash.get(settings.registry_root, settings.storage_options(), object_uuid, kind=kind)
+    def record(self, object_uuid: str) -> dict[str, Any] | None:
+        """The row of the object ``object_uuid`` names while the trash holds it."""
+        return seeding.read_trash(self.database_url, object_uuid)
 
-    def put_record(self, record: trash.TrashRecord) -> None:
-        settings = catalog_settings()
-        trash.put(settings.registry_root, settings.storage_options(), record)
-
-    def age(self, object_uuid: str, *, kind: trash.TrashKind = "table") -> None:
-        """Move the deadline of the record ``object_uuid`` keeps a day into the past: a drop whose window has ended."""
-        record = self.record(object_uuid, kind=kind)
-        assert record is not None, f"no {kind} record for {object_uuid}"
-        self.put_record(record.model_copy(update={"expires_at": (datetime.now(UTC) - timedelta(days=1)).isoformat()}))
+    def age(self, object_uuid: str) -> None:
+        """Move the drop of the object ``object_uuid`` names eight days into the past: a drop whose window has ended."""
+        seeding.age_trash(self.database_url, object_uuid, by=timedelta(days=8))
 
     def objects_at(self, location: str) -> list[str]:
         bucket, _, prefix = location.removeprefix("s3://").partition("/")
@@ -100,7 +98,13 @@ class _Estate:
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
+def estate(
+    moto_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's fixture
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's fixture
+    catalog_database: PostgresDatabase,
+) -> Iterator[_Estate]:
     """The catalog with the estate's seven-day grace period, as alice, and maintenance reading the same control root with
     the purge off, as the default chart ships it."""
     captured = ControlEmitterDouble()
@@ -108,7 +112,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
     with catalog_and_maintenance(moto_url, monkeypatch, env=env, catalog_control=captured, openfga_store=openfga_store, dex_issuer=dex_issuer) as both:
         answer = both.catalog.post("/management/v1/projects", json={"id": PROJECT})
         assert answer.status_code == 200, answer.text
-        yield _Estate(both, captured)
+        yield _Estate(both, captured, catalog_database.url)
 
 
 def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Estate) -> None:
@@ -127,7 +131,7 @@ def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Es
     assert estate.record(destroyed) is None and estate.objects_at(destroyed_at) == [], "a hard warehouse's drop kept the table"
     record = estate.record(kept)
     assert record is not None and trashed.get("transaction_id") == f"{warm}$t${kept}", trashed
-    grace = datetime.fromisoformat(str(record.expires_at)) - datetime.fromisoformat(record.dropped_at)
+    grace = record["deadline"] - record["dropped_at"]
     assert grace == timedelta(days=2), f"the soft warehouse's drop kept the estate's grace, not its own: {grace}"
     assert reposted["delete_profile"] == {"mode": "soft", "grace_days": 2}, "a re-POST naming no profile reset the warehouse's"
     assert "delete_profile" not in cleared, f"a re-POST naming the estate's profile kept the warehouse's own: {cleared}"
@@ -135,7 +139,7 @@ def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Es
 
 class _PastDeadline:
     """Drops in one warehouse, aged: two tables and a cascaded namespace past their deadlines, one table still in its
-    window, and a live table whose undrop crashed before clearing its record, that record's deadline passed."""
+    window, and a live table whose undrop ended before it deleted its row, that row's deadline passed."""
 
     def __init__(self, estate: _Estate) -> None:
         self.raw = estate.warehouse(f"wh-{uuid.uuid4().hex[:6]}", "raw")
@@ -149,10 +153,11 @@ class _PastDeadline:
         estate.post(f"/v1/namespace/{self.raw}$gone/drop", {"behavior": "Cascade"})
         estate.age(self.expired)
         estate.age(nested)
-        estate.age(self.namespace, kind="namespace")
+        estate.age(self.namespace)
         past = datetime.now(UTC) - timedelta(days=1)
         live_at = estate.location(f"{self.raw}$live")
-        estate.put_record(trash.make_record(f"{self.raw}$live", uuid=live, location=live_at, dropped_by=None, grace_days=0, now=past))
+        undrop: dict[str, Any] = {"owed_step": "undrop", "owed_by": "an-undrop-that-ended", "owed_since": datetime.now(UTC)}
+        seeding.put_trash(estate.database_url, live, name=f"{self.raw}$live", location=live_at, dropped_at=past, deadline=past, **undrop)
         self.released = {f"table:{self.expired}", f"table:{nested}", f"namespace:{self.namespace}"}
         self.kept = {f"table:{self.waiting}", f"table:{live}"}
 
@@ -189,9 +194,8 @@ def test_an_audit_releases_the_grants_of_a_drop_past_its_deadline_and_keeps_its_
     alice = user_object(principal_key("alice"))
     assert {(obj, alice) for obj in drops.released} <= revoked, f"no grant_revoked told alice of each release: {revoked}"
     for obj in drops.released:
-        prefix, object_uuid = obj.split(":")
-        record = estate.record(object_uuid, kind="namespace" if prefix == "namespace" else "table")
-        assert record is not None and record.is_released, f"the record of {obj} was not stamped released: {record}"
+        record = estate.record(obj.split(":")[1])
+        assert record is not None and record["released_at"] is not None, f"the row of {obj} was not stamped released: {record}"
     assert estate.objects_at(drops.location), "the tick deleted the bytes the purge owns"
     trail = _trail(caplog)
     assert trail == {(AuditAction.TRASH_RELEASE.value, AuditOutcome.SUCCESS.value, obj) for obj in drops.released}, sorted(trail)
@@ -274,7 +278,7 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     asyncio.run(run_trash_task(task, settings=maintenance_settings(), queue=cast(TaskQueue, queue), database=maintenance_database))
 
     filed = estate.record(dropped)
-    assert filed is not None and queue.held == [(task.model_copy(update={"location": location}), filed.release_at)], queue.held
+    assert filed is not None and queue.held == [(task.model_copy(update={"location": location}), filed["deadline"])], queue.held
     estate.age(dropped)
     estate.age(other)
 
@@ -290,26 +294,63 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     listed = {(request.path.strip("/").split("/", 1)[0], request.query["prefix"][0].split("/", 1)[0]) for request in asked if "list-type" in request.query}
     assert listed == {(table_bucket, "__manifest")}, sorted(listed)
     released, waiting = estate.record(dropped), estate.record(other)
-    assert released is not None and released.is_released, f"the task did not release its record: {released}"
-    assert waiting is not None and not waiting.is_released, "the task released a record it does not name"
+    assert released is not None and released["released_at"] is not None, f"the task did not release its record: {released}"
+    assert waiting is not None and waiting["released_at"] is None, "the task released a record it does not name"
     assert (len(queue.held), queue.queued) == (1, []), "a released record held or queued anything more"
 
 
-def test_a_trash_task_whose_record_cannot_be_read_is_tried_again_and_passes_no_table(estate: _Estate, maintenance_database: Database) -> None:
-    """A record filed for the task's uuid that is no trash record is not a record an undrop cleared: the task raises to be
-    tried again, and queues no pass of a table it would otherwise take for restored."""
+@pytest.fixture
+def two_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The catalog's pool at two connections, for two requests held at once."""
+    monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
+
+
+def _until_expired(database: PostgresDatabase, object_uuid: str) -> None:
+    """Return once the drop's deadline has passed on the database's clock, or fail after 20 s."""
+    deadline = time.monotonic() + 20
+    with psycopg.connect(database.url, autocommit=True) as watcher:
+        while time.monotonic() < deadline:
+            row = watcher.execute("SELECT deadline <= clock_timestamp() FROM rask.governed_objects WHERE object_uuid = %s", (object_uuid,)).fetchone()
+            if row is not None and row[0]:
+                return
+            time.sleep(0.05)
+    pytest.fail("the drop's deadline never passed")
+
+
+@pytest.mark.parametrize(
+    ("held", "winner"),
+    [
+        pytest.param("LOCK TABLE rask.events_owed IN SHARE MODE", "release", id="the-undrop-held-before-its-claim"),
+        pytest.param("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %(uuid)s FOR UPDATE", "undrop", id="the-undrop-held-at-its-claim"),
+    ],
+)
+def test_an_undrop_racing_the_trashs_expiry_has_exactly_one_winner(
+    two_connections: None, estate: _Estate, catalog_database: PostgresDatabase, held: LiteralString, winner: str
+) -> None:
+    """An undrop read its drop restorable, the deadline passes, and a release is asked while the undrop is held: each
+    claims the drop's row in one statement judged on the database's clock, so exactly one acts. Held before its claim,
+    the undrop finds the release's claim and is refused; held at a claim it judged inside the window, it restores the
+    table and the release is refused. Both requests are real, the release sent once the database reports the undrop
+    waiting."""
     raw = estate.warehouse(f"wh-{uuid.uuid4().hex[:6]}", "raw")
-    dropped = estate.create_table(f"{raw}$dropped")
-    estate.post(f"/v1/table/{raw}$dropped/drop")
-    filed = estate.record(dropped)
-    assert filed is not None
-    settings = catalog_settings()
-    seeding.put_trash(settings.registry_root, settings.storage_options(), {**filed.stored(), "id": ["no", "text"]})
-    queue = _RecordingQueue()
+    table = f"{raw}$t"
+    table_uuid = estate.create_table(table)
+    estate.post(f"/v1/table/{table}/drop")
+    seeding.age_trash(estate.database_url, table_uuid, by=timedelta(days=7) - timedelta(seconds=3))
+    with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
+        holder.execute(held, {"uuid": table_uuid})
+        undrop = pool.submit(estate.catalog.post, f"/management/v1/table/{table}/undrop", json={})
+        until_waiting_on_a_lock(catalog_database, 1, unless=undrop.done)
+        _until_expired(catalog_database, table_uuid)
+        release = pool.submit(estate.catalog.post, f"/management/v1/trash/table/{table_uuid}/release", json={})
+        # The release holds the row's claim and waits where the undrop does, or is refused while the undrop's stands.
+        until_waiting_on_a_lock(catalog_database, 2, unless=release.done)
+        holder.commit()
+        answered = {"undrop": undrop.result(timeout=60), "release": release.result(timeout=60)}
 
-    with pytest.raises(TrashUnreadableError, match="cannot be read"):
-        asyncio.run(
-            run_trash_task(Task(kind="trash", uuid=dropped), settings=maintenance_settings(), queue=cast(TaskQueue, queue), database=maintenance_database)
-        )
-
-    assert (queue.held, queue.queued) == ([], [])
+    assert {door: answer.status_code for door, answer in answered.items()} == {"undrop": 409, "release": 409} | {winner: 200}, {
+        door: answer.text for door, answer in answered.items()
+    }
+    row = estate.record(table_uuid)
+    restored = estate.catalog.post(f"/v1/table/{table}/describe", json={}).status_code == 200
+    assert (restored, row is not None and row["released_at"] is not None) == (winner == "undrop", winner == "release")

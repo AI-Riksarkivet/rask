@@ -22,15 +22,15 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from catalog.core.config import get_settings as catalog_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import trash
+from tests import seeding
 from tests.governed_catalog import ROWS, StoreTuples
 from tests.integration.catalog_and_maintenance import audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
+from tests.postgres_server import PostgresDatabase
 
 
 PROJECT = "acme"
@@ -39,7 +39,8 @@ PROJECT = "acme"
 class _Estate:
     """Project ``acme``'s warehouse, driven by its admin through the catalog, and the maintenance service beside it."""
 
-    def __init__(self, catalog: TestClient, maintenance: TestClient, store: StoreTuples, warehouse: str) -> None:
+    def __init__(self, catalog: TestClient, maintenance: TestClient, store: StoreTuples, warehouse: str, database_url: str) -> None:
+        self.database_url = database_url
         self.catalog = catalog
         self.maintenance = maintenance
         self.store = store
@@ -67,12 +68,11 @@ class _Estate:
         assert answer.status_code == 200, answer.text
 
     def in_trash(self, table: str) -> bool:
-        settings = catalog_settings()
-        return bool(trash.named(settings.registry_root, settings.storage_options(), table, kind="table"))
+        return any(row["dropped_as"] == table for row in seeding.trashed(self.database_url))
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
     """The catalog with a seven-day grace period, as alice, and maintenance reading the same control root with drift
     repair armed; both ask one OpenFGA store."""
     env = {
@@ -87,7 +87,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
             answer = both.catalog.post(path, json=body)
             assert answer.status_code == 200, f"{path}: {answer.text}"
         assert isinstance(both.store, StoreTuples), "the estate decides on a real OpenFGA store"
-        yield _Estate(both.catalog, both.maintenance, both.store, warehouse)
+        yield _Estate(both.catalog, both.maintenance, both.store, warehouse, catalog_database.url)
 
 
 def test_an_audit_revokes_a_ghost_and_keeps_the_grants_of_a_table_in_the_trash(estate: _Estate) -> None:

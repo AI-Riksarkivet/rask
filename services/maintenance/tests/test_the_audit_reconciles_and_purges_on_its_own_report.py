@@ -20,10 +20,11 @@ import pytest
 import respx
 from pydantic import SecretStr
 from tests.postgres_fixtures import OpenedPool
+from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter
-from lakehouse.records import location_claims, trash
+from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import audit
@@ -31,6 +32,7 @@ from maintenance.services.purge import TrashPurgeReport
 from maintenance.services.queue import QueueUnavailableError, QueueUnreachableError, TaskQueue
 from maintenance.services.queue_wire import Task
 from maintenance.services.reconcile import GrantCensusReader, Reconciled, ReconcileReport, Sources
+from tests import seeding
 
 
 #: These stubs return the real model: a hand-rolled mirror of the report must be edited whenever the thing it doubles
@@ -230,34 +232,25 @@ class _HoldingQueue:
 
 
 def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
-    opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The backstop for every lost announcement: a table whose claim no schedule or task holds gets a pass, a trash record
-    none holds gets its task, namespaces' included, and a trashed table gets no pass, since its trash task decides. A
-    table holding no orphan check gets one, held within a day at the floor's interval, and a trashed table none. A record
-    already released, or carrying no deadline, gets no task: its task would end holding nothing, and be queued again by
-    every audit."""
+    """The backstop for every lost announcement: a table whose claim no schedule or task holds gets a pass, a trashed
+    object none holds gets its task, namespaces included, and a trashed table gets no pass, since its trash task decides.
+    A table holding no orphan check gets one, held within a day at the floor's interval, and a trashed table none. An
+    object already released gets no task: its task would end holding nothing, and be queued again by every audit."""
 
     _Reconciler().stand_in(monkeypatch)
     settings = _settings().model_copy(update={"control_root": str(tmp_path)})
     claims = location_claims.ClaimStore(control_root=str(tmp_path), storage_options=StorageOptions())
-    names = ("scheduled", "queued", "lost", "trashed", "released", "undated")
+    names = ("scheduled", "queued", "lost", "trashed", "released")
     tables = {name: (str(uuid4()), f"{tmp_path}/{name}") for name in names}
     for name, (table_uuid, location) in tables.items():
         location_claims.take(claims, location, f"db${name}", segments=["db", name], is_gone=lambda _claim: False, uuid=table_uuid)
     trashed_uuid, trashed_at = tables["trashed"]
     namespace_uuid = str(uuid4())
-    released = trash.make_record("db$released", uuid=tables["released"][0], location=tables["released"][1], dropped_by=None, grace_days=7)
-    released = released.model_copy(update={"released_at": datetime.now(UTC).isoformat()})
-    undated = trash.make_record("db$undated", uuid=tables["undated"][0], location=tables["undated"][1], dropped_by=None, grace_days=7)
-    undated = undated.model_copy(update={"expires_at": None})
-    for record in (
-        trash.make_record("db$trashed", uuid=trashed_uuid, location=trashed_at, dropped_by=None, grace_days=7),
-        trash.make_record("gone", uuid=namespace_uuid, location="", dropped_by=None, grace_days=7, kind="namespace"),
-        released,
-        undated,
-    ):
-        trash.put(str(tmp_path), StorageOptions(), record)
+    seeding.put_trash(catalog_database.url, tables["released"][0], name="db$released", location=tables["released"][1], released_at=datetime.now(UTC))
+    seeding.put_trash(catalog_database.url, trashed_uuid, name="db$trashed", location=trashed_at)
+    seeding.put_trash(catalog_database.url, namespace_uuid, name="gone", kind="namespace")
     queue = _HoldingQueue(
         {
             ("schedule", "table"): {tables["scheduled"][0]},

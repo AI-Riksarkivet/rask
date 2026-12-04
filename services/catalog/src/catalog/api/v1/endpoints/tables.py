@@ -12,6 +12,7 @@ import lance
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
+    ConcurrentModificationError,
     DeclareTableRequest,
     DeclareTableResponse,
     DeregisterTableRequest,
@@ -42,6 +43,7 @@ from lance_namespace import (
     TableExistsRequest,
     TableNotFoundError,
 )
+from pydantic import BaseModel, ConfigDict
 
 from catalog.api import idempotency as idem
 from catalog.api import lineage_deps, listings
@@ -97,7 +99,7 @@ from catalog.core.vending import (
     vend_or_refuse,
 )
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
-from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, warehouses
+from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, trashing, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
 from catalog.services.registries import ProtectionChange
 from catalog.services.table_claims import DoorTable, ResolvedTable
@@ -354,7 +356,7 @@ async def declare_table(
     req = body or DeclareTableRequest()
     req.id = reconcile_body_id(segments, req.id)
     canonical = fga_ids.canonical_object_id(segments)
-    claims = table_claims.claim_store(context.settings)
+    claims = table_claims.judged_claims(context.settings, database)
     # The table's uuid is minted with its location's claim, before anything grants or announces it (ADR 0173 §2, §5),
     # and its grants are written once the claim records it, before the backend records the table ([[LH-588]]).
     table_uuid = str(uuid4())
@@ -872,38 +874,35 @@ async def drop_table(
     grace = 0.0 if purge else await trash_doors.drop_grace_days(database, context.settings, segments)
     trashed = grace > 0
     # What the drop announces is filed before anything changes, so a door failing after the drop still announces it
-    # ([[LH-576]]). A recoverable drop mints its own id, files its trash record under it and stamps that record once its
-    # detach returned: it landed when this drop's record is stamped, or shows it detached the table (`TrashedUnder`), and
-    # its keyed resend is answered from the same proof. A destroying drop landed when the table is registered under no
-    # name and no recoverable drop's record keeps it (`Unregistered`): a rename since a drop that never reached it keeps it
+    # ([[LH-576]]). Every drop mints its own id, which its fence and the table's row carry. A recoverable drop landed when
+    # the table's row is marked dropped under that id (`TrashedUnder`), which the mark's own transaction decides, and its
+    # keyed resend is answered from the same proof. A destroying drop landed when the table is registered under no name
+    # and no recoverable drop keeps it (`Unregistered`): a rename since a drop that never reached it keeps it
     # registered. It leaves nothing of the attempt and intends nothing, so its takeover runs again: the name holds nothing
     # and the run refuses 404, or it still names this table, which the first never dropped. Its limit:
     # the store cannot tell which actor retired a table, so another's deregister or destroying drop after this door died
     # satisfies it too, and this door's event goes out as well, under its own ids.
-    drop = uuid4().hex if trashed else None
+    drop = uuid4().hex
     landed: Evidence = (
-        TrashedUnder(uuid=table_uuid, attempt=drop)
-        if drop is not None
-        else Unregistered(segments=segments, uuid=table_uuid, location=table.location or "", trashed=False)
+        TrashedUnder(uuid=table_uuid, attempt=drop) if trashed else Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
     )
     dropped = _marker(announcer, context.token, landed, segments=segments, operation=DROP_TABLE, uuids=known)
     dropped_event = _table_event(
         context.token, landed, action="table_dropped", table_uuid=table_uuid, name=canonical, extra={"recoverable": trashed}, named_by=known
     )
-    if drop is not None:
+    if trashed:
         await converge.intend([landed], DropTableResponse(transaction_id=fga_ids.canonical_object_id([*segments, table_uuid])))
     async with announcer.announcing(door="drop_table", target=fga_ids.table_object(table_uuid), announcements=[dropped, dropped_event]) as filing:
-        response = await retirement.drop_resolved(
+        # The drop's event is owed in the transaction that marks the table dropped, so the two commit together (ADR 0230 §7).
+        response, owed = await retirement.drop_resolved(
             ns,
             context.settings,
             table,
-            segments=segments,
-            table_uuid=table_uuid,
-            known=known,
-            grace=grace,
-            dropped_by=record_actor_of(context.token),
+            dropping=retirement.Dropping(
+                segments=segments, table_uuid=table_uuid, known=known, dropped_by=record_actor_of(context.token), drop=drop, grace=grace, force=force
+            ),
+            owe=partial(filing.owe, announcement=dropped_event),
             so=so,
-            drop=drop,
             database=database,
         )
         # Record the drop as lineage — provenance of the deletion (the dataset node persists in the graph, named a
@@ -917,7 +916,7 @@ async def drop_table(
         # off). The grants die with the bytes instead: at purge, or when the sweep's expiry reclaims it.
         if not trashed:
             await object_grants.revoke_ownership(context, obj=fga_ids.table_object(table_uuid), origin="lifecycle_delete")
-        await filing.send(dropped_event)
+        await filing.sent(owed)
     await converge.remember(200, response)
     return response
 
@@ -966,21 +965,22 @@ async def deregister_table(
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     canonical = fga_ids.canonical_object_id(segments)
     if table.location is not None and table.uuid is None:
-        response = await _deregister_unidentified(ns, context.settings, table, control=control, token=context.token, segments=segments)
+        response = await _deregister_unidentified(ns, context.settings, database, table=table, control=control, token=context.token, segments=segments)
         await converge.remember(200, response)
         return response
     await hierarchy.require_table_unprotected(database, table, force=force)
     table_uuid = table.require_uuid()
+    await retirement.settle_a_restored_table(database, table_uuid=table_uuid, canonical=canonical)
     known = await uuids.table(segments, uuid=table.uuid)
     # It landed once the table is registered under no name and no record filed since keeps it (`Unregistered`). Its limit:
     # the store cannot tell which actor retired a table, so another's deregister or destroying drop after this door died
     # satisfies it too, and this door's event goes out as well, under its own ids: a dead deregister followed by another's
     # destroying drop is told as a deregister.
-    gone = Unregistered(segments=segments, uuid=table_uuid, location=table.location or "", trashed=False)
+    gone = Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
     detached = _marker(announcer, context.token, gone, segments=segments, operation=DEREGISTER_TABLE, uuids=known)
     detached_event = _table_event(context.token, gone, action="table_deregistered", table_uuid=table_uuid, name=canonical, extra={}, named_by=known)
     async with announcer.announcing(door="deregister_table", target=fga_ids.table_object(table_uuid), announcements=[detached, detached_event]) as filing:
-        response = await retirement.detach(ns, context.settings, table, segments=segments)
+        response = await retirement.detach(ns, context.settings, database, table=table, segments=segments)
         # The detach leaves the table's bytes, and the records end next, so a branch a recoverable delete hid is deleted
         # for good here ([[LH-429]]): left behind, its directory and the catalog's tag would stand with nothing to end
         # them. A purge that fails keeps its records, which the deadline's timer works from.
@@ -1001,14 +1001,14 @@ async def deregister_table(
 
 
 async def _deregister_unidentified(
-    ns: LanceNamespace, settings: Settings, table: ResolvedTable, *, control: ControlEmitter, token: Caller | None, segments: list[str]
+    ns: LanceNamespace, settings: Settings, database: Database, *, table: ResolvedTable, control: ControlEmitter, token: Caller | None, segments: list[str]
 ) -> DeregisterTableResponse:
     """Detach a table whose location carries no claim recording a uuid, and announce it ([[LH-534]]).
 
     Its control event names it by name (``table:<name>``), because no uuid object exists to name it by.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    response = await retirement.detach(ns, settings, table, segments=segments)
+    response = await retirement.detach(ns, settings, database, table=table, segments=segments)
     log.warning("unidentified_table_deregistered", extra={"table": canonical, "location": table.location})
     await emit_control(
         control,
@@ -1097,7 +1097,7 @@ async def register_table(
         settings=context.settings,
         so=so,
         database=database,
-        claims=table_claims.claim_store(context.settings),
+        claims=table_claims.judged_claims(context.settings, database),
         context=registration_context,
     )
     asked = await _clone_sources_asked(registration, context)
@@ -1133,7 +1133,7 @@ async def _clone_sources_asked(registration: registering.Registration, context: 
         location_claims.holder, table_claims.claim_store(registration.settings), f"{registration.context.root.rstrip('/')}/{registration.relative}"
     )
     held_by_a_standing_table = stated_claim is not None and not await run_in_threadpool(
-        table_claims.holder_is_gone, registration.ns, table_claims.claim_store(registration.settings), stated_claim
+        table_claims.holder_is_gone, registration.ns, registration.claims, stated_claim
     )
     # A location another standing table holds is refused first, so the dataset there is never read for a caller it is
     # not theirs.
@@ -1382,6 +1382,7 @@ async def undrop_table(
     announcer: AnnouncerDep,
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     uuid: TrashedUuidQuery = None,
 ) -> RegisterTableResponse:
     """Recover a dropped table from the trash (#75) — re-register its still-present bytes at its old
@@ -1424,17 +1425,18 @@ async def undrop_table(
         source_uri=location,
     )
     restored_event = _table_event(token, named, action="table_undropped", table_uuid=restoring.uuid, name=canonical, extra={})
+    undrop = uuid4().hex
     async with announcer.announcing(door="undrop_table", target=fga_ids.table_object(restoring.uuid), announcements=[restored, restored_event]) as filing:
-        await registering.take_the_location_back(ns, settings, location, segments=segments, canonical=canonical, record_uuid=restoring.uuid)
-        try:
-            response: RegisterTableResponse = await run_in_threadpool(native.call, ns, "register_table", body)
-        except TableAlreadyExistsError:
-            # ALREADY RECOVERED — converge instead of refusing, as the namespace undrop does
-            # (`undrop_table_already_registered`): a crash between this register and the `trash.clear` below
-            # leaves a record on a LIVE table, which maintenance excludes from compaction and version GC while
-            # the record stands (F6(d)), so the retry falls through to the clear and the table rejoins the sweep.
-            log.info("undrop_table_already_registered", extra={"table": canonical})
-            response = RegisterTableResponse(location=location)
+        # THE CLAIM IS THE UNDROP'S JUDGEMENT (ADR 0230 §1): one statement claims the table's row where it is still
+        # restorable, on the database's clock, so of an undrop and a release racing at the deadline exactly one finds its
+        # condition true. A claim that finds none answers what the row says now.
+        async with database.writing() as session:
+            claimed = await trashing.claim_undrop(session, [restoring.uuid], by=undrop)
+        if not claimed:
+            return await _answer_an_unclaimed_undrop(database, restoring, name=canonical, standing=restoring.standing)
+        response = await _reattach_claimed(
+            ns, settings, database, claimed=_ClaimedUndrop(table=restoring.uuid, canonical=canonical, location=location, by=undrop), body=body
+        )
         await run_in_threadpool(warn_if_mixed_file_versions, location, so, table=canonical)
 
         # NO SEED — undrop is a PURE RESTORE (owner ruling, diff2 F10 item 4b). The recoverable drop keeps the
@@ -1446,17 +1448,82 @@ async def undrop_table(
         # undrop, rather than being papered over by granting the rescuer, a privilege escalation hiding the
         # stranding. Surfacing stranded objects is the reconciler's job (diff2 F3.3), not this door's.
         #
-        # Nothing between the register and the clear needs compensating: the register is idempotent above, and a
-        # failed clear converges on retry.
         # THE TABLE EXISTS AGAIN, and lineage has to hear it: the drop stamped the dataset DROP, and without a
         # CREATE fact the reconcile would skip a live governed table for good ([[LH-144]]). The same
-        # versionless marker the register door sends, at the absolute location the record kept. Before the
-        # clear, so a failed clear that is retried announces again under the ids its filing already holds.
+        # versionless marker the register door sends, at the absolute location the row kept.
         await filing.send(restored)
-        await run_in_threadpool(trash.clear, settings.registry_root, so, restoring.uuid)
-        await filing.send(restored_event)
+        # The row goes with the claim, the table being live again, and the undrop's event is owed in that transaction.
+        async with database.writing() as session:
+            # A claim the catalog withdrew as lapsed left the row in the trash beside a live table: it goes all the same,
+            # unless a release took its grants meanwhile.
+            if await trashing.finish_undrop(session, [restoring.uuid], by=undrop):
+                raise InternalError(
+                    f"the undrop of {canonical} registered it after its claim lapsed and its grants were released; deregister it and ask its owner"
+                )
+            owed = await filing.owe(session, restored_event)
+        await filing.sent(owed)
     await converge.remember(200, response)
     return response
+
+
+class _ClaimedUndrop(BaseModel):
+    """An undrop's claim on its table's row: the table, the name and location it is restored at, and the undrop's id."""
+
+    model_config = ConfigDict(frozen=True)
+
+    table: str
+    canonical: str
+    location: str
+    by: str
+
+
+async def _reattach_claimed(
+    ns: LanceNamespace, settings: Settings, database: Database, *, claimed: _ClaimedUndrop, body: RegisterTableRequest
+) -> RegisterTableResponse:
+    """Take the location's claim back for the table an undrop ``claimed`` and register it again as ``body`` says."""
+    segments = parse_identifier(claimed.canonical)
+    try:
+        await registering.take_the_location_back(
+            ns, settings, database, location=claimed.location, segments=segments, canonical=claimed.canonical, record_uuid=claimed.table
+        )
+    except Exception:
+        # Nothing registered: the table stays in the trash as it was, and the claim is given up. A failure of the
+        # withdrawal leaves the claim for the catalog to settle.
+        async with database.writing() as session:
+            await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
+        raise
+    # A registration that fails may have landed, so its claim is left for the catalog to settle by what the name
+    # resolves to (`catalog.api.owed_steps`).
+    try:
+        return await run_in_threadpool(native.call, ns, "register_table", body)
+    except TableAlreadyExistsError:
+        # The catalog settles an undrop that stopped after its registration, so a table registered here is this one.
+        log.info("undrop_table_already_registered", extra={"table": claimed.canonical})
+        return RegisterTableResponse(location=claimed.location)
+
+
+async def _answer_an_unclaimed_undrop(database: Database, restoring: registering.DropToRestore, *, name: str, standing: str | None) -> RegisterTableResponse:
+    """What an undrop answers when its claim found the table's row not restorable, read again now.
+
+    An undrop that stopped after it registered the table left its claim on the row, and a retry finds the table live
+    under the same uuid: it finishes that undrop and answers as it would have.
+
+    Raises:
+        TableNotFoundError: No drop keeps the table any more.
+        ConcurrentModificationError: Another request's step on the table is still owed.
+        InvalidTableStateError: Its grace period ended, or its bytes are a destroying drop's.
+    """
+    async with database.writing() as session:
+        record = await trash.get(session, restoring.uuid, kind="table")
+        if record is not None and record.owed_step == "undrop" and standing == restoring.uuid:
+            await trashing.settle(session, record, restored=True)
+            return RegisterTableResponse(location=record.location)
+    if record is None:
+        raise TableNotFoundError(f"no recoverable drop for table: {name}. An undrop restored it, or the purge has already reclaimed its bytes.")
+    if record.owed_step is not None:
+        raise ConcurrentModificationError(f"cannot undrop {name}: a {record.owed_step} of this table is still settling; retry shortly")
+    trash_doors.require_restorable(record, name=name)
+    raise ConcurrentModificationError(f"cannot undrop {name}: it changed while this request was being served; retry")
 
 
 async def _the_drop_to_restore(ns: LanceNamespace, resolver: Resolver, *, segments: list[str], canonical: str) -> registering.DropToRestore:
@@ -1468,15 +1535,13 @@ async def _the_drop_to_restore(ns: LanceNamespace, resolver: Resolver, *, segmen
             "(the grace period was off), or the purge has already reclaimed its bytes."
         )
     record = trash_doors.the_one_to_restore(trashed, kind="table", name=canonical)
-    trash_doors.require_restorable(record, name=canonical)
-    record_uuid = record.uuid
-    if record_uuid is None:
-        raise InternalError(f"the trash record of {canonical} keeps no uuid, so its grants cannot be found")
+    if record.owed_step != "undrop":
+        trash_doors.require_restorable(record, name=canonical)
     standing = await resolver.table(segments, ns=ns)
-    if standing.location is not None and standing.uuid != record_uuid:
+    if standing.location is not None and standing.uuid != record.uuid:
         raise TableAlreadyExistsError(f"cannot undrop {canonical}: another table holds the name now; rename or drop it first")
     trash_doors.require_its_own_parent(record, standing=await resolver.namespace_uuid(segments[:-1]), name=canonical)
-    return registering.DropToRestore(record=record, uuid=record_uuid)
+    return registering.DropToRestore(record=record, uuid=record.uuid, standing=standing.uuid if standing.location is not None else None)
 
 
 @management_router.post("/{id}/protection", response_model_exclude_none=True)
@@ -1620,7 +1685,7 @@ async def rename_table(
                 body.new_table_name,
                 new_namespace_id=body.new_namespace_id,
                 so=so,
-                claims=table_claims.claim_store(context.settings),
+                claims=table_claims.judged_claims(context.settings, database),
                 root=root,
                 reparent=reparent,
             )

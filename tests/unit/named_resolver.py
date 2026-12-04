@@ -10,6 +10,7 @@ location its table's resolution read ([[LH-530]]), so that resolution is the one
 
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import override
 
 from fastapi import Request
@@ -71,7 +72,9 @@ class NamedResolver(Resolver):
     async def trashed(self, kind: str, segments: list[str]) -> list[TrashRecord]:
         if tuple(segments) not in self._in_trash:
             return []
-        return [TrashRecord(kind="namespace" if kind == "namespace" else "table", id="$".join(segments), uuid=uuid_of(kind, segments))]
+        now = datetime.now(UTC)
+        trashed = "namespace" if kind == "namespace" else "table"
+        return [TrashRecord(kind=trashed, id="$".join(segments), uuid=uuid_of(kind, segments), dropped_at=now, deadline=now + timedelta(days=7), read_at=now)]
 
     @override
     def admit_trashed(self, kind: str, segments: list[str], records: list[TrashRecord]) -> None:

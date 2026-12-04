@@ -55,7 +55,7 @@ def rename_table(
     *,
     new_namespace_id: list[str] | None,
     so: StorageOptions,
-    claims: location_claims.ClaimStore,
+    claims: table_claims.TableClaims,
     root: str,
     reparent: Reparent | None = None,
 ) -> tuple[list[str], str]:
@@ -189,7 +189,7 @@ class _Move(BaseModel):
 
     # A namespace connection is opaque: what the rename was handed is what it uses, a stand-in in a test included.
     ns: SkipValidation[LanceNamespace]
-    claims: location_claims.ClaimStore
+    claims: table_claims.TableClaims
     source_uri: str
     segments: list[str]
     new_segments: list[str]
@@ -223,7 +223,7 @@ def _renamed_location(ns: LanceNamespace, segments: list[str], new_segments: lis
 
 
 def _hand_over_the_claim(
-    ns: LanceNamespace, claims: location_claims.ClaimStore, source: table_claims.ResolvedTable, *, new_segments: list[str], source_id: str, dest_id: str
+    ns: LanceNamespace, claims: table_claims.TableClaims, source: table_claims.ResolvedTable, *, new_segments: list[str], source_id: str, dest_id: str
 ) -> table_claims.DoorFence:
     """Hand the source's location claim over to ``dest_id``, fenced under this request's token; a held claim is a 409."""
     try:

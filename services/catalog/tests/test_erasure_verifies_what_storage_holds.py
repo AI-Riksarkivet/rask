@@ -38,10 +38,11 @@ from catalog.services.erasure import ErasureReport, ref_heads, verify
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import read_arrow_body
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_settings import catalog_settings
-from tests.door_tables import BODY_LIMIT
+from tests.door_tables import BODY_LIMIT, judged_at
 
 
 _TABLE_ID = ["db", "subjects"]
@@ -567,19 +568,29 @@ def test_a_verification_that_cannot_open_the_table_still_answers_with_the_report
     assert (report.residual_versions, report.pinned_by, report.complete, report.settled) == ([], [], False, False)
 
 
-def _table(root: Path, first: pa.Table, *more: pa.Table) -> LanceNamespace:
+def _table(root: Path, first: pa.Table, *more: pa.Table, catalog_pool: Database) -> LanceNamespace:
     """``subjects`` through the catalog's own create path, one fragment per batch, its claim on the control root."""
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
     registry = base_registry.BaseRegistry(control_root=str(_control(root)))
-    create_table(ns, StorageOptions(), _TABLE_ID, table=first, root=str(root), mode="create", registry=registry, holder="$".join(_TABLE_ID))
+    create_table(
+        ns,
+        StorageOptions(),
+        _TABLE_ID,
+        table=first,
+        root=str(root),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="$".join(_TABLE_ID),
+    )
     for batch in more:
         open_by_name(ns, StorageOptions(), _TABLE_ID).insert(batch)
     return ns
 
 
-def _namespace(root: Path) -> LanceNamespace:
-    ns = _table(root, rows("bob"), rows(SUBJECT))
+def _namespace(root: Path, catalog_pool: Database) -> LanceNamespace:
+    ns = _table(root, rows("bob"), rows(SUBJECT), catalog_pool=catalog_pool)
     open_by_name(ns, StorageOptions(), _TABLE_ID).tags.create("snap", 2)
     open_by_name(ns, StorageOptions(), _TABLE_ID).create_branch("work", 1)
     return ns
@@ -623,10 +634,10 @@ def _verified(client: TestClient, obligation_id: str) -> Any:  # noqa: ANN401 �
     return client.post(f"/management/v1/table/db$subjects/erasure/{obligation_id}/verify", json={"predicate": PREDICATE})
 
 
-def test_the_door_verifies_the_location_it_resolved_without_resolving_it_again(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
+def test_the_door_verifies_the_location_it_resolved_without_resolving_it_again(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
     """The evidence must come from the location the verification resolved once, and a namespace that fails after
     that must not turn it into a 500 that says nothing happened."""
-    namespace, settings = _namespace(tmp_path / "data"), _settings(tmp_path)
+    namespace, settings = _namespace(tmp_path / "data", catalog_pool=catalog_pool), _settings(tmp_path)
     obligation = _recorded(namespace, settings, erasure_job)
     with _door(_ResolvesOnce(namespace), settings) as client:
         response = _verified(client, obligation)
@@ -637,8 +648,10 @@ def test_the_door_verifies_the_location_it_resolved_without_resolving_it_again(t
     assert (verification["report"]["complete"], verification["obligation"]["state"]) == (True, "released")
 
 
-def test_a_verification_the_door_cannot_open_answers_200_with_the_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    namespace, settings = _namespace(tmp_path / "data"), _settings(tmp_path)
+def test_a_verification_the_door_cannot_open_answers_200_with_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erasure_job: Any, catalog_pool: Database
+) -> None:  # noqa: ANN401 — conftest.ErasureJob
+    namespace, settings = _namespace(tmp_path / "data", catalog_pool=catalog_pool), _settings(tmp_path)
     obligation = _recorded(namespace, settings, erasure_job)
 
     def _no_session() -> Any:
@@ -661,18 +674,18 @@ _IDENTIFIER = "alice-19700101-1234"
 _UNDER_THE_THRESHOLD = rows(*(f"person-{i}" for i in range(19)), _IDENTIFIER)
 
 
-def _indexed(kind: Literal["BTREE", "BITMAP", "ZONEMAP"]) -> Callable[[Path], LanceNamespace]:
+def _indexed(kind: Literal["BTREE", "BITMAP", "ZONEMAP"]) -> Callable[[Path, Database], LanceNamespace]:
     """The subject under the rewrite threshold, ``pii`` indexed: a segment keeps a key through compaction."""
 
-    def build(root: Path) -> LanceNamespace:
-        ns = _table(root, _UNDER_THE_THRESHOLD)
+    def build(root: Path, catalog_pool: Database) -> LanceNamespace:
+        ns = _table(root, _UNDER_THE_THRESHOLD, catalog_pool=catalog_pool)
         open_by_name(ns, StorageOptions(), _TABLE_ID).create_scalar_index("pii", kind)
         return ns
 
     return build
 
 
-def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool) -> LanceNamespace:
+def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool, catalog_pool: Database) -> LanceNamespace:
     """``subjects`` created through the catalog's create path with one base beside it, outside its location,
     recorded on the control root the test's base judge reads ([[LH-279]], [[LH-209]]): its external blob base,
     or else its data base."""
@@ -691,6 +704,7 @@ def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool) -
         root=str(root),
         mode="create",
         registry=base_registry.BaseRegistry(control_root=str(_control(root))),
+        claims=judged_at(base_registry.BaseRegistry(control_root=str(_control(root))), catalog_pool),
         holder="$".join(_TABLE_ID),
         external_blob_bases=bases if external else None,
         data_bases=None if external else bases,
@@ -709,12 +723,12 @@ def _payloads(base: Path) -> pa.Table:
     return pa.table({"pii": pa.array(names), "scan": lance.blob_array([str(base / f"{name}.bin") for name in names])})
 
 
-def _external_payloads(root: Path) -> LanceNamespace:
+def _external_payloads(root: Path, catalog_pool: Database) -> LanceNamespace:
     """Each row's blob-v2 value names a payload under the table's registered external base."""
-    return _created(root, _payloads, external=True)
+    return _created(root, _payloads, external=True, catalog_pool=catalog_pool)
 
 
-def _external_payloads_in_a_list(root: Path) -> LanceNamespace:
+def _external_payloads_in_a_list(root: Path, catalog_pool: Database) -> LanceNamespace:
     """Each row's payload is the one element of a List of blob-v2 values ([[LH-539]])."""
 
     def table(base: Path) -> pa.Table:
@@ -722,20 +736,20 @@ def _external_payloads_in_a_list(root: Path) -> LanceNamespace:
         scans = pa.ListArray.from_arrays(pa.array(range(flat.num_rows + 1), pa.int32()), flat.column("scan").combine_chunks())
         return pa.table({"pii": flat.column("pii"), "scans": scans})
 
-    return _created(root, table, external=True)
+    return _created(root, table, external=True, catalog_pool=catalog_pool)
 
 
-def _data_base(root: Path) -> LanceNamespace:
+def _data_base(root: Path, catalog_pool: Database) -> LanceNamespace:
     """The table's data files land under an approved data base."""
-    return _created(root, lambda _: _UNDER_THE_THRESHOLD, external=False)
+    return _created(root, lambda _: _UNDER_THE_THRESHOLD, external=False, catalog_pool=catalog_pool)
 
 
-def _external_payloads_deleted_first(compacted: bool) -> Callable[[Path], LanceNamespace]:
+def _external_payloads_deleted_first(compacted: bool) -> Callable[[Path, Database], LanceNamespace]:
     """The delete door removed the subject before the erasure, and a materialising compaction too when
     ``compacted``: the head no longer points at the subject's payload, a retained version does."""
 
-    def build(root: Path) -> LanceNamespace:
-        ns = _external_payloads(root)
+    def build(root: Path, catalog_pool: Database) -> LanceNamespace:
+        ns = _external_payloads(root, catalog_pool=catalog_pool)
         dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
         dataset.delete(f"pii = '{_IDENTIFIER}'")
         if compacted:
@@ -745,10 +759,10 @@ def _external_payloads_deleted_first(compacted: bool) -> Callable[[Path], LanceN
     return build
 
 
-def _tagged_before_the_subject_arrived(root: Path) -> LanceNamespace:
+def _tagged_before_the_subject_arrived(root: Path, catalog_pool: Database) -> LanceNamespace:
     """A run's tag names a BTREE-indexed version the subject never touched; it arrives after, and the index
     is optimized over it."""
-    ns = _table(root, rows(*(f"person-{i}" for i in range(20))))
+    ns = _table(root, rows(*(f"person-{i}" for i in range(20))), catalog_pool=catalog_pool)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.create_scalar_index("pii", "BTREE")
     dataset.tags.create("trained", dataset.version)
@@ -757,9 +771,9 @@ def _tagged_before_the_subject_arrived(root: Path) -> LanceNamespace:
     return ns
 
 
-def _through_a_mem_wal_shard(root: Path) -> LanceNamespace:
+def _through_a_mem_wal_shard(root: Path, catalog_pool: Database) -> LanceNamespace:
     """The subject arrives through a MemWAL shard writer, so the base table never holds it."""
-    ns = _table(root, rows(*(f"person-{i}" for i in range(19))))
+    ns = _table(root, rows(*(f"person-{i}" for i in range(19))), catalog_pool=catalog_pool)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.initialize_mem_wal(unsharded=True)
     writer = open_by_name(ns, StorageOptions(), _TABLE_ID).mem_wal_writer("6f1d9a52-3c1e-4c5e-9a43-0b6f3c2d7e10")
@@ -768,12 +782,12 @@ def _through_a_mem_wal_shard(root: Path) -> LanceNamespace:
     return ns
 
 
-def _tagged_over_a_stale_index_segment(root: Path) -> LanceNamespace:
+def _tagged_over_a_stale_index_segment(root: Path, catalog_pool: Database) -> LanceNamespace:
     """The delete door and a materialising compaction removed the subject's row and kept the ZONEMAP segment
     holding its key as a zone's bound, cleanup reclaimed every earlier version, and a run's tag names the result. A ZONEMAP
     index, because on pylance 15.0.0 a compaction rewrites a BTREE, BITMAP, INVERTED, NGRAM and BLOOMFILTER one without
     the row (measured 2026-12-03)."""
-    ns = _indexed("ZONEMAP")(root)
+    ns = _indexed("ZONEMAP")(root, catalog_pool)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.delete(f"pii = '{_IDENTIFIER}'")
     dataset.optimize.compact_files(materialize_deletions_threshold=0.0)
@@ -782,9 +796,9 @@ def _tagged_over_a_stale_index_segment(root: Path) -> LanceNamespace:
     return ns
 
 
-def _tagged_after_a_plain_delete(root: Path) -> LanceNamespace:
+def _tagged_after_a_plain_delete(root: Path, catalog_pool: Database) -> LanceNamespace:
     """The delete door removed the subject at v2, behind a deletion vector, and a run's tag names v2."""
-    ns = _table(root, _UNDER_THE_THRESHOLD)
+    ns = _table(root, _UNDER_THE_THRESHOLD, catalog_pool=catalog_pool)
     open_by_name(ns, StorageOptions(), _TABLE_ID).delete(f"pii = '{_IDENTIFIER}'")
     open_by_name(ns, StorageOptions(), _TABLE_ID).tags.create("trained", 2)
     return ns
@@ -793,20 +807,30 @@ def _tagged_after_a_plain_delete(root: Path) -> LanceNamespace:
 @pytest.mark.parametrize(
     ("build", "compacts", "expected"),
     [
-        pytest.param(lambda root: _table(root, _UNDER_THE_THRESHOLD), True, (True, True, [], []), id="under-the-rewrite-threshold"),
         pytest.param(
-            lambda root: _table(root, rows(*(f"person-{i}" for i in range(10))), rows(_IDENTIFIER, _IDENTIFIER)),
+            lambda root, catalog_pool: _table(root, _UNDER_THE_THRESHOLD, catalog_pool=catalog_pool),
+            True,
+            (True, True, [], []),
+            id="under-the-rewrite-threshold",
+        ),
+        pytest.param(
+            lambda root, catalog_pool: _table(root, rows(*(f"person-{i}" for i in range(10))), rows(_IDENTIFIER, _IDENTIFIER), catalog_pool=catalog_pool),
             True,
             (True, True, [], []),
             id="a-whole-fragment",
         ),
         pytest.param(
-            lambda root: _table(root, rows(*(f"x-{i}" for i in range(60_000))), rows(_IDENTIFIER, "carol")),
+            lambda root, catalog_pool: _table(root, rows(*(f"x-{i}" for i in range(60_000))), rows(_IDENTIFIER, "carol"), catalog_pool=catalog_pool),
             True,
             (True, True, [], []),
             id="beside-a-large-fragment",
         ),
-        pytest.param(lambda root: _table(root, rows(*(f"x-{i}" for i in range(20_000)), _IDENTIFIER)), True, (True, True, [], []), id="in-a-large-fragment"),
+        pytest.param(
+            lambda root, catalog_pool: _table(root, rows(*(f"x-{i}" for i in range(20_000)), _IDENTIFIER), catalog_pool=catalog_pool),
+            True,
+            (True, True, [], []),
+            id="in-a-large-fragment",
+        ),
         pytest.param(_indexed("BTREE"), True, (True, True, [], []), id="a-btree-indexed-column"),
         pytest.param(_indexed("BITMAP"), True, (True, True, [], []), id="a-bitmap-indexed-column"),
         pytest.param(_tagged_before_the_subject_arrived, True, (True, True, [], []), id="a-tag-over-an-indexed-version-the-subject-never-touched"),
@@ -827,10 +851,11 @@ def _tagged_after_a_plain_delete(root: Path) -> LanceNamespace:
 )
 def test_no_object_under_the_table_root_holds_the_identifier_or_the_report_names_what_keeps_it(
     tmp_path: Path,
-    build: Callable[[Path], LanceNamespace],
+    build: Callable[[Path, Database], LanceNamespace],
     compacts: bool,
     expected: tuple[bool, bool, list[str], list[str]],
     erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
+    catalog_pool: Database,
 ) -> None:
     """Lance records a delete's filter in its transaction and the head manifest, its default rewrite threshold
     leaves a fragment holding one subject row as it was, and a compaction's byte bound caps a whole run ([[LH-281]]);
@@ -847,7 +872,7 @@ def test_no_object_under_the_table_root_holds_the_identifier_or_the_report_names
     root = tmp_path / "data"
     predicate = f"pii = '{_IDENTIFIER}'"
     settings = catalog_settings(LANCE_CONTROL_ROOT=str(_control(root)))
-    namespace = build(root)
+    namespace = build(root, catalog_pool)
     # Finding nothing after the erasure is evidence only where the oracle found the identifier before it.
     assert _stored_under(root), "the byte oracle must find the identifier before the erasure"
     with _door(namespace, settings) as client:
@@ -914,11 +939,11 @@ def _history(location: str) -> tuple[dict[str, Any], list[int], list[int], int]:
         pytest.param("count(*) > 0", id="an-aggregate"),
     ],
 )
-def test_a_predicate_lance_refuses_answers_400_and_records_nothing(tmp_path: Path, predicate: str) -> None:
+def test_a_predicate_lance_refuses_answers_400_and_records_nothing(tmp_path: Path, predicate: str, catalog_pool: Database) -> None:
     """A column typed wrong made every delete fail while the erasure still dropped the tag it could not
     probe and reclaimed history ([[LH-210]]), and a predicate Lance parses but cannot evaluate answered
     as a store fault. The door plans the predicate before it records an obligation no job could fulfil."""
-    ns = _namespace(tmp_path / "data")
+    ns = _namespace(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     before = _history(location)
     with _door(ns, _settings(tmp_path)) as client:

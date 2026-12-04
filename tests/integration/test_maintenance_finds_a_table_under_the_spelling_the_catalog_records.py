@@ -28,6 +28,7 @@ import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import quote
 
 import boto3
@@ -40,7 +41,7 @@ from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry, maintenance_policies, trash
+from lakehouse.records import base_registry, maintenance_policies
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import dataset_root_probe, lance_storage_options
@@ -61,7 +62,8 @@ _NAMES = [pytest.param("räksmörgås", id="non-ascii"), pytest.param("sp ace", 
 class _Estate:
     """The catalog on a fresh bucket that is both its namespace root and its control root, as the shipped chart roots them."""
 
-    def __init__(self, url: str, client: TestClient, bucket: str) -> None:
+    def __init__(self, url: str, client: TestClient, bucket: str, database_url: str) -> None:
+        self.database_url = database_url
         self.url = url
         self.client = client
         self.bucket = bucket
@@ -117,19 +119,19 @@ class _Estate:
         assert all(key.startswith(f"spelled/{name}/") for key in held), f"precondition: pylance keeps the table under the decoded key: {sorted(held)}"
         return held
 
-    def recorded(self, table: str) -> trash.TrashRecord:
-        """The trash record the drop of ``table`` wrote."""
-        dropped = trash.named(self.root, self.key, table)
-        assert len(dropped) == 1, f"precondition: the drop of {table!r} kept one trash record: {dropped}"
+    def recorded(self, table: str) -> dict[str, Any]:
+        """The row the drop of ``table`` left."""
+        dropped = [row for row in seeding.trashed(self.database_url) if row["dropped_as"] == table]
+        assert len(dropped) == 1, f"precondition: the drop of {table!r} left one row: {dropped}"
         return dropped[0]
 
     def recorded_location(self, table: str) -> str:
-        """The location the drop's trash record holds, as the catalog recorded it."""
-        return self.recorded(table).location
+        """The location the drop's row holds, as the catalog recorded it."""
+        return str(self.recorded(table)["location"])
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[_Estate]:
     bucket = f"lh319-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for name, value in {
@@ -149,7 +151,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
     from catalog.main import app
 
     with TestClient(app) as client:
-        yield _Estate(moto_url, client, bucket)
+        yield _Estate(moto_url, client, bucket, catalog_database.url)
     get_settings.cache_clear()
 
 
@@ -179,19 +181,15 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     table = f"lance_catalog$db${name}"
     held = estate.dropped_with_a_branch(table, name)
     dropped = estate.recorded(table)
-    location = dropped.location
+    location = str(dropped["location"])
     policy_uuid = estate.policy_uuids[table]
     policy = seeding.read_policy(catalog_database.url, "table", policy_uuid)
     assert policy is not None, "precondition: the drop kept the policy for an undrop"
     # The cadence stamp a pass took while the table stood ([[LH-562]]).
     maintenance_policies.write_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location, at=datetime.now(UTC))
-    trash.put(
-        estate.root,
-        estate.key,
-        dropped.model_copy(
-            update={"expires_at": (datetime.now(UTC) - timedelta(days=29)).isoformat(), "released_at": (datetime.now(UTC) - timedelta(days=28)).isoformat()}
-        ),
-    )
+    now = datetime.now(UTC)
+    aged, released = now - timedelta(days=29), now - timedelta(days=28)
+    seeding.put_trash(catalog_database.url, str(dropped["object_uuid"]), name=table, dropped_at=aged - timedelta(days=7), deadline=aged, released_at=released)
     # A table created since under the dropped table's name, which the purge of the dropped one must leave as it is.
     estate.made(table)
     standing = {key: size for key, size in estate.objects().items() if not key.startswith("spelled/")}
@@ -221,7 +219,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     assert [(purged.id, purged.bytes_deleted, purged.files_deleted) for purged in out.purged] == [(table, sum(held.values()), len(held))]
     # The purge deletes by key under the session vended for this record, so it writes no marker beside the table.
     assert [key for key in estate.objects() if key.startswith(f"spelled/{name}/")] == [], "the purge left bytes of the table it reclaimed"
-    assert trash.named(estate.root, estate.key, table) == [], "the record outlived its purge"
+    assert [row for row in seeding.trashed(catalog_database.url) if row["dropped_as"] == table] == [], "the row outlived its purge"
     assert estate.reads(table) == (3, 3), "the purge reached the table created since under the name"
     assert {key: size for key, size in estate.objects().items() if not key.startswith("spelled/")} == standing
     assert seeding.read_policy(catalog_database.url, "table", policy_uuid) is None, "the policy outlived the table it governed"

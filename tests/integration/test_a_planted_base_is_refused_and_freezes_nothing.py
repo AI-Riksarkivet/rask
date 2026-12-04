@@ -49,9 +49,11 @@ from lance_namespace import InvalidInputError, InvalidTableStateError, LanceName
 from pydantic import SecretStr
 
 import lakehouse.storage.client as storage_client
+from catalog.api import owed_steps
+from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services import clone_ending_records, object_names, table_bases
+from catalog.services import clone_ending_records, object_endings, object_names, table_bases
 from catalog.services import clone_endings as clone_endings_door
 from catalog.services.tables import destroy
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -74,7 +76,11 @@ from maintenance.services.due import TableIds
 from maintenance.services.expiry import DatasetResult
 from maintenance.services.naming import claim_store, policy_owners
 from maintenance.services.plan import PlanContext
+from tests import seeding
+from tests.app_state import app_of
+from tests.catalog_database_lifespan import opened_catalog_database
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
+from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
 
 
@@ -98,8 +104,10 @@ def _s3(url: str) -> S3Client:
 class _Estate:
     """The catalog on a fresh bucket, and three tables created through it: the victim, a bystander, the attacker."""
 
-    def __init__(self, url: str, client: TestClient, bucket: str) -> None:
+    def __init__(self, url: str, client: TestClient, bucket: str, databases: tuple[str, Database]) -> None:
         self.url = url
+        #: The catalog's database as the server's superuser reaches it, and maintenance's pool on it.
+        self.database_url, self.maintenance_database = databases
         self.client = client
         self.bucket = bucket
         self.root = f"s3://{bucket}"
@@ -113,6 +121,10 @@ class _Estate:
         self.attacker = self.create("lance_catalog$db$attacker", rows=_MINE)
         #: The attacker's version before anything was planted on it.
         self.clean_version = self.open(self.attacker).version
+
+    def trashed(self, table: str) -> list[str]:
+        """The uuid of each table the trash holds that was dropped under the name ``table``."""
+        return [str(row["object_uuid"]) for row in seeding.trashed(self.database_url) if row["kind"] == "table" and row["dropped_as"] == table]
 
     def create(self, table: str, *, rows: pa.Table = _ROWS, fragments: int = 1) -> str:
         resp = self.client.post(
@@ -153,7 +165,7 @@ class _Estate:
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, maintenance_database: Database) -> Iterator[_Estate]:
     bucket = f"lh279-{uuid.uuid4().hex[:10]}"
     _s3(moto_url).create_bucket(Bucket=bucket)
     for key, value in {
@@ -173,7 +185,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
     from catalog.main import app
 
     with TestClient(app) as client:
-        yield _Estate(moto_url, client, bucket)
+        yield _Estate(moto_url, client, bucket, (catalog_database.url, maintenance_database))
     get_settings.cache_clear()
 
 
@@ -261,6 +273,7 @@ def _maintained_through(client: TestClient, estate: _Estate, token_file: Path) -
         context=PlanContext(policies=[], now=now, older_than=timedelta(0)),
         table="lance_catalog$db$attacker",
         owners=policy_owners(ids, "lance_catalog$db$attacker", claims=claim_store(settings)),
+        database=estate.maintenance_database,
     )
     # Asked only when the pass finds something to write; a refusal's `vend_denied` is the door's own answer.
     with respx.mock(base_url="http://catalog.test", assert_all_called=False) as catalog:
@@ -553,18 +566,18 @@ def test_a_cascade_destroying_a_source_a_clone_outside_it_reads_is_refused(estat
 
 def test_a_trashed_source_a_clone_reads_is_vended_no_session_to_delete_its_bytes(estate: _Estate) -> None:
     """The trash's reclaim door vends no session deleting a released table's bytes while a registered clone reads them
-    (``trash_reclaim.clone_refusal``), and notes the refusal on the record."""
+    (``trash_reclaim.clone_refusal``), and counts the refusal on its row."""
     _, clone = _registered_clone(estate)
     assert estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", json={}).status_code == 200
-    (record,) = trash.named(estate.root, estate.key, "lance_catalog$db$raw tier", kind="table")
+    (dropped,) = estate.trashed("lance_catalog$db$raw tier")
     past = datetime.now(UTC) - timedelta(days=1)
-    trash.put(estate.root, estate.key, record.model_copy(update={"expires_at": past.isoformat(), "released_at": past.isoformat()}))
+    seeding.put_trash(estate.database_url, dropped, name="lance_catalog$db$raw tier", dropped_at=past - timedelta(days=7), deadline=past, released_at=past)
 
-    refused = estate.client.post(f"/management/v1/trash/table/{record.uuid}/credentials", json={})
+    refused = estate.client.post(f"/management/v1/trash/table/{dropped}/credentials", json={})
 
     _refused(refused, _INVALID_TABLE_STATE)
-    (noted,) = trash.named(estate.root, estate.key, "lance_catalog$db$raw tier", kind="table")
-    assert (noted.attempts, noted.last_refusal.reason if noted.last_refusal else None) == (
+    noted = seeding.read_trash(estate.database_url, dropped) or {}
+    assert (noted.get("refusals"), noted.get("refusal")) == (
         1,
         "1 registered clone(s) read the table's files; its bytes go once those clones are dropped or deregistered",
     )
@@ -729,7 +742,7 @@ def test_a_drop_whose_clone_ending_cannot_be_filed_changes_nothing(estate: _Esta
     dropped = estate.client.post("/v1/table/lance_catalog$db$cleaned/drop", params={"purge": "true"}, json={})
 
     described = estate.client.post("/v1/table/lance_catalog$db$cleaned/describe", json={}).status_code
-    residue = trash.named(estate.root, estate.key, "lance_catalog$db$cleaned", kind="table")
+    residue = estate.trashed("lance_catalog$db$cleaned")
     assert (dropped.status_code, dropped.json().get("code"), described, residue, clone_ending_records.standing(_claims(estate))) == (503, 17, 200, [], [])
     assert _clone_tags(estate, raw) == [clone_sources.tag_of(clone)]
 
@@ -931,11 +944,11 @@ def test_a_finish_leaves_the_ending_of_a_clone_its_door_is_still_ending(estate: 
     def _destroy_with_a_finish_inside(ns: LanceNamespace, *args: Any, **kwargs: Any) -> object:  # noqa: ANN401 — destroy_table's own arguments, passed on
         file_the_ending = kwargs["before_removal"]
 
-        def _file_then_finish() -> None:
-            file_the_ending()
+        def _file_then_finish(holds_a_dataset: bool) -> None:
+            file_the_ending(holds_a_dataset)
             ((digest, filing),) = clone_ending_records.standing(_claims(estate))
             try:
-                clone_endings_door.finish(ns, settings, digest, filing=filing, token=uuid.uuid4().hex)
+                clone_endings_door.finish(ns, settings, app_of(estate.client).state.database, digest=digest, filing=filing, token=uuid.uuid4().hex)
             except InvalidTableStateError as refused:
                 during.append(str(refused))
 
@@ -1042,22 +1055,34 @@ def test_a_door_whose_native_call_was_attempted_leaves_its_ending_for_the_finish
     assert (clone_ending_records.stands_at(_claims(estate), clone), len(_clone_tags(estate, raw))) == (False, tags)
 
 
-def test_a_finish_keeps_the_base_record_of_bytes_a_later_deregister_left_in_place(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A destructive drop whose native call failed leaves its ending, meaning to forget the base record with the bytes;
-    the clone then deregistered keeps the record for the bytes it leaves in place. The finish forgets a record only where
-    no dataset stands at the location any more, so it keeps this one, and ends the ending with the tags gone."""
+def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_purge(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A destructive drop that stopped after its mark leaves its ending, meaning to forget the base record with the bytes,
+    and the catalog completes the drop by detaching the clone, its bytes left for the purge. The finish then releases the
+    clone's tags, since nothing reads it again, and keeps the base record and the location's claim for the bytes that
+    stand."""
     raw, clone = _registered_clone(estate)
     real_call = native.call
     monkeypatch.setattr(native, "call", _a_backend_that_will_not_deregister(real_call))
     assert _ended_by(estate, "/v1/table/lance_catalog$db$cleaned/drop", {"purge": "true"}) == 500
     monkeypatch.setattr(native, "call", real_call)
-    assert estate.client.post("/v1/table/lance_catalog$db$cleaned/deregister", json={}).status_code == 200
+    monkeypatch.setattr(owed_steps, "LEASE", timedelta(0))
     monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
+    portal = estate.client.portal
+    assert portal is not None
+    settled = portal.call(owed_steps.tick, Tick(app_of(estate.client), get_settings()))
+    assert (settled.settled, estate.client.post("/v1/table/lance_catalog$db$cleaned/describe", json={}).status_code) == (1, 404), settled
 
     finished = _finished_by_maintenance(estate)
 
     recorded = base_registry.read_base_record(estate.registry, clone) is not None
-    assert (len(finished.finished), recorded, clone_ending_records.standing(_claims(estate)), _clone_tags(estate, raw)) == (1, True, [], [])
+    held = location_claims.holder(_claims(estate), clone)
+    assert (len(finished.finished), recorded, held is not None, clone_ending_records.standing(_claims(estate)), _clone_tags(estate, raw)) == (
+        1,
+        True,
+        True,
+        [],
+        [],
+    )
 
 
 def _marked_by_another_finish(estate: _Estate, _monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1158,11 +1183,18 @@ def test_a_trashed_clone_whose_end_cannot_delete_its_tag_keeps_its_location(esta
     clone's location: a tag the store will not delete leaves the location held, as at the deregister door."""
     _, clone = _registered_clone(estate)
     assert estate.client.post("/v1/table/lance_catalog$db$cleaned/drop", json={}).status_code == 200
-    record = trash.named(estate.root, estate.key, "lance_catalog$db$cleaned", kind="table")[0]
+    (dropped,) = estate.trashed("lance_catalog$db$cleaned")
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
 
+    async def _end() -> None:
+        async with opened_catalog_database() as database:
+            async with database.reading() as session:
+                record = await trash.get(session, dropped, kind="table")
+            assert record is not None
+            await object_endings.end_trashed(get_settings(), database, record, kind="table", uuid=dropped)
+
     with pytest.raises(OSError, match="did not answer the delete"):
-        trash.end(estate.root, estate.key, record, kind="table", uuid=str(record.uuid))
+        asyncio.run(_end())
 
     held = location_claims.holder(location_claims.ClaimStore(control_root=estate.root, storage_options=estate.key), clone)
     assert held is not None and held.table == "lance_catalog$db$cleaned", "the clone's location was freed with its tag still standing"
@@ -1326,16 +1358,14 @@ def _registered(estate: _Estate, table: str, location: str) -> str:
 
 
 def _purge_expired(estate: _Estate, table: str, location: str, *, database: Database) -> None:
-    """The maintenance purge of the trash record ``table``'s recoverable drop filed, re-stamped long expired, under a clean drift report."""
-    from lakehouse.records import trash
+    """The maintenance purge of ``table``'s recoverable drop, held as long expired, under a clean drift report."""
     from maintenance.services.reconcile import CATEGORIES, ReconcileReport
 
-    (filed,) = trash.named(estate.root, estate.key, table)
-    record = trash.make_record(
-        table, uuid=str(filed.uuid), location=location, dropped_by="user:alice", grace_days=1, now=datetime.now(UTC) - timedelta(days=30)
-    )
-    # Released, as the catalog's release door leaves a record the purge may act on.
-    trash.put(estate.root, estate.key, record.model_copy(update={"released_at": (datetime.now(UTC) - timedelta(days=1)).isoformat()}))
+    (filed,) = estate.trashed(table)
+    dropped_at = datetime.now(UTC) - timedelta(days=30)
+    # Released, as the catalog's release door leaves a drop the purge may act on.
+    released_at = datetime.now(UTC) - timedelta(days=1)
+    seeding.put_trash(estate.database_url, filed, name=table, location=location, dropped_at=dropped_at, deadline=released_at, released_at=released_at)
     report = ReconcileReport(
         checked_at=datetime.now(UTC).isoformat(),
         counts=dict.fromkeys(CATEGORIES, 0),

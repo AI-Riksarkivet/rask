@@ -25,10 +25,12 @@ from catalog.api.v1.endpoints import erasure as door
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.erasure import ErasureReport, ref_heads, verify
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.records import base_registry
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 def test_a_table_mixing_file_versions_is_not_reclaimed_on_any_ref(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
@@ -94,7 +96,7 @@ def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(tmp_path
     assert report.settled is False
 
 
-def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> None:
     """Every hop the verification door takes to the store carries the request's storage options: the verification
     and its reopen. Without them an `s3://` table is read as a local path, and the reopen fails."""
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
@@ -107,6 +109,7 @@ def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(t
         root=str(tmp_path / "data"),
         mode="create",
         registry=base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}),
+        claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="db$subjects",
     )
     so = StorageOptions(options={"aws_region": "eu-north-1"})

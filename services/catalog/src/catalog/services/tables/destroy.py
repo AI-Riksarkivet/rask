@@ -24,9 +24,8 @@ from catalog.core.table_objects import RESERVED_MARKER, dataset_fs
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_in_store, normalise, store_of
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, trash
+from lakehouse.records import base_registry, clone_sources, data_directories, location_claims
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
-from lakehouse.records.trash import TrashRecord
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
 
@@ -35,6 +34,7 @@ __all__ = [
     "TableBytesLeftError",
     "clone_readers",
     "destroy_table",
+    "holds_only_its_marker",
     "require_no_clone_reading",
 ]
 
@@ -63,10 +63,8 @@ def destroy_table(
     location: str,
     estate_roots: Sequence[str],
     table_uuid: str,
-    namespace_uuid: str | None,
     control: location_claims.ClaimStore,
-    dropped_by: str | None = None,
-    before_removal: Callable[[], None] | None = None,
+    before_removal: Callable[[bool], None] | None = None,
 ) -> DropTableResponse:
     """Destroy the table ``segments`` names, whose location its door resolved to ``location`` ([[LH-532]]).
 
@@ -85,15 +83,12 @@ def destroy_table(
        table registered and every byte in place. The table's own data directories on its data bases are read from its
        base record here too ([[LH-286]], :func:`lakehouse.records.data_directories.directories_to_end`), since
        they are its bytes as much as its root is.
-    2. A location holding a ``_versions/`` tree gets a residue trash record on ``control`` before the row goes
-       (:func:`trash.make_record`'s ``residue``, grace 0), so bytes a failed delete leaves keep their location's claim
-       (``table_claims.kept_in_trash``): no register adopts them, undrop refuses them, the purge reclaims them. A
-       location holding at most the marker gets none and its claim lapses as usual: nothing opens a marker alone, so a
-       register attaching it later adopts no data, and the purge refuses a location with no ``_versions/``, so a
-       record there would hold the claim forever (both measured on pylance 13.0.0 over moto).
-    3. ``before_removal``, when given, runs once every judgement has passed and the residue record is filed, right
-       before the row goes; if it raises, the residue record is cleared and the error raised: nothing changed.
-       The row goes: the commit point. A deregister that answers TableNotFound found no row, and that answer is
+    2. ``before_removal``, when given, runs once every judgement has passed, right before the row goes, and is told
+       whether the location holds a ``_versions/`` tree: a door marks the table dropped there, in the statement that
+       judges its protection, and files what the row's removal leaves it owing (a clone's ending). If it raises, the
+       error is raised and nothing here changed. A table marked dropped keeps its location's claim
+       (``table_claims.kept_in_trash``) until its row ends, so no register adopts bytes a failed delete leaves.
+    3. The row goes: the commit point. A deregister that answers TableNotFound found no row, and that answer is
        raised unchanged. Any other failure is judged by whether the table is still described: if it is, nothing was
        removed and the failure is raised; if it is not, the row went and its answer was lost, so the drop goes on.
     4. Every object under both paths is deleted, absent counting as deleted, until a listing finds none, with
@@ -101,8 +96,7 @@ def destroy_table(
        the delete is DeleteObjects on the listed keys, which writes no directory marker (pyarrow's delete PUTs one,
        :func:`delete_table_object`). Then every object in the table's data directories, by key; the caller forgets the
        base record that names them once this answers.
-    5. The residue record is cleared, and the drop answers the row it removed, or the judged location when the
-       deregister's answer was lost.
+    5. The drop answers the row it removed, or the judged location when the deregister's answer was lost.
 
     Raises:
         InvalidTableStateError: The location is not one a drop may delete, or a registered clone reads through it
@@ -111,54 +105,36 @@ def destroy_table(
             changed.
         TableNotFoundError: The backend holds no such table; nothing changed.
         TableBytesLeftError: The row is gone and objects remain at the location or in a data directory, or the row
-            removed named another location, whose bytes are left alone. The residue record stands.
+            removed named another location, whose bytes are left alone.
     """
     stored, spelled = _table_paths(location)
     holds_a_dataset = _require_destroyable(location, so, stored, spelled=spelled, estate_roots=estate_roots)
     table = CATALOG_DELIMITER.join(segments)
     require_no_clone_reading(location, so, table=table)
     directories = _data_directories_of(control, location, table, uuid=table_uuid)
-    residue = (
-        trash.make_record(table, uuid=table_uuid, location=location, dropped_by=dropped_by, grace_days=0, namespace_uuid=namespace_uuid, residue=True)
-        if holds_a_dataset
-        else None
-    )
-    if residue is not None:
-        trash.put(control.control_root, control.storage_options, residue)
     if before_removal is not None:
-        # The caller's last step before the row goes, once every judgement has passed: a door files what the row's
-        # removal leaves it owing here (a clone's ending), so a refusal above files nothing. A failure changed nothing.
-        try:
-            before_removal()
-        except Exception:
-            _clear_residue(control, residue)
-            raise
-    removed = _deregister_row(ns, segments, control=control, residue=residue, table=table, location=location)
+        before_removal(holds_a_dataset)
+    removed = _deregister_row(ns, segments, table=table, location=location)
     try:
         if removed is not None and decoded_path(str(removed.location or "")) != decoded_path(location):
             raise InternalError(f"the row removed for {table} named {removed.location!r}, not the location judged")
         _delete_everything_under(location, so, stored, spelled=spelled)
         data_directories.delete_directories(directories, so)
     except Exception as exc:
-        raise _bytes_left(table, location, exc, held=residue is not None) from exc
-    _clear_residue(control, residue)
+        raise _bytes_left(table, location, exc, held=holds_a_dataset) from exc
     if removed is None:
         return DropTableResponse(id=segments, location=location)
     return DropTableResponse(id=removed.id, location=removed.location)
 
 
-def _deregister_row(
-    ns: LanceNamespace, segments: list[str], *, control: location_claims.ClaimStore, residue: TrashRecord | None, table: str, location: str
-) -> DeregisterTableResponse | None:
-    """Remove the table's row: the row removed, ``None`` when its answer was lost, the residue cleared when the row stands."""
+def _deregister_row(ns: LanceNamespace, segments: list[str], *, table: str, location: str) -> DeregisterTableResponse | None:
+    """Remove the table's row: the row removed, or ``None`` when its answer was lost."""
     try:
         return native.call(ns, "deregister_table", DeregisterTableRequest(id=segments))
     except TableNotFoundError:
-        _clear_residue(control, residue)
         raise
     except Exception as exc:
         if _still_described(ns, segments):
-            _clear_residue(control, residue)
             raise
         log.warning("drop_deregister_answer_lost", extra={"table": table, "location": location, "error": str(exc)[:300]})
         return None
@@ -177,21 +153,6 @@ def _data_directories_of(control: location_claims.ClaimStore, location: str, tab
     except (base_registry.UnreadableBaseRecordError, OSError, ValueError) as exc:
         log.error("drop_data_directories_unread", extra={"table": table, "location": location, "error": str(exc)[:300]})
         raise ServiceUnavailableError(f"the data directories of {table} could not be read, so nothing was dropped") from exc
-
-
-def _clear_residue(control: location_claims.ClaimStore, residue: TrashRecord | None) -> None:
-    """Clear the residue record a drop filed, once it no longer stands for bytes left. Never raises.
-
-    A record that outlives its drop holds nothing up: it names a location that is empty or that a live table still
-    holds, the purge refuses the second (still registered) and finishes the first as a no-op, and the next drop of the
-    table overwrites it.
-    """
-    if residue is None:
-        return
-    try:
-        trash.clear(control.control_root, control.storage_options, str(residue.uuid))
-    except Exception as exc:  # noqa: BLE001 — the drop's outcome is decided; a stale record is logged, not raised
-        log.error("drop_residue_record_not_cleared", extra={"table": residue.id, "location": residue.location, "error": str(exc)[:300]})
 
 
 def _still_described(ns: LanceNamespace, segments: list[str]) -> bool:
@@ -221,6 +182,18 @@ def _bytes_left(table: str, location: str, cause: Exception, *, held: bool) -> T
         f"table {table} was removed from the catalog and objects remain at {location}",
         extensions={"table": table, "location": location, "removed_from_catalog": True, "bytes_left": True, "remedy": remedy},
     )
+
+
+def holds_only_its_marker(location: str, so: StorageOptions) -> bool:
+    """Whether ``location``, under both its paths, holds a declaration's reservation marker and nothing else: a place
+    that never held a dataset. An empty place is not one: a destroy that deleted a dataset leaves it empty, with data
+    directories and a base record the purge still ends.
+
+    Raises:
+        OSError: The store refused, or could not be reached for, a listing.
+    """
+    held = [name for path in set(_table_paths(location)) for name in _contents(path, _objects_under(location, so, path))]
+    return bool(held) and all(name == RESERVED_MARKER for name in held)
 
 
 def _table_paths(location: str) -> tuple[str, str]:

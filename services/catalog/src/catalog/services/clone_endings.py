@@ -24,7 +24,13 @@ none while another finish's mark on it is younger than that. Then the location's
   registration ended between a tag and the record, and no end of the clone would release them);
 - held for the clone, and the clone stands there (:func:`catalog.services.table_claims.holder_stands`: it resolves to
   the location, or the trash keeps it there): the door either never removed it or is still at work (a destructive drop
-  deleting a large table's bytes keeps its residue record meanwhile), so nothing is released and the ending stays (409);
+  deleting a large table's bytes keeps the table marked dropped meanwhile), so nothing is released and the ending stays
+  (409);
+- held for the clone, which a destroying drop marked dropped and whose row is gone: that mark was the drop's commit, so
+  nothing reads the clone again. While a dataset stands at the location the tags are released and the ending removed,
+  the bytes, their base record and the claim staying with the mark for the purge; once none stands, the drop deleted
+  the bytes and stopped before it ended what the clone held, and the finish ends it as below, the table's row included
+  (:func:`catalog.services.object_endings.end_a_destroyed_table`);
   once :data:`STANDING_BOUND` has passed since the filing the clone is taken to stand for good, its own end owning its
   holds, and the ending is removed with nothing released, so a door that crashed before its native call is not asked
   about hourly for ever;
@@ -60,8 +66,9 @@ from lance_namespace import (
 from pydantic import BaseModel, Field
 
 from catalog.core.config import CatalogStore
-from catalog.services import clone_ending_records, table_claims
+from catalog.services import clone_ending_records, object_endings, table_claims
 from catalog.services.clone_ending_records import CloneEnding, EndingIntent
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.records import base_registry, clone_sources, location_claims
 from lakehouse.records.base_registry import BaseRegistry
@@ -162,7 +169,7 @@ def listing(settings: CatalogStore) -> list[CloneEnding]:
     return sorted(endings, key=lambda ending: ending.filed_at)
 
 
-def finish(ns: LanceNamespace, settings: CatalogStore, digest: str, *, filing: str, token: str) -> FinishOutcome:
+def finish(ns: LanceNamespace, settings: CatalogStore, database: Database, *, digest: str, filing: str, token: str) -> FinishOutcome:
     """Finish the ending ``filing`` filed under ``digest``: release what its door named and remove it, on the claim this
     finish read and fenced (the module's docstring has each case).
 
@@ -173,7 +180,7 @@ def finish(ns: LanceNamespace, settings: CatalogStore, digest: str, *, filing: s
         ConcurrentModificationError: The ending or the claim changed under the finish (409, code 14); the ending stays.
         ServiceUnavailableError: A read or a release could not be made; the ending stays for the next finish.
     """
-    claims = table_claims.claim_store(settings)
+    claims = table_claims.judged_claims(settings, database)
     found = clone_ending_records.read(claims, digest, filing)
     if found is None:
         raise TableNotFoundError(f"no clone's ending stands under {digest}/{filing}")
@@ -202,7 +209,7 @@ def finish(ns: LanceNamespace, settings: CatalogStore, digest: str, *, filing: s
 
 
 def _finished(
-    ns: LanceNamespace, settings: CatalogStore, claims: location_claims.ClaimStore, *, found: clone_ending_records.EndingRead, token: str
+    ns: LanceNamespace, settings: CatalogStore, claims: table_claims.TableClaims, *, found: clone_ending_records.EndingRead, token: str
 ) -> FinishOutcome:
     """Release what the ending ``found`` names on the claim read here, fenced for this finish, and remove the ending last.
 
@@ -211,12 +218,21 @@ def _finished(
         location_claims.ClaimChangedError: The claim changed since this finish read it.
     """
     ending = found.ending
+    destroyed = False
     read_as = location_claims.read(claims, ending.location)
     claim = read_as.claim if read_as is not None and read_as.claim.released_at is None else None
     if claim is not None:
         if not ending.names(claim.uuid, claim.table):
             raise _Refused("another table holds the clone's location now; its registration refuses itself while the ending stands")
-        if table_claims.holder_stands(ns, claims, claim):
+        # A destroying drop's mark is that drop's commit: once the clone's row is gone nothing reads the clone again,
+        # whatever the drop went on to do. With a dataset still at the location the bytes, their record and the claim
+        # stay with the mark for the purge, and only the tags go; with none, the drop deleted the bytes and stopped
+        # before it ended what the clone held, which this finish ends.
+        if table_claims.marked_destroyed(claims, claim) and not table_claims.holder_resolves(ns, claim):
+            if _bytes_stand(ending.location, settings.storage_options()):
+                return _release_the_tags(settings, claims, ending)
+            destroyed = True
+        elif table_claims.holder_stands(ns, claims, claim):
             if ending.door == clone_ending_records.REGISTRATION:
                 return _settle_a_registration(settings, claims, ending)
             if found.at - ending.filed_at < STANDING_BOUND:
@@ -225,18 +241,42 @@ def _finished(
             return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)
         location_claims.fence(claims, ending.location, read_as, table=claim.table, segments=claim.segments, token=token, is_gone=lambda _claim: False)
     try:
-        so = settings.storage_options()
-        released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=so)
-        if ending.forget_record and not _bytes_stand(ending.location, so):
-            registry = BaseRegistry(control_root=settings.registry_root, storage_options=so)
-            base_registry.forget_base_record(registry, ending.location, uuid=ending.uuid)
-        if claim is not None:
-            location_claims.release(claims, ending.location, claim.table, uuid=claim.uuid)
-        clone_ending_records.remove(claims, ending)
+        released = _release_its_holds(settings, claims, ending, claim=claim, destroyed=destroyed)
     except Exception:
         if claim is not None:
             location_claims.lift_fence(claims, ending.location, token)
         raise
+    return FinishOutcome(table=ending.table, uuid=ending.uuid, released=released)
+
+
+def _release_its_holds(
+    settings: CatalogStore, claims: table_claims.TableClaims, ending: CloneEnding, *, claim: location_claims.LocationClaim | None, destroyed: bool
+) -> list[str]:
+    """Release what ``ending``'s clone held, the ending last: its tags, its base record where its bytes went, the
+    location's ``claim`` where one is held, and the table's own row where a destroying drop left it ``destroyed``. The
+    sources a tag was released on."""
+    so = settings.storage_options()
+    released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=so)
+    if ending.forget_record and not _bytes_stand(ending.location, so):
+        registry = BaseRegistry(control_root=settings.registry_root, storage_options=so)
+        base_registry.forget_base_record(registry, ending.location, uuid=ending.uuid)
+    if claim is not None:
+        location_claims.release(claims, ending.location, claim.table, uuid=claim.uuid)
+    if destroyed and ending.uuid is not None:
+        object_endings.end_a_destroyed_table(settings, claims.database, uuid=ending.uuid)
+    clone_ending_records.remove(claims, ending)
+    return released
+
+
+def _release_the_tags(settings: CatalogStore, claims: location_claims.ClaimStore, ending: CloneEnding) -> FinishOutcome:
+    """Release the tag ``ending``'s clone holds on each source and remove the ending, leaving the clone's location, base
+    record and row as they are.
+
+    Raises:
+        OSError: A tag could not be released; the ending stays.
+    """
+    released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=settings.storage_options())
+    clone_ending_records.remove(claims, ending)
     return FinishOutcome(table=ending.table, uuid=ending.uuid, released=released)
 
 
@@ -261,9 +301,7 @@ def _settle_a_registration(settings: CatalogStore, claims: location_claims.Claim
     if {location_claims.claim_digest(source) for source in ending.sources} <= recorded:
         clone_ending_records.remove(claims, ending)
         return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)
-    released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=so)
-    clone_ending_records.remove(claims, ending)
-    return FinishOutcome(table=ending.table, uuid=ending.uuid, released=released)
+    return _release_the_tags(settings, claims, ending)
 
 
 def _bytes_stand(location: str, so: StorageOptions) -> bool:

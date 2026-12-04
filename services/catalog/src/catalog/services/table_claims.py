@@ -34,7 +34,7 @@ from lance_namespace import (
     TableBranchNotFoundError,
     TableNotFoundError,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import branch_refs, native
 from catalog.core.base_judge import BaseJudge
@@ -96,9 +96,24 @@ class DoorFence(BaseModel):
     token: str
 
 
+class TableClaims(ClaimStore):
+    """The claims of the catalog's tables, with the database a claim's holder is judged against: a table a drop keeps in
+    the trash holds its location though it resolves under no name (:func:`kept_in_trash`)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    # A pool is no pydantic type; what the caller was handed is what the claims read through.
+    database: SkipValidation[Database]
+
+
 def claim_store(settings: CatalogStore) -> ClaimStore:
-    """The claims live on the control root beside the trash and base records, written with its credential."""
+    """The claims live on the control root beside the base records, written with its credential."""
     return ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
+
+
+def judged_claims(settings: CatalogStore, database: Database) -> TableClaims:
+    """:func:`claim_store` for a caller that takes, fences or hands over a claim, which judges the claim's holder."""
+    return TableClaims(control_root=settings.registry_root, storage_options=settings.storage_options(), database=database)
 
 
 def resolve(ns: LanceNamespace, store: ClaimStore, segments: list[str]) -> ResolvedTable:
@@ -147,7 +162,7 @@ class DoorTable:
     def __init__(
         self,
         ns: LanceNamespace,
-        claims: ClaimStore,
+        claims: TableClaims,
         resolved: ResolvedTable,
         *,
         judge: BaseJudge,
@@ -196,8 +211,11 @@ class DoorTable:
             raise missing(f"table not found: {fga_ids.canonical_object_id(self.segments)}")
         return self._resolved.location
 
-    def require_held(self) -> None:
+    def require_held(self, *, trashed: bool | None = None) -> None:
         """Refuse the door's act unless the location's claim is the one the resolution read and its table is not in the trash.
+
+        ``trashed`` is the caller's own reading of whether a drop keeps the table, made on the transaction it holds, where
+        it holds one: a second read of the catalog's database would need a second connection inside that transaction.
 
         Raises:
             TableNotFoundError: The name named no table.
@@ -207,8 +225,19 @@ class DoorTable:
         now = location_claims.read(self._claims, location)
         if _etag(now) != _etag(self._resolved.claim):
             self._refuse(location)
-        if now is not None and kept_in_trash(self._claims, now.claim):
+        if now is None:
+            return
+        if self._may_be_trashed(now.claim) if trashed is None else trashed:
             self.require_named()
+
+    def _may_be_trashed(self, claim: LocationClaim) -> bool:
+        """Whether a drop may keep ``claim``'s table in the trash. While the catalog's database does not answer nobody
+        can tell, so the door asks the name instead, which the store answers: a read keeps working through the outage
+        (ADR 0230 §12), at one more describe."""
+        try:
+            return kept_in_trash(self._claims, claim)
+        except ServiceUnavailableError:
+            return True
 
     def require_named(self) -> None:
         """Refuse the door's act unless the name still resolves to the location, under the claim the resolution read.
@@ -391,7 +420,19 @@ class DoorTable:
         """
         return self._opened(open_resolved_dataset_unchecked, so, version=version, branch=branch)
 
-    def _opened(self, opener: _Open, so: StorageOptions, *, version: int | None, branch: str | None) -> lance.LanceDataset:
+    def open_within_a_transaction(self, so: StorageOptions, *, trashed: bool, branch: str | None = None) -> lance.LanceDataset:
+        """:meth:`open_unchecked` for a door holding a transaction on the catalog's database, which read on it whether a
+        drop keeps the table (``trashed``, :meth:`require_held`).
+
+        Raises:
+            TableNotFoundError: The name named no table.
+            TableChangedError: The table changed since the request's resolution.
+        """
+        return self._opened(open_resolved_dataset_unchecked, so, version=None, branch=branch, held=partial(self.require_held, trashed=trashed))
+
+    def _opened(
+        self, opener: _Open, so: StorageOptions, *, version: int | None, branch: str | None, held: Callable[[], None] | None = None
+    ) -> lance.LanceDataset:
         # Asked after the open: a claim unchanged since the resolution means no other table took the location in
         # between, so the handle holds the manifest of the table the router authorized. Asked when the open fails too,
         # since a table destroyed since its resolution fails the open first, and the change is what the caller needs.
@@ -399,7 +440,7 @@ class DoorTable:
         # so a branch a recoverable delete hid is refused here as the missing branch it lists as.
         if branch is not None and self.is_hidden(branch, so):
             raise TableBranchNotFoundError(f"branch {branch!r} not found")
-        return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), self.require_held)
+        return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), held or self.require_held)
 
     def hidden_branch(self, name: str) -> branch_trash.HiddenBranch | None:
         """What a recoverable delete recorded of the branch ``name`` ([[LH-429]]), or ``None`` when it kept nothing; a
@@ -661,7 +702,7 @@ def names_now(store: ClaimStore, records: list[TableRecord]) -> list[str | None]
     return [current_name(store, record.location, record.uuid) for record in records]
 
 
-def fence(ns: LanceNamespace, store: ClaimStore, table: ResolvedTable, *, holder: str, verb: str, token: str | None = None) -> DoorFence:
+def fence(ns: LanceNamespace, store: TableClaims, table: ResolvedTable, *, holder: str, verb: str, token: str | None = None) -> DoorFence:
     """Fence the claim ``table`` resolved to, before a door that removes ``holder`` from ``__manifest`` acts on it, under
     ``token`` where the door names one (a recoverable drop's id, which a judge of its outcome reads the fence by).
 
@@ -691,7 +732,7 @@ def fence(ns: LanceNamespace, store: ClaimStore, table: ResolvedTable, *, holder
     return DoorFence(location=table.location, token=token)
 
 
-def fence_listed(ns: LanceNamespace, store: ClaimStore, resolved: ResolvedTable, *, listed_uuid: str, verb: str) -> DoorFence | None:
+def fence_listed(ns: LanceNamespace, store: TableClaims, resolved: ResolvedTable, *, listed_uuid: str, verb: str, token: str) -> DoorFence | None:
     """Fence the claim of a table a cascade listed as ``listed_uuid``, on the resolution of its name the cascade made since.
 
     A cascade lists its subtree once and removes its tables one at a time, so each stands, and can be renamed, dropped
@@ -702,7 +743,7 @@ def fence_listed(ns: LanceNamespace, store: ClaimStore, resolved: ResolvedTable,
       it held, or by a rename, under which it lives on with every grant. It is not this cascade's to remove or to end.
     - the name named another table than the one listed: refused. That table took the name since the listing, so the
       cascade held it to no protection check.
-    - the name named the listed table: its claim is fenced under the ETag the resolution read (:func:`fence`), so a
+    - the name named the listed table: its claim is fenced under ``token``, the cascade's drop id, at the ETag the resolution read (:func:`fence`), so a
       rename landing afterwards answers 409 itself, and one that landed since the resolution answers this cascade 409.
 
     Raises:
@@ -716,22 +757,7 @@ def fence_listed(ns: LanceNamespace, store: ClaimStore, resolved: ResolvedTable,
     if resolved.uuid != listed_uuid:
         log.warning("cascade_refused_replaced_table", extra={"table": holder, "listed": listed_uuid, "found": resolved.uuid})
         raise ConcurrentModificationError(f"cannot {verb} {holder}: another table took its name while this request was being served; retry")
-    return fence(ns, store, resolved, holder=holder, verb=verb)
-
-
-def holds_fence(store: ClaimStore, fenced: DoorFence) -> bool:
-    """Whether the door that set ``fenced`` still holds it: its claim carries the fence's token with more than
-    ``location_claims.DOOR_MARGIN`` of its lease left, on the store's clock (:meth:`LocationClaim.fenced_by`). A door that
-    does not has lost its turn, and acts on nothing of the table: what it filed is the relay's to judge, which fences
-    the claim before it withdraws a record and stamps one only by a conditional replace of the record it judged.
-
-    Raises:
-        OSError: The store refused the read or did not answer.
-        ValueError: The claim is no claim.
-    """
-    found = location_claims.read(store, fenced.location)
-    now = location_claims.store_now(store, fenced.location)
-    return found is not None and found.claim.fenced_by(fenced.token, now, margin=location_claims.DOOR_MARGIN)
+    return fence(ns, store, resolved, holder=holder, verb=verb, token=token)
 
 
 def lift_fence(store: ClaimStore, fenced: DoorFence) -> None:
@@ -742,7 +768,7 @@ def lift_fence(store: ClaimStore, fenced: DoorFence) -> None:
         log.error("location_claim_fence_not_lifted", extra={"location": fenced.location, "error": str(exc)[:300]})
 
 
-def hand_over(ns: LanceNamespace, store: ClaimStore, source: ResolvedTable, *, table: str, segments: list[str], previous: str) -> DoorFence:
+def hand_over(ns: LanceNamespace, store: TableClaims, source: ResolvedTable, *, table: str, segments: list[str], previous: str) -> DoorFence:
     """Hand the claim ``source`` resolved to from ``previous`` to ``table``, fenced for this request, judging a stale
     holder against this namespace; the fence the rename then holds.
 
@@ -770,7 +796,7 @@ def hand_over(ns: LanceNamespace, store: ClaimStore, source: ResolvedTable, *, t
     return DoorFence(location=source.location, token=token)
 
 
-def holder_is_gone(ns: LanceNamespace, store: ClaimStore, claim: LocationClaim) -> bool:
+def holder_is_gone(ns: LanceNamespace, store: TableClaims, claim: LocationClaim) -> bool:
     """Whether ``claim``'s holder no longer resolves to the claimed location.
 
     A holder in the trash at that location is NOT gone: a recoverable drop keeps its location for the
@@ -790,18 +816,24 @@ def holder_is_gone(ns: LanceNamespace, store: ClaimStore, claim: LocationClaim) 
         return False
 
 
-def holder_stands(ns: LanceNamespace, store: ClaimStore, claim: LocationClaim) -> bool:
+def holder_stands(ns: LanceNamespace, store: TableClaims, claim: LocationClaim) -> bool:
     """Whether ``claim``'s holder still stands at the claimed location: it resolves there, or the trash keeps it there.
 
     :func:`holder_is_gone`'s judgement for a caller to whom "standing" is the irreversible answer: a read that fails
     raises, where :func:`holder_is_gone` answers it "not gone". A name whose namespace is gone resolves nowhere.
 
     Raises:
-        ServiceUnavailableError: The namespace backend could not be asked.
-        OSError: The trash record could not be read.
+        ServiceUnavailableError: The namespace backend could not be asked, or the catalog's database did not answer.
     """
-    if kept_in_trash(store, claim):
-        return True
+    return kept_in_trash(store, claim) or holder_resolves(ns, claim)
+
+
+def holder_resolves(ns: LanceNamespace, claim: LocationClaim) -> bool:
+    """Whether the name ``claim`` holds its location under resolves there. A name whose namespace is gone resolves nowhere.
+
+    Raises:
+        ServiceUnavailableError: The namespace backend could not be asked.
+    """
     try:
         described = native.call(ns, "describe_table", DescribeTableRequest(id=claim.segments))
     except TableNotFoundError, NamespaceNotFoundError:
@@ -809,20 +841,34 @@ def holder_stands(ns: LanceNamespace, store: ClaimStore, claim: LocationClaim) -
     return decoded_path(str(described.location or "")) == claim.location
 
 
-def kept_in_trash(store: ClaimStore, claim: LocationClaim) -> bool:
-    """Whether ``claim`` is kept for the trashed table its uuid names, which a recoverable drop left at this location.
+def kept_in_trash(store: TableClaims, claim: LocationClaim) -> bool:
+    """Whether ``claim`` is kept for the trashed table its uuid names, which a drop left at this location. Read from the
+    catalog's database on the caller's thread, which is never the event loop's: a claim is judged in the threadpool.
 
     Raises:
-        lakehouse.records.trash.UnreadableTrashRecordError: A record is filed for the uuid and cannot be read, so whether it
-            keeps the location is unknown.
-        OSError: The store failed the read.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    record = trash.get(store.control_root, store.storage_options, claim.uuid) if claim.uuid is not None else None
+    if claim.uuid is None:
+        return False
+    record = store.database.read_blocking(partial(trash.get, uuid=claim.uuid))
     return record is not None and decoded_path(record.location) == claim.location
 
 
+def marked_destroyed(store: TableClaims, claim: LocationClaim) -> bool:
+    """Whether ``claim`` is kept by a destroying drop's mark on the table its uuid names: bytes to delete, which no undrop
+    restores.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    if claim.uuid is None:
+        return False
+    record = store.database.read_blocking(partial(trash.get, uuid=claim.uuid))
+    return record is not None and record.is_residue and decoded_path(record.location) == claim.location
+
+
 def take(
-    ns: LanceNamespace, store: ClaimStore, location: str, *, table: str, segments: list[str], previous: str | None = None, token: str | None = None
+    ns: LanceNamespace, store: TableClaims, location: str, *, table: str, segments: list[str], previous: str | None = None, token: str | None = None
 ) -> LocationClaim:
     """:func:`lakehouse.records.location_claims.take` for a table that already exists, judging a stale holder against this namespace.
 
@@ -837,7 +883,7 @@ def take(
     )
 
 
-def claim_new_table(ns: LanceNamespace, store: ClaimStore, location: str, *, table: str, segments: list[str], table_uuid: str) -> LocationClaim:
+def claim_new_table(ns: LanceNamespace, store: TableClaims, location: str, *, table: str, segments: list[str], table_uuid: str) -> LocationClaim:
     """Make a table this request brings into being the holder of ``location``, under the uuid its door minted (ADR 0173 §2).
 
     The door mints ``table_uuid`` before the claim: a declaration because the location it declares is named after it
@@ -862,7 +908,7 @@ def claim_new_table(ns: LanceNamespace, store: ClaimStore, location: str, *, tab
     )
 
 
-def require_no_other_holder(ns: LanceNamespace, store: ClaimStore, location: str, *, table: str) -> None:
+def require_no_other_holder(ns: LanceNamespace, store: TableClaims, location: str, *, table: str) -> None:
     """Refuse destroying the bytes at ``location`` while its claim names ANOTHER table that still resolves to them.
 
     A destructive drop deletes the location, not the id: when another id holds it — an alias the doors

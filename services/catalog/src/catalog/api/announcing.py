@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Literal
-from uuid import UUID, uuid4, uuid7
+from uuid import UUID, uuid7
 
 from fastapi import Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -63,7 +63,6 @@ from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.signing_key import SigningKeyUnavailableError
 from lakehouse.problems.outage import store_refusal
 from lakehouse.records import location_claims, trash, warehouse_records
-from lakehouse.storage import conditional_records
 
 
 log = logging.getLogger(__name__)
@@ -98,10 +97,6 @@ def create_series() -> None:
     _unreadable.add(0)
 
 
-def _second(at: datetime) -> datetime:
-    return at.replace(microsecond=0)
-
-
 type GrantAction = Literal["grant_added", "grant_revoked"]
 #: A tuple's place in what a door filed: its object, relation and user.
 type TupleKey = tuple[str, str, str]
@@ -126,13 +121,8 @@ class FilingsSettled(BaseModel):
 
 
 class DropAtWorkError(Exception):
-    """A door is acting on the table a drop, a deregister or a cascade filed for, or a recoverable drop's own fence still
-    stands, so whether that door retired it is not yet the store's to tell: its filing stands for a later judgement."""
-
-
-class WithdrawalLeftError(DropAtWorkError):
-    """A recoverable drop did not detach its table, and its trash record is left for the relay to withdraw: the door
-    judging it may not fence the claim it has read."""
+    """A door is acting on the table a destroying drop, a deregister or a cascade filed for, so whether that door retired
+    it is not yet the store's to tell: its filing stands for a later judgement."""
 
 
 class _Read(BaseModel):
@@ -252,7 +242,6 @@ class Announcer:
             await self.publish(*await self._settled(filing, landed))
             ended |= {row.event.event_id for row, _ in filing.rows} - set(landed)
         filed_now = [_as_filed(a, reused) for a in announcements]
-        filed_at = await self._store_clock(filed_now)
         rows: list[tuple[OwedEvent, dict[str, object]]] = []
         filed: dict[str, _FiledAs] = {}
         for announcement in filed_now:
@@ -260,8 +249,7 @@ class Announcer:
             key = announcement_intents.identity(announcement)
             filed[key] = _FiledAs(announcement=announcement, event=sealed if isinstance(sealed, OwedEvent) else None, direct=sealed is DIRECT)
             if isinstance(sealed, OwedEvent):
-                stamp = filed_at if isinstance(announcement.evidence, Unregistered) else None
-                rows.append((sealed, Filed(door=door, target=target, identity=key, evidence=announcement.evidence, filed_at=stamp).model_dump(mode="json")))
+                rows.append((sealed, Filed(door=door, target=target, identity=key, evidence=announcement.evidence).model_dump(mode="json")))
         async with self._database.filing() as session:
             await events_owed.intend(session, filing_id, rows)
         sending = Filing(self, filing_id, reused=reused, filed=filed, ended=frozenset(ended))
@@ -276,18 +264,6 @@ class Announcer:
                 await events_owed.delete_filing(session, filing_id, event_ids=untried)
         except Exception as exc:  # noqa: BLE001 — after the change: an unsettled filing is the relay's to judge, never the request's failure
             log.warning("event_owed_filing_unsettled", extra={"filing": str(filing_id), "error": bounded(f"{type(exc).__name__}: {exc}")})
-
-    async def _store_clock(self, announcements: Sequence[Announcement]) -> datetime | None:
-        """The store's clock now, read off the claim of the first table an ``Unregistered`` evidence names, which a trash
-        record the store stamps since is ordered against; ``None`` where no evidence reads one.
-
-        Raises:
-            ServiceUnavailableError: The store did not answer.
-        """
-        located = next((a.evidence.location for a in announcements if isinstance(a.evidence, Unregistered)), None)
-        if located is None:
-            return None
-        return await self._read(partial(location_claims.store_now, table_claims.claim_store(self._settings), located))
 
     async def _seal(self, announcement: Announcement, *, naming: bool) -> OwedEvent | Direct | None:
         """``announcement``'s message signed and enveloped as its row keeps it; ``None`` where its lane is off, and
@@ -326,18 +302,15 @@ class Announcer:
             if filing.age_seconds < lease:
                 continue
             try:
-                # Judged without withdrawing a drop's trash record: that fences the claim this door has read.
-                left.append((filing, await self._landed_ids(filing, withdrawing=False)))
-            except WithdrawalLeftError:
-                continue
+                left.append((filing, await self._landed_ids(filing)))
             except DropAtWorkError as at_work:
                 # A drop on this door's own object whose fence may lapse at any moment: acting now, an undrop could
                 # restore the table its drop detached before that drop is told, and the drop would never be.
                 raise ConcurrentModificationError(f"{at_work}; retry once it has settled") from at_work
         return reused, left
 
-    async def _landed_ids(self, filing: _Read, *, withdrawing: bool = True) -> list[str]:
-        return [row.event.event_id for row, filed in filing.rows if await self.landed(filed.evidence, withdrawing=withdrawing, filed_at=filed.filed_at)]
+    async def _landed_ids(self, filing: _Read) -> list[str]:
+        return [row.event.event_id for row, filed in filing.rows if await self.landed(filed.evidence)]
 
     async def _settled(self, filing: _Read, landed: list[str]) -> list[OwedEvent]:
         """Mark the events ``landed`` of ``filing`` owed and delete the rest it still holds intended, in one transaction;
@@ -424,16 +397,12 @@ class Announcer:
         _unreadable.add(1)
         return 1
 
-    async def landed(self, evidence: Evidence, *, withdrawing: bool = True, filed_at: datetime | None = None) -> bool:
-        """Whether the change ``evidence`` names landed, as the store, OpenFGA or the catalog's database shows it. A
-        recoverable drop judged not to have detached its table has its trash record withdrawn (:meth:`_drop_landed`),
-        unless ``withdrawing`` is off. ``filed_at`` is the store's clock when the evidence was filed, which a trash
-        record written since is told by.
+    async def landed(self, evidence: Evidence) -> bool:
+        """Whether the change ``evidence`` names landed, as the store, OpenFGA or the catalog's database shows it.
 
         Raises:
             ServiceUnavailableError: The store, OpenFGA or the catalog's database did not answer.
-            trash.UnreadableTrashRecordError: A trash record is filed and is none, so it shows neither outcome.
-            DropAtWorkError: A drop's, a deregister's or a cascade's outcome cannot be told yet.
+            DropAtWorkError: A destroying drop's, a deregister's or a cascade's outcome cannot be told yet.
         """
         match evidence:
             case TupleGone() | TupleHeld():
@@ -445,7 +414,7 @@ class Announcer:
                 resolved = await self._resolver.table(evidence.segments)
                 return resolved.location is not None and resolved.uuid == evidence.uuid
             case Unregistered():
-                return await self._unregistered(evidence, filed_at=filed_at)
+                return await self._unregistered(evidence)
             case NamespaceResolves():
                 names_it = await self._resolver.namespace_uuid(evidence.segments) == evidence.uuid
                 return names_it if evidence.held else not names_it
@@ -464,62 +433,30 @@ class Announcer:
                 async with self._database.reading() as session:
                     return await roles.read_role(session, project, role) is None
             case TrashedUnder(uuid=uuid, attempt=drop):
-                return await self._drop_landed(uuid, drop, withdrawing=withdrawing)
+                return await self._drop_landed(uuid, drop)
 
-    async def _drop_landed(self, uuid: str, drop: str, *, withdrawing: bool) -> bool:
-        """Whether the recoverable drop ``drop`` detached the table ``uuid`` names.
+    async def _drop_landed(self, uuid: str, drop: str) -> bool:
+        """Whether the recoverable drop ``drop`` retired the object ``uuid`` names: its row is marked dropped by that drop.
 
-        Its trash record proves it once stamped (``trash.stamp_detached``), and no record of this drop's own disproves it.
-        A record of its own left unstamped (the drop ended between its record and its stamp) is judged from the claim on
-        the table's location: read, the holder it names resolved, read again unchanged. While a fence on it stands, a door
-        is at work and nothing is told. Every door that unregisters the table or moves it to another name (a rename, a
-        drop, a deregister, a cascade) writes the claim first, fencing it, and can only fence a table still registered.
-        An undrop may take the claim without writing it, since the claim already names the table, but an undrop only
-        makes the table resolve, which this judgement reads as not landed. So a claim still fenced by this drop, whose
-        holder names no such table, shows that nothing but this drop's detach unregistered the table: it is stamped, and
-        landed. Any other claim shows the table registered, or moved by a door that found it registered, after this drop
-        fenced it: the drop did not detach it, and its record, which would keep a live table out of maintenance and
-        answer for a drop that never happened, is withdrawn under a fence of the judge's own.
+        The mark is the drop's commit (ADR 0230 §1): one statement judged it, and a drop that stopped after it is
+        completed by the catalog (``catalog.api.owed_steps``), never undone. So the row decides alone, with no reading of
+        the store. A row an undrop or the purge has ended since shows no drop, as one a later drop marked shows another.
         """
-        store = table_claims.claim_store(self._settings)
-        root, so = store.control_root, store.storage_options
-        record = await self._read(partial(trash.get, root, so, uuid))
-        if record is None or record.drop != drop:
-            return False
-        if record.detached:
-            return True
-        first = await self._read(partial(location_claims.read, store, record.location))
-        if first is None or first.claim.uuid != uuid or first.claim.released_at is not None:
-            return await self._withdrawn(record, None, withdrawing=withdrawing)
-        holder = await self._resolver.table_now(first.claim.segments)
-        second = await self._read(partial(location_claims.read, store, record.location))
-        now = await self._read(partial(location_claims.store_now, store, record.location))
-        fence = second.claim.fence if second is not None else None
-        if second is None or second.etag != first.etag or (fence is not None and now - fence.at < location_claims.LEASE):
-            raise DropAtWorkError(f"a door is at work on table {uuid}")
-        if (holder.location is None or holder.uuid != uuid) and fence is not None and fence.token == drop:
-            if not await self._read(partial(trash.stamp_detached, root, so, record)):
-                raise DropAtWorkError(f"the trash record of table {uuid} changed while it was judged")
-            return True
-        return await self._withdrawn(record, second, withdrawing=withdrawing)
+        async with self._database.reading() as session:
+            record = await trash.get(session, uuid)
+        return record is not None and record.drop == drop
 
-    async def _unregistered(self, evidence: Unregistered, *, filed_at: datetime | None) -> bool:
-        """Whether the table ``evidence`` names is registered under no name, and kept by the trash, by a record written no
-        earlier than ``filed_at``, only where its door retires a table into it.
-
-        The record is ordered against the filing by the store's own clock on both (the record's stamp, and the store's
-        clock the door read as it filed), never by a pod's clock or the database's (``dropped_at``
-        is the dropping pod's): a record written before the filing is a stale one a live table carried, which neither
-        shows nor refutes this door's retire. The stamp is the record's last write, so a stale record rewritten since
-        the filing reads as written since; the trash release's wait for the relay notes nothing on it for that reason.
-        With no ``filed_at`` every record counts.
+    async def _unregistered(self, evidence: Unregistered) -> bool:
+        """Whether the table ``evidence`` names is registered under no name and no recoverable drop keeps it.
 
         The claim on its location is read, the door's name and the name the claim holds the table under resolved, and
         the claim read again unchanged: a rename hands the claim over, fenced, before its destination is registered, so
-        a claim that changed or carries a fence within its lease shows a door at work, and nothing is told yet.
+        a claim that changed or carries a fence within its lease shows a door at work, and nothing is told yet. A table a
+        recoverable drop keeps was retired by that drop and not by a door that destroys or detaches, whose own retiring
+        leaves no row, or a residue's.
 
         Raises:
-            DropAtWorkError: A door is acting on the table's location.
+            DropAtWorkError: A door is acting on the table's location, or a drop's detach is still owed on its row.
         """
         store = table_claims.claim_store(self._settings)
         first = await self._read(partial(location_claims.read, store, evidence.location))
@@ -534,42 +471,12 @@ class Announcer:
         now = await self._read(partial(location_claims.store_now, store, evidence.location))
         if (first.etag if first else None) != (second.etag if second else None) or (second is not None and second.claim.fenced_against(None, now)):
             raise DropAtWorkError(f"a door is at work on table {evidence.uuid}")
-        at = trash.key(evidence.uuid)
-        stored = (await self._read(partial(conditional_records.read_json_at, store.control_root, store.storage_options, at))).stored
-        kept = trash.read(stored.record, at=at) if stored is not None else None
-        # Whole seconds on both sides: a GET answers the record's stamp to the second, and the clock the door read as it
-        # filed may be finer, so a record written in the filing's own second would otherwise sort before it. A tie counts as written since: that
-        # can lose a dead door's event, never send a false one.
-        since = stored is not None and kept is not None and not kept.is_residue and (filed_at is None or _second(stored.modified) >= _second(filed_at))
-        return since == evidence.trashed
-
-    async def _withdrawn(self, record: trash.TrashRecord, claim: location_claims.ClaimRead | None, *, withdrawing: bool) -> bool:
-        """Withdraw ``record``, which a drop that never detached its table filed, under a fence on ``claim`` taken as read;
-        ``False``, the drop not landed.
-
-        Raises:
-            DropAtWorkError: ``withdrawing`` is off, or the claim or the record changed since it was read.
-        """
-        if not withdrawing:
-            raise WithdrawalLeftError(f"the trash record of table {record.uuid} is left for the relay to withdraw")
-        store = table_claims.claim_store(self._settings)
-        fenced = table_claims.DoorFence(location=record.location, token=uuid4().hex)
-        if claim is not None:
-            table, segments = claim.claim.table, claim.claim.segments
-            fencing = partial(location_claims.fence, store, record.location, claim, table=table, segments=segments, token=fenced.token, is_gone=lambda _: False)
-            try:
-                await self._read(fencing)
-            except location_claims.LocationHeldError, location_claims.ClaimChangedError:
-                raise DropAtWorkError(f"the claim of table {record.uuid} changed while it was judged") from None
-        try:
-            withdrawn = await self._read(partial(trash.withdraw, store.control_root, store.storage_options, record, claims=store, token=fenced.token))
-        finally:
-            if claim is not None:
-                await run_in_threadpool(table_claims.lift_fence, store, fenced)
-        if not withdrawn:
-            raise DropAtWorkError(f"the trash record of table {record.uuid} changed while it was judged")
-        log.warning("drop_withdrawn", extra={"uuid": record.uuid, "drop": record.drop, "reason": "the drop never detached its table"})
-        return False
+        async with self._database.reading() as session:
+            record = await trash.get(session, evidence.uuid)
+        if record is not None and record.owed_step == "drop":
+            # A drop marked the table and its detach is still owed: the catalog completes it, and the table is told then.
+            raise DropAtWorkError(f"the drop of table {evidence.uuid} is still to be completed")
+        return record is None or record.is_residue
 
     async def _read[T](self, read: Callable[[], T]) -> T:
         try:

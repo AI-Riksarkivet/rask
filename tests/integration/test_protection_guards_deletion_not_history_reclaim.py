@@ -18,8 +18,10 @@ the catalog's own door and read back through the catalog's doors; the rows an en
 database as its superuser.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import httpx
 import psycopg
 import pyarrow as pa
 import pytest
@@ -28,6 +30,7 @@ from fastapi.testclient import TestClient
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.postgres_server import PostgresDatabase
 
 
@@ -193,3 +196,57 @@ def test_a_protected_table_serves_the_door_that_reclaims_its_history(
 
     assert answer.status_code == 200, f"{door} refused a protected table: {answer.status_code} {answer.text}"
     assert _history(protected) == left
+
+
+@pytest.fixture
+def recoverable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drops kept for a week, and the catalog's pool at two connections, for two requests held at once."""
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
+    monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("first", "answers", "left"),
+    [
+        pytest.param("drop", {"drop": (200, None), "protection": (409, 14)}, (None, False, True), id="the-drop-first"),
+        pytest.param("protection", {"protection": (200, None), "drop": (409, 19)}, ("stands", True, False), id="the-protection-first"),
+    ],
+)
+def test_a_protection_and_a_drop_racing_on_one_table_never_leave_a_protected_table_dropped(  # noqa: PLR0913 — the race and what it leaves
+    recoverable: None,
+    estate: TestClient,
+    catalog_database: PostgresDatabase,
+    first: str,
+    answers: dict[str, tuple[int, int | None]],
+    left: tuple[str | None, bool, bool],
+) -> None:
+    """The drop's mark and the arming are one statement each on the table's row, so whichever the database takes first
+    decides the other: a protection armed first refuses the drop, and a drop marked first refuses the arming, which
+    would otherwise answer protected for a table in the trash. Both requests are real, each held on the row until the
+    database reports it waiting, and let go in the order the case names."""
+    uuid = _standing(estate, "table", TABLE)
+    # The table's row, written by an arming and cleared again, for the test's own connection to hold.
+    _arm(estate, "table", TABLE)
+    assert estate.post(f"/management/v1/table/{TABLE}/protection", json={"protected": False}).status_code == 200
+    doors = {
+        "drop": lambda: estate.post(f"/v1/table/{TABLE}/drop", json={}),
+        "protection": lambda: estate.post(f"/management/v1/table/{TABLE}/protection", json={"protected": True}),
+    }
+    second = next(door for door in doors if door != first)
+    with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
+        holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (uuid,))
+        asked: dict[str, Any] = {first: pool.submit(doors[first])}
+        until_waiting_on_a_lock(catalog_database, 1, unless=asked[first].done)
+        asked[second] = pool.submit(doors[second])
+        until_waiting_on_a_lock(catalog_database, 2, unless=lambda: asked[first].done() or asked[second].done())
+        holder.commit()
+        answered: dict[str, httpx.Response] = {door: answer.result(timeout=60) for door, answer in asked.items()}
+
+    assert {door: (answer.status_code, answer.json().get("code")) for door, answer in answered.items()} == answers, {
+        door: answer.text for door, answer in answered.items()
+    }
+    with psycopg.connect(catalog_database.url) as connection:
+        row = connection.execute("SELECT protected, dropped_at IS NOT NULL FROM rask.governed_objects WHERE object_uuid = %s", (uuid,)).fetchone()
+    standing = "stands" if _standing(estate, "table", TABLE) == uuid else None
+    assert (standing, *(row or ())) == left

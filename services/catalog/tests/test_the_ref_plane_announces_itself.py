@@ -39,12 +39,14 @@ from catalog.api.v1.endpoints import branches as branch_door
 from catalog.api.v1.endpoints import tags as tag_door
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -63,12 +65,22 @@ def _table() -> pa.Table:
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, a runtime-only type
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace, a runtime-only type
     root = str(tmp_path / "data")
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE[:-1], properties=with_minted_uuid(None)))
     registry = BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
-    create_table(namespace, StorageOptions(), TABLE, table=_table(), root=root, mode="create", registry=registry, holder=TABLE_PATH)
+    create_table(
+        namespace,
+        StorageOptions(),
+        TABLE,
+        table=_table(),
+        root=root,
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder=TABLE_PATH,
+    )
     return namespace
 
 

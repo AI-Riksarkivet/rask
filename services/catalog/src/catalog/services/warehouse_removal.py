@@ -8,6 +8,7 @@ or a grant.
 import logging
 from contextlib import suppress
 from functools import partial
+from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -78,7 +79,7 @@ class NamespaceSubtree(BaseModel):
         return [*self.descendants, *own]
 
 
-async def detach_table(ns: LanceNamespace, settings: CatalogStore, segments: list[str], *, purge: bool, table_uuid: str) -> bool:
+async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Database, *, segments: list[str], purge: bool, table_uuid: str) -> bool:
     """Detach one table the cascade listed from the catalog, its bytes left in place; ``False`` for one it did not detach.
 
     DETACH, NOT DROP: the warehouse's delete takes bytes only on ``?purge_bucket=true``, and that holds for the tables in its
@@ -102,9 +103,9 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, segments: lis
     """
     canonical = fga_ids.canonical_object_id(segments)
     registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
-    claims = table_claims.claim_store(settings)
+    claims = table_claims.judged_claims(settings, database)
     resolved = await run_in_threadpool(table_claims.resolve, ns, claims, segments)
-    fenced = await run_in_threadpool(partial(table_claims.fence_listed, ns, claims, resolved, listed_uuid=table_uuid, verb="deregister"))
+    fenced = await run_in_threadpool(partial(table_claims.fence_listed, ns, claims, resolved, listed_uuid=table_uuid, verb="deregister", token=uuid4().hex))
     if fenced is None:
         return False
     try:
@@ -214,15 +215,13 @@ async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[Namesp
 
 async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
     """End what one trashed object kept for an undrop besides its grants, as the trash's own ending does
-    (:func:`lakehouse.records.trash.end`): its records, a table's claim and base record, then its record.
+    (:func:`catalog.services.object_endings.end_what_it_keeps`): its records, a table's claim and base record, then its row.
 
     A purge deletes a trashed table's data directories before its base record ([[LH-286]]): they are on approved bases,
     which the bucket purge does not reach, and nothing names them once the record is gone. Without one the bytes stay,
-    as the bucket does, where a later register can attach them again. A record that keeps no uuid is filed under none,
-    so nothing of it can be ended.
+    as the bucket does, where a later register can attach them again.
     """
-    if (uuid := entry.uuid) is None:
-        return
+    uuid = entry.uuid
     so = settings.storage_options()
     if purge and (location := entry.location):
         registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=so)

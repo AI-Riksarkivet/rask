@@ -493,7 +493,7 @@ def note_trash_refusal(kind: TrashKind, uuid: str, settings: MaintenanceCatalogD
     """Have the catalog note maintenance's own refusal on the trash record, and return the record's new attempt count.
 
     The note is ``reason`` as a note takes it (:func:`_as_note`): a reason of any length is noted, so a record refused
-    for a long one is counted like any other and sorts behind the records that move (``purge.drain_order``).
+    for a long one is counted like any other and sorts behind the records that move (`lakehouse.records.trash.due_for_purge`).
 
     Raises:
         VendingNotDirect: No catalog door is configured.

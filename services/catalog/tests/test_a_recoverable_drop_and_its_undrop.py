@@ -1,20 +1,19 @@
 """The recoverable drop and its undrop on the TABLE and NAMESPACE rungs (#75, #96).
 
-With a grace period a drop detaches its object rather than destroying it, files a trash record its undrop acts on, and
-keeps the owner's grants for that undrop; ``purge=true`` destroys at once and files none. A recoverable cascade never
-issues the destructive native call, since a record pointing at bytes that call deleted would be a lie, and its undrop
-rebuilds the subtree parents first. A trash record's reads refuse a record they cannot act on by the key it is filed
-under, and never read it as absent.
+With a grace period a drop detaches its object rather than destroying it, marks its row in the catalog's database dropped
+for its undrop to act on, and keeps the owner's grants for that undrop; ``purge=true`` destroys at once and leaves no row.
+A recoverable cascade never issues the destructive native call, since a row pointing at bytes that call deleted would
+be a lie, and its undrop rebuilds the subtree parents first.
 
-Registry round-trips against a LOCAL filesystem control root (the real store primitive, no mocks); the native namespace
-is a recording stand-in, so a test asserts which native calls a door made. The deletion protection these doors consult
+The rows are the real database's and the claims a LOCAL filesystem control root's; the native namespace is a recording
+stand-in, so a test asserts which native calls a door made. The deletion protection these doors consult
 is a row of the catalog's database, pinned over HTTP by `tests/integration/test_protection_guards_deletion_not_history_reclaim.py`.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from lance_namespace import (
@@ -41,9 +40,11 @@ from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.app_state import app_holding
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
+from tests.postgres_server import PostgresDatabase
 from tests.unit.named_resolver import door_resolver
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
@@ -171,106 +172,6 @@ def _drop_table(settings: Settings, ns: Any) -> Any:
 # ---------------------------------------------------------------- #75 trash / undrop
 
 
-def test_expired_selects_only_past_deadlines_and_never_deletes() -> None:
-    """``expired`` is a SELECTION. It is the report half of a reclaimer whose false positive costs a
-    table someone was still inside their window to recover."""
-    from datetime import UTC, datetime, timedelta
-
-    from lakehouse.records import trash
-
-    now = datetime(2026, 8, 4, 12, 0, tzinfo=UTC)
-    fresh = trash.make_record("ns$fresh", uuid=_uuid("ns$fresh"), location="s3://b/fresh", dropped_by="u", grace_days=7, now=now)
-    old = trash.make_record("ns$old", uuid=_uuid("ns$old"), location="s3://b/old", dropped_by="u", grace_days=7, now=now - timedelta(days=30))
-    due = trash.expired([fresh, old], now=now)
-    assert [r.id for r in due] == ["ns$old"]
-    assert trash.read({"expires_at": "2000-01-01T00:00:00"}, at="a record of this test's").past_deadline(), "a stamp written without an offset is read as UTC"
-
-
-def test_a_record_that_is_no_trash_record_is_refused_by_its_key_and_never_read_as_absent(tmp_path: Any) -> None:
-    """A record whose name is not text cannot be acted on. Every read a caller decides from refuses it by the key it is
-    filed under, so its object is never taken for gone (a location's claim is handed on only when no record keeps it);
-    the listing that feeds a report leaves it out and says so."""
-    from lakehouse.records import trash
-    from tests import seeding
-
-    root, options, uuid = str(tmp_path), StorageOptions(), "5d0a6c0e-7c1b-4e0a-9f4e-3b1f6f0c2a55"
-    seeding.put_trash(root, options, {"id": ["not", "text"], "uuid": uuid, "location": "s3://bucket/t"})
-    refused: list[str] = []
-
-    for read in (lambda: trash.get(root, options, uuid), lambda: trash.every_record(root, options), lambda: trash.named(root, options, "w$t")):
-        with pytest.raises(trash.UnreadableTrashRecordError) as raised:
-            read()
-        refused.append(str(raised.value))
-
-    assert all(trash.key(uuid) in message for message in refused), refused
-    assert (trash.keeps(root, options, uuid), trash.list_all(root, options)) == (True, [])
-
-
-def test_a_record_whose_body_is_json_null_is_refused_and_never_read_as_absent(tmp_path: Any) -> None:
-    """A body of ``null`` is a record that is filed and holds nothing, not a key nothing is filed under: the read a caller
-    decides from refuses it, as it does any body that is no object, and agrees with the presence check."""
-    from pathlib import Path
-
-    from lakehouse.records import trash
-
-    root, options, uuid = str(tmp_path), StorageOptions(), "5d0a6c0e-7c1b-4e0a-9f4e-3b1f6f0c2a57"
-    filed = Path(root) / trash.key(uuid)
-    filed.parent.mkdir(parents=True)
-    filed.write_text("null")
-
-    with pytest.raises(trash.UnreadableTrashRecordError, match="not a JSON object"):
-        trash.get(root, options, uuid)
-    assert trash.keeps(root, options, uuid)
-
-
-def test_a_record_is_read_whatever_its_bookkeeping_holds(tmp_path: Any) -> None:
-    """Who dropped it and why the purge last declined it decide nothing, so a record that holds neither as written is
-    still the record of its object: read as dropped by nobody known and never refused."""
-    from lakehouse.records import trash
-    from tests import seeding
-
-    root, options, uuid = str(tmp_path), StorageOptions(), "5d0a6c0e-7c1b-4e0a-9f4e-3b1f6f0c2a56"
-    seeding.put_trash(root, options, {"id": "w$t", "uuid": uuid, "location": "s3://bucket/t/", "dropped_by": None, "last_refusal": "once", "attempts": True})
-
-    record = trash.get(root, options, uuid)
-
-    assert record is not None
-    assert (record.id, record.location, record.dropped_by, record.last_refusal, record.attempts) == ("w$t", "s3://bucket/t", "anonymous", None, None)
-    # Whatever a drop files reads back as itself, so a judge comparing what is stored with what was filed finds it.
-    kinds: list[tuple[trash.TrashKind, dict[str, str] | None]] = [("table", None), ("namespace", {"rask.requires_run": "true"})]
-    filed = [
-        trash.make_record(
-            "w$t",
-            uuid=uuid,
-            location=location,
-            dropped_by=by,
-            grace_days=1.5,
-            kind=kind,
-            properties=props,
-            namespace_uuid=parent,
-            cascade=parent,
-            residue=residue,
-            drop=drop,
-        )
-        for location in ("", "s3://bucket/t/")
-        for by in (None, "user:alice")
-        for kind, props in kinds
-        for parent in (None, uuid)
-        for residue in (False, True)
-        for drop in (None, "0" * 32)
-    ]
-    assert [trash.read(made.stored(), at="a record of this test's") for made in filed] == filed
-    assert all(trash.read(made.model_copy(update={"detached": True}).stored(), at="a record of this test's").detached for made in filed)
-
-
-def test_an_undated_or_unparseable_record_is_not_expired() -> None:
-    """ "We do not know when this expires" must read as "not yet" — the same fail-toward-not-deleting
-    stance the sweep takes when the policy registry is unreadable."""
-    from lakehouse.records import trash
-
-    assert trash.expired([trash.read(held, at="a record of this test's") for held in ({"id": "a"}, {"id": "b", "expires_at": "not-a-date"})]) == []
-
-
 class _TrashableNamespace(_RecordingNamespace):
     """Adds the describe/deregister/register trio the #75 drop→undrop path drives."""
 
@@ -283,10 +184,8 @@ class _TrashableNamespace(_RecordingNamespace):
         return RegisterTableResponse(location=request.location)
 
 
-def test_purge_true_still_destroys_immediately(tmp_path: Any) -> None:
+def test_purge_true_still_destroys_immediately(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     """The explicit opt-out: a caller who means 'destroy the bytes now' says so, and no trash is filed."""
-    from lakehouse.records import trash
-
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _TrashableNamespace()
     from catalog.api.v1.endpoints import tables as t_ep
@@ -307,7 +206,7 @@ def test_purge_true_still_destroys_immediately(tmp_path: Any) -> None:
         )
     )
     assert "deregister_table" in ns.calls
-    assert trash.list_all(settings.registry_root, settings.storage_options()) == []
+    assert seeding.trashed(catalog_database.url) == []
 
 
 def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -318,8 +217,9 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _TrashableNamespace()
     with pytest.raises(TableNotFoundError, match="no recoverable drop"):
-        asyncio.run(
-            t_ep.undrop_table(
+        _with_database(
+            lambda database: t_ep.undrop_table(
+                database=database,
                 id="bronze$gone",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
@@ -328,7 +228,7 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
                 token=None,
                 announcer=unfiled(NoControl()),
                 uuids=NO_OBJECT_UUIDS,
-                resolver=_resolver(settings, ns, monkeypatch),
+                resolver=_resolver(settings, ns, monkeypatch, database=database),
             )
         )
 
@@ -412,13 +312,11 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, *, purge: bool = False)
     )
 
 
-def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child(tmp_path: Any) -> None:
+def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     """#96's whole content. A trash record pointing at bytes the native cascade deleted would be a
     lie, so with a grace period the cascade must never issue the destructive native call: tables are
     DEREGISTERED (bytes stay), namespaces emptied then dropped plainly, and every destroyed object —
     both tables, both namespaces — has a trash record undrop can act on."""
-    from lakehouse.records import trash
-
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns)
@@ -432,45 +330,51 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     assert drops == ["drop_namespace:bronze$inner:restrict", "drop_namespace:bronze:restrict"]
     assert ns.calls.index("deregister_table:bronze$inner$t2") < ns.calls.index(drops[0])
 
-    filed = {(record.kind, record.id): record for record in trash.list_all(settings.registry_root, settings.storage_options())}
+    filed = {(row["kind"], row["dropped_as"]): row for row in seeding.trashed(catalog_database.url)}
     assert sorted(filed) == [("namespace", "bronze"), ("namespace", "bronze$inner"), ("table", "bronze$inner$t2"), ("table", "bronze$pages")]
-    assert filed[("table", "bronze$pages")].location == _location(["bronze", "pages"])
-    # Each record is its object's, and names the cascade that filed it by the dropped namespace's uuid.
-    assert {key: (record.uuid, record.cascade) for key, record in filed.items()} == {(kind, name): (_uuid(name), _uuid("bronze")) for kind, name in filed}
+    assert filed[("table", "bronze$pages")]["location"] == _location(["bronze", "pages"])
+    # Each row is its object's, names the cascade that dropped it by the dropped namespace's uuid, and owes no step.
+    assert {key: (str(row["object_uuid"]), str(row["cascade"]), row["owed_step"]) for key, row in filed.items()} == {
+        (kind, name): (_uuid(name), _uuid("bronze"), None) for kind, name in filed
+    }
 
 
-def test_cascade_purge_true_destroys_and_files_nothing(tmp_path: Any) -> None:
+def test_cascade_purge_true_destroys_and_files_nothing(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     """The explicit opt-out, same word as the table door: purge means destroy the bytes now, with no trash record.
 
     It destroys BOTTOM-UP rather than forwarding `behavior=Cascade`: the `dir` backend the chart runs
     does not implement the native cascade at all (#117). Which bytes a destroy deletes is pinned over moto
     (`tests/integration/test_moto_s3.py::test_a_destructive_drop_leaves_no_byte_of_the_table_at_its_location`).
     """
-    from lakehouse.records import trash
-
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns, purge=True)
     assert "drop_namespace:bronze:restrict" in ns.calls  # the root, once every child is gone
     assert not any(c.endswith(":cascade") for c in ns.calls)
     # Each table's row goes by deregister, and a residue record lives only while its bytes are deleted ([[LH-532]]).
-    assert trash.list_all(settings.registry_root, settings.storage_options()) == [], "a destructive cascade left a trash record behind it"
+    assert seeding.trashed(catalog_database.url) == [], "a destructive cascade left a trash record behind it"
 
 
-def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     """The plural undrop: namespaces shallowest-first, then every table re-registered at its old id
-    from the RELATIVE location form (#75's dir-backend lesson), and the records cleared."""
+    from the RELATIVE location form (#75's dir-backend lesson), and the records cleared. It restores what its own
+    cascade dropped: a row an earlier cascade of the same namespace left in the trash is not gathered into it."""
     from catalog.api.v1.endpoints import namespaces as n_ep
-    from lakehouse.records import trash
 
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns)
     ns.calls.clear()
+    root = next(row for row in seeding.trashed(catalog_database.url) if row["dropped_as"] == "bronze")
+    earlier = str(uuid4())
+    seeding.put_trash(
+        catalog_database.url, earlier, name="bronze$earlier", cascade=root["cascade"], drop_id="an-earlier-cascade", location="bronze_earlier.lance"
+    )
 
     async def _undropped() -> None:
         async with opened_catalog_database() as database:
             await n_ep.undrop_namespace(
+                database=database,
                 id="bronze",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
@@ -488,7 +392,8 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
     assert "register_table:bronze_pages.lance" in ns.calls
     assert "register_table:bronze_inner_t2.lance" in ns.calls
     assert ns.calls.index(creates[1]) < ns.calls.index("register_table:bronze_inner_t2.lance")
-    assert trash.list_all(settings.registry_root, settings.storage_options()) == [], "a recovered record must be cleared"
+    assert "register_table:bronze_earlier.lance" not in ns.calls
+    assert [row["object_uuid"] for row in seeding.trashed(catalog_database.url)] == [UUID(earlier)], "a recovered record must be cleared"
 
 
 def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,8 +404,9 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()  # structural stand-in, same as every door test here
     with pytest.raises(NamespaceNotFoundError, match="no recoverable drop"):
-        asyncio.run(
-            n_ep.undrop_namespace(
+        _with_database(
+            lambda database: n_ep.undrop_namespace(
+                database=database,
                 id="bronze",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,
@@ -508,7 +414,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
                 settings=settings,
                 token=None,
                 announcer=unfiled(NoControl()),
-                resolver=_resolver(settings, ns, monkeypatch),
+                resolver=_resolver(settings, ns, monkeypatch, database=database),
             )
         )
 
@@ -519,18 +425,11 @@ def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: 
 
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
-    assert asyncio.run(n_ep.namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch))) == []
+
+    def _tasks() -> Any:  # noqa: ANN401 — the door's own answer
+        return _with_database(lambda database: n_ep.namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch, database=database)))
+
+    assert _tasks() == []
     _drop_namespace_cascade(settings, ns)
-    entries = asyncio.run(n_ep.namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch)))
+    entries = _tasks()
     assert [entry.uuid for entry in entries] == [_uuid("bronze")] and entries[0].expires_at, "the undrop deadline is invisible"
-
-
-def test_trash_kinds_do_not_collide(tmp_path: Any) -> None:
-    """A namespace and a table sharing a canonical id are separate trash records."""
-    from lakehouse.records import trash
-
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    trash.put(settings.registry_root, so, trash.make_record("bronze", uuid=_uuid("bronze"), location="s3://b/t", dropped_by="u", grace_days=7))
-    assert trash.get(settings.registry_root, so, _uuid("bronze"), kind="namespace") is None
-    assert trash.get(settings.registry_root, so, _uuid("bronze")) is not None

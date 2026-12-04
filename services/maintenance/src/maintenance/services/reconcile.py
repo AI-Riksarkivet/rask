@@ -49,9 +49,9 @@ from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import control_prefixes, location_claims, record_store, trash
+from lakehouse.records import control_prefixes, location_claims, trash
 from lakehouse.records.project_records import ProjectRecord, standing_projects
-from lakehouse.records.trash import TrashKind, TrashRecord, UnreadableTrashRecordError
+from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, standing_warehouses
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
@@ -68,8 +68,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: Trash records are keyed `<kind>/<id>` UNDER this prefix, so the listing is recursive by nature.
-_TRASH_PREFIX = control_prefixes.TRASH
 
 #: The namespace spec's own object index, one per root: ``object_id``/``object_type`` rows recording
 #: every namespace and table. It is the ONLY place a namespace exists — namespaces are not directories
@@ -329,50 +327,6 @@ async def _read_blocking[T](source: str, fn: Callable[..., T], *args: Any, **kwa
     Forwards keywords as well as positionals so the readers it drives can declare their ambiguous
     parameters keyword-only (MAINT-16) instead of being forced positional by this seam."""
     return await _read_async(source, run_in_threadpool(fn, *args, **kwargs))
-
-
-def _list_json_records(
-    root: str,
-    storage_options: StorageOptions,
-    *,
-    prefix: str,
-    required: tuple[str, ...],
-    non_empty: tuple[str, ...] = (),
-) -> tuple[list[dict[str, str]], list[str]]:
-    """Every readable JSON record directly under ``<root>/<prefix>``, plus a reason per record SKIPPED.
-
-    Read through the registries' one listing (:func:`lakehouse.records.record_store.read_listing`): non-recursive, so
-    ``_warehouses`` does not swallow ``_warehouses/bucket-claims``, and a record deleted between the listing and its
-    read is no record, so a trash record purged or undropped mid-scan leaves the scan whole. A record that is there and
-    cannot be read as one is REPORTED, never merely survived: it is a tenant this scan cannot see, and a category
-    computed without it may name a live object as drift.
-
-    PRESENT AND EMPTY IS NOT MISSING, and the two rules are separate because the trash registry needs
-    both at once. ``required`` asks only that the key EXIST; ``non_empty`` additionally asks that it
-    carry a value. A namespace trash record is written with ``location=""`` deliberately — a namespace
-    is not a directory and owns no bytes — while its ``id`` is its identity and an empty one names
-    nothing. A single truthiness test cannot express that, and the cost of getting it wrong is not
-    cosmetic: every skip becomes an `IncompleteScan`, and `purge.py::report_is_clean` refuses to
-    certify an estate with ANY incomplete entry, so correctly-written records disable the reclaimer.
-
-    Raises:
-        OSError: The store did not answer the listing or a record's read. The caller reports the source unavailable:
-            skipped as one unreadable record, an outage would read as a corrupt record, which no retry mends.
-    """
-    listing = record_store.read_listing(root, storage_options, prefix, event="reconcile_record")
-    records: list[dict[str, str]] = []
-    skipped = [f"{path} cannot be read as a record" for path in listing.unreadable]
-    for path, record in listing.records:
-        if absent := [key for key in required if key not in record]:
-            skipped.append(f"{path} is missing {absent}")
-        elif blank := [key for key in non_empty if not record.get(key)]:
-            # NAMED SEPARATELY from an absent key: "present but blank" and "not there at all" are
-            # different defects at the writer, and an operator chasing one should not be handed the
-            # other's wording.
-            skipped.append(f"{path} carries an empty {blank}")
-        else:
-            records.append(record)
-    return records, skipped
 
 
 def _top_level_namespaces(root: str, storage_options: StorageOptions) -> list[str]:
@@ -743,33 +697,6 @@ async def _fga_source(sources: Sources, grants: GrantCensusReader | None) -> tup
     return census, None
 
 
-async def _registry_source(
-    sources: Sources,
-    *,
-    source_name: str,
-    control_root: str,
-    storage_options: StorageOptions,
-    prefix: str,
-    required: tuple[str, ...],
-    non_empty: tuple[str, ...] = (),
-) -> tuple[list[dict[str, str]] | None, str | None]:
-    """One registry listing, folding its per-record skips into ``sources.incomplete``.
-
-    Keyword-only past ``sources``: three of its five inputs are ``str`` and two of those are a ROOT and
-    a PREFIX, which a positional call site cannot distinguish and which silently list the wrong place
-    when swapped (MAINT-16).
-
-    ``non_empty`` is forwarded rather than interpreted — see :func:`_list_json_records` for why a
-    present-but-blank field is a different fact from an absent one.
-    """
-    listing, error = await _read_blocking(source_name, _list_json_records, control_root, storage_options, prefix=prefix, required=required, non_empty=non_empty)
-    if listing is None:
-        return None, error
-    records, skipped = listing
-    sources.incomplete.extend(IncompleteScan(source=source_name, reason=reason) for reason in skipped)
-    return records, None
-
-
 async def _registry_rows[T](source: str, database: Database, read: Callable[[AsyncSession], Awaitable[T]]) -> tuple[T | None, str | None]:
     """The rows ``read`` answers from the catalog's database, or why not: a registry the database did not answer
     degrades the categories that read it and no others."""
@@ -779,32 +706,6 @@ async def _registry_rows[T](source: str, database: Database, read: Callable[[Asy
             return await read(session)
 
     return await _read_async(source, rows())
-
-
-async def _trash_source(sources: Sources, *, control_root: str, storage_options: StorageOptions) -> tuple[list[TrashRecord] | None, str | None]:
-    """The trash listing as records, a record that is none of them folded into ``sources.incomplete`` beside the skips
-    the listing itself reports."""
-    listed, error = await _registry_source(
-        sources,
-        source_name="registry:trash",
-        control_root=control_root,
-        storage_options=storage_options,
-        prefix=_TRASH_PREFIX,
-        # `location` must EXIST; only `id` must carry a value. A namespace trash record's
-        # location is deliberately "" (see `namespaces.py`'s cascade write) and ten of them were
-        # reported as malformed on every tick, which blocked the trash purge outright.
-        required=("id", "location"),
-        non_empty=("id",),
-    )
-    if listed is None:
-        return None, error
-    records: list[TrashRecord] = []
-    for raw in listed:
-        try:
-            records.append(trash.read(raw, at=f"{_TRASH_PREFIX} ({raw.get('id')})"))
-        except UnreadableTrashRecordError as exc:
-            sources.incomplete.append(IncompleteScan(source="registry:trash", reason=str(exc)))
-    return records, None
 
 
 async def _bucket_source(sources: Sources, bucket_client: Any) -> tuple[list[str] | None, str | None]:
@@ -848,7 +749,7 @@ async def load_sources(
         _registry_rows("registry:projects", database, standing_projects),
         _registry_rows("registry:warehouses", database, standing_warehouses),
         _bucket_source(sources, bucket_client),
-        _trash_source(sources, control_root=control_root, storage_options=storage_options),
+        _registry_rows("registry:trash", database, trash.every),
     )
     # EVERY root, not just the shared one (diff2 F3.3). Reuses the warehouse registry loaded above rather
     # than reading it again — two reads would be two answers, and the second could disagree with the one

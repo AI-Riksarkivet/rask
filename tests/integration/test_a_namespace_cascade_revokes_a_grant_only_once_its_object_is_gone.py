@@ -16,17 +16,17 @@ or after the row goes. alice may create a namespace in the estate's warehouse an
 
 from typing import Any
 
-import pyarrow.fs as pafs
 import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import DeregisterTableRequest, DeregisterTableResponse, LanceNamespace, ServiceUnavailableError
 
+from catalog.api import owed_steps
 from catalog.api.dependencies import get_namespace
+from catalog.api.ticks import Tick
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import location_claims
-from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
 from maintenance.services.purge import objects_held
 from tests import seeding
@@ -78,14 +78,14 @@ def _uuid(client: TestClient, kind: str, name: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("row_goes", "deregisters"),
+    ("row_goes", "residue"),
     [
-        pytest.param(False, 4, id="a-reissue-finishes-a-cascade-a-failed-deregister-stopped"),
-        pytest.param(True, 3, id="a-lost-answer-is-finished-in-place"),
+        pytest.param(False, ["lance_catalog$db$b"], id="a-reissue-finishes-a-cascade-a-failed-deregister-stopped"),
+        pytest.param(True, [], id="a-lost-answer-is-finished-in-place"),
     ],
 )
 def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroyed(
-    governed: GovernedCatalog, catalog_database: PostgresDatabase, row_goes: bool, deregisters: int
+    governed: GovernedCatalog, catalog_database: PostgresDatabase, row_goes: bool, residue: list[str]
 ) -> None:
     real_ns_client = governed.client
     _ok(real_ns_client, "/v1/namespace/lance_catalog$db/create", json={})
@@ -111,44 +111,32 @@ def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroy
         # The attempt the failure stops: the first table is destroyed, and its grants and policy are left for the re-issue.
         stopped = real_ns_client.post("/v1/namespace/lance_catalog$db/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
         assert stopped.status_code == 503, stopped.text
+        # The stopped table was marked dropped before its deregister failed, and a mark is completed, never undone: the
+        # failed request handed its detach to the catalog, whose next tick takes it.
+        portal = real_ns_client.portal
+        assert portal is not None, "the catalog's lifespan is not running"
+        settled = portal.call(owed_steps.tick, Tick(app, get_settings()))
+        assert (settled.settled, settled.failed) == (1, 0), settled
 
     finished = real_ns_client.post("/v1/namespace/lance_catalog$db/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
 
     assert finished.status_code == 200, finished.text
-    assert failing.deregisters == deregisters, "the failure was never injected where the case puts it, so the case would pass vacuously"
-    assert {table: objects_held(location, StorageOptions()) for table, location in locations.items()} == dict.fromkeys(tables, 0), (
-        "a destroyed table left bytes"
-    )
-    assert {obj: held - kept for obj, held in governed.naming(governed_objects).items() if held - kept} == {}, "a grant outlived the object it was on"
+    assert failing.deregisters == 3, "the failure was never injected where the case puts it, so the case would pass vacuously"
+    # A table the catalog detached for the stopped attempt is the purge's: its row keeps its bytes, grants, policy and
+    # claim as residue, where a table the cascade destroyed leaves none of them.
+    destroyed = [table for table in tables if table not in residue]
+    kept_for_the_purge = {table for table in tables if (row := seeding.read_trash(catalog_database.url, uuids[table])) is not None and row["residue"]}
+    assert kept_for_the_purge == set(residue)
+    assert {table: objects_held(locations[table], StorageOptions()) for table in destroyed} == dict.fromkeys(destroyed, 0), "a destroyed table left bytes"
+    waiting = {f"table:{uuids[table]}" for table in residue}
+    standing = kept | {t for t in governed.store.tuples() if t[2] in waiting}
+    ended = [obj for obj in governed_objects if obj not in waiting]
+    assert {obj: held - standing for obj, held in governed.naming(ended).items() if held - standing} == {}, "a grant outlived the object it was on"
     settings = get_settings()
     left = [table for table in tables if seeding.read_policy(catalog_database.url, "table", uuids[table]) is not None]
-    assert left == [], "a policy outlived the table it was on"
+    assert left == residue, "a policy outlived the table it was on"
     claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    assert {table: location_claims.holder(claims, location) for table, location in locations.items()} == dict.fromkeys(tables), (
+    assert {table for table, location in locations.items() if location_claims.holder(claims, location) is not None} == set(residue), (
         "a destroyed table's location stayed claimed"
     )
-    assert {t for t in governed.store.tuples() if t[2] == trashed} == kept, "a trashed table lost the grants its undrop needs"
-
-
-def test_a_cascade_that_cannot_read_a_trash_record_ends_no_grant_it_may_keep(governed: GovernedCatalog) -> None:
-    """The walk finds a trashed table by its namespace's `child` edge alone, and only its trash record says it is
-    trashed: a record that cannot be read may be its own, so the cascade refuses with the namespace's own state (500,
-    code 18) rather than ending grants an undrop needs ([[LH-572]])."""
-    real_ns_client = governed.client
-    _ok(real_ns_client, "/v1/namespace/lance_catalog$db/create", json={})
-    for table in ("lance_catalog$db$a", "lance_catalog$db$t"):
-        _ok(real_ns_client, f"/v1/table/{table}/create", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
-    trashed = f"table:{_uuid(real_ns_client, 'table', 'lance_catalog$db$t')}"
-    _ok(real_ns_client, "/v1/table/lance_catalog$db$t/drop", json={})
-    kept = {t for t in governed.store.tuples() if t[2] == trashed}
-    assert kept, "the trashed table kept no grant, so the claim that it keeps them would pass vacuously"
-    settings = get_settings()
-    fs, base = fs_and_base(settings.registry_root, settings.storage_options())
-    (record,) = [info.path for info in fs.get_file_info(pafs.FileSelector(f"{base}/_trash")) if info.path.endswith(".json")]
-    with fs.open_output_stream(record) as stream:
-        stream.write(b"{not json")
-
-    refused = real_ns_client.post("/v1/namespace/lance_catalog$db/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
-
-    assert (refused.status_code, refused.json().get("code")) == (500, 18), refused.text
     assert {t for t in governed.store.tuples() if t[2] == trashed} == kept, "a trashed table lost the grants its undrop needs"

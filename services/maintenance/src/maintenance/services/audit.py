@@ -79,7 +79,7 @@ async def run_audit(settings: MaintenanceSettings, *, queue: TaskQueue | None, d
     if settings.store_events_expected and (bucket_events := await run_in_threadpool(report_bucket_events, settings, database)) is not None:
         payload["store_events"] = bucket_events.model_dump()
     if queue is not None:
-        payload["unscheduled"] = await _queue_what_holds_nothing(settings, queue, found.sources)
+        payload["unscheduled"] = await _queue_what_holds_nothing(settings, queue, found.sources, database=database)
     return payload
 
 
@@ -254,7 +254,7 @@ async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconci
 async def _release_expired_trash(settings: MaintenanceSettings, database: Database) -> dict[str, Any]:
     """One tick's release of the drops past their deadline, logged NAMED at WARNING when it did or kept anything: each
     entry removed every grant on an object, and a count names no one to check."""
-    released = await release_expired_trash(settings, database=database, control_root=settings.resolved_control_root)
+    released = await release_expired_trash(settings, database=database)
     if released.released or released.kept or released.capped or released.reason:
         log.warning(
             "trash_release_result",
@@ -321,7 +321,7 @@ def _finding_identity(finding: BaseModel) -> str:
     return str(dumped)
 
 
-async def _queue_what_holds_nothing(settings: MaintenanceSettings, queue: TaskQueue, sources: ReconcileSources) -> dict[str, int]:
+async def _queue_what_holds_nothing(settings: MaintenanceSettings, queue: TaskQueue, sources: ReconcileSources, *, database: Database) -> dict[str, int]:
     """Queue a pass for every table, and a task for every trash record, that neither a schedule nor the queue holds, and
     schedule an orphan check for every table holding neither a check's schedule nor a queued check.
 
@@ -338,16 +338,16 @@ async def _queue_what_holds_nothing(settings: MaintenanceSettings, queue: TaskQu
     check's schedule, or predates the checks. Its check is held a jittered time within the floor rather than queued at
     once, so a lost schedules stream does not start every table's check in the same hour; held at the floor's interval,
     since the interval a lost schedule carried is lost with it. A table in the trash gets none. A trash record already
-    released, or carrying no deadline, gets no task: its task would end holding nothing and be queued again next hour.
+    released gets no task: its task would end holding nothing and be queued again next hour.
     """
-    options = settings.storage_options()
     tables = sources.live_tables()
     if tables is None:
         tables = await run_in_threadpool(_held_tables, settings)
     records = sources.trash if sources.trash is not None and not sources.trash_error else None
     if records is None:
-        records = await run_in_threadpool(trash.list_all, settings.resolved_control_root, options)
-    trashed = {str(uuid): record for record in records if (uuid := record.uuid)}
+        async with database.reading() as session:
+            records = await trash.every(session)
+    trashed = {record.uuid: record for record in records}
     queued = {"tables": 0, "trash": 0, "checks": 0}
     # A record naming its object by anything but a uuid can hold no task (`Task`), and must not end the audit for every
     # record after it: it is said, and the rest are queued.
@@ -391,10 +391,9 @@ async def _queued(
             if await queue.schedule_first(Task(kind="orphans", uuid=uuid, location=location), now + jitter):
                 yield "checks"
     for uuid, record in trashed.items():
-        # A released or undated record's task ends holding nothing (:mod:`maintenance.services.trash_task`), so queueing
-        # one would queue it again every hour. The daily scan's purge reaches a released record without a task, and an
-        # undated one is never released (:attr:`lakehouse.records.trash.TrashRecord.release_at`).
-        if record.is_released or record.release_at is None:
+        # A released object's task ends holding nothing (:mod:`maintenance.services.trash_task`), so queueing one would
+        # queue it again every hour. The daily scan's purge reaches a released object without a task.
+        if record.is_released:
             continue
         task = Task(kind="trash", uuid=uuid, location=record.location, trashed=record.kind)
         if uuid not in covered_trash and await queue.enqueue(task):

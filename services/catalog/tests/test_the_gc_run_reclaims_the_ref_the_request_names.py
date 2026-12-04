@@ -37,11 +37,13 @@ from tables_by_name import open_by_name
 from catalog.api.dependencies import get_namespace, get_storage_options, request_settings
 from catalog.api.v1.endpoints import maintenance as door
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records import base_registry
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -55,7 +57,7 @@ def _rows(n: int, start: int = 0) -> pa.Table:
 
 
 @pytest.fixture
-def namespace(tmp_path: Path) -> LanceNamespace:
+def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
     """Main OVERWRITTEN before the branch is cut, so the parent's first data files are garbage ON MAIN.
 
     That detail is what makes the survival leg a gate rather than decoration. With an append-only main
@@ -66,7 +68,17 @@ def namespace(tmp_path: Path) -> LanceNamespace:
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
     registry = base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
-    create_table(ns, StorageOptions(), TABLE_ID, table=_rows(1), root=str(tmp_path / "data"), mode="create", registry=registry, holder="db$rows")
+    create_table(
+        ns,
+        StorageOptions(),
+        TABLE_ID,
+        table=_rows(1),
+        root=str(tmp_path / "data"),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="db$rows",
+    )
     open_by_name(ns, StorageOptions(), TABLE_ID).insert(_rows(1, start=1))
     lance.write_dataset(_rows(1, start=2), str(open_by_name(ns, StorageOptions(), TABLE_ID).uri), mode="overwrite")
     open_by_name(ns, StorageOptions(), TABLE_ID).create_branch(BRANCH, None)

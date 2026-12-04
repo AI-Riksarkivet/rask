@@ -39,6 +39,7 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.services import erasure_release, table_claims
 from catalog.services.erasure import Pin
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.records.location_claims import ClaimStore
@@ -46,18 +47,29 @@ from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
 from tests.control_emitter_double import ControlEmitterDouble
+from tests.door_tables import judged_at
 
 
 _TABLE_ID = ["db", "subjects"]
 _NOTICE = "erasure_release_scheduled"
 
 
-def _created(root: Path) -> LanceNamespace:
+def _created(root: Path, catalog_pool: Database) -> LanceNamespace:
     """``subjects`` at v1, alice and bob, through the catalog's create path, its claim on the control root beside ``root``."""
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
     registry = BaseRegistry(control_root=str(root.parent / "control"), storage_options={})
-    create_table(ns, StorageOptions(), _TABLE_ID, table=rows(SUBJECT, "bob"), root=str(root), mode="create", registry=registry, holder="db$subjects")
+    create_table(
+        ns,
+        StorageOptions(),
+        _TABLE_ID,
+        table=rows(SUBJECT, "bob"),
+        root=str(root),
+        mode="create",
+        registry=registry,
+        claims=judged_at(registry, catalog_pool),
+        holder="db$subjects",
+    )
     return ns
 
 
@@ -66,18 +78,18 @@ def _table_uuid(ns: LanceNamespace, tmp_path: Path) -> str:
     return table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path / "control")), _TABLE_ID).require_uuid()
 
 
-def _tagged_over_a_plain_delete(root: Path) -> LanceNamespace:
+def _tagged_over_a_plain_delete(root: Path, catalog_pool: Database) -> LanceNamespace:
     """A writer's plain delete hides alice at v2, which a run's tag ``trained`` names; v3 adds carol."""
-    ns = _created(root)
+    ns = _created(root, catalog_pool=catalog_pool)
     open_by_name(ns, StorageOptions(), _TABLE_ID).delete(PREDICATE)
     open_by_name(ns, StorageOptions(), _TABLE_ID).tags.create("trained", 2)
     open_by_name(ns, StorageOptions(), _TABLE_ID).insert(rows("carol"))
     return ns
 
 
-def _pinned_subtree(root: Path) -> LanceNamespace:
+def _pinned_subtree(root: Path, catalog_pool: Database) -> LanceNamespace:
     """main v2 adds carol; ``work`` cut from main v2 gains eve at v3; ``deeper`` cut from (work, 3), tagged ``t1``."""
-    ns = _created(root)
+    ns = _created(root, catalog_pool=catalog_pool)
     open_by_name(ns, StorageOptions(), _TABLE_ID).insert(rows("carol"))
     lance.write_dataset(rows("eve"), open_by_name(ns, StorageOptions(), _TABLE_ID).create_branch("work", 2), mode="append")
     open_by_name(ns, StorageOptions(), _TABLE_ID).create_branch("deeper", ("work", 3))
@@ -137,8 +149,8 @@ def _verify(client: TestClient, obligation_id: str) -> dict[str, Any]:
     return response.json()
 
 
-def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadline(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    ns = _tagged_over_a_plain_delete(tmp_path / "data")
+def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadline(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
+    ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
 
     with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock) as (client, run_release):
@@ -177,11 +189,12 @@ def test_a_release_an_earlier_verification_scheduled_settles_the_obligation_only
     erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
     scheduled: str,
     settles: bool,
+    catalog_pool: Database,
 ) -> None:
     """A verification that scheduled the release under the obligation's id and did not get to settle it leaves the
     record for the next one, whose people were told then. A pin the record does not name would stay pinned with the
     obligation released, so that verification leaves it open and names the pin."""
-    ns = _tagged_over_a_plain_delete(tmp_path / "data")
+    ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
     with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock) as (client, _run_release):
         obligation = _record(client)
@@ -217,12 +230,14 @@ def _dies_once(monkeypatch: pytest.MonkeyPatch, owner: type, name: str, *, after
 
 
 @pytest.mark.parametrize("dies_in", ["recreate", "deletes"])
-def test_a_release_cut_short_is_finished_at_the_reference_it_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dies_in: str) -> None:
+def test_a_release_cut_short_is_finished_at_the_reference_it_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dies_in: str, catalog_pool: Database
+) -> None:
     """The release records where each branch comes back before it deletes one, so a tick that dies is finished
     by the next at that reference, not at wherever main moved to. Dying between its deletes, ``late`` is cut
     from ``work`` before the next tick: Lance would refuse ``work``'s delete while it stands, so it goes with
     the subtree and comes back from ``work``."""
-    ns = _pinned_subtree(tmp_path / "data")
+    ns = _pinned_subtree(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
     pins = [Pin(ref="tag:t1", holds="deeper@3"), Pin(ref="branch:deeper", holds="work@3"), Pin(ref="branch:work", holds="main@2")]
     release = erasure_release.new_release(
@@ -257,11 +272,11 @@ def test_a_release_cut_short_is_finished_at_the_reference_it_recorded(tmp_path: 
     assert _branches(ns) == expected
 
 
-def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path) -> None:
+def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path, catalog_pool: Database) -> None:
     """A release recreates branches at the versions it recorded, and Lance's reclaim reads the refs once, so a branch
     recreated while a reclaim runs could be cut from a version it deletes ([[LH-308]]). The tick changes no ref and
     leaves the release for a later one."""
-    ns = _pinned_subtree(tmp_path / "data")
+    ns = _pinned_subtree(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
     pins = [Pin(ref="tag:t1", holds="deeper@3"), Pin(ref="branch:deeper", holds="work@3"), Pin(ref="branch:work", holds="main@2")]
     table_uuid = _table_uuid(ns, tmp_path)
@@ -334,10 +349,11 @@ def test_a_failed_surface_is_answered_and_stored_in_the_catalogs_words(
     monkeypatch: pytest.MonkeyPatch,
     surface: str,
     detail: str,
+    catalog_pool: Database,
 ) -> None:
     """A failure's own text goes to the log: the verification's answer and the obligation the listing serves to every
     maintainer of the table say what failed, never what the failure said."""
-    ns = _tagged_over_a_plain_delete(tmp_path / "data")
+    ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     with _catalog(ns, tmp_path, grace_days=7, emitter=ControlEmitterDouble(), clock=_Clock()) as (client, _run_release):
         _PLANTED[surface](client, monkeypatch)
         obligation = _record(client)

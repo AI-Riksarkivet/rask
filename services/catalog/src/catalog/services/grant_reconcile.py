@@ -14,8 +14,6 @@ Every function is BLOCKING IO; callers threadpool it.
 from collections.abc import Callable
 from datetime import datetime
 
-from fastapi.concurrency import run_in_threadpool
-
 from catalog.core.config import CatalogStore, Settings
 from catalog.services import projects, table_claims
 from lakehouse.database import Database
@@ -66,7 +64,6 @@ async def ghost_refusal(database: Database, settings: Settings, obj: str) -> str
     claim records is judged by :func:`claim_refusal` first.
 
     Raises:
-        ValueError: A trash record cannot be read, which may be the object's.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     kind, _, key = obj.partition(":")
@@ -82,7 +79,8 @@ async def ghost_refusal(database: Database, settings: Settings, obj: str) -> str
                 stands = await warehouse_records.get_warehouse(session, key) is not None
             return f"the warehouse {key!r} stands" if stands else None
         case "table":
-            kept = await run_in_threadpool(trash.keeps, settings.registry_root, settings.storage_options(), key)
+            async with database.reading() as session:
+                kept = await trash.keeps(session, key)
             return "a trash record keeps the table for its undrop" if kept else None
         case _:
             return f"no drift report finds a ghost {kind!r}, so none is judged here"

@@ -23,10 +23,11 @@ from uuid import uuid4
 import lance
 import pyarrow as pa
 import pytest
+from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
-from lakehouse.records import location_claims, maintenance_due, trash
+from lakehouse.records import location_claims, maintenance_due
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
@@ -79,15 +80,20 @@ def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.mark.parametrize("past_its_deadline", [pytest.param(False, id="inside-its-window"), pytest.param(True, id="past-its-deadline-and-unpurged")])
 def test_a_trashed_tables_task_touches_nothing(
-    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, reached: list[str], past_its_deadline: bool, maintenance_database: Database
+    tmp_path: Path,
+    settings: MaintenanceSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    reached: list[str],
+    past_its_deadline: bool,
+    maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """THE ACCEPTANCE CRITERION: the dropped table, and its branch, are left alone."""
     dropped = _dataset(tmp_path / "dropped.lance")
     lance.dataset(dropped).create_branch("backfill")
     trashed = _governed(dropped, "db$dropped", settings, monkeypatch)
     dropped_at = datetime.now(UTC) - (timedelta(days=30) if past_its_deadline else timedelta(0))
-    record = trash.make_record("db$dropped", kind="table", uuid=trashed.uuid, location=dropped, dropped_by="user:karin", grace_days=7, now=dropped_at)
-    trash.put(str(settings.resolved_control_root), StorageOptions(), record)
+    seeding.put_trash(catalog_database.url, trashed.uuid, name="db$dropped", location=dropped, dropped_at=dropped_at, deadline=dropped_at + timedelta(days=7))
     versions = [version["version"] for version in lance.dataset(dropped).versions()]
 
     frozen = run_table_pass(trashed, settings, database=maintenance_database)

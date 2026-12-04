@@ -36,12 +36,14 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.core.lineage_emit import NoopEmitter
 from catalog.services.owed_control import NoControl
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.door_tables import judged_at
 
 
 lance = pytest.importorskip("lance")
@@ -59,13 +61,21 @@ def _table() -> pa.Table:
 
 
 @pytest.fixture
-def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, a runtime-only type
+def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace, a runtime-only type
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=[NS], properties=with_minted_uuid(None)))
     registry = BaseRegistry(control_root=str(tmp_path / "control"), storage_options={})
     for table_id in TABLES:
         create_table(
-            namespace, StorageOptions(), table_id, table=_table(), root=str(tmp_path / "data"), mode="create", registry=registry, holder="$".join(table_id)
+            namespace,
+            StorageOptions(),
+            table_id,
+            table=_table(),
+            root=str(tmp_path / "data"),
+            mode="create",
+            registry=registry,
+            claims=judged_at(registry, catalog_pool),
+            holder="$".join(table_id),
         )
     return namespace
 

@@ -213,7 +213,7 @@ def declare_table(
     segments: list[str],
     *,
     root: str,
-    claims: location_claims.ClaimStore | None,
+    claims: table_claims.TableClaims | None,
     holder: str,
     table_uuid: str | None = None,
     before_register: Callable[[str, str], None] | None = None,
@@ -390,6 +390,7 @@ def create_table(
     external_blob_bases: list[str] | None = None,
     data_bases: list[str] | None = None,
     registry: base_registry.BaseRegistry | None,
+    claims: table_claims.TableClaims | None = None,
     holder: str = "",
     transaction_properties: dict[str, str] | None = None,
     recorded_author: str | None = None,
@@ -507,8 +508,8 @@ def create_table(
     if existing is not None and only_declared:  # declared, no data yet → write into it (all modes)
         if overwriting is not None:
             overwriting.require_held()
-        if registry is not None:
-            table_claims.take(ns, _claim_store(registry), existing, table=holder, segments=segments)
+        if claims is not None:
+            table_claims.take(ns, claims, existing, table=holder, segments=segments)
         return CreatedTable(
             response=_write_blob_into(
                 ns,
@@ -534,7 +535,7 @@ def create_table(
         so,
         segments,
         root=root,
-        claims=None if registry is None else _claim_store(registry),
+        claims=claims,
         holder=holder,
         before_register=before_register,
         after_register=after_register,

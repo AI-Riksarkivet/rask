@@ -18,6 +18,7 @@ from secrets import token_hex
 from typing import Any, cast
 
 import boto3
+import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import CreateNamespaceRequest, CreateTableRequest, LanceNamespace, ServiceUnavailableError, connect
@@ -345,15 +346,15 @@ def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp
     assert set(report.counts) == set(mod.CATEGORIES) - {"orphan_buckets", "unregistered_datasets", "absent_datasets"}
 
 
-def test_an_unreadable_trash_index_degrades_only_the_categories_that_read_it(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A table in the trash is in no catalog listing and keeps its grants for its undrop, so only the trash index tells
-    it apart from a ghost ([[LH-516]]). With the index unreadable, `ghost_tables` reports UNAVAILABLE beside
-    `orphaned_trash` rather than naming the trash as ghosts for drift repair to revoke."""
+def test_an_unreadable_trash_degrades_only_the_categories_that_read_it(stores: _Stores, tmp_path: Path) -> None:
+    """A table in the trash is in no catalog listing and keeps its grants for its undrop, so only the trash tells it
+    apart from a ghost ([[LH-516]]). With the trash unreadable (here maintenance's grant on its table revoked),
+    `ghost_tables` reports UNAVAILABLE beside `orphaned_trash` rather than naming the trash as ghosts for drift repair
+    to revoke."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["table:wh-a$team_ns$dropped"] = [("user:alice", "owner")]
-    control = Path(estate.control_root.removeprefix("file://"))
-    control.mkdir(parents=True, exist_ok=True)
-    (control / "_trash").write_text("a file where the trash index belongs")
+    with psycopg.connect(stores.database_url, autocommit=True) as superuser:
+        superuser.execute("REVOKE SELECT ON rask.governed_objects FROM rask_maintenance")
 
     report = estate.run()
 
@@ -591,7 +592,7 @@ def test_a_category_with_a_door_still_gates(stores: _Stores, tmp_path: Path, mon
 
 
 def test_load_sources_reads_the_independent_stores_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The five source reads that depend on nothing (FGA tuples, the three registries, the bucket
+    """The source reads that depend on nothing (FGA tuples, the registries, the bucket
     listing) are independent IO, so they must run OVERLAPPED — the namespace scan alone waits, because
     it consumes the warehouse records. Instrumenting each read's start/end proves the overlap: run
     sequentially, exactly one read is in flight before the first one finishes; run concurrently, they
@@ -610,9 +611,6 @@ def test_load_sources_reads_the_independent_stores_concurrently(monkeypatch: pyt
     async def _fake_fga(_sources: Any, _client: Any) -> Any:
         return await _instrument("fga", (None, None))
 
-    async def _fake_registry(_sources: Any, source_name: str, *_a: Any, **_k: Any) -> Any:
-        return await _instrument(source_name, ([], None))
-
     async def _fake_rows(source: str, _database: Any, _read: Any) -> Any:
         return await _instrument(source, ([], None))
 
@@ -623,7 +621,6 @@ def test_load_sources_reads_the_independent_stores_concurrently(monkeypatch: pyt
         return ({}, [])
 
     monkeypatch.setattr(mod, "_fga_source", _fake_fga)
-    monkeypatch.setattr(mod, "_registry_source", _fake_registry)
     monkeypatch.setattr(mod, "_registry_rows", _fake_rows)
     monkeypatch.setattr(mod, "_bucket_source", _fake_bucket)
     monkeypatch.setattr(mod, "_top_level_namespaces_across", _fake_namespaces)

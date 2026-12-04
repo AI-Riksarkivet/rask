@@ -5,7 +5,7 @@ finding refused for good (a trash record whose place still holds bytes, a ghost 
 whose record justifies no edge) is in every report, so a fixed order hands it the same slot every run and nothing behind
 it is ever tried (measured 2026-11-26 on the sweep: cap 2, two records holding bytes ahead of an empty one, three runs
 each refused the same two). The purge and the release avoid it by sorting on the refusal count their trash records carry
-(``purge.drain_order``); these three have no such count, since nothing records a refusal against a ghost or a
+(`lakehouse.records.trash.due_for_purge`); these three have no such count, since nothing records a refusal against a ghost or a
 warehouse, so they take turns instead (:func:`share_of`): the findings stand in an order no run chooses, and each window
 of the audit's schedule takes the next ``cap`` of them. No position is stored between runs: the turn is counted from
 the clock (:func:`window_of`).

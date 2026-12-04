@@ -22,7 +22,6 @@ event, and its reader keeps the copy that reaches it first.
 """
 
 import json
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -74,33 +73,28 @@ class NameResolves(_Evidence):
 
 
 class Unregistered(_Evidence):
-    """The table ``uuid`` names is registered under no name: it resolves neither at ``segments``, the name its door
-    retired it from, nor at the name the claim on its ``location`` holds it under now, and the trash keeps it exactly
-    where its door retires a table into the trash (``trashed``). A destroying drop, a deregister and a cascade's removal of
-    a table landed so.
+    """The table ``uuid`` names is registered under no name, and no recoverable drop keeps it: it resolves neither at
+    ``segments``, the name its door retired it from, nor at the name the claim on its ``location`` holds it under now,
+    and its row is not one a recoverable drop marked. A destroying drop, a deregister and a cascade's destroying of a
+    table landed so.
 
     Evidence about the table, never about a name alone: a rename hands the location's claim to the table's new name, so
-    a table renamed since a door that never reached it is registered still, and nothing is announced of it. A table the
-    trash keeps by a record written since the filing was retired by a recoverable drop, so a door that retires a table
-    out of governance is not judged to have done it; a record written before the filing is a stale one a live table
-    carried (an undrop that ended before clearing it, a cascade that failed before its detach), and a residue record a
-    destroying drop leaves on bytes it could not delete keeps no table.
+    a table renamed since a door that never reached it is registered still, and nothing is announced of it. A table a
+    recoverable drop keeps was retired by that drop, whose own evidence is its mark (``TrashedUnder``), so a door that
+    retires a table out of governance is not judged to have done it; a residue row a destroying drop leaves on bytes it
+    could not delete keeps no table.
 
-    TWO LIMITS. The store cannot tell which actor retired a table: once this door died, another actor's deregister or
+    ITS LIMIT. The store cannot tell which actor retired a table: once this door died, another actor's deregister or
     destroying drop satisfies the evidence too, and this door's event is sent as well, under its own ids (a dead
-    deregister followed by another's destroying drop yields a ``table_deregistered`` for a table that was dropped). And a
-    recoverable cascade files each table's trash record before its detach, so one that fails between the two leaves a
-    record on a live table; the single drop's stamp (``TrashedUnder``) closes that for the drop door, and the cascade has
-    no stamp. The stamp compared is the record's last write, so a stale record rewritten since the filing reads as a
-    drop since (no step rewrites one while a filing on its object stands). A filing whose evidence the code cannot read
-    exactly is removed unread by the relay once past its lease, with an ERROR line and a counter as its trace.
+    deregister followed by another's destroying drop yields a ``table_deregistered`` for a table that was dropped). A
+    filing whose evidence the code cannot read exactly is removed unread by the relay once past its lease, with an ERROR
+    line and a counter as its trace.
     """
 
     kind: Literal["unregistered"] = "unregistered"
     segments: list[str]
     uuid: str
     location: str
-    trashed: bool
 
 
 class NamespaceResolves(_Evidence):
@@ -150,13 +144,12 @@ class RoleEnded(_Evidence):
 
 
 class TrashedUnder(_Evidence):
-    """A recoverable drop of the table ``uuid`` names landed: the trash record that drop filed under the id it minted
-    (``attempt``, ``lakehouse.records.trash.TrashRecord.drop``) is stamped detached, or, left unstamped, the location's
-    claim shows the drop detached the table (``catalog.api.announcing.Announcer.landed``). Evidence about the table and
-    this drop, never about a name: a name stops naming a table its drop never reached once a rename moves it."""
+    """A recoverable drop of the table ``uuid`` names landed: the table's row is marked dropped by the drop that minted
+    ``attempt`` (``lakehouse.records.trash.TrashRecord.drop``). The mark is the drop, which the catalog completes where
+    its door stops (ADR 0230 §1). Evidence about the table and this drop, never about a name: a name stops naming a
+    table its drop never reached once a rename moves it."""
 
     kind: Literal["trashed_under"] = "trashed_under"
-    trash_kind: Literal["table"] = "table"
     uuid: str
     attempt: str
 
@@ -241,9 +234,8 @@ def reusing(current: Announcement, *, event_id: str, event_time: str | None) -> 
 
 class Filed(BaseModel):
     """What an ``intended`` row carries as its evidence: the door that filed it, the object its change is made on, the
-    evidence its judge reads, what makes it one event with another filing's (:func:`identity`), and the store's clock when
-    it was filed, which a record the store stamped since is ordered against (``Unregistered``), where its evidence reads
-    one. Read exactly or not at all, as :class:`_Evidence` is."""
+    evidence its judge reads, and what makes it one event with another filing's (:func:`identity`). Read exactly or not at
+    all, as :class:`_Evidence` is."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -251,4 +243,3 @@ class Filed(BaseModel):
     target: str
     identity: str
     evidence: Evidence
-    filed_at: datetime | None = None

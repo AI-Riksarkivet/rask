@@ -230,7 +230,7 @@ async def create_governed_table(
         # The table asked about is the one overwritten ([[LH-530]]).
         overwriting = table_claims.DoorTable(
             ns,
-            table_claims.claim_store(context.settings),
+            table_claims.judged_claims(context.settings, database),
             overwritten,
             judge=declared_base_judge(context.settings, database),
             file_commit=door_commit_filer(context.settings),
@@ -262,6 +262,7 @@ async def create_governed_table(
         external_blob_bases=[external_base] if external_base else [],
         data_bases=data_base or None,
         registry=registry,
+        claims=table_claims.judged_claims(context.settings, database),
         holder=table_id,
         transaction_properties=run_context.commit_properties(run, author=created_by, operation=operation),
         # The author the reconciler signs a lost announcement of this write for (ADR 0187).

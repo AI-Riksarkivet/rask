@@ -6,7 +6,7 @@ its table's claim, so it never runs beside the table's pass or another check of 
 (:func:`maintenance.services.orphans.scan_dataset`), never an estate-wide listing. The check:
 
 1. **Applies the table pass's own guards before touching anything** (:func:`maintenance.services.table_pass
-   .run_table_pass`): the location's claim still records the task's uuid, no trash record keeps the table, its bucket is
+   .run_table_pass`): the location's claim still records the task's uuid, the table is not in the trash, its bucket is
    one maintenance governs, and a ``__manifest`` row names it. A table gone or in the trash is checked no more; its
    bytes are the trash's, and nothing in them changes what the purge deletes.
 2. **Scans the table's main dataset** for files no live version references, with an age cut: a file the store cannot
@@ -29,6 +29,7 @@ Blocking S3/Lance work; the worker runs :func:`run_orphan_check` in the threadpo
 
 import logging
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Final
 
 from pydantic import BaseModel
@@ -98,12 +99,11 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now
     ceiling = timedelta(days=settings.orphan_check_ceiling_days)
     if not settings.orphan_check_enabled:
         return OrphanCheck(outcome="disabled", next_check=None), None
-    options = settings.storage_options()
     try:
         held = location_claims.holder(claim_store(settings), task.location)
         if held is None or held.uuid != task.uuid:
             return OrphanCheck(outcome="gone", next_check=None), None
-        if trash.keeps(settings.resolved_control_root, options, task.uuid):
+        if database.read_blocking(partial(trash.keeps, uuid=task.uuid)):
             return OrphanCheck(outcome="trashed", next_check=None), None
     except (OSError, ValueError) as exc:
         # How the two reads fail: the store refusing or not answering (`OSError`, pyarrow's for the trash and the

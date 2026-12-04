@@ -25,10 +25,10 @@ def entry(record: TrashRecord) -> TrashEntry:
     return TrashEntry(
         kind=record.kind,
         id=record.id,
-        uuid=record.uuid or "",
+        uuid=record.uuid,
         location=record.location,
         dropped_by=record.dropped_by,
-        dropped_at=record.dropped_when,
+        dropped_at=record.dropped_at,
         expires_at=record.deadline,
         expired=record.past_deadline(),
     )
@@ -40,7 +40,7 @@ def listing_key(record: TrashRecord) -> str:
     A name can lead to several trashed objects, so the name alone is no cursor; the uuid makes each key one object's. No
     name holds a control character or an edge space (``identifiers.require_names``), so the space parts the two.
     """
-    return f"{record.id or ''} {record.uuid or ''}"
+    return f"{record.id} {record.uuid}"
 
 
 async def drop_grace_days(database: Database, settings: Settings, segments: list[str]) -> float:
@@ -62,7 +62,7 @@ def the_one_to_restore(records: list[TrashRecord], *, kind: str, name: str) -> T
     """
     if len(records) == 1:
         return records[0]
-    listed = "; ".join(f"{record.uuid} (dropped {record.dropped_at}, recoverable until {record.expires_at})" for record in records)
+    listed = "; ".join(f"{record.uuid} (dropped {record.dropped_at.isoformat()}, recoverable until {record.expires_at})" for record in records)
     raise InvalidTableStateError(f"{len(records)} dropped {kind}s held the name {name!r}: {listed}. Name the one to undrop with ?uuid=<uuid>.")
 
 
@@ -77,7 +77,7 @@ def require_its_own_parent(record: TrashRecord, *, standing: str | None, name: s
         InvalidTableStateError: The live namespace at the parent's name is not the one the object was dropped from.
     """
     dropped_from = record.namespace_uuid
-    if isinstance(dropped_from, str) and standing is not None and standing != dropped_from:
+    if dropped_from is not None and standing is not None and standing != dropped_from:
         raise InvalidTableStateError(f"cannot undrop {name!r}: the namespace it was dropped from is gone, and another namespace holds its name now")
 
 

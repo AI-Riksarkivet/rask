@@ -68,6 +68,7 @@ from typing import Any, Final
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter, emit_control
@@ -199,43 +200,23 @@ class TrashPurgeReport(BaseModel):
 # --------------------------------------------------------------------------- #
 
 
-def due_records(control_root: str, storage_options: StorageOptions) -> list[TrashRecord]:
-    """Every trash record past its deadline and released, the least refused first and, among those, the oldest.
+def due_records(database: Database, *, limit: int) -> tuple[list[TrashRecord], int]:
+    """The ``limit`` released objects the purge takes first, and how many are due in all: the least refused first and,
+    among those, the longest due, ordered by the database (`lakehouse.records.trash.due_for_purge`).
 
-    Released, since the catalog vends a record's bytes session and ends it only then (``catalog.services.trash_reclaim``):
-    the release waits out the settle an undrop admitted at the deadline needs, and tells each person who loses access.
-    The reconcile tick releases before it purges, so a record is purged on the tick that releases it.
+    Released, since the catalog vends an object's bytes session and ends it only then (``catalog.services.trash_reclaim``):
+    the release tells each person who loses access. The reconcile tick releases before it purges, so an object is purged
+    on the tick that releases it.
 
-    One rule for "what is expired", shared with maintenance's report-only log, so the thing that gets
-    reported and the thing that gets deleted can never be two different sets. ``trash.expired`` refuses
-    an undated or unparseable record, which is the fail-toward-not-deleting direction.
-
-    `trash_purge_max_per_tick` slices this list BEFORE the refusal checks run, so an order by age alone
-    lets a permanently-refused record hold the same slot on every tick and the queue behind it never
-    moves (measured 2026-09-20: 18 of a 25 cap).
+    The cap is applied BEFORE the refusal checks run, so an order by age alone would let a permanently refused object
+    hold the same slot on every tick and the queue behind it never move (measured 2026-09-20: 18 of a 25 cap). The
+    catalog counts each refusal on the object's row, which is what the order reads.
     """
-    return due_from(trash.list_all(control_root, storage_options))
 
+    async def read(session: AsyncSession) -> tuple[list[TrashRecord], int]:
+        return await trash.due_for_purge(session, limit=limit), await trash.count_due_for_purge(session)
 
-def due_from(records: list[TrashRecord]) -> list[TrashRecord]:
-    """:func:`due_records` without the read — the expiry rule applied to records already in hand.
-
-    For a caller that reads the trash index once and derives more than this set from it: a second
-    listing of the whole index would be a second full read for the same answer.
-
-    The rule itself stays in ONE place on purpose: the set that gets reported and the set that gets deleted can never be
-    two different answers.
-    """
-    return sorted((record for record in trash.expired(records) if record.is_released), key=drain_order)
-
-
-def drain_order(record: TrashRecord) -> tuple[int, str]:
-    """Sort key: refusal count, then expiry. A record never refused sorts as never-tried.
-
-    The purge and the release's backstop (:func:`maintenance.services.trash_release.release_expired_trash`) both take
-    the head of this order under their caps, and the catalog counts a refusal of either on the one record
-    (``attempts``), so a record either keeps refusing sorts behind the ones that move."""
-    return (max(record.attempts or 0, 0), record.expires_at or "")
+    return database.read_blocking(read)
 
 
 def report_is_clean(report: ReconcileReport) -> str | None:
@@ -475,9 +456,6 @@ def check(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str
     """
     if not record.id:
         return "the record names no object id"
-    uuid = record.uuid
-    if uuid is None:
-        return "the record keeps no uuid, so the object it names cannot be told from another of its name"
     if live is None:
         return _MANIFEST_UNREADABLE
     if still_registered(record, live):
@@ -496,7 +474,7 @@ def check(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str
     remainder = (decoded_segments(location) or [])[len(decoded_segments(root) or []) :]
     if not remainder:
         return f"location {location!r} IS a store root — refusing to delete a whole bucket"
-    # Every segment, not only the last: ``s3://bkt/_trash/x`` names a file inside the trash registry.
+    # Every segment, not only the last: ``s3://bkt/_locations/x`` names a file inside the claim registry.
     if crossed := sorted(CONTROL_PREFIXES.intersection(remainder)):
         return f"location {location!r} crosses the control prefix(es) {crossed} — refusing to delete the estate's own registries"
     # After the path checks, which name a malformed record more exactly; a store root holds every live table.
@@ -663,23 +641,21 @@ async def _refuse(out: TrashPurgeReport, record: TrashRecord, *, reason: str, se
     best-effort: a door that refuses or fails it leaves ``attempts`` unknown and the refusal reported under its own
     cause, rather than the note's failure standing in for it as :func:`_purge_or_refuse` would report it. The report
     carries ``reason`` whole; the note carries what a note takes of it (``credentials.note_trash_refusal``), so a
-    reason of any length is counted. A record that keeps no
-    ``uuid`` is not one any door files, and its refusal is reported, not remembered: there is no key to remember it under.
+    reason of any length is counted.
     """
     kind, obj_id, uuid = record.kind, record.id, record.uuid
     attempts: int | None = None
-    if uuid is not None:
-        try:
-            attempts = await run_in_threadpool(partial(note_trash_refusal, kind, uuid, settings, reason=reason))
-        except (MaintenanceDenied, TableNotGoverned, VendUndecided) as exc:
-            log.warning("trash_refusal_not_recorded", extra={"kind": kind, "id": obj_id, "error": f"{type(exc).__name__}: {exc}"})
+    try:
+        attempts = await run_in_threadpool(partial(note_trash_refusal, kind, uuid, settings, reason=reason))
+    except (MaintenanceDenied, TableNotGoverned, VendUndecided) as exc:
+        log.warning("trash_refusal_not_recorded", extra={"kind": kind, "id": obj_id, "error": f"{type(exc).__name__}: {exc}"})
     out.refused.append(RefusedRecord(kind=kind, id=obj_id, uuid=uuid, reason=reason, attempts=attempts))
 
 
 def refusal_log_entry(record: RefusedRecord) -> dict[str, object]:
     """One refusal as the result line reports it, attempt count included.
 
-    `attempts` is what `drain_order` sorts on, so a refusal reported without it leaves the operator
+    `attempts` is what the purge's order reads, so a refusal reported without it leaves the operator
     asking the one question the line exists to answer: is this record being demoted, or refused afresh
     every tick? `None` is a DRY RUN answering honestly — a preview notes no refusal so it
     cannot inflate the evidence it exists to show.
@@ -796,7 +772,7 @@ async def _preview_one(record: TrashRecord, out: TrashPurgeReport, *, roots: set
     # PAST EVERY REFUSAL THIS PASS CAN EVALUATE WITHOUT MUTATING. `would_purge` remains an UPPER BOUND: the catalog's own
     # judgement, a non-dataset location and a failing delete can each still refuse a planned record, and none of them
     # can be evaluated without asking for or performing the act it guards.
-    out.would_purge.append(PlannedRecord(kind=kind, id=obj_id, location=location, expires_at=(record.expires_at or "")))
+    out.would_purge.append(PlannedRecord(kind=kind, id=obj_id, location=location, expires_at=record.expires_at))
     log.info("trash_purge_planned", extra={"kind": kind, "id": obj_id, "location": location})
 
 
@@ -848,9 +824,7 @@ async def _purge_one(
     """
     settings = run.settings
     kind, obj_id, location = record.kind, record.id, record.location
-    if (uuid := record.uuid) is None:
-        out.refused.append(RefusedRecord(kind=kind, id=obj_id, reason="the record keeps no uuid, so the catalog reclaims nothing of it"))
-        return
+    uuid = record.uuid
     if (reason := check(record, roots=run.roots, live=run.live)) is not None:
         await _refuse(out, record, reason=reason, settings=settings)
         log.warning("trash_purge_refused", extra={"kind": kind, "id": obj_id, "reason": reason})
@@ -874,7 +848,7 @@ async def _purge_one(
             kind=kind,
             id=obj_id,
             location=location,
-            expires_at=(record.expires_at or ""),
+            expires_at=record.expires_at,
             bytes_deleted=deleted_bytes,
             files_deleted=deleted_files,
             tuples_revoked=revoked,
@@ -896,7 +870,7 @@ async def _purge_one(
         namespace_uuid=uuids.namespace_uuid,
         actor=ACTOR,
         extra={
-            "expires_at": (record.expires_at or ""),
+            "expires_at": record.expires_at,
             "bytes_deleted": deleted_bytes,
             "tuples_revoked": revoked,
         },
@@ -947,7 +921,7 @@ async def purge_expired_trash(
         # with its reason, as an unreadable registry does, rather than between two records.
         storage_options = settings.storage_options()
         roots = data_roots if data_roots is not None else await run_in_threadpool(maintained_roots, settings, database)
-        due = await run_in_threadpool(due_records, resolved_control_root, storage_options)
+        due, due_in_all = await run_in_threadpool(partial(due_records, database, limit=settings.trash_purge_max_per_tick))
         # One manifest read per root per tick, shared by every record — and `None` (unreadable) refuses all
         # of them rather than letting a broken index read as "nothing is live".
         live = await run_in_threadpool(liveness_across, roots, storage_options) if due else Liveness()
@@ -957,10 +931,8 @@ async def purge_expired_trash(
         return out
 
     out.ran = True
-    out.due = len(due)
-    if len(due) > settings.trash_purge_max_per_tick:
-        out.capped = len(due) - settings.trash_purge_max_per_tick
-        due = due[: settings.trash_purge_max_per_tick]
+    out.due = max(due_in_all, len(due))
+    out.capped = out.due - len(due)
 
     run = _PurgeRun(settings=settings, own=storage_options, control_root=resolved_control_root, roots=roots, live=live, control=control)
     for record in due:

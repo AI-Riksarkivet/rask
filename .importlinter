@@ -249,6 +249,7 @@ ignore_imports =
     lakehouse.records.file_identities -> lakehouse.storage.objectfs
     lakehouse.records.file_identities -> lakehouse.storage.options
     lakehouse.records.file_identities -> lakehouse.storage.stored_objects
+    lakehouse.records.governed_objects -> lakehouse.database
     lakehouse.records.history_fences -> lakehouse.storage.conditional_records
     lakehouse.records.history_fences -> lakehouse.storage.options
     lakehouse.records.location_claims -> lakehouse.lancekit.base_refs
@@ -269,9 +270,6 @@ ignore_imports =
     lakehouse.records.record_store -> lakehouse.storage.stored_objects
     lakehouse.records.record_store -> lakehouse.storage.uri
     lakehouse.records.trash -> lakehouse.naming
-    lakehouse.records.trash -> lakehouse.storage.conditional_records
-    lakehouse.records.trash -> lakehouse.storage.objectfs
-    lakehouse.records.trash -> lakehouse.storage.options
     lakehouse.records.warehouse_records -> lakehouse.database
     lakehouse.records.warehouse_records -> lakehouse.naming
 

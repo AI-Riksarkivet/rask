@@ -28,8 +28,10 @@ from lance_namespace import (
 from catalog.core import blobs
 from catalog.services import table_claims
 from catalog.services.tables.creation import create_table
+from lakehouse.database import Database
 from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
+from tests.door_tables import judged
 
 
 def _declare_namespace(ns: LanceNamespace, name: str) -> None:
@@ -216,7 +218,7 @@ def test_a_create_whose_write_and_rollback_both_fail_answers_the_write_and_logs_
 # --- rename data-safety regressions (audit 2026-07-14) ------------------------------------------------ #
 
 
-def test_rename_rejects_a_blank_name_and_keeps_the_source(tmp_path: Path) -> None:
+def test_rename_rejects_a_blank_name_and_keeps_the_source(tmp_path: Path, catalog_pool: Database) -> None:
     """A blank/whitespace name used to declare the identifier ``['']``, byte-copy the dataset to
     ``<root>/.lance`` and DESTROY the named source — all while returning 200. It must be a 400."""
     from catalog.services.tables.rename import rename_table
@@ -229,17 +231,17 @@ def test_rename_rejects_a_blank_name_and_keeps_the_source(tmp_path: Path) -> Non
         with pytest.raises(InvalidInputError):
             rename_table(
                 ns,
-                table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path)), ["db", "keep"]),
+                table_claims.resolve(ns, judged(ClaimStore(control_root=str(tmp_path)), catalog_pool), ["db", "keep"]),
                 blank,
                 new_namespace_id=None,
                 so=StorageOptions(),
-                claims=ClaimStore(control_root=str(tmp_path)),
+                claims=judged(ClaimStore(control_root=str(tmp_path)), catalog_pool),
                 root=str(tmp_path),
             )
     assert _open(ns, ["db", "keep"]).read_blobs("payload", indices=[0])[0][1] == b"x"  # source untouched
 
 
-def test_rename_onto_itself_is_rejected(tmp_path: Path) -> None:
+def test_rename_onto_itself_is_rejected(tmp_path: Path, catalog_pool: Database) -> None:
     from catalog.services.tables.rename import rename_table
 
     ns = connect("dir", {"root": str(tmp_path)})
@@ -249,17 +251,17 @@ def test_rename_onto_itself_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(InvalidInputError):
         rename_table(
             ns,
-            table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path)), ["db", "same"]),
+            table_claims.resolve(ns, judged(ClaimStore(control_root=str(tmp_path)), catalog_pool), ["db", "same"]),
             "same",
             new_namespace_id=None,
             so=StorageOptions(),
-            claims=ClaimStore(control_root=str(tmp_path)),
+            claims=judged(ClaimStore(control_root=str(tmp_path)), catalog_pool),
             root=str(tmp_path),
         )
     assert _open(ns, ["db", "same"]).count_rows() == 1  # not relocated onto itself / deleted
 
 
-def test_rename_treats_a_declared_only_destination_as_taken(tmp_path: Path) -> None:
+def test_rename_treats_a_declared_only_destination_as_taken(tmp_path: Path, catalog_pool: Database) -> None:
     """A declared stub is TAKEN, never adopted. Adopting one would let two concurrent renames both claim
     the same name and both retire their sources, leaving two ids over one dataset and neither source."""
     from catalog.services.tables.rename import rename_table
@@ -272,17 +274,17 @@ def test_rename_treats_a_declared_only_destination_as_taken(tmp_path: Path) -> N
     with pytest.raises(TableAlreadyExistsError):
         rename_table(
             ns,
-            table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path)), ["media", "src"]),
+            table_claims.resolve(ns, judged(ClaimStore(control_root=str(tmp_path)), catalog_pool), ["media", "src"]),
             "stub",
             new_namespace_id=None,
             so=StorageOptions(),
-            claims=ClaimStore(control_root=str(tmp_path)),
+            claims=judged(ClaimStore(control_root=str(tmp_path)), catalog_pool),
             root=str(tmp_path),
         )
     assert _open(ns, ["media", "src"]).read_blobs("payload", indices=[0])[0][1] == b"x"  # source intact
 
 
-def test_a_failed_source_claim_leaves_the_rename_undone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_source_claim_leaves_the_rename_undone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> None:
     """The pointer move is two calls, so there is a window — and what is in it is the whole safety case.
 
     The location's claim is handed to the destination first ([[LH-204]]) and the SOURCE is retired
@@ -312,11 +314,11 @@ def test_a_failed_source_claim_leaves_the_rename_undone(tmp_path: Path, monkeypa
     with pytest.raises(OSError, match="rustfs 503"):
         rename.rename_table(
             ns,
-            table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path)), ["media", "a"]),
+            table_claims.resolve(ns, judged(ClaimStore(control_root=str(tmp_path)), catalog_pool), ["media", "a"]),
             "b",
             new_namespace_id=None,
             so=StorageOptions(),
-            claims=ClaimStore(control_root=str(tmp_path)),
+            claims=judged(ClaimStore(control_root=str(tmp_path)), catalog_pool),
             root=str(tmp_path),
         )
     monkeypatch.undo()
@@ -329,11 +331,11 @@ def test_a_failed_source_claim_leaves_the_rename_undone(tmp_path: Path, monkeypa
     assert (
         rename.rename_table(
             ns,
-            table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path)), ["media", "a"]),
+            table_claims.resolve(ns, judged(ClaimStore(control_root=str(tmp_path)), catalog_pool), ["media", "a"]),
             "c",
             new_namespace_id=None,
             so=StorageOptions(),
-            claims=ClaimStore(control_root=str(tmp_path)),
+            claims=judged(ClaimStore(control_root=str(tmp_path)), catalog_pool),
             root=str(tmp_path),
         )[1]
         == source

@@ -12,11 +12,13 @@ import logging
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import Final, Literal
 
 import lance
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
+from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.lancekit import manifest_names
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER, branch_named_by, branches_inside
@@ -154,6 +156,9 @@ class ExpiryPolicy(BaseModel):
 class ExpiryTarget(BaseModel):
     """The dataset an expiry pass runs on, and what maintenance already knows about it."""
 
+    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     uri: str
     #: What the pass reads with: maintenance's own session, which reads every table's history, none of its data, and
     #: writes none of it ([[LH-575]]).
@@ -171,11 +176,11 @@ class ExpiryTarget(BaseModel):
     #: Where the table's history fence is kept, under the vend, which the pass holds while it deletes ([[LH-308]]); ``None``
     #: holds none.
     history: TableHistory | None = None
-    #: The table's uuid, by which its trash record is read again, under maintenance's own session, once its history is
-    #: held and before anything is reclaimed; ``None`` reads none.
+    #: The table's uuid, by which whether a drop keeps it is read again once its history is held and before anything is
+    #: reclaimed; ``None`` reads none.
     table_uuid: str | None = None
-    #: The control root holding the trash.
-    control_root: str | None = None
+    #: The catalog's database, whose row for the table says whether a drop keeps it.
+    database: SkipValidation[Database] | None = None
     #: The versions the policy would reclaim, as the probe counted them on the handle this pass reads (no vend); ``None``
     #: counts them here.
     reclaimable_versions: int | None = None
@@ -472,9 +477,9 @@ def _dropped_since(target: ExpiryTarget) -> bool:
     while maintenance cleans would cost every caller more than this residual does. So a drop landing after this read is
     followed by one cleanup under the table's own policy, which may reclaim versions an undrop would otherwise restore.
     """
-    if target.table_uuid is None or target.control_root is None:
+    if target.table_uuid is None or target.database is None:
         return False
-    return trash.keeps(target.control_root, target.storage_options, target.table_uuid)
+    return target.database.read_blocking(partial(trash.keeps, uuid=target.table_uuid))
 
 
 def _record_failure(result: DatasetResult, exc: BaseException) -> None:

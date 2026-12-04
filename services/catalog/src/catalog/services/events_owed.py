@@ -27,9 +27,8 @@ from typing import Any, Final
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, DateTime, Interval, RowMapping, case, cast, delete, func, literal, literal_column, tuple_, update
-from sqlalchemy.dialects.postgresql import array, insert
-from sqlalchemy.orm import Mapped
+from sqlalchemy import ColumnElement, Interval, RowMapping, delete, func, literal, literal_column, tuple_, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -276,10 +275,6 @@ async def intend(session: AsyncSession, filing: UUID, events: Sequence[tuple[Owe
     this filing's: its filing, its evidence and its body are this door's, and it is owed from now, so its lease is this
     door's and the relay judges it on this door's clock. Whichever door makes the change marks the one row owed by its id.
     One whose id a row owed, sent or refused holds keeps that row, which goes out, or went out, already.
-
-    The row keeps the EARLIER of the two filings' ``filed_at`` where both carry one: the earlier door may be the one that
-    makes the change, and a record the store stamped after that door filed and before this one did is its change's, which
-    a judge reading this door's later clock would take for one that was there before.
     """
     if not events:
         return
@@ -290,23 +285,13 @@ async def intend(session: AsyncSession, filing: UUID, events: Sequence[tuple[Owe
         ]
     )
     excluded = statement.excluded
-    stood, filed = _filed_at(col(EventOwedRow.evidence)), _filed_at(excluded.evidence)
-    evidence = case(
-        (stood.is_not(None) & filed.is_not(None), func.jsonb_set(excluded.evidence, array(["filed_at"]), func.to_jsonb(func.least(stood, filed)))),
-        else_=excluded.evidence,
-    )
     await session.exec(
         statement.on_conflict_do_update(
             index_elements=["event_id"],
-            set_={"filing": excluded.filing, "evidence": evidence, "body": excluded.body, "owed_at": func.now()},
+            set_={"filing": excluded.filing, "evidence": excluded.evidence, "body": excluded.body, "owed_at": func.now()},
             where=col(EventOwedRow.state) == "intended",
         )
     )
-
-
-def _filed_at(evidence: Mapped[dict[str, Any] | None] | ColumnElement[Any]) -> ColumnElement[datetime]:
-    """The store's clock an ``evidence`` document says it was filed at, as a timestamp; NULL where it carries none."""
-    return cast(evidence["filed_at"].astext, DateTime(timezone=True))
 
 
 async def mark_owed(session: AsyncSession, event_id: str, *, body: str | None = None) -> OwedEvent | None:

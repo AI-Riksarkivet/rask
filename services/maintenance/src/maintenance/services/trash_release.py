@@ -24,19 +24,19 @@ judges both again on its own reads:
 * **OUTSIDE EVERY ROOT READ.** On the backstop's estate-wide read, a table whose location sits under no root it read
   cannot be told live or gone. A task's release reads the root its record's location is under, so it never meets one.
 
-A record is taken :data:`lakehouse.records.trash.RELEASE_SETTLE` after its deadline, not at it: an undrop the door admitted
-just before the deadline registers before it clears the record, and a revoke landing between the two would leave the
-restored table ownerless. A refusal the catalog judges it notes on the record; this step reports it as refused.
+An object is taken at its deadline, by the database's clock: an undrop and a release each claim the object's row before
+they act, so the one the database admits first decides, and an object an undrop holds is not due
+(:func:`lakehouse.records.trash.due_for_release`). A refusal the catalog judges it notes on the row; this step reports it
+as refused.
 
-The backstop asks the catalog for at most ``MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK`` records a run, each one request,
-and reports the rest as capped. A record this step holds itself is asked of no one and takes none of them. The records
-it asks for are the head of the purge's own order (:func:`maintenance.services.purge.drain_order`): the least refused
-first, since the catalog counts each refusal it judges on the record, so a record it refuses run after run sorts behind
-the ones that move. A release the catalog could not decide, or refuses this identity, is counted nowhere.
+The backstop asks the catalog for at most ``MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK`` objects a run, each one request,
+and reports the rest as capped. An object this step holds itself is asked of no one and takes none of them. The objects
+it asks for are the head of the order the database gives: the least refused first, since the catalog counts each refusal
+it judges on the row, so an object it refuses run after run sorts behind the ones that move. A release the catalog could
+not decide, or refuses this identity, is counted nowhere.
 """
 
 import logging
-from datetime import UTC, datetime
 from functools import partial
 
 from fastapi.concurrency import run_in_threadpool
@@ -51,7 +51,7 @@ from lakehouse.storage.uri import split_s3_uri
 from maintenance.core.config import MaintenanceCatalogDoor, MaintenanceSettings, MaintenanceStore
 from maintenance.services.credentials import MaintenanceDenied, TableNotGoverned, VendUndecided, release_trash
 from maintenance.services.outcomes import Failed, Refused
-from maintenance.services.purge import Liveness, drain_order, liveness_across, still_registered
+from maintenance.services.purge import Liveness, liveness_across, still_registered
 
 
 log = logging.getLogger(__name__)
@@ -118,8 +118,6 @@ def roots_read(settings: MaintenanceStore, database: Database) -> set[str]:
 
 
 def _why_held(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str | None:
-    if record.uuid is None:
-        return "the record keeps no uuid, so the object whose grants it names cannot be told from another"
     if live is None:
         return _MANIFEST_UNREADABLE
     if still_registered(record, live):
@@ -158,58 +156,68 @@ async def _asked_of_the_catalog(record: TrashRecord, settings: MaintenanceCatalo
     """Ask the catalog to release one record this step does not hold; a record the catalog refuses, or could not
     decide, keeps its grants. A failure it does not expect raises, and its caller reports it."""
     kind, obj_id = record.kind, record.id
-    uuid = str(record.uuid)
+    uuid = record.uuid
     try:
         released = await run_in_threadpool(partial(release_trash, kind, uuid, settings))
     except (MaintenanceDenied, TableNotGoverned, VendUndecided) as exc:
         log.warning("trash_release_refused_by_the_catalog", extra={"kind": kind, "id": obj_id, "reason": str(exc)})
         return Refused(kind=kind, id=obj_id, uuid=uuid, reason=str(exc))
     log.warning("trash_released", extra={"kind": kind, "id": obj_id, "uuid": uuid, "tuples_revoked": released.tuples_revoked, "marked": released.stamped})
-    return ReleasedRecord(
-        kind=kind, id=obj_id, uuid=uuid, expires_at=(record.expires_at or ""), tuples_revoked=released.tuples_revoked, marked=released.stamped
-    )
+    return ReleasedRecord(kind=kind, id=obj_id, uuid=uuid, expires_at=record.expires_at, tuples_revoked=released.tuples_revoked, marked=released.stamped)
 
 
-async def release_expired_trash(
-    settings: MaintenanceSettings, *, database: Database, control_root: str | None = None, now: datetime | None = None
-) -> TrashReleaseReport:
-    """Release the drops :data:`lakehouse.records.trash.RELEASE_SETTLE` past their deadline that this step may release:
-    the audit's and the scan's backstop for a record no task released. Never raises.
+#: How many pages of due objects one run reads to fill its cap with objects it may ask for: past them, what it holds
+#: itself is most of the head of the order, and the rest is counted as capped.
+_PAGES_READ = 10
 
-    Every due record this step holds itself is reported refused. Of the rest, the catalog is asked for the
-    ``settings.trash_release_max_per_tick`` least refused (:func:`maintenance.services.purge.drain_order`), and the
-    others are counted as capped."""
-    at = now or datetime.now(UTC)
-    resolved_control_root = control_root or settings.resolved_control_root
+
+async def _due_page(database: Database, *, limit: int, after: TrashRecord | None) -> tuple[list[TrashRecord], int]:
+    async with database.reading() as session:
+        return await trash.due_for_release(session, limit=limit, after=after), await trash.count_due_for_release(session)
+
+
+async def release_expired_trash(settings: MaintenanceSettings, *, database: Database) -> TrashReleaseReport:
+    """Release the drops past their deadline that this step may release: the audit's and the scan's backstop for an
+    object no task released. Never raises.
+
+    Every due object it read and holds itself is reported refused. Of the rest, the catalog is asked for the
+    ``settings.trash_release_max_per_tick`` least refused, and the others are counted as capped."""
+    cap = settings.trash_release_max_per_tick
+    held: list[_Judged] = []
+    askable: list[TrashRecord] = []
     try:
         # Read here, once, so a credential outage stops the step with its reason as an unreadable registry does.
         storage_options = settings.storage_options()
-        records = await run_in_threadpool(trash.list_all, resolved_control_root, storage_options)
         roots = await run_in_threadpool(roots_read, settings, database)
-        due = [record for record in records if record.releasable(now=at) and not record.is_released]
-        live = await run_in_threadpool(liveness_across, roots, storage_options) if due else None
+        page, due = await _due_page(database, limit=cap, after=None)
+        live = await run_in_threadpool(liveness_across, roots, storage_options) if page else None
+        for _ in range(_PAGES_READ):
+            reasons = [(record, _why_held(record, roots=roots, live=live)) for record in page]
+            held += [_held(record, reason) for record, reason in reasons if reason is not None]
+            askable += [record for record, reason in reasons if reason is None]
+            if len(askable) >= cap or len(page) < cap:
+                break
+            page, due = await _due_page(database, limit=cap, after=page[-1])
     except Exception as exc:  # noqa: BLE001 — an unreadable session, registry or estate stops the step, it does not fail the tick
         reason = f"the trash, the warehouse registry or the estate could not be read ({type(exc).__name__}: {exc})"
         log.error("trash_release_blocked", extra={"reason": reason})
         return TrashReleaseReport(reason=reason)
-    reasons = [(record, _why_held(record, roots=roots, live=live)) for record in sorted(due, key=drain_order)]
-    held: list[_Judged] = [_held(record, reason) for record, reason in reasons if reason is not None]
-    askable = [record for record, reason in reasons if reason is None]
-    taken = askable[: settings.trash_release_max_per_tick]
-    return _report([*held, *[await _asked_or_failed(record, settings) for record in taken]], capped=len(askable) - len(taken))
+    taken = askable[:cap]
+    capped = max(due - len(held) - len(taken), 0)
+    return _report([*held, *[await _asked_or_failed(record, settings) for record in taken]], capped=capped)
 
 
-async def release_record(record: TrashRecord, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> TrashReleaseReport:
-    """Release the one drop ``record`` keeps, read by its key, once it is :data:`lakehouse.records.trash.RELEASE_SETTLE` past its
-    deadline: a trash task's release at its own deadline. Never raises.
+async def release_record(record: TrashRecord, settings: MaintenanceSettings, *, database: Database) -> TrashReleaseReport:
+    """Release the one drop ``record`` keeps, read by its key, once it is past its deadline: a trash task's release at
+    its own deadline. Never raises.
 
-    What it reads is the record's, never the estate's (ADR 0198 §2): whether a table stands again is asked of the
+    What it reads is the object's, never the estate's (ADR 0198 §2): whether a table stands again is asked of the
     ``__manifest`` of the bucket its location is in (:func:`root_of`), where every row naming that location is, since a
-    table the catalog makes, registers or restores is recorded relative to the root it is laid out under. A record that
-    names no such place, a namespace's, has no one root, and is judged against every root the registry names, as the
-    audit's backstop judges it. The catalog judges the record again on its own reads before it revokes anything.
+    table the catalog makes, registers or restores is recorded relative to the root it is laid out under. An object that
+    names no such place, a namespace, has no one root, and is judged against every root the registry names, as the
+    audit's backstop judges it. The catalog judges the object again on its own reads before it revokes anything.
     """
-    if not record.releasable(now=now or datetime.now(UTC)) or record.is_released:
+    if not record.past_deadline() or record.is_released or record.owed_step is not None:
         return _report([])
     try:
         storage_options = settings.storage_options()

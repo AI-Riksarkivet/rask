@@ -25,6 +25,7 @@ from uuid import uuid4
 import pytest
 from fastapi import Request
 from lance_namespace import DescribeNamespaceResponse, DescribeTableResponse, LanceNamespace
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.objects import GovernedObject
@@ -33,9 +34,8 @@ from catalog.api.v1.endpoints import tables as t_ep
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.services import namespace_subtrees, table_claims
-from lakehouse.events.control_events import ControlUuids
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, trash
+from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -86,7 +86,7 @@ def _slow(tracker: _Tracker, result: Any = None):
 # ── the recoverable cascade's describe pass ───────────────────────────────────────────────────────
 
 
-def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     tracker = _Tracker()
     calls: list[str] = []
     settings = _settings(tmp_path)
@@ -100,7 +100,6 @@ def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, mo
         )
 
     own_uuid = str(uuid4())
-    own = ControlUuids(object_uuid=own_uuid)
 
     def native_call(_ns: Any, op: str, req: Any) -> Any:
         calls.append(op)
@@ -110,13 +109,18 @@ def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, mo
         return DescribeNamespaceResponse(properties={UUID_PROPERTY: own_uuid})
 
     monkeypatch.setattr(native, "call", native_call)
-    monkeypatch.setattr(trash, "put", lambda *_a, **_kw: None)
-
-    asyncio.run(
-        namespace_subtrees.trash_subtree(
-            cast("LanceNamespace", object()), settings, dropped_by=None, segments=["bronze"], descendants=descendants, own=own, grace_days=7
-        )
+    cascade = namespace_subtrees.Cascade(
+        segments=["bronze"], root_uuid=own_uuid, parent_uuid=None, drop=uuid4().hex, dropped_by=None, grace_days=7, force=False
     )
+
+    async def _trashed() -> None:
+        async def owe(_session: AsyncSession) -> None:
+            return None
+
+        async with opened_catalog_database() as database:
+            await namespace_subtrees.trash_subtree(cast("LanceNamespace", object()), settings, database, cascade=cascade, descendants=descendants, owe=owe)
+
+    asyncio.run(_trashed())
 
     assert tracker.total == 8, f"only {tracker.total} describes for 8 descendant tables"
     assert tracker.peak > 1, "the recoverable cascade describes its descendants one at a time"

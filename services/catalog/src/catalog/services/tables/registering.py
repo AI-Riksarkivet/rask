@@ -101,7 +101,7 @@ class Registration(BaseModel):
     settings: Settings
     so: StorageOptions
     database: SkipValidation[Database]
-    claims: location_claims.ClaimStore
+    claims: table_claims.TableClaims
     context: table_bases.RegistrationContext
 
 
@@ -339,15 +339,19 @@ class DropToRestore(BaseModel):
 
     record: trash.TrashRecord
     uuid: str
+    #: The uuid of the table registered under the name now, where one is.
+    standing: str | None = None
 
 
-async def take_the_location_back(ns: LanceNamespace, settings: Settings, location: str, *, segments: list[str], canonical: str, record_uuid: str) -> None:
+async def take_the_location_back(
+    ns: LanceNamespace, settings: Settings, database: Database, *, location: str, segments: list[str], canonical: str, record_uuid: str
+) -> None:
     """Take back the claim on ``location`` the drop kept for the table under ``record_uuid``."""
     # The drop kept the location's claim for this id ([[LH-204]]), so this take is the retry of an
     # existing hold; another holder means another table now resolves to these bytes, and re-attaching
     # this id would put two live ids on one dataset.
     try:
-        kept = await run_in_threadpool(table_claims.take, ns, table_claims.claim_store(settings), location, table=canonical, segments=segments)
+        kept = await run_in_threadpool(table_claims.take, ns, table_claims.judged_claims(settings, database), location, table=canonical, segments=segments)
     except location_claims.LocationFencedError as fenced:
         if fenced.claim.uuid != record_uuid:
             raise InvalidTableStateError(f"cannot undrop {canonical}: its location is now held by another table") from None

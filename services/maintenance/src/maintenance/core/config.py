@@ -364,7 +364,7 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #
     # OFF by default, and report-only stays the SHIPPED default. The estate's rule is that a reclaimer
     # earns its delete permission by first proving its report runs clean, and turning this on is what
-    # spends that permission: from here the tick DELETES the bytes a `_trash/` record names, under a session the catalog
+    # spends that permission: from here the tick DELETES the bytes a trashed table's row names, under a session the catalog
     # vends for that record, and the catalog then ends the record and revokes its object's grants ([[XC-084]]). What it
     # costs to turn on, stated plainly:
     #

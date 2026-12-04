@@ -42,7 +42,7 @@ from catalog.services.owed_publisher import OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, object_records, trash
+from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, object_records
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
@@ -154,13 +154,13 @@ class _Tenant:
 
     def trashed(self, objects: list[tuple[TrashKind, str]]) -> list[tuple[TrashKind, str]]:
         """Those of ``(kind, id)`` the trash still holds a record dropped under that name for."""
-        settings = get_settings()
-        return [(kind, name) for kind, name in objects if trash.named(settings.registry_root, settings.storage_options(), name, kind=kind)]
+        held = {(row["kind"], row["dropped_as"]) for row in seeding.trashed(self.database.url)}
+        return [each for each in objects if each in held]
 
     def trash_locations(self, tables: list[str]) -> list[str]:
         """Where each of ``tables``' trash records says its bytes are."""
-        settings = get_settings()
-        return [record.location for table in tables for record in trash.named(settings.registry_root, settings.storage_options(), table, kind="table")]
+        held = [row for row in seeding.trashed(self.database.url) if row["kind"] == "table"]
+        return [row["location"] for table in tables for row in held if row["dropped_as"] == table]
 
     def base_recorded(self, locations: list[str]) -> list[str]:
         """Those of ``locations`` the base registry still holds a record for."""

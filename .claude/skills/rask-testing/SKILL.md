@@ -166,7 +166,10 @@ service without a request, whose commit judges the contract it keeps through it;
 opens either for a module-scoped fixture. What a pool exports (its connections, its waits, when its
 credential was issued and the refresh it is renewed at) is read through `pool_metrics`, the plugin `tests/pool_metrics.py`:
 the pools' instruments made on a meter provider of the test's own, read by pool name with `exported_pools`. A
-row a test arranges is written as the server's superuser (`tests.seeding.put_policy`, `read_policy`); a fault of the
+row a test arranges is written as the server's superuser (`tests.seeding.put_policy`, `read_policy`); a trashed
+object is its `rask.governed_objects` row, seeded and read the same way (`put_trash`, `age_trash` to move its drop,
+deadline and owed step into the past, `read_trash`, `trashed`, `end_trash`), and the step a stopped request left owed is
+settled by running the catalog's tick, `client.portal.call(owed_steps.tick, Tick(app, get_settings()))`; a fault of the
 database is staged on it as an operator would (a revoked grant, `ALTER DATABASE ... ALLOW_CONNECTIONS false` from the
 server's own database). A setting a test puts on the
 catalog's role goes on the credential (`ALTER ROLE <catalog_credential.username> IN DATABASE ...`), and
@@ -223,7 +226,7 @@ from the root conftest.
 | OpenFGA, authz not the claim  | `RASK_FGA_ENABLED` / `RASK_OIDC_ENABLED` left at their default, off; with FGA off the checker allows everything. Where a route needs a named subject, override the catalog's `authenticate` (`catalog.api.security`); where it needs a decision, the catalog's `get_fga_client` (`catalog.api.dependencies`) |
 | OpenFGA, authz is the claim   | a real OpenFGA in the offline suite: root `conftest.py::openfga_store`, a store of the test's own on the pinned server, and for the catalog `services/catalog/tests/conftest.py::governed_catalog` (`references/fixtures.md` § The catalog with authorization on). Beyond one service: the model's `.fga.yaml` suite (`make fga-test`), a real Dex and OpenFGA via `dagger call governance-chain`, or on a deployed estate criterion 2's principal × door matrix (`tests/e2e-py/test_the_catalog_is_correct.py`). A live leg that is refused asserts through `tests/e2e-py/refusals.py::assert_refused`: the status and the spec code (`lance_namespace.ErrorCode`), what the door could change read before and after, and no name in the body the caller did not send. Fake the client only for a transport or fail-closed leg |
 | The chart                     | `tests/chart/chart_render.py`: `references/fixtures.md` § The chart                                          |
-| Evidence no door can write (a committed manifest that does not decode, a trash record that is not JSON), on a deployed estate | `tests/e2e-py/plant.py::planted`: written from inside the catalog pod under its own store session, on a scratch object of the test's own, put back and read back equal when the block ends (owner, 2026-11-13: committed legs plant this way) |
+| Evidence no door can write (a committed manifest that does not decode), on a deployed estate | `tests/e2e-py/plant.py::planted`: written from inside the catalog pod under its own store session, on a scratch object of the test's own, put back and read back equal when the block ends (owner, 2026-11-13: committed legs plant this way) |
 
 ## Skips and prose
 

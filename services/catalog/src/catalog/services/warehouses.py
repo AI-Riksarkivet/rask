@@ -34,10 +34,9 @@ from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
-from catalog.core.identifiers import warehouse_of, with_minted_uuid
+from catalog.core.identifiers import with_minted_uuid
 from catalog.services.registries import ListingKey, ProtectionChange, protection_values
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.problems.outage import store_refusal
 from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseRow, WarehouseStatus, get_warehouse, warehouse_record
@@ -368,7 +367,7 @@ def provision_bucket(bucket: str, storage_options: StorageOptions) -> None:
         log.info("warehouse_bucket_exists", extra={"bucket": bucket})
 
 
-def trash_owned_by(control_root: str, storage_options: StorageOptions, warehouse_id: str) -> list[TrashRecord]:
+async def trash_owned_by(session: AsyncSession, warehouse_id: str) -> list[TrashRecord]:
     """The trash records a delete of ``warehouse_id`` ends, each child's before its parent's.
 
     THE TRASH GOES WITH THE WAREHOUSE. A recoverable drop keeps a record, the object's grants, its policy and its
@@ -377,19 +376,10 @@ def trash_owned_by(control_root: str, storage_options: StorageOptions, warehouse
     `outside the maintained estate`, across 45 warehouses deleted with their trash left behind, and on 2026-10-15 the
     grants such records kept were the reconciler's 17 `ghost_tables`.
 
-    A record is this warehouse's when the name it was dropped under begins with the warehouse's id ([[LH-593]]).
-
-    Raises:
-        ServiceUnavailableError: The store did not answer a read of the trash.
-        InternalError: A trash record is there and cannot be read as one.
+    A row is this warehouse's when the name its object was dropped under begins with the warehouse's id ([[LH-593]]),
+    read by that prefix (:func:`lakehouse.records.trash.under`).
     """
-    try:
-        records = trash.every_record(control_root, storage_options)
-    except (OSError, ValueError) as exc:
-        # A record that cannot be read may be this warehouse's own, which the delete would leave holding its grants and
-        # claim for a warehouse that no longer exists ([[LH-572]]).
-        raise store_refusal(exc, reading="reading the trash", so="this warehouse's own trash cannot be determined") from exc
-    owned = [r for r in records if warehouse_of(r.id) == warehouse_id]
+    owned = await trash.under(session, warehouse_id)
     return sorted(owned, key=lambda r: (r.kind == "namespace", -len(r.id.split(CATALOG_DELIMITER))))
 
 

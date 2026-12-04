@@ -604,18 +604,19 @@ _DONE = (200, None)
 _REFUSED = (409, ErrorCode.CONCURRENT_MODIFICATION.value)
 
 
-#: A cascade lists its tables once and removes them one at a time, and while it runs another request acts on both of
-#: its tables. As its first row is about to go, the table being removed is held by the cascade and refuses, and the
-#: other, whose turn has not come, does not. Renamed into ``managed``, it has left: a destroying cascade resolves each
-#: name as its turn comes, so it finds the name gone and finishes, and a recoverable one resolved every name before its
-#: first write, so it answers the change at that table's turn. Dropped and made again, its name holds a table the
-#: cascade never listed, and so held to no protection check, and the cascade refuses. Renamed out before a recoverable
-#: cascade resolves its names, both tables have left and it detaches neither.
+#: A cascade lists its tables once, and while it runs another request acts on both of its tables. A destroying cascade
+#: removes them one at a time: as its first row is about to go, the table being removed is held by the cascade and
+#: refuses, and the other, whose turn has not come, does not. Renamed into ``managed``, it has left: the cascade
+#: resolves each name as its turn comes, so it finds the name gone and finishes. Dropped and made again, its name holds
+#: a table the cascade never listed, and so held to no protection check, and the cascade refuses. A recoverable cascade
+#: fences every table and marks them all dropped in one transaction before its first row goes, so by then both refuse
+#: the other request and the cascade finishes. Renamed out before a recoverable cascade resolves its names, both tables
+#: have left and it detaches neither.
 @pytest.mark.parametrize(
     ("trash_grace_days", "lands", "rival", "answers", "cascade_answer"),
     [
         pytest.param("0", _as_its_first_row_goes, _RENAMED_OUT, [_DONE, _REFUSED], _DONE, id="a-destroying-cascade"),
-        pytest.param("7", _as_its_first_row_goes, _RENAMED_OUT, [_DONE, _REFUSED], _REFUSED, id="a-recoverable-cascade"),
+        pytest.param("7", _as_its_first_row_goes, _RENAMED_OUT, [_REFUSED, _REFUSED], _DONE, id="a-recoverable-cascade"),
         pytest.param(
             "7", _once_it_has_listed_its_tables, _RENAMED_OUT, [_DONE, _DONE], _DONE, id="a-recoverable-cascade-whose-tables-left-before-it-resolved-them"
         ),
@@ -682,5 +683,6 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
         {name: set() if cascade_finished_destroying else held[name] for name in taken},
         {name: (name in left and rival.the_listed_table) or (name in taken and recoverable) for name in listed},
         taken if recoverable else [],
-        None,
+        # A recoverable cascade that finished names each table it trashed, to track its deletion by.
+        [f"lance_catalog$open${name}${listed[name].removeprefix('table:')}" for name in taken] if recoverable and cascade_answer == _DONE and taken else None,
     ), dropped.text

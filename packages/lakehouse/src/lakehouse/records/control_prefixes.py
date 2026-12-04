@@ -42,12 +42,10 @@ __all__ = [
     "RECORD_PREFIXES",
     "STAGING",
     "TIMERS",
-    "TRASH",
 ]
 
 
 # The records: one object each, the estate's governance and bookkeeping.
-TRASH: Final = "_trash"
 #: The branches a recoverable delete hid, one record a branch under its table's uuid ([[LH-429]]).
 BRANCH_TRASH: Final = "_branch_trash"
 POLICIES: Final = "_policies"
@@ -85,7 +83,6 @@ BACKUPS: Final = "_backups"
 
 RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
     {
-        TRASH,
         BRANCH_TRASH,
         POLICIES,
         BASES,

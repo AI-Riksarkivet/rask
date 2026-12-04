@@ -129,9 +129,9 @@ def catalog_database(
     a second connection while its transaction holds the first waits out the acquire timeout and fails. A test that sends
     two requests at once raises ``RASK_DATABASE_POOL_SIZE`` itself.
 
-    The catalog runs no relay of events owed on its timer here: a catalog always has one (its period is positive), and a
-    tick on its own clock would take a connection of the pool of one and send rows a test reads as owed. A test ticks the
-    relay itself on the app's loop; a test of the timer asks for :func:`relay_on_its_timer`.
+    The catalog runs neither of its always-on timers here (the relay of events owed, the settling of owed steps): a tick
+    on its own clock would take a connection of the pool of one and send rows a test reads as owed. A test ticks either
+    itself on the app's loop; a test of the timers asks for :func:`relay_on_its_timer`.
     """
     _point_the_catalog_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
     from catalog.api import timers
@@ -147,9 +147,9 @@ _CATALOG_TIMERS: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {}
 
 
 def _without_the_relay(settings: Any) -> dict[str, Any]:  # noqa: ANN401 — the catalog's Settings and its timers
-    from catalog.api.timers import EVENTS_RELAY_TIMER
+    from catalog.api.timers import EVENTS_RELAY_TIMER, OWED_STEPS_TIMER
 
-    return {name: timer for name, timer in _CATALOG_TIMERS["catalog"](settings).items() if name != EVENTS_RELAY_TIMER}
+    return {name: timer for name, timer in _CATALOG_TIMERS["catalog"](settings).items() if name not in {EVENTS_RELAY_TIMER, OWED_STEPS_TIMER}}
 
 
 @pytest.fixture

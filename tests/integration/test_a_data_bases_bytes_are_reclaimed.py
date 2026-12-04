@@ -42,7 +42,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, data_directories, location_claims, trash
+from lakehouse.records import base_registry, data_directories, location_claims
 from lakehouse.records.base_registry import BaseOrigin, BaseRole, RecordedBase
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
@@ -57,7 +57,9 @@ from maintenance.services.naming import claim_store, policy_owners
 from maintenance.services.plan import PlanContext
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
+from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors, described_by, maintain_tier_door
+from tests.postgres_server import PostgresDatabase
 
 
 def _deleted(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -76,7 +78,8 @@ def _ids(start: int, stop: int) -> pa.Table:
 class _Estate:
     """The catalog on a fresh bucket, its namespace and control root, with one approved data base on a second bucket."""
 
-    def __init__(self, url: str, client: TestClient, bucket: str, second: str) -> None:
+    def __init__(self, url: str, client: TestClient, bucket: str, second: str, database: Database) -> None:
+        self.database = database
         self.url = url
         self.client = client
         self.bucket = bucket
@@ -147,13 +150,14 @@ class _Estate:
             context=PlanContext(policies=[], now=now, older_than=timedelta(0)),
             table=table,
             owners=policy_owners(ids, table, claims=claim_store(settings)),
+            database=self.database,
         )
         with maintain_tier_door(described_by(self.client)):
             return table_pass.maintain_dataset(location, readings=readings, settings=settings)
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Iterator[_Estate]:
     suffix = uuid.uuid4().hex[:10]
     bucket, second = f"lh286-{suffix}", f"lh286s-{suffix}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
@@ -177,7 +181,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
     from catalog.main import app
 
     with TestClient(app) as client:
-        yield _Estate(moto_url, client, bucket, second)
+        yield _Estate(moto_url, client, bucket, second, maintenance_database)
     get_settings.cache_clear()
 
 
@@ -221,13 +225,12 @@ def _clean_report() -> ReconcileReport:
     )
 
 
-def _expired(estate: _Estate, table: str) -> None:
-    (dropped,) = trash.named(estate.root, estate.key, table)
-    trash.put(
-        estate.root,
-        estate.key,
-        dropped.model_copy(update={"expires_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(), "released_at": datetime.now(UTC).isoformat()}),
-    )
+def _expired(database_url: str, table: str) -> str:
+    """Hold the drop of ``table`` as one a day past its deadline whose grants a release ended; the table's uuid."""
+    (dropped,) = [str(row["object_uuid"]) for row in seeding.trashed(database_url) if row["dropped_as"] == table]
+    past = datetime.now(UTC) - timedelta(days=1)
+    seeding.put_trash(database_url, dropped, name=table, dropped_at=past - timedelta(days=7), deadline=past, released_at=datetime.now(UTC))
+    return dropped
 
 
 @pytest.mark.parametrize(
@@ -240,7 +243,7 @@ def _expired(estate: _Estate, table: str) -> None:
     ],
 )
 def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
-    estate: _Estate, maintenance_database: Database, claim: str, caplog: pytest.LogCaptureFixture
+    estate: _Estate, maintenance_database: Database, catalog_database: PostgresDatabase, claim: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     table = f"lance_catalog$db$p{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
@@ -251,10 +254,9 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
     estate.door(table, "drop")
     held = {**estate.keys(estate.bucket, root_prefix), **estate.files(directory)}
     assert len(estate.files(directory)) == 2, "precondition: the create and the overwrite each left a file on the base"
-    _expired(estate, table)
+    dropped = _expired(catalog_database.url, table)
     if claim == "released":
-        (dropped,) = trash.named(estate.root, estate.key, table)
-        location_claims.release_directory(claims, directory, uuid=dropped.uuid)
+        location_claims.release_directory(claims, directory, uuid=dropped)
     markers = {key for key in estate.keys(estate.bucket, "") if key.endswith("/")}
     removed = sorted(
         [*(f"{estate.bucket}/{key}" for key in estate.keys(estate.bucket, root_prefix)), *(f"{directory}/{name}" for name in estate.files(directory))]
@@ -283,7 +285,9 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
     assert location_claims.holder(claims, directory) is None
 
 
-def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purges_the_table(estate: _Estate, maintenance_database: Database) -> None:
+def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purges_the_table(
+    estate: _Estate, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> None:
     table = f"lance_catalog$db$q{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
     root_prefix = f"{location.removeprefix(f'{estate.root}/')}/"
@@ -295,7 +299,7 @@ def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purg
     base_registry.claim_bases(estate.registry, location, [RecordedBase(path=estate.data_base, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
     estate.door(table, "drop")
     on_the_base = estate.keys(estate.second, "data/")
-    _expired(estate, table)
+    _expired(catalog_database.url, table)
 
     with catalog_doors(estate.client):
         out = asyncio.run(
@@ -316,7 +320,8 @@ def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purg
 class _Warehoused(_Estate):
     """A project, a warehouse with its own bucket and a namespace in it, the data base beside."""
 
-    def __init__(self, url: str, client: TestClient, bucket: str, second: str) -> None:
+    def __init__(self, url: str, client: TestClient, bucket: str, second: str, database: Database) -> None:
+        self.database = database
         self.url = url
         self.client = client
         self.bucket = bucket
@@ -336,7 +341,7 @@ class _Warehoused(_Estate):
 
 
 @pytest.fixture
-def warehoused(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Warehoused]:
+def warehoused(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Iterator[_Warehoused]:
     suffix = uuid.uuid4().hex[:10]
     bucket, second = f"lh286w-{suffix}", f"lh286x-{suffix}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
@@ -360,7 +365,7 @@ def warehoused(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ware
     from catalog.main import app
 
     with TestClient(app) as client:
-        yield _Warehoused(moto_url, client, bucket, second)
+        yield _Warehoused(moto_url, client, bucket, second, maintenance_database)
     get_settings.cache_clear()
 
 
