@@ -220,7 +220,6 @@ def _cut_before_the_tag(catalog: httpx.Client, database_url: str, monkeypatch: p
     """What a delete writes before its tag, the row owing the hide, and nothing after."""
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     with psycopg.connect(database_url, autocommit=True) as connection:
-        connection.execute("INSERT INTO rask.governed_objects (object_uuid, kind) VALUES (%s, 'table') ON CONFLICT DO NOTHING", (uuid,))
         connection.execute(
             "INSERT INTO rask.hidden_branches (table_uuid, name, location, reference, parent_version, tag, dropped_by, dropped_at, deadline,"
             " owed_step, owed_by, owed_since) VALUES (%s, %s, %s, %s, 1, 'rask.trash.x', 'alice', now(), now() + interval '1 day', 'hide', 'died',"
@@ -266,7 +265,7 @@ def _restore_cut_then_an_erasure_recorded(catalog: httpx.Client, database_url: s
     from lakehouse.records.history_fences import HistoryWork, TableHistory
 
     _restore_cut_before_its_tag_went(catalog, database_url, monkeypatch)
-    store = table_claims.claim_store(get_settings())
+    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     history = TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid)
     token = history.take(HistoryWork.BRANCH)
@@ -329,7 +328,7 @@ def _held_by_another_branch_step(catalog: httpx.Client, database_url: str, monke
     from catalog.services import table_claims
     from lakehouse.records.history_fences import HistoryWork, TableHistory
 
-    store = table_claims.claim_store(get_settings())
+    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid).take(HistoryWork.BRANCH)
 
@@ -340,7 +339,7 @@ def _held_by_the_timer(catalog: httpx.Client, database_url: str, monkeypatch: py
     from catalog.services import table_claims
     from lakehouse.records.history_fences import HistoryWork, TableHistory
 
-    store = table_claims.claim_store(get_settings())
+    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid).take(HistoryWork.HIDDEN)
 
@@ -425,7 +424,7 @@ def test_a_purge_judges_the_row_as_it_stands_once_it_holds_the_tables_history(  
     async def purge_as_read(ctx: Tick) -> bool:
         purge = partial(
             hidden_branches.purge,
-            table_claims.claim_store(ctx.settings),
+            table_claims.control_root(ctx.settings),
             ctx.storage_options,
             app_wire(ctx.request, "database", Database),
             hidden=read_before,
@@ -669,7 +668,7 @@ def test_a_branch_step_arriving_while_a_deregister_ends_the_tables_rows_is_refus
     from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
 
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
-        store = table_claims.claim_store(get_settings())
+        store = table_claims.control_root(get_settings())
         uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
         history = TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid)
         rows_ended = object_endings._end_rows
@@ -829,14 +828,14 @@ def test_a_restore_the_store_stops_part_way_is_finished_and_each_branch_back_is_
     monkeypatch: pytest.MonkeyPatch,
     catalog_database: PostgresDatabase,
 ) -> None:
-    from lance_namespace import InternalError
+    from lance_namespace import InternalError, ServiceUnavailableError
 
     from catalog.api import branch_trash
     from catalog.services import hidden_branch_rows, table_claims
     from catalog.services.hidden_branch_rows import tag_of
 
     def unread(*_args: object) -> str:
-        raise OSError("the store did not answer the read of the table's claim")
+        raise ServiceUnavailableError("the catalog's database did not answer the read of the table's row")
 
     inner = f"{_BRANCH}/x"
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch, announcing=True) as catalog:

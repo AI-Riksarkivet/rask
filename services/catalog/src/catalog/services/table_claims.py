@@ -1,20 +1,15 @@
-"""The catalog's half of the location claims ([[LH-204]]): who may take a location, when a holder is gone, and the uuid a new table's claim records.
+"""The table a door acts on, read from its row ([[LH-204]], ADR 0230 §1): the row is the table's claim on its location,
+and its uuid the table's (ADR 0173 §2).
 
-:mod:`lakehouse.records.location_claims` is the store-arbitrated record; this module is what only the
-catalog can answer about it — whether a claim's holder still resolves to the location — and the one
-shape every door calls it in. A table's uuid is recorded here when a door brings the table into being (ADR 0173
-§2): :func:`claim_new_table` for create, declare and register, :func:`take` for a table that already exists and
-keeps its uuid.
-
-A door resolves its table once (ADR 0173 §7, [[LH-521]]): :func:`resolve` reads the table's location and that
-location's claim when the request reaches the door, and a drop, deregister or rename acts on that reading and
-nothing else. A drop or deregister fences the claim it read (:func:`fence`) before its backend call and lifts the fence
-once it has acted (:func:`lift_fence`); a rename hands over the claim it read (:func:`hand_over`). Every other door
-acts on that reading through :class:`DoorTable` ([[LH-530]]).
+A door resolves its table once (ADR 0173 §7, [[LH-521]]): :func:`resolve` reads the table's location and the row that
+holds it when the request reaches the door, and every door acts on that reading through :class:`DoorTable`
+([[LH-530]]), which refuses an open once the row's revision moved. A change of the table's name is a step owed on its
+row (:func:`mark`, :mod:`catalog.services.table_rows`): it lands only on the row as the resolution read it, so of two
+such changes at once one is refused.
 """
 
 import logging
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Protocol
@@ -28,6 +23,7 @@ from lance_namespace import (
     DescribeTableResponse,
     InvalidTableStateError,
     LanceNamespace,
+    LanceNamespaceError,
     NamespaceNotFoundError,
     ServiceUnavailableError,
     TableBranchNotFoundError,
@@ -40,16 +36,18 @@ from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
-from catalog.services import contracts, hidden_branch_rows, provenance
+from catalog.services import contracts, hidden_branch_rows, provenance, table_rows
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.lancekit.base_refs import decoded_path
+from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_records, commit_turns, file_identities, history_fences, location_claims, trash
-from lakehouse.records.location_claims import ClaimRead, ClaimStore, LocationClaim
+from lakehouse.records import commit_records, commit_turns, file_identities, history_fences
+from lakehouse.records import table_rows as rows
+from lakehouse.records.control_root import ControlRoot
+from lakehouse.records.table_rows import TableRow
 from lakehouse.storage.options import StorageOptions
 
 
@@ -59,13 +57,13 @@ log = logging.getLogger(__name__)
 class ResolvedTable(BaseModel):
     """The table a request's name named when the request reached its door: the one the door acts on.
 
-    The table's uuid is its claim's (ADR 0173 §6). No location means the name named no table.
+    The table's uuid is its row's (ADR 0173 §6). No location means the name named no table.
     """
 
     segments: list[str]
     location: str | None = None
-    #: The location's claim as the resolution read it, with its ETag; ``None`` when the location carries no record.
-    claim: ClaimRead | None = None
+    #: The row holding the location as the resolution read it, with its revision; ``None`` when no row holds it.
+    claim: TableRow | None = None
     #: The name named no table because its namespace does not exist, as the backend answered (code 1, not 4).
     namespace_absent: bool = False
     #: The backend's answer to the plain DescribeTable the resolution made, which a describe door answering the same
@@ -74,56 +72,63 @@ class ResolvedTable(BaseModel):
 
     @property
     def uuid(self) -> str | None:
-        """The table's uuid as its claim recorded it when the request reached the door."""
-        return self.claim.claim.uuid if self.claim is not None else None
+        """The table's uuid as its row held it when the request reached the door."""
+        return self.claim.uuid if self.claim is not None else None
 
     def require_uuid(self) -> str:
         """The table's uuid, for a door that reads or writes a record kept for it (ADR 0173 §8).
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid, which no door leaves.
+            UnidentifiedObjectError: No row holds the table's location, which no door leaves.
+        """
+        return self.require_row().uuid
+
+    def require_row(self) -> TableRow:
+        """The row holding the table's location.
+
+        Raises:
+            TableNotFoundError: The name named no table.
+            UnidentifiedObjectError: No row holds the table's location, which no door leaves.
         """
         if self.location is None:
             raise TableNotFoundError(f"table not found: {self.segments}")
-        return _recorded_uuid(self.claim, self.segments, self.location)
+        if self.claim is None:
+            log.error("table_uuid_unrecorded", extra={"table": self.segments, "location": self.location})
+            raise UnidentifiedObjectError("table", self.segments, location=self.location)
+        return self.claim
 
 
-class DoorFence(BaseModel):
-    """The fence a door set on its table's claim: the location it acts on and the request token the fence carries."""
-
-    location: str
-    token: str
-
-
-class TableClaims(ClaimStore):
-    """The claims of the catalog's tables, with the database a claim's holder is judged against: a table a drop keeps in
-    the trash holds its location though it resolves under no name (:func:`kept_in_trash`)."""
+class TableClaims(ControlRoot):
+    """Where a door reads its table's row, the catalog's database, beside the control root its other records live on."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    # A pool is no pydantic type; what the caller was handed is what the claims read through.
+    # A pool is no pydantic type; what the caller was handed is what the rows are read through.
     database: SkipValidation[Database]
 
 
-def claim_store(settings: CatalogStore) -> ClaimStore:
-    """The claims live on the control root beside the base records, written with its credential."""
-    return ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
+def control_root(settings: CatalogStore) -> ControlRoot:
+    """The control root a table's commit turns, history fences and file records live on, written with its credential."""
+    return ControlRoot(control_root=settings.registry_root, storage_options=settings.storage_options())
 
 
-def judged_claims(settings: CatalogStore, database: Database) -> TableClaims:
-    """:func:`claim_store` for a caller that takes, fences or hands over a claim, which judges the claim's holder."""
+def claims_of(settings: CatalogStore, database: Database) -> TableClaims:
+    """:func:`control_root` with the database a table's row is read from."""
     return TableClaims(control_root=settings.registry_root, storage_options=settings.storage_options(), database=database)
 
 
-def resolve(ns: LanceNamespace, store: ClaimStore, segments: list[str]) -> ResolvedTable:
-    """Resolve the table ``segments`` names to its location and that location's claim, once.
+def resolve(ns: LanceNamespace, database: Database, segments: list[str]) -> ResolvedTable:
+    """Resolve the table ``segments`` names to its location and the row holding it, once. Blocking: asked from a thread.
 
     A declared table resolves too; whether it holds a version is ``table_objects.holds_a_version``'s to judge where a door
     asks, never the backend's verdict ([[LH-528]]). A name that names no table, in a namespace that exists or one that does
     not (the ``dir`` backend answers ``NamespaceNotFoundError`` for that, measured on pylance 13.0.0), resolves to no
     location rather than raising, so a door answers for that itself after the checks it makes first, an idempotent
     replay of a request that already ended the table among them.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     if not segments:
         return ResolvedTable(segments=[])
@@ -136,7 +141,8 @@ def resolve(ns: LanceNamespace, store: ClaimStore, segments: list[str]) -> Resol
     location = described.location or None
     if location is None:
         return ResolvedTable(segments=segments)
-    return ResolvedTable(segments=segments, location=location, claim=location_claims.read(store, location), described=described)
+    held = database.read_blocking(partial(rows.at_path, location=location))
+    return ResolvedTable(segments=segments, location=location, claim=held, described=described)
 
 
 type _Open = Callable[..., lance.LanceDataset]
@@ -147,14 +153,12 @@ class DoorTable:
 
     The router authorized the uuid this resolution read, and the door acts at the location it read, never at the name:
     every handle it reads or commits through opens there. Each open asks first whether that is still the table authorized
-    (:meth:`require_held`): the location's claim is the one the resolution read, under its ETag, and the table it records
-    is not in the trash. A drop, a re-create, a rename, a deregister and a re-register each write the claim; a
-    recoverable drop keeps it as it was, uuid and all, and files the trash record instead, which an undrop whose last
-    step failed leaves beside the restored table, so a trash record is settled by whether the name still resolves there.
-    Either way the door answers 409, and acts on no other table and on none in the trash.
+    (:meth:`require_held`): the row holding the location is the one the resolution read, at its revision, and not in the
+    trash. A drop, an undrop, a rename and a deregister each move the revision, and a table created or registered at the
+    location since holds another uuid, so the door answers 409 and acts on no other table and on none in the trash.
 
     A call to the native backend takes the name and no location, so around one the door asks whether the name still
-    resolves to the location under that claim (:meth:`require_named`): after a read, discarding its answer when the name
+    resolves to the location under that row (:meth:`require_named`): after a read, discarding its answer when the name
     moved (:meth:`read_natively`), and right before a write (:meth:`write_natively`). Every checked open judges the
     bases the opened ref declares by the judge the door was built with (:meth:`open`).
     """
@@ -211,52 +215,52 @@ class DoorTable:
             raise missing(f"table not found: {fga_ids.canonical_object_id(self.segments)}")
         return self._resolved.location
 
-    def require_held(self, *, trashed: bool | None = None) -> None:
-        """Refuse the door's act unless the location's claim is the one the resolution read and its table is not in the trash.
-
-        ``trashed`` is the caller's own reading of whether a drop keeps the table, made on the transaction it holds, where
-        it holds one: a second read of the catalog's database would need a second connection inside that transaction.
+    def require_held(self) -> None:
+        """Refuse the door's act unless the row holding the location is the one the resolution read, unchanged and not in
+        the trash. Blocking: asked from a thread.
 
         Raises:
             TableNotFoundError: The name named no table.
-            TableChangedError: The claim changed since the resolution read it, or its table was dropped recoverably.
+            TableChangedError: The row changed since the resolution read it, or its table was dropped.
+            ServiceUnavailableError: The catalog's database did not answer.
+        """
+        self.require_held_as(self._database.read_blocking(partial(rows.at_path, location=self.location)))
+
+    def require_held_as(self, now: TableRow | None) -> None:
+        """:meth:`require_held` on ``now``, the caller's own reading of the row, made on the transaction it holds: a second
+        read of the catalog's database would need a second connection inside that transaction.
+
+        Raises:
+            TableNotFoundError: The name named no table.
+            TableChangedError: The row changed since the resolution read it, or its table was dropped.
         """
         location = self.location
-        now = location_claims.read(self._claims, location)
-        if _etag(now) != _etag(self._resolved.claim):
+        if not _same_table(now, self._resolved.claim) or (now is not None and now.dropped):
             self._refuse(location)
-        if now is None:
-            return
-        if self._may_be_trashed(now.claim) if trashed is None else trashed:
-            self.require_named()
-
-    def _may_be_trashed(self, claim: LocationClaim) -> bool:
-        """Whether a drop may keep ``claim``'s table in the trash. While the catalog's database does not answer nobody
-        can tell, so the door asks the name instead, which the store answers: a read keeps working through the outage
-        (ADR 0230 §12), at one more describe."""
-        try:
-            return kept_in_trash(self._claims, claim)
-        except ServiceUnavailableError:
-            return True
 
     def require_named(self) -> None:
-        """Refuse the door's act unless the name still resolves to the location, under the claim the resolution read.
+        """Refuse the door's act unless the name still resolves to the location, under the row the resolution read.
 
         Raises:
             TableNotFoundError: The name named no table.
-            TableChangedError: The name resolves elsewhere or to nothing now, or the location's claim changed.
+            TableChangedError: The name resolves elsewhere or to nothing now, or the row changed.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        self.require_described_at(resolve(self._ns, self._claims, self.segments).location)
+        now = resolve(self._ns, self._database, self.segments)
+        if now.location != self.location or not _same_table(now.claim, self._resolved.claim):
+            self._refuse(now.location)
 
     def require_described_at(self, location: str | None) -> None:
         """:meth:`require_named` for a door whose own native describe, made as it acted, found the name at ``location``.
 
         Raises:
             TableNotFoundError: The name named no table.
-            TableChangedError: ``location`` is not the door's, or the location's claim changed.
+            TableChangedError: ``location`` is not the door's, or the row changed.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        if location != self.location or _etag(location_claims.read(self._claims, location)) != _etag(self._resolved.claim):
+        if location != self.location:
             self._refuse(location)
+        self.require_held()
 
     def _refuse(self, now: str | None) -> None:
         log.warning("door_table_changed", extra={"table": self.segments, "location": self.location, "resolves_to": now})
@@ -420,9 +424,9 @@ class DoorTable:
         """
         return self._opened(open_resolved_dataset_unchecked, so, version=version, branch=branch)
 
-    def open_within_a_transaction(self, so: StorageOptions, *, trashed: bool, branch: str | None = None) -> lance.LanceDataset:
-        """:meth:`open_unchecked` for a door holding a transaction on the catalog's database, which read on it whether a
-        drop keeps the table (``trashed``, :meth:`require_held`). ``branch`` is one the table's branch listing named, which
+    def open_within_a_transaction(self, so: StorageOptions, *, now: TableRow | None, branch: str | None = None) -> lance.LanceDataset:
+        """:meth:`open_unchecked` for a door holding a transaction on the catalog's database, which read on it the row
+        holding the location (``now``, :meth:`require_held_as`). ``branch`` is one the table's branch listing named, which
         names no branch a recoverable delete hid, so whether it is hidden is not asked: that is a read of the database,
         which would need a second connection inside the caller's transaction.
 
@@ -431,7 +435,7 @@ class DoorTable:
             TableChangedError: The table changed since the request's resolution.
         """
         return _checked(
-            lambda: open_resolved_dataset_unchecked(self.location, so, self.segments, version=None, branch=branch), partial(self.require_held, trashed=trashed)
+            lambda: open_resolved_dataset_unchecked(self.location, so, self.segments, version=None, branch=branch), partial(self.require_held_as, now)
         )
 
     def _opened(
@@ -442,7 +446,7 @@ class DoorTable:
         version: int | None,
         branch: str | None,
     ) -> lance.LanceDataset:
-        # Asked after the open: a claim unchanged since the resolution means no other table took the location in
+        # Asked after the open: a row unchanged since the resolution means no other table took the location in
         # between, so the handle holds the manifest of the table the router authorized. Asked when the open fails too,
         # since a table destroyed since its resolution fails the open first, and the change is what the caller needs.
         # Lance opens a branch's directory by name whether or not its reference file stands (measured on pylance 14.0.3),
@@ -603,7 +607,7 @@ class CommitFiler(Protocol):
     def __call__(self, table_uuid: str, *, location: str) -> None: ...
 
 
-def commit_filer(store: ClaimStore) -> CommitFiler:
+def commit_filer(store: ControlRoot) -> CommitFiler:
     """What a door files a commit it is about to make with, on ``store``'s control root
     (:func:`commit_records.file_pending`, [[XC-204]]): the reconciler's tick looks for a lost announcement only on a table
     an entry names, so a commit is not made without one. A catalog that runs no reconciler builds its doors with no
@@ -614,7 +618,7 @@ def commit_filer(store: ClaimStore) -> CommitFiler:
     return partial(_file_commit, store)
 
 
-def _file_commit(store: ClaimStore, table_uuid: str, *, location: str) -> None:
+def _file_commit(store: ControlRoot, table_uuid: str, *, location: str) -> None:
     try:
         commit_records.file_pending(store.control_root, store.storage_options, table_uuid, location=location)
     except OSError as exc:
@@ -635,6 +639,13 @@ class TurnWaitRefusedError(ConcurrentModificationError):
     refused caller does, so a refused writer frees its request thread at once."""
 
 
+def _same_table(now: TableRow | None, read: TableRow | None) -> bool:
+    """Whether ``now`` is the row ``read`` was, unchanged: one uuid at one revision. Two absences are the same."""
+    if now is None or read is None:
+        return now is read
+    return now.uuid == read.uuid and now.revision == read.revision
+
+
 def _checked[T](act: Callable[[], T], check: Callable[[], None]) -> T:
     """``act()``, its answer or its failure the door's only once ``check`` passes after it."""
     try:
@@ -646,37 +657,18 @@ def _checked[T](act: Callable[[], T], check: Callable[[], None]) -> T:
     return answer
 
 
-def _etag(claim: ClaimRead | None) -> str | None:
-    return claim.etag if claim is not None else None
-
-
-def uuid_at(store: ClaimStore, location: str, segments: list[str]) -> str:
-    """The uuid the claim on ``location`` records, for the table ``segments`` resolved to there.
+def uuid_at(database: Database, location: str, segments: list[str]) -> str:
+    """The uuid of the table whose row holds ``location``, for the table ``segments`` resolved to there. Blocking.
 
     Raises:
-        UnidentifiedObjectError: The location carries no claim recording a uuid.
+        UnidentifiedObjectError: No row holds the location.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    return _recorded_uuid(location_claims.read(store, location), segments, location)
-
-
-def _recorded_uuid(claim: ClaimRead | None, segments: list[str], location: str) -> str:
-    if claim is None or claim.claim.uuid is None:
+    held = database.read_blocking(partial(rows.at_path, location=location))
+    if held is None:
         log.error("table_uuid_unrecorded", extra={"table": segments, "location": location})
         raise UnidentifiedObjectError("table", segments, location=location)
-    return claim.claim.uuid
-
-
-def current_name(store: ClaimStore, location: str, uuid: str) -> str | None:
-    """The name the table ``uuid`` names holds now: the holder of its location's claim, while that claim records the
-    uuid and is not released. ``None`` when the table is gone, or another table holds the location now.
-
-    A record kept for a table names the location and the uuid; a rename hands the claim to the table's new name and
-    keeps both, so a surface listing the record names the table as its callers address it now.
-    """
-    found = location_claims.read(store, location)
-    if found is None or found.claim.uuid != uuid or found.claim.released_at is not None:
-        return None
-    return found.claim.table
+    return held.uuid
 
 
 class TableRecord(BaseModel):
@@ -686,234 +678,262 @@ class TableRecord(BaseModel):
     uuid: str
 
 
-def names_now(store: ClaimStore, records: list[TableRecord]) -> list[str | None]:
-    """The name each record's table holds now (:func:`current_name`), ``None`` for a table that is gone.
+def names_now(database: Database, records: list[TableRecord]) -> list[str | None]:
+    """The name each record's table holds now, ``None`` for a table that is gone, in the trash, or no longer at the
+    record's location. One read of the database however many records. Blocking.
 
-    A gone table's record names no table: authorised under the name it kept, it would be shown to whoever holds a
-    table created at that name since, which inherits nothing of the old one (ADR 0173 §8).
+    A record kept for a table names the location and the uuid; a rename keeps both and changes the name its row holds, so
+    a surface listing the record names the table as its callers address it now. A gone table's record names no table:
+    authorised under the name it kept, it would be shown to whoever holds a table created at that name since, which
+    inherits nothing of the old one (ADR 0173 §8).
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    return [current_name(store, record.location, record.uuid) for record in records]
+    if not records:
+        return []
+    held = database.read_blocking(partial(rows.of_uuids, table_uuids=[record.uuid for record in records]))
+    return [_named(held.get(record.uuid), record.location) for record in records]
 
 
-def fence(ns: LanceNamespace, store: TableClaims, table: ResolvedTable, *, holder: str, verb: str, token: str | None = None) -> DoorFence:
-    """Fence the claim ``table`` resolved to, before a door that removes ``holder`` from ``__manifest`` acts on it, under
-    ``token`` where the door names one (a recoverable drop's id, which a judge of its outcome reads the fence by).
+def _named(row: TableRow | None, location: str) -> str | None:
+    if row is None or row.dropped or row.path != rows.claimed_path(location):
+        return None
+    return row.name
 
-    A claim naming another table that still resolves to the location refuses too, deregister and recoverable drop
-    included: it is what the resolution reads when a rename landed between its describe and its claim read, and acting
-    on the name then would reach whatever table holds it now. Telling an alias (a second id registered at a held
-    location, which no door has formed since [[LH-204]]) from that race would mean resolving the name again.
+
+def current_name(database: Database, location: str, uuid: str) -> str | None:
+    """:func:`names_now` for one record. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    return names_now(database, [TableRecord(location=location, uuid=uuid)])[0]
+
+
+class Marked(BaseModel):
+    """A change of a table's name a door owes on its row: the row as the mark left it, and the request that owes it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    row: TableRow
+    step: table_rows.ClaimingStep | table_rows.NameStep
+    by: str
+
+    @property
+    def path(self) -> str:
+        """The path the row holds, which the change leaves as it is: the key every record of the location is filed under
+        (:func:`lakehouse.lancekit.base_refs.decoded_path`), never a location a store is asked at."""
+        return self.row.path
+
+
+def mark(database: Database, table: ResolvedTable, *, step: table_rows.NameStep, verb: str, detail: dict[str, Any] | None = None) -> Marked:
+    """Owe ``step`` on the row ``table`` resolved to, before the door's first ``__manifest`` call. Blocking.
+
+    The mark lands only on the row as the resolution read it, at its revision and owed nothing: a rename, drop, undrop
+    or deregister landed since moved the revision, and one under way owes its step, so of two such changes at once one
+    is refused here, before either reaches ``__manifest``.
 
     Raises:
         TableNotFoundError: The name named no table.
-        ConcurrentModificationError: The claim changed since the resolution read it, or another request is acting on
-            the table: the name may now name another table.
-        InvalidTableStateError: Another table holds the location and still resolves to it.
+        ConcurrentModificationError: The row changed since the resolution read it, or owes another change.
+        UnidentifiedObjectError: No row holds the table's location.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
+    holder = fga_ids.canonical_object_id(table.segments)
     if table.location is None:
         raise TableNotFoundError(f"table not found: {holder}")
-    token = token or uuid4().hex
-    try:
-        location_claims.fence(
-            store, table.location, table.claim, table=holder, segments=table.segments, token=token, is_gone=lambda claim: holder_is_gone(ns, store, claim)
-        )
-    except location_claims.ClaimChangedError:
-        raise ConcurrentModificationError(f"cannot {verb} {holder}: it changed while this request was being served; describe it and retry") from None
-    except location_claims.LocationHeldError as held:
-        log.warning("door_refused_held_location", extra={"table": holder, "location": held.claim.location, "holder": held.claim.table, "verb": verb})
-        raise InvalidTableStateError(f"cannot {verb} {holder}: its location is held by another table, which still resolves to it") from None
-    return DoorFence(location=table.location, token=token)
+    read = table.require_row()
+    by = uuid4().hex
+    marked = database.write_blocking(partial(table_rows.mark, read=read, step=step, by=by, detail=detail))
+    if marked is None:
+        log.warning("door_refused_changed_table", extra={"table": holder, "verb": verb})
+        raise ConcurrentModificationError(f"cannot {verb} {holder}: it changed while this request was being served; describe it and retry")
+    return Marked(row=marked, step=step, by=by)
 
 
-def fence_listed(ns: LanceNamespace, store: TableClaims, resolved: ResolvedTable, *, listed_uuid: str, verb: str, token: str) -> DoorFence | None:
-    """Fence the claim of a table a cascade listed as ``listed_uuid``, on the resolution of its name the cascade made since.
-
-    A cascade lists its subtree once and removes its tables one at a time, so each stands, and can be renamed, dropped
-    or replaced, until its own turn. So the cascade resolves each name again (:func:`resolve`) once it has listed them,
-    and acts on that resolution as the door that removes one table does ([[LH-586]]):
-
-    - the name named no table: ``None``. The listed table left since the listing, by a drop of its own, which ended what
-      it held, or by a rename, under which it lives on with every grant. It is not this cascade's to remove or to end.
-    - the name named another table than the one listed: refused. That table took the name since the listing, so the
-      cascade held it to no protection check.
-    - the name named the listed table: its claim is fenced under ``token``, the cascade's drop id, at the ETag the resolution read (:func:`fence`), so a
-      rename landing afterwards answers 409 itself, and one that landed since the resolution answers this cascade 409.
+def settle(database: Database, marked: Marked, *, name: str | None = None) -> bool:
+    """Clear the step ``marked`` owes, the row held under ``name`` from now on where one is given; whether the request
+    still owed it. Blocking.
 
     Raises:
-        ConcurrentModificationError: Another table holds the name now, the claim changed since the resolution read
-            it, or another request is acting on the table.
-        InvalidTableStateError: Another table holds the location and still resolves to it.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    return database.write_blocking(partial(table_rows.settle, table_uuid=marked.row.uuid, step=marked.step, by=marked.by, name=name))
+
+
+def record(database: Database, marked: Marked, detail: dict[str, Any]) -> bool:
+    """Record ``detail`` beside the step ``marked`` owes, for the catalog to settle the step by; whether the request still
+    owed it. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    return database.write_blocking(partial(table_rows.record, table_uuid=marked.row.uuid, step=marked.step, by=marked.by, detail=detail))
+
+
+def end(database: Database, marked: Marked) -> bool:
+    """End the row ``marked`` owes its step on, and with it its data directories' claims; whether the request still owed
+    the step. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    return database.write_blocking(partial(table_rows.end, table_uuid=marked.row.uuid, step=marked.step, by=marked.by))
+
+
+def leave_to_the_catalog(database: Database, marked: Marked) -> None:
+    """Hand the step ``marked`` owes to the catalog at once, a request that fails after its mark acting no further on it.
+    Logged, never raised: where the database does not answer, the step's lease hands it over."""
+    try:
+        database.write_blocking(partial(table_rows.hand_over, table_uuid=marked.row.uuid, step=marked.step, by=marked.by))
+    except LanceNamespaceError as exc:
+        log.error("table_step_not_handed_over", extra={"table": marked.row.name, "step": marked.step, "error": str(exc)[:300]})
+
+
+def put_back(ns: LanceNamespace, database: Database, marked: Marked, *, undo: Callable[[Database, Marked], bool] = settle) -> None:
+    """Undo the mark of a door whose ``__manifest`` call failed. Blocking. Logged, never raised.
+
+    Where the name still resolves to the row's location the call changed nothing, and the mark is undone by ``undo``:
+    the step cleared so the table stands as it was, or, for a row made for the step (:func:`hold_unidentified`), the row
+    ended. Otherwise the call may have landed before its answer was lost, and the step is the catalog's to settle on what
+    ``__manifest`` shows (`catalog.api.owed_steps`).
+    """
+    try:
+        now = native.call(ns, "describe_table", DescribeTableRequest(id=marked.row.segments)).location
+    except LanceNamespaceError as exc:
+        log.warning("table_step_left_to_the_catalog", extra={"table": marked.row.name, "step": marked.step, "error": str(exc)[:300]})
+        leave_to_the_catalog(database, marked)
+        return
+    if now is not None and rows.claimed_path(now) == marked.path:
+        try:
+            undo(database, marked)
+        except LanceNamespaceError as exc:
+            log.error("table_step_not_put_back", extra={"table": marked.row.name, "step": marked.step, "error": str(exc)[:300]})
+        return
+    leave_to_the_catalog(database, marked)
+
+
+def still_listed(resolved: ResolvedTable, *, listed_uuid: str) -> bool:
+    """Whether the name a cascade listed a table by still names that table: ``False`` where it names none, the table
+    having left since the listing by a drop of its own, which ended what it held, or by a rename, under which it lives on
+    with every grant, so it is not the cascade's to remove or to end ([[LH-586]]).
+
+    Raises:
+        ConcurrentModificationError: Another table took the name since the listing, which the cascade held to no check.
     """
     if resolved.location is None:
-        return None
-    holder = fga_ids.canonical_object_id(resolved.segments)
+        return False
     if resolved.uuid != listed_uuid:
+        holder = fga_ids.canonical_object_id(resolved.segments)
         log.warning("cascade_refused_replaced_table", extra={"table": holder, "listed": listed_uuid, "found": resolved.uuid})
-        raise ConcurrentModificationError(f"cannot {verb} {holder}: another table took its name while this request was being served; retry")
-    return fence(ns, store, resolved, holder=holder, verb=verb, token=token)
+        raise ConcurrentModificationError(f"cannot remove {holder}: another table took its name while this request was being served; retry")
+    return True
 
 
-def lift_fence(store: ClaimStore, fenced: DoorFence) -> None:
-    """Lift a door's fence once it has acted, or failed to. Logged, never raised: the fence lapses on its own after its lease."""
-    try:
-        location_claims.lift_fence(store, fenced.location, fenced.token)
-    except Exception as exc:  # noqa: BLE001 — the door's own answer stands; a fence left behind lapses after LEASE
-        log.error("location_claim_fence_not_lifted", extra={"location": fenced.location, "error": str(exc)[:300]})
+def claim(
+    database: Database,
+    location: str,
+    *,
+    table_uuid: str,
+    table: str,
+    laid_out: bool,
+    step: table_rows.ClaimingStep,
+    directories: Collection[str] = (),
+) -> Marked:
+    """Make the table ``table_uuid`` the one holder of ``location`` under the name ``table``, owing ``step`` to this
+    request (:func:`catalog.services.table_rows.claim`). Blocking.
+
+    Raises:
+        LocationHeldError: Another table holds the location or one of ``directories``, one containing it, or one beneath it.
+        ConcurrentModificationError: Another claim held an overlapping location past the wait.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    by = uuid4().hex
+    row = database.write_blocking(
+        partial(table_rows.claim, location=location, table_uuid=table_uuid, name=table, laid_out=laid_out, step=step, by=by, directories=directories)
+    )
+    return Marked(row=row, step=step, by=by)
 
 
-def hand_over(ns: LanceNamespace, store: TableClaims, source: ResolvedTable, *, table: str, segments: list[str], previous: str) -> DoorFence:
-    """Hand the claim ``source`` resolved to from ``previous`` to ``table``, fenced for this request, judging a stale
-    holder against this namespace; the fence the rename then holds.
+def hold_unidentified(database: Database, table: ResolvedTable) -> Marked:
+    """Owe the deregister of ``table``, which no row identifies, on a row made for it at its location ([[LH-534]]).
+    Blocking.
 
-    The rename lifts that fence once the table is settled under ``table`` (:func:`lift_fence`), or hands the claim
-    back to ``previous`` with a :func:`take` under the fence's token ([[LH-586]]).
+    The row holds the location as an identified table's does, so of two such deregisters at once, or one and a register
+    of the location, one is refused, and a deregister its request stopped is settled by the catalog on that row's path
+    (`catalog.api.name_steps`). It is ended by the door that made it, the table left unidentified where the door
+    detached nothing.
 
     Raises:
         TableNotFoundError: The name named no table.
-        LocationHeldError: Another table holds the location, or another request is acting on its holder.
-        ClaimChangedError: The claim changed since the resolution read it.
+        ConcurrentModificationError: A row holds the location since the resolution read none, or another claim held an
+            overlapping lock past the wait.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    if source.location is None:
-        raise TableNotFoundError(f"table not found: {previous}")
-    token = uuid4().hex
-    location_claims.hand_over(
-        store,
-        source.location,
-        source.claim,
-        table=table,
-        segments=segments,
-        previous=previous,
-        token=token,
-        is_gone=lambda claim: holder_is_gone(ns, store, claim),
-    )
-    return DoorFence(location=source.location, token=token)
+    holder = fga_ids.canonical_object_id(table.segments)
+    if table.location is None:
+        raise TableNotFoundError(f"table not found: {holder}")
+    by = uuid4().hex
+    held = database.write_blocking(partial(table_rows.hold_unidentified, location=table.location, table_uuid=str(uuid4()), name=holder, by=by))
+    if held is None:
+        log.warning("door_refused_changed_table", extra={"table": holder, "verb": "deregister"})
+        raise ConcurrentModificationError(f"cannot deregister {holder}: it changed while this request was being served; describe it and retry")
+    return Marked(row=held, step="deregister", by=by)
 
 
-def holder_is_gone(ns: LanceNamespace, store: TableClaims, claim: LocationClaim) -> bool:
-    """Whether ``claim``'s holder no longer resolves to the claimed location.
-
-    A holder in the trash at that location is NOT gone: a recoverable drop keeps its location for the
-    undrop, and the purge releases it. Any read that fails answers "not gone", so an outage never frees a
-    location.
-    """
-    try:
-        if kept_in_trash(store, claim):
-            return False
-        try:
-            described = native.call(ns, "describe_table", DescribeTableRequest(id=claim.segments))
-        except TableNotFoundError:
-            return True
-        return decoded_path(str(described.location or "")) != claim.location
-    except Exception as exc:  # noqa: BLE001 — an unreadable holder is a live one
-        log.warning("location_claim_holder_unreadable", extra={"table": claim.table, "location": claim.location, "error": str(exc)[:300]})
-        return False
-
-
-def holder_stands(ns: LanceNamespace, store: TableClaims, claim: LocationClaim) -> bool:
-    """Whether ``claim``'s holder still stands at the claimed location: it resolves there, or the trash keeps it there.
-
-    :func:`holder_is_gone`'s judgement for a caller to whom "standing" is the irreversible answer: a read that fails
-    raises, where :func:`holder_is_gone` answers it "not gone". A name whose namespace is gone resolves nowhere.
+def take_declared(database: Database, location: str, *, table: str) -> Marked:
+    """Owe the first write of the table declared at ``location`` to this request. Blocking.
 
     Raises:
-        ServiceUnavailableError: The namespace backend could not be asked, or the catalog's database did not answer.
+        UnidentifiedObjectError: No row holds the location, which no declaration leaves.
+        ConcurrentModificationError: The table was dropped, or a change of its name is under way.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    return kept_in_trash(store, claim) or holder_resolves(ns, claim)
+    held = database.read_blocking(partial(rows.at_path, location=location))
+    if held is None:
+        log.error("table_uuid_unrecorded", extra={"table": table, "location": location})
+        raise UnidentifiedObjectError("table", table.split(CATALOG_DELIMITER), location=location)
+    by = uuid4().hex
+    taken = database.write_blocking(partial(table_rows.take_declared, table_uuid=held.uuid, by=by))
+    if taken is None:
+        log.warning("door_refused_changed_table", extra={"table": table, "verb": "create"})
+        raise ConcurrentModificationError(f"cannot create {table}: it changed while this request was being served; describe it and retry")
+    return Marked(row=taken, step="create", by=by)
 
 
-def holder_resolves(ns: LanceNamespace, claim: LocationClaim) -> bool:
-    """Whether the name ``claim`` holds its location under resolves there. A name whose namespace is gone resolves nowhere.
+def add_directories(database: Database, marked: Marked, directories: Collection[str]) -> None:
+    """Claim the data ``directories`` a write is about to register for the table ``marked`` owes its step on. Blocking.
 
     Raises:
-        ServiceUnavailableError: The namespace backend could not be asked.
+        LocationHeldError: Another table holds one, a location containing one, or one beneath one.
+        ConcurrentModificationError: Another claim held an overlapping location past the wait.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    try:
-        described = native.call(ns, "describe_table", DescribeTableRequest(id=claim.segments))
-    except TableNotFoundError, NamespaceNotFoundError:
-        return False
-    return decoded_path(str(described.location or "")) == claim.location
+    database.write_blocking(partial(table_rows.add_directories, table_uuid=marked.row.uuid, directories=directories))
 
 
-def kept_in_trash(store: TableClaims, claim: LocationClaim) -> bool:
-    """Whether ``claim`` is kept for the trashed table its uuid names, which a drop left at this location. Read from the
-    catalog's database on the caller's thread, which is never the event loop's: a claim is judged in the threadpool.
+def remove_directories(database: Database, marked: Marked, directories: Collection[str]) -> None:
+    """Give up the claims :func:`add_directories` took for a write that failed. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
     """
-    if claim.uuid is None:
-        return False
-    record = store.database.read_blocking(partial(trash.get, uuid=claim.uuid))
-    return record is not None and decoded_path(record.location) == claim.location
+    database.write_blocking(partial(table_rows.remove_directories, table_uuid=marked.row.uuid, directories=directories))
 
 
-def marked_destroyed(store: TableClaims, claim: LocationClaim) -> bool:
-    """Whether ``claim`` is kept by a destroying drop's mark on the table its uuid names: bytes to delete, which no undrop
-    restores.
+def require_no_other_holder(database: Database, location: str, *, table: str, table_uuid: str | None) -> None:
+    """Refuse destroying the bytes at ``location`` while another table's row holds them. Blocking.
+
+    A destructive drop deletes the location, not the id: the row says whose bytes they are, where ``__manifest`` alone
+    cannot.
 
     Raises:
+        InvalidTableStateError: Another table holds the location.
         ServiceUnavailableError: The catalog's database did not answer.
     """
-    if claim.uuid is None:
-        return False
-    record = store.database.read_blocking(partial(trash.get, uuid=claim.uuid))
-    return record is not None and record.is_residue and decoded_path(record.location) == claim.location
-
-
-def take(
-    ns: LanceNamespace, store: TableClaims, location: str, *, table: str, segments: list[str], previous: str | None = None, token: str | None = None
-) -> LocationClaim:
-    """:func:`lakehouse.records.location_claims.take` for a table that already exists, judging a stale holder against this namespace.
-
-    The table keeps the uuid its location's claim carries: a rename hands it over, and a recoverable drop and the
-    undrops re-take what they hold.
-
-    Raises:
-        LocationHeldError: Another table holds the location.
-    """
-    return location_claims.take(
-        store, location, table, segments=segments, previous=previous, token=token, is_gone=lambda claim: holder_is_gone(ns, store, claim)
-    )
-
-
-def claim_new_table(ns: LanceNamespace, store: TableClaims, location: str, *, table: str, segments: list[str], table_uuid: str) -> LocationClaim:
-    """Make a table this request brings into being the holder of ``location``, under the uuid its door minted (ADR 0173 §2).
-
-    The door mints ``table_uuid`` before the claim: a declaration because the location it declares is named after it
-    ([[LH-520]]), a registration because the table's commit marks are kept under it before the claim makes the table one
-    the commit reconciler reads ([[LH-550]]). A claim the location
-    still holds under ``table``'s name is an ended table's, since the door brings a table of that name into being:
-    it is replaced, as a released claim and a gone holder's are, unless the trash keeps it for that table's undrop: its
-    name is free again, its location is not ([[LH-525]]). A table attached where an earlier one was
-    destroyed, deregistered or is gone is given a new uuid, and nothing granted to the earlier table reaches it.
-
-    Raises:
-        LocationHeldError: Another table holds the location.
-    """
-    return location_claims.take(
-        store,
-        location,
-        table,
-        segments=segments,
-        uuid=table_uuid,
-        is_gone=lambda claim: holder_is_gone(ns, store, claim),
-        is_kept=lambda claim: kept_in_trash(store, claim),
-    )
-
-
-def require_no_other_holder(ns: LanceNamespace, store: TableClaims, location: str, *, table: str) -> None:
-    """Refuse destroying the bytes at ``location`` while its claim names ANOTHER table that still resolves to them.
-
-    A destructive drop deletes the location, not the id: when another id holds it — an alias the doors
-    cannot form any more, or one already on the estate — the drop would destroy that table's bytes while it
-    goes on resolving. No claim, or a claim held by ``table`` or by a holder that is gone, lets the drop
-    proceed; the manifest alone cannot say which of two ids owns the bytes, the claim can.
-
-    Raises:
-        InvalidTableStateError: Another live table holds the location.
-    """
-    current = location_claims.holder(store, location)
-    if current is None or current.table == table or holder_is_gone(ns, store, current):
+    held = database.read_blocking(partial(rows.at_path, location=location))
+    if held is None or held.uuid == table_uuid:
         return
-    log.warning("drop_refused_held_location", extra={"table": table, "location": current.location, "holder": current.table})
-    raise InvalidTableStateError(f"cannot destroy table {table}: its location is held by another table, which still resolves to it")
+    log.warning("drop_refused_held_location", extra={"table": table, "location": held.path, "holder": held.name})
+    raise InvalidTableStateError(f"cannot destroy table {table}: its location is held by another table")

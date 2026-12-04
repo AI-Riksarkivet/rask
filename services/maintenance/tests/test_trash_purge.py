@@ -41,6 +41,7 @@ from lance_namespace import (
     DescribeTableRequest,
     DropNamespaceRequest,
     RegisterTableRequest,
+    ServiceUnavailableError,
     connect,
 )
 from psycopg import sql
@@ -54,8 +55,7 @@ from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import SCHEMA, Database
 from lakehouse.maintenance_doors import TrashRefusalRequest
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, location_claims, trash
-from lakehouse.records.base_registry import BaseOrigin, BaseRole, RecordedBase
+from lakehouse.records import base_registry, trash
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import purge as mod
@@ -139,15 +139,13 @@ class _Estate:
         """The catalog's recoverable drop, for real: deregister (bytes stay) + file a trash record.
 
         Returns ``(canonical_id, location)``. ``dropped_at`` in the past is how a record becomes EXPIRED. ``uuid`` is the
-        table's, which the record is filed under and its location's claim keeps, as the catalog's drop keeps both (ADR 0173
+        table's, which the record is filed under and its row keeps, as the catalog's drop keeps both (ADR 0173
         §6, §8); a fresh one when none is named, and an empty one files a record that keeps no uuid to read.
         """
         location = self.create_table(*segments)
         self.ns.deregister_table(DeregisterTableRequest(id=list(segments)))
         canonical = "$".join(segments)
         minted = uuid or str(uuid4())
-        claims = location_claims.ClaimStore(control_root=self.control_root)
-        location_claims.take(claims, location, canonical, segments=list(segments), is_gone=lambda _claim: False, uuid=minted)
         self.put_record(
             canonical, uuid=minted, location=location, grace_days=grace_days, dropped_at=dropped_at, namespace_uuid=namespace_uuid, released=released
         )
@@ -400,40 +398,41 @@ def test_a_refusal_whose_reason_is_longer_than_a_note_takes_is_counted_and_repor
     assert f" [{len(out.refused[0].reason)} characters, cut here to {len(noted)}] " in noted
 
 
-def test_a_store_root_location_is_refused(maintenance_database: Database, catalog_database: PostgresDatabase, tmp_path: Path) -> None:
-    """``location = "s3://bkt"`` would ``delete_dir`` a whole bucket. One malformed record, one estate."""
+@pytest.mark.parametrize("slash", [pytest.param("", id="bare"), pytest.param("/", id="trailing-slash")])
+def test_a_store_root_location_is_refused(maintenance_database: Database, catalog_database: PostgresDatabase, tmp_path: Path, slash: str) -> None:
+    """``location = "s3://bkt"`` would ``delete_dir`` a whole bucket, in either spelling. One malformed record, one estate."""
     estate = _Estate(tmp_path, maintenance_database, catalog_database)
     estate.create_table("team", "orders")
     before = _fingerprint(estate.data)
-    estate.put_record("team$orders_bad", location=estate.data_root)
-    estate.put_record("team$orders_bad_slash", location=f"{estate.data_root}/")
+    estate.put_record("team$orders_bad", location=f"{estate.data_root}{slash}")
 
     out = _run(estate)
 
     assert out.purged == []
-    assert {r.id for r in out.refused} == {"team$orders_bad", "team$orders_bad_slash"}
-    assert all("IS a store root" in r.reason for r in out.refused)
+    assert [r.id for r in out.refused] == ["team$orders_bad"]
+    assert "IS a store root" in out.refused[0].reason
     assert _fingerprint(estate.data) == before
 
 
 def test_a_control_prefix_location_is_refused(maintenance_database: Database, catalog_database: PostgresDatabase, tmp_path: Path) -> None:
     """The estate's OWN state lives under those prefixes — the registries, the claims, the manifest.
 
-    Checked on EVERY path segment, not just the last: ``…/_locations/x.json`` names a file inside the claim
-    registry, and a final-segment-only rule would cheerfully delete it.
+    Checked on EVERY path segment, not just the last: ``…/_file_identities/x.json`` names a file inside the commit
+    records, and a final-segment-only rule would cheerfully delete it.
 
-    Judged at the place the purge deletes, the location as it decodes ([[LH-319]]): ``%5Flocations`` opens ``_locations``,
+    Judged at the place the purge deletes, the location as it decodes ([[LH-319]]): ``%5Ffile_identities`` opens
+    ``_file_identities``,
     and a spelling that names no single place once decoded (``x/%2e%2e``) is refused before any path rule.
     """
     estate = _Estate(tmp_path, maintenance_database, catalog_database)
     estate.create_table("team", "orders")
     before = _fingerprint(estate.data)
     estate.put_record("evil_manifest", location=f"{estate.data_root}/__manifest")
-    estate.put_record("evil_nested", location=f"{estate.data_root}/_locations/some-record.json")
+    estate.put_record("evil_nested", location=f"{estate.data_root}/_file_identities/some-record.json")
     # [[LH-279]] The catalog's base records: purging one would un-sanction a recorded clone source.
     estate.put_record("evil_bases", location=f"{estate.data_root}/_bases")
-    estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Flocations/some-record.json")
-    estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_locations")
+    estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Ffile_identities/another-record.json")
+    estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_file_identities")
 
     out = _run(estate)
 
@@ -789,7 +788,7 @@ def test_a_second_refusal_counts_up_rather_than_looking_like_the_first(
     )
 
 
-def _a_refusal_the_catalog_cannot_note(estate: _Estate, doors: respx.MockRouter) -> tuple[str, str | None]:
+def _a_refusal_the_catalog_cannot_note(estate: _Estate, doors: respx.MockRouter, _monkeypatch: pytest.MonkeyPatch) -> tuple[str, str | None]:
     """A record refused as still registered, whose refusal the catalog's door fails to note."""
     doors.routes["refusals"].mock(return_value=httpx.Response(503, json={"code": 17, "detail": "the control root is unreachable"}))
     canonical, location = estate.drop_recoverably("team", "orders", dropped_at=datetime.now(UTC) - timedelta(days=30))
@@ -797,17 +796,30 @@ def _a_refusal_the_catalog_cannot_note(estate: _Estate, doors: respx.MockRouter)
     return canonical, None
 
 
-def _a_data_directory_claim_that_is_no_claim(estate: _Estate, _doors: respx.MockRouter) -> tuple[str, str | None]:
-    """The first record's table names a data directory whose claim is no claim (written by hand or by an older build),
-    which its purge reads before it deletes a byte; the second is an ordinary drop."""
+def _a_base_record_that_is_no_record(estate: _Estate, _doors: respx.MockRouter, _monkeypatch: pytest.MonkeyPatch) -> tuple[str, str | None]:
+    """The first record's table has a base record that is no record (written by hand), which its purge reads before it
+    deletes a byte; the second is an ordinary drop."""
     broken, location = estate.drop_recoverably("team", "a", dropped_at=_NOW - timedelta(days=60))
-    directory = f"file://{estate.tmp_path / 'base' / 'a'}"
-    registry = base_registry.BaseRegistry(control_root=estate.control_root, storage_options=StorageOptions())
-    base_registry.claim_bases(registry, location, [RecordedBase(path=directory, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
-    claim = estate.tmp_path / "control" / location_claims.claim_key(directory)
-    claim.parent.mkdir(parents=True, exist_ok=True)
-    claim.write_text(json.dumps({"table": 7}))
+    record = estate.tmp_path / "control" / base_registry.record_key_for(location)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"bases": 7}))
     ordinary, _ = estate.drop_recoverably("team", "b", dropped_at=_NOW - timedelta(days=30))
+    return broken, ordinary
+
+
+def _a_row_read_the_database_does_not_answer(estate: _Estate, _doors: respx.MockRouter, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str | None]:
+    """The first record's read of which data directories its table's row holds is not answered by the catalog's
+    database, as a statement timing out on that one read; the second is an ordinary drop."""
+    broken, location = estate.drop_recoverably("team", "a", dropped_at=_NOW - timedelta(days=60))
+    ordinary, _ = estate.drop_recoverably("team", "b", dropped_at=_NOW - timedelta(days=30))
+    read = mod.directories_to_end
+
+    def _unanswered_for_the_first(registry: base_registry.BaseRegistry, database: Database, at: str, *, uuid: str) -> list[base_registry.RecordedBase]:
+        if at == location:
+            raise ServiceUnavailableError("the catalog's database did not answer")
+        return read(registry, database, at, uuid=uuid)
+
+    monkeypatch.setattr(mod, "directories_to_end", _unanswered_for_the_first)
     return broken, ordinary
 
 
@@ -815,7 +827,8 @@ def _a_data_directory_claim_that_is_no_claim(estate: _Estate, _doors: respx.Mock
     ("arrange", "cause"),
     [
         pytest.param(_a_refusal_the_catalog_cannot_note, "still registered", id="a-refusal-the-catalog-cannot-note"),
-        pytest.param(_a_data_directory_claim_that_is_no_claim, "ValidationError", id="a-records-purge-fails-on-a-store-record"),
+        pytest.param(_a_row_read_the_database_does_not_answer, "ServiceUnavailableError", id="a-records-row-read-is-not-answered"),
+        pytest.param(_a_base_record_that_is_no_record, "UnreadableBaseRecordError", id="a-records-purge-fails-on-a-store-record"),
     ],
 )
 def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
@@ -825,7 +838,7 @@ def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
     doors: respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    arrange: Callable[[_Estate, respx.MockRouter], tuple[str, str | None]],
+    arrange: Callable[[_Estate, respx.MockRouter, pytest.MonkeyPatch], tuple[str, str | None]],
     cause: str,
 ) -> None:
     """The purge promises "never raises" by construction: a record whose purge fails, in any way, is that record's refusal
@@ -835,7 +848,7 @@ def test_one_records_failure_is_its_refusal_and_the_run_goes_on(
     from maintenance.core import metrics as metrics_mod
 
     estate = _Estate(tmp_path, maintenance_database, catalog_database)
-    refused, purged = arrange(estate, doors)
+    refused, purged = arrange(estate, doors, monkeypatch)
     counted: list[tuple[int, dict[str, object]]] = []
     monkeypatch.setattr(metrics_mod._trash_refused, "add", lambda value, attributes=None, **_: counted.append((value, dict(attributes or {}))))
     caplog.set_level("INFO", logger=mod.__name__)

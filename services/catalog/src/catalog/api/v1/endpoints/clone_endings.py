@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Path
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import LanceNamespaceError
 
-from catalog.api.dependencies import DatabaseDep, NamespaceDep, SettingsDep
+from catalog.api.dependencies import DatabaseDep, SettingsDep
 from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints.trash_reclaim import require_can_reclaim_trash
 from catalog.services import clone_endings
@@ -48,19 +48,19 @@ async def list_clone_endings(settings: SettingsDep) -> CloneEndingsResponse:
 
 @management_router.post("/{digest}/{filing}/finish")
 async def finish_clone_ending(
-    *, digest: DigestPath, filing: FilingPath, ns: NamespaceDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken
+    *, digest: DigestPath, filing: FilingPath, settings: SettingsDep, database: DatabaseDep, token: CurrentToken
 ) -> CloneEndingFinishResponse:
     """Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes
-    went, its location's claim, fenced while the finish acts), and remove the ending last.
+    went, its row where a destroying drop left it), and remove the ending last.
 
-    Refused 409 (code 19) while the ending is younger than a location claim's lease, while another finish acts on it,
-    while another table holds the location, and while the clone itself stands there, until a day after the filing, when
-    the ending is removed with nothing released; 409 (code 14) when the ending or the claim changed under the finish. No
-    such ending answers 404.
+    Refused 409 (code 19) while the ending is younger than a request's lease, while another finish acts on it, while
+    another table holds the location, and while the clone itself stands there, until a day after the filing, when the
+    ending is removed with nothing released; 409 (code 14) when the ending changed under the finish. No such ending
+    answers 404.
     """
     subject = caller_subject(token)
     try:
-        outcome = await run_in_threadpool(partial(clone_endings.finish, ns, settings, database, digest=digest, filing=filing, token=uuid4().hex))
+        outcome = await run_in_threadpool(partial(clone_endings.finish, settings, database, digest=digest, filing=filing, token=uuid4().hex))
     except LanceNamespaceError as refused:
         audit(AuditAction.CLONE_ENDING_FINISH, AuditOutcome.FAILURE, subject=subject, resource=f"clone_ending:{digest}/{filing}", reason=str(refused)[:300])
         raise

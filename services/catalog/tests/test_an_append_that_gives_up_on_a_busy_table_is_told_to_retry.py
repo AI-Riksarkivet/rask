@@ -24,7 +24,7 @@ from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.records import base_registry
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged_at
 
@@ -48,7 +48,7 @@ def test_an_append_lance_gives_up_on_is_answered_as_a_conflict_to_retry(tmp_path
         claims=judged_at(base_registry.BaseRegistry(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
-    table = door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
+    table = door_table(namespace, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
     def gives_up(*_args: object, **_kwargs: object) -> None:
         raise OSError(_GAVE_UP)

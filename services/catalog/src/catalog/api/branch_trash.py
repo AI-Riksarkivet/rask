@@ -27,17 +27,17 @@ from functools import partial
 from typing import Final
 
 from fastapi.concurrency import run_in_threadpool
+from lance_namespace import LanceNamespaceError
 from opentelemetry import metrics
 from pydantic import BaseModel
 
 from catalog.api.dependencies import app_wire
 from catalog.api.ticks import Tick
-from catalog.services import erasure_release, hidden_branch_rows, table_claims
+from catalog.services import erasure_release, hidden_branch_rows, request_lease, table_claims
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.tables import hidden_branches
 from lakehouse.database import Database
-from lakehouse.records import location_claims
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 
 
 log = logging.getLogger(__name__)
@@ -72,13 +72,13 @@ class BranchTrashTick(BaseModel):
 async def tick(ctx: Tick) -> BranchTrashTick:
     """Settle every step a request left owed past its lease, then delete for good every hidden branch past its deadline."""
     database = app_wire(ctx.request, "database", Database)
-    store = table_claims.claim_store(ctx.settings)
+    store = table_claims.control_root(ctx.settings)
     async with database.reading() as session:
-        lapsed = await hidden_branch_rows.left_owed(session, older_than=location_claims.LEASE, limit=BATCH_LIMIT)
+        lapsed = await hidden_branch_rows.left_owed(session, older_than=request_lease.LEASE, limit=BATCH_LIMIT)
     done = BranchTrashTick()
     now = ctx.clock()
     for hidden in lapsed:
-        settled = await _attempted(hidden, partial(_settle_one, ctx, store, database, hidden=hidden, now=now), ctx=ctx, store=store, done=done)
+        settled = await _attempted(hidden, partial(_settle_one, ctx, store, database, hidden=hidden, now=now), ctx=ctx, database=database, done=done)
         if settled is None or settled == "gone":
             continue
         _settled.add(1)
@@ -87,7 +87,7 @@ async def tick(ctx: Tick) -> BranchTrashTick:
         due = await hidden_branch_rows.due(session, now=now, limit=BATCH_LIMIT)
     for hidden in due:
         purge = partial(hidden_branches.purge, store, ctx.storage_options, database, hidden=hidden, due_by=now)
-        if await _attempted(hidden, purge, ctx=ctx, store=store, done=done) is True:
+        if await _attempted(hidden, purge, ctx=ctx, database=database, done=done) is True:
             _purged.add(1)
             done.purged += 1
     if done.purged or done.settled or done.failed:
@@ -96,7 +96,7 @@ async def tick(ctx: Tick) -> BranchTrashTick:
 
 
 def _settle_one(
-    ctx: Tick, store: ClaimStore, database: Database, *, hidden: HiddenBranch, now: datetime, telling: hidden_branches.Telling
+    ctx: Tick, store: ControlRoot, database: Database, *, hidden: HiddenBranch, now: datetime, telling: hidden_branches.Telling
 ) -> hidden_branches.Settled:
     """Settle ``hidden``'s row: a restore a request left unfinished is deleted for good while an erasure of the table is
     in flight, as the restore door refuses one then, and every other step is settled. BLOCKING IO."""
@@ -106,28 +106,28 @@ def _settle_one(
     return hidden_branches.settle(store, ctx.storage_options, database, hidden=hidden, now=now, telling=telling)
 
 
-async def _telling(ctx: Tick, store: ClaimStore, branch: HiddenBranch) -> hidden_branches.Telling:
+async def _telling(ctx: Tick, database: Database, branch: HiddenBranch) -> hidden_branches.Telling:
     """How the timer announces what it does to ``branch``: as the catalog acting on its own, naming the table as it is
     named now, read before the step runs in the threadpool."""
-    table_name = await run_in_threadpool(_named_now, store, branch)
+    table_name = await run_in_threadpool(_named_now, database, branch)
     return await hidden_branches.telling(ctx.control, table_uuid=branch.table_uuid, table_name=table_name, actor=None)
 
 
-def _named_now(store: ClaimStore, branch: HiddenBranch) -> str | None:
-    """``branch``'s table as it is named now, or ``None`` where its claim cannot be read: an unread claim costs the
-    event its name, never the event."""
+def _named_now(database: Database, branch: HiddenBranch) -> str | None:
+    """``branch``'s table as it is named now, or ``None`` where its row cannot be read: an unread row costs the event its
+    name, never the event."""
     try:
-        return table_claims.current_name(store, branch.location, branch.table_uuid)
-    except (OSError, ValueError) as exc:
+        return table_claims.current_name(database, branch.location, branch.table_uuid)
+    except LanceNamespaceError as exc:
         log.warning("branch_trash_table_unread", extra={"table_uuid": branch.table_uuid, "error": str(exc)[:300]})
         return None
 
 
-async def _attempted[R](hidden: HiddenBranch, step: Callable[..., R], *, ctx: Tick, store: ClaimStore, done: BranchTrashTick) -> R | None:
+async def _attempted[R](hidden: HiddenBranch, step: Callable[..., R], *, ctx: Tick, database: Database, done: BranchTrashTick) -> R | None:
     """What ``step`` answered for ``hidden``'s row, run in the threadpool with ``telling=`` how the timer announces it,
     or ``None`` where either failed, which is logged and counted."""
     try:
-        return await run_in_threadpool(partial(step, telling=await _telling(ctx, store, hidden)))
+        return await run_in_threadpool(partial(step, telling=await _telling(ctx, database, hidden)))
     except Exception as exc:  # noqa: BLE001 — one branch a pass cannot end must not stop the others; the next pass tries it again
         log.error("hidden_branch_not_ended", extra={"table_uuid": hidden.table_uuid, "branch": hidden.name, "step": hidden.owed_step, "error": str(exc)[:300]})
         _failed.add(1)

@@ -1,19 +1,20 @@
 """A governed table's or namespace's own row in the catalog's database (``rask.governed_objects``, ADR 0230 §1).
 
-One row an object that has protection or trash state, keyed by the uuid the catalog minted for it (ADR 0173 §8): a rename
-keeps the row, and the object's ending deletes it. Nothing is migrated into the table, so an object with no row is live
-and unprotected (ADR 0230 §13), and a row is written by the first change that needs one: an arm of the protection, a
-drop, or a branch a recoverable delete hides (``rask.hidden_branches`` rows are its children, deleted with it). An undrop
-returns the row to a live object's rather than deleting it. No column holds a name the object is reached by;
-``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name finds it by.
-The catalog writes the row and maintenance reads it.
+One row an object, keyed by the uuid the catalog minted for it (ADR 0173 §8): a rename keeps the row, and the object's
+ending deletes it. EVERY TABLE HAS ONE from the door that brings it into being until its ending, and the row is the
+table's location claim: the path it is the one table at, the name ``__manifest`` holds it under, and the step a request
+owes while a change of that name is under way (``rask.data_directories`` rows are the claims on its data directories,
+deleted with it). A NAMESPACE'S ROW IS WRITTEN by the first change that needs one (an arm of the protection, a drop),
+and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
+than deleting it. ``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name
+finds it by. The catalog writes the row and maintenance reads it.
 """
 
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, Text, Uuid, false
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, Uuid, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -26,13 +27,15 @@ __all__ = ["GovernedObjectRow", "ObjectKind", "OwedStep"]
 type ObjectKind = Literal["table", "namespace"]
 
 
-#: The step a request owes on a dropped object.
-type OwedStep = Literal["drop", "undrop", "release"]
+#: The step a request owes: a change of a live table's name (``create``, ``register``, ``rename``, ``deregister``), or a
+#: drop's, an undrop's or a release's on a dropped object.
+type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "undrop", "release"]
 
 
 class GovernedObjectRow(SQLModel, table=True):
-    """One governed table or namespace, shaped as revisions 0011 and 0012 create it; its CHECKs hold each group of
-    columns together (an armed protection names who armed it, a dropped object has a deadline and a name)."""
+    """One governed table or namespace, shaped as revisions 0011, 0012 and 0015 create it; its CHECKs hold each group of
+    columns together (an armed protection names who armed it, a dropped object has a deadline and a name, a table's row
+    holds its claim and a namespace's none)."""
 
     __tablename__ = "governed_objects"
     __table_args__ = ({"schema": SCHEMA},)
@@ -61,8 +64,9 @@ class GovernedObjectRow(SQLModel, table=True):
     residue: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     #: The id of the drop that trashed it, which that drop's announcements and its keyed resend are found by.
     drop_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: The step a request claimed the row for and has not confirmed: a drop's detach, an undrop's registration, or a
-    #: release's revoke. While one is owed no other request acts on the object, and the catalog settles one left owed.
+    #: The step a request claimed the row for and has not confirmed: a change of a table's name in ``__manifest``, a drop's
+    #: detach, an undrop's registration, or a release's revoke. While one is owed no other request acts on the object, and
+    #: the catalog settles one left owed.
     owed_step: OwedStep | None = Field(default=None, sa_column=Column(Text, nullable=True))
     #: The request that owes the step, and since when.
     owed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -74,3 +78,13 @@ class GovernedObjectRow(SQLModel, table=True):
     refusals: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     refused_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     refusal: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    #: A table's location, decoded, with no trailing slash: what no other table may hold, contain or lie beneath.
+    claimed_path: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    #: The canonical id ``__manifest`` holds a table under, or held it under last while it is in the trash.
+    name: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    #: Whether the catalog chose a table's directory (``<namespace root>/<uuid>``), or a registrar brought it.
+    catalog_laid_out: bool | None = Field(default=None, sa_column=Column(Boolean, nullable=True))
+    #: Moved by every change of the table the location is held for: a door acting on a resolution compares it.
+    revision: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
+    #: What a step owed on the row needs to be finished with no request left: a rename's destination and parent edges.
+    owed_detail: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))

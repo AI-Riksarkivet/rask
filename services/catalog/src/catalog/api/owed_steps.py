@@ -1,4 +1,5 @@
-"""The tick that settles each step a request claimed on a trashed object and never finished (ADR 0230 §1, §10).
+"""The tick that settles each step a request claimed on a trashed object, or on a table's name, and never finished
+(ADR 0230 §1, §10, §12).
 
 A drop, an undrop and a release each claim the object's row in one statement, take their step outside the database (a
 row of ``__manifest``, OpenFGA's tuples) and confirm in a second statement, so no transaction is held across a store
@@ -6,16 +7,17 @@ call. A request that stops between the two leaves the row owed a step, and while
 object. Past the lease a request can run for, this tick settles it on what the store shows:
 
 - a **drop** is completed, never undone: its mark was the drop's commit, and its event was owed in the same
-  transaction. A table still registered under the uuid is detached, then the mark is confirmed and the drop's fence
-  on the location lifted; a destroyed table whose location holds no byte is ended there, since no purge takes a place
-  holding none. A namespace still standing under the uuid is dropped. One still holding only objects whose own drops
+  transaction. A table still registered under the uuid is detached, then the mark is confirmed; a destroyed table whose
+  location holds no byte is ended there, since no purge takes a place holding none. A namespace still standing under the uuid is dropped. One still holding only objects whose own drops
   are owed waits for them; one holding anything else (a table created in it while its cascade ran) cannot be dropped
   by anyone, so its drop is withdrawn and announced as an undrop, its tables staying in the trash for theirs;
 - an **undrop** is finished where the object resolves to its uuid again, its row a live object's, and withdrawn where it does
   not, the object staying in the trash as it was;
 - a **release** is withdrawn: the grants it revoked stay revoked, and the next release revokes the rest and stamps it.
 
-It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the replica count.
+A create, a register, a rename or a deregister a request left owed on a table's row is settled in the same tick
+(:mod:`catalog.api.name_steps`). It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the
+replica count.
 """
 
 import logging
@@ -36,27 +38,27 @@ from lance_namespace import (
 from opentelemetry import metrics
 from pydantic import BaseModel
 
+from catalog.api import name_steps
 from catalog.api.dependencies import Resolver, app_wire, namespace_for_table
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier
-from catalog.services import object_endings, table_claims, trashing
+from catalog.services import object_endings, request_lease, trashing
 from catalog.services.namespace_subtrees import collect_descendants
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.tables import destroy
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
-from lakehouse.records import location_claims
+from lakehouse.records import table_rows
 from lakehouse.records.trash import TrashRecord
 
 
 log = logging.getLogger(__name__)
 
-#: How long a claimed step is its request's own: the lease a door's fence on a location runs for, which a request outlasts
-#: only by stopping.
-LEASE: Final[timedelta] = location_claims.LEASE
+#: How long a claimed step is its request's own, which a request outlasts only by stopping.
+LEASE: Final[timedelta] = request_lease.LEASE
 #: What stands in for the uuid of a table that has none.
 _UNIDENTIFIED: Final = ""
 #: How many owed steps one tick settles; the rest wait one period.
@@ -72,7 +74,7 @@ _failed = _meter.create_counter(
 
 
 class OwedStepsTick(BaseModel):
-    """What one tick did."""
+    """What one tick did, the owed changes of a table's name it settled counted with the trash's steps."""
 
     settled: int = 0
     failed: int = 0
@@ -88,7 +90,7 @@ async def tick(ctx: Tick) -> OwedStepsTick:
         step = {"lance.catalog.step": record.owed_step or ""}
         try:
             try:
-                restored = await _take_the_step(ctx.request, ctx.settings, record)
+                restored = await _take_the_step(ctx.request, ctx.settings, record, database=database)
             except NamespaceNotEmptyError:
                 settled = await _withdrawn_or_waiting(ctx, database, record)
             else:
@@ -103,7 +105,8 @@ async def tick(ctx: Tick) -> OwedStepsTick:
             log.warning("owed_step_settled", extra={"uuid": record.uuid, "kind": record.kind, "step": record.owed_step})
             _settled.add(1, step)
             done.settled += 1
-    return done
+    names = await name_steps.tick(ctx, lease=LEASE)
+    return OwedStepsTick(settled=done.settled + names.settled, failed=done.failed + names.failed)
 
 
 async def _settle_on_the_row(settings: Settings, database: Database, record: TrashRecord, *, restored: bool) -> bool:
@@ -185,14 +188,14 @@ async def _kept_for_the_next_tick(database: Database, record: TrashRecord) -> No
             await trashing.keep_owed(session, record, older_than=LEASE)
 
 
-async def _take_the_step(request: Request, settings: Settings, record: TrashRecord) -> bool:
+async def _take_the_step(request: Request, settings: Settings, record: TrashRecord, *, database: Database) -> bool:
     """Do what the store still lacks of the step ``record`` is owed; whether its object stands under its uuid after it.
 
     Raises:
         NamespaceNotEmptyError: A dropped namespace still holds something, so its drop stays owed.
         PermissionDeniedError: The object's warehouse is deactivated, so nothing of it is read.
     """
-    standing = await _standing_names(request, settings, record)
+    standing = await _standing_names(request, settings, record, database=database)
     if record.owed_step != "drop":
         return bool(standing)
     for segments in standing:
@@ -203,23 +206,20 @@ async def _take_the_step(request: Request, settings: Settings, record: TrashReco
         else:
             with suppress(NamespaceNotFoundError):
                 await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=segments))
-    if record.kind == "table" and record.drop is not None and record.location:
-        # The drop's own fence on the location, which nothing else lifts once its request has stopped.
-        fence = table_claims.DoorFence(location=record.location, token=record.drop)
-        await run_in_threadpool(table_claims.lift_fence, table_claims.claim_store(settings), fence)
     return False
 
 
-async def _standing_names(request: Request, settings: Settings, record: TrashRecord) -> list[list[str]]:
+async def _standing_names(request: Request, settings: Settings, record: TrashRecord, *, database: Database) -> list[list[str]]:
     """Each name the object ``record`` names resolves under now: the one it was dropped as, and for a table the one its
-    location's claim holds it under, which a rename since the mark moved."""
+    row holds it under, where that is another."""
     resolver = Resolver(request, settings)
     names = [parse_identifier(record.id)]
     if record.kind == "namespace":
         return [name for name in names if await resolver.namespace_uuid(name) == record.uuid]
-    read = await run_in_threadpool(location_claims.read, table_claims.claim_store(settings), record.location) if record.location else None
-    if read is not None and read.claim.uuid == record.uuid and read.claim.released_at is None and read.claim.segments not in names:
-        names.append(read.claim.segments)
+    async with database.reading() as session:
+        row = (await table_rows.of_uuids(session, [record.uuid])).get(record.uuid)
+    if row is not None and row.segments not in names:
+        names.append(row.segments)
     standing: list[list[str]] = []
     for name in names:
         try:

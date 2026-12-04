@@ -27,25 +27,23 @@ from typing import Any
 
 import boto3
 import lance
-import psycopg
 import pyarrow as pa
 import pytest
-from lance_namespace import connect
+from lance_namespace import ServiceUnavailableError, connect
 from lance_namespace_urllib3_client.models import CreateNamespaceRequest, DescribeTableRequest, RegisterTableRequest
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from lakehouse.database import Database
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, maintenance_policies
+from lakehouse.records import maintenance_policies
+from lakehouse.records.table_rows import TableRow
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
-from maintenance.services import expiry, table_pass
+from maintenance.services import expiry, naming, table_pass
 from maintenance.services.expiry import HISTORY_FENCED, DatasetResult, FailedAt
 from maintenance.services.table_pass import TableTask, held_location, run_table_pass
 from tests import seeding
@@ -107,8 +105,7 @@ def _table_with(  # noqa: PLR0913 — the table's shape and where its policy is 
     namespace.register_table(RegisterTableRequest(id=TABLE.split("$"), location=LOCATION))
     described = str(namespace.describe_table(DescribeTableRequest(id=TABLE.split("$"))).location)
     table_uuid = str(uuid.uuid4())
-    claims = location_claims.ClaimStore(control_root=root, storage_options=options)
-    location_claims.take(claims, described, TABLE, segments=list[str](TABLE.split("$")), is_gone=lambda _claim: False, uuid=table_uuid)
+    seeding.put_table(database.url, table_uuid, name=TABLE, location=described, laid_out=False)
     if policy is not None:
         seeding.put_policy(database.url, {"kind": "table", "id": TABLE, "uuid": table_uuid, **policy})
     return TableTask(uuid=table_uuid, location=described)
@@ -371,7 +368,7 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
             seeding.put_cadence_stamp(f"s3://{bucket}", store, record, table_uuid=task.uuid, uri=dataset, at=now.replace(tzinfo=None).isoformat())
         else:
             maintenance_policies.write_state(f"s3://{bucket}", store, seeding.policy(record), table_uuid=task.uuid, uri=dataset, at=now)
-    held = location_claims.holder(location_claims.ClaimStore(control_root=f"s3://{bucket}", storage_options=store), task.location)
+    held = seeding.read_table(postgres_database.url, task.uuid)
     assert held is not None
     readings = table_pass.read_for(task.location, held, configured, database=maintenance_database, now=now)
     assert readings is not None
@@ -388,14 +385,12 @@ _RECHECK_DEFAULT = timedelta(hours=24)
 
 @contextmanager
 def _taken_away(database: PostgresDatabase) -> Generator[None]:
-    """The test's database refusing every new connection while the block runs, as a database taken away does. Asked from
-    the server's own database, since the server refuses it on a session of the database it takes away."""
-    with psycopg.connect(make_conninfo(database.url, dbname="postgres"), autocommit=True) as owner:
-        owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(database.name)))
-        try:
-            yield
-        finally:
-            owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(database.name)))
+    """The test's database refusing every new connection while the block runs, as a database taken away does."""
+    seeding.take_away(database.url)
+    try:
+        yield
+    finally:
+        seeding.give_back(database.url)
 
 
 def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noqa: PLR0913 — the stores it reads
@@ -436,19 +431,20 @@ def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at
     settings: Callable[[], MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The uuids a table's policy is kept under are read once a pass: a claim read the store fails leaves the table
-    refused for that pass, and no later read of the same claim lets it run under the defaults its own record replaces."""
+    """The uuids a table's policy is kept under are read once a pass: a read of its row the database does not answer
+    leaves the table refused for that pass, and no later read of the same row lets it run under the defaults its own
+    record replaces."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
-    read = location_claims.read
+    read = naming.row_at
     failed: list[str] = []
 
-    def _fails_once(claims: location_claims.ClaimStore, location: str) -> location_claims.ClaimRead | None:
+    def _fails_once(database: Database, location: str) -> TableRow | None:
         if not failed:
             failed.append(location)
-            raise OSError("SlowDown")
-        return read(claims, location)
+            raise ServiceUnavailableError("the catalog's database did not answer")
+        return read(database, location)
 
-    monkeypatch.setattr(location_claims, "read", _fails_once)
+    monkeypatch.setattr(naming, "row_at", _fails_once)
 
     with maintain_tier_door(lambda _table: task.location):
         outcome = run_table_pass(task, settings(), database=maintenance_database, now=datetime.now(UTC))
@@ -470,7 +466,7 @@ def test_a_projects_hold_governs_its_buckets_table_that_has_no_policy_of_its_own
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=None)
     seeding.put_warehouse(postgres_database.url, {"id": "acme-wh", "bucket": bucket, "project": "acme"})
     seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [bucket], "cleanup_enabled": False})
-    held = location_claims.holder(location_claims.ClaimStore(control_root=f"s3://{bucket}", storage_options=store), task.location)
+    held = seeding.read_table(postgres_database.url, task.uuid)
     assert held is not None
 
     readings = table_pass.read_for(task.location, held, settings(), database=maintenance_database, now=datetime.now(UTC))

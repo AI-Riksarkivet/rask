@@ -20,14 +20,14 @@ from openfga_sdk.client.models import ClientBatchCheckRequest, ClientBatchCheckR
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import Settings, get_settings
-from catalog.core.identifiers import parse_identifier
-from catalog.services import erasure_obligations, table_claims
+from catalog.services import erasure_obligations
 from catalog.services.erasure_obligations import ErasureObligation
-from lakehouse.records import location_claims
+from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import governed_settings
 from tests.governed_catalog import GovernedCatalog
 from tests.integration.openfga_grants import Grants, act_as
+from tests.postgres_server import PostgresDatabase
 
 
 AUTH = {"Authorization": "Bearer t"}
@@ -43,10 +43,10 @@ def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
     return settings, grants
 
 
-def _obligation(settings: Settings, table: str, tmp_path: Path, *, deadline: datetime) -> ErasureObligation:
+def _obligation(settings: Settings, table: str, tmp_path: Path, *, deadline: datetime, database_url: str) -> ErasureObligation:
     """An open obligation on ``table``, a table the catalog holds at a location of its own."""
     table_uuid, location = str(uuid4()), f"{tmp_path}/{uuid4()}"
-    location_claims.take(table_claims.claim_store(settings), location, table, segments=parse_identifier(table), is_gone=lambda _claim: False, uuid=table_uuid)
+    seeding.put_table(database_url, table_uuid, name=table, location=location)
     obligation = ErasureObligation(
         obligation_id=uuid4().hex,
         table=table,
@@ -64,10 +64,10 @@ def _obligation(settings: Settings, table: str, tmp_path: Path, *, deadline: dat
     return obligation
 
 
-def test_a_caller_sees_only_the_obligations_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path) -> None:
+def test_a_caller_sees_only_the_obligations_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path, catalog_database: PostgresDatabase) -> None:
     settings = get_settings()
     deadline = datetime.now(UTC) + timedelta(days=30)
-    mine, _theirs = (_obligation(settings, table, tmp_path, deadline=deadline) for table in ("acme$mine", "acme$theirs"))
+    mine, _theirs = (_obligation(settings, table, tmp_path, deadline=deadline, database_url=catalog_database.url) for table in ("acme$mine", "acme$theirs"))
     governed_catalog.store.write((governed_catalog.person("alice"), "maintainer", f"table:{mine.table_uuid}"))
 
     listed = governed_catalog.client.get("/management/v1/erasures", headers=governed_catalog.bearer("alice"))
@@ -79,7 +79,13 @@ def test_a_caller_sees_only_the_obligations_it_maintains(governed_catalog: Gover
 @pytest.mark.parametrize(
     ("door", "rows", "relation", "recorded"),
     [
-        pytest.param("/management/v1/erasures", "obligations", "can_maintain", lambda s, t, p, d: _obligation(s, t, p, deadline=d).table_uuid, id="erasures"),
+        pytest.param(
+            "/management/v1/erasures",
+            "obligations",
+            "can_maintain",
+            lambda s, t, p, d, u: _obligation(s, t, p, deadline=d, database_url=u).table_uuid,
+            id="erasures",
+        ),
     ],
 )
 def test_a_page_judges_only_the_records_it_needs(
@@ -89,13 +95,14 @@ def test_a_page_judges_only_the_records_it_needs(
     door: str,
     rows: str,
     relation: str,
-    recorded: Callable[[Settings, str, Path, datetime], str],
+    recorded: Callable[[Settings, str, Path, datetime, str], str],
+    catalog_database: PostgresDatabase,
 ) -> None:
     """A first page of one row judges about one record, where judging every record held asked OpenFGA about all of them."""
     client = real_ns_client
     settings, grants = _governed(client, tmp_path)
     start = datetime.now(UTC) + timedelta(days=1)
-    uuids = [recorded(settings, f"acme$t{index}", tmp_path, start + timedelta(hours=index)) for index in range(8)]
+    uuids = [recorded(settings, f"acme$t{index}", tmp_path, start + timedelta(hours=index), catalog_database.url) for index in range(8)]
     grants.grant("alice", *((relation, f"table:{table_uuid}") for table_uuid in uuids))
     act_as(client, "alice")
     judged: list[str] = []

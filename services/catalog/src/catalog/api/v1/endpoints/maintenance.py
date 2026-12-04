@@ -29,7 +29,7 @@ from fastapi.concurrency import run_in_threadpool
 from catalog.api import lineage_deps
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DoorTableDep, StorageOptionsDep
+from catalog.api.dependencies import DatabaseDep, DoorTableDep, StorageOptionsDep
 from catalog.api.security import CurrentToken
 from catalog.schemas import DueTable, GcPreview, GcRequest, GcRunResult, MaintenanceDueResponse
 from catalog.services import maintenance, maintenance_commits, table_claims
@@ -148,6 +148,7 @@ async def raise_listing_floor(*, id: str, body: FloorRaiseRequest, table: DoorTa
 async def list_due_maintenance(
     *,
     context: AuthzContextDep,
+    database: DatabaseDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     page_token: Annotated[str | None, Query(description="Continue after this record (the previous page's `page_token`).")] = None,
 ) -> MaintenanceDueResponse:
@@ -166,7 +167,7 @@ async def list_due_maintenance(
         records = await asyncio.gather(*(run_in_threadpool(maintenance_due.read_due_named, root, options, name) for name in batch))
         held = [(name, record) for name, record in zip(batch, records, strict=True) if record is not None]
         entries = [table_claims.TableRecord(location=record.location, uuid=record.uuid) for _, record in held]
-        tables = await run_in_threadpool(table_claims.names_now, table_claims.claim_store(context.settings), entries)
+        tables = await run_in_threadpool(table_claims.names_now, database, entries)
         for (name, record), table in zip(held, tables, strict=True):
             if table is not None:
                 shown[name] = _due_view(record, table=table)

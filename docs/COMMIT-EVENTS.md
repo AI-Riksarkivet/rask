@@ -351,7 +351,7 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   offboarding, a role's end, a project's create or delete, a warehouse's delete) marks it owed in that change's own
   transaction. A door that fails after its change has them sent by the catalog's relay of events owed within about
   15 minutes, once the store shows the change landed: a filing is judged only once its lease has passed (15 minutes,
-  `announcement_intents.LEASE`, the location claim's `LEASE`), on the relay's next tick, as the events the door built:
+  `announcement_intents.LEASE`, the catalog's request lease `request_lease.LEASE`), on the relay's next tick, as the events the door built:
   a marker's run id and a control event's `event_id` are the ones the door would have sent, so a copy that did go out
   lands one row; the namespace and warehouse cascades file theirs the same way. A filing whose change did not land is
   deleted unsent. A drop's or a deregister's announcement is sent once the table is registered under no name, and the store

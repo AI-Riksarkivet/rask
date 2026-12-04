@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 from uuid import uuid4
 
 import lance
@@ -114,7 +114,8 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, location_claims, trash
+from lakehouse.records import base_registry, trash
+from lakehouse.records import table_rows as lakehouse_table_rows
 from lakehouse.storage.options import StorageOptions
 
 
@@ -356,9 +357,10 @@ async def declare_table(
     req = body or DeclareTableRequest()
     req.id = reconcile_body_id(segments, req.id)
     canonical = fga_ids.canonical_object_id(segments)
-    claims = table_claims.judged_claims(context.settings, database)
-    # The table's uuid is minted with its location's claim, before anything grants or announces it (ADR 0173 §2, §5),
-    # and its grants are written once the claim records it, before the backend records the table ([[LH-588]]).
+    claims = table_claims.claims_of(context.settings, database)
+    # The table's uuid is minted with its row, before anything grants or announces it (ADR 0173 §2, §5), and its grants
+    # are written once the row records it, before the backend records the table ([[LH-588]]). The create stays owed on
+    # the row until the door is done, so a door that stops is settled by the catalog.
     table_uuid = str(uuid4())
     grants = object_grants.GrantsBeforeWrite(context, resolver=resolver, segments=segments)
     declare = partial(
@@ -373,11 +375,12 @@ async def declare_table(
         before_register=grants,
         after_register=partial(grants.parent_as_authorized, ns),
     )
-    location = await _declare_or_take_back_the_grants(ns, declare=declare, grants=grants)
+    declaration = await _declare_or_take_back_the_grants(ns, declare=declare, grants=grants)
 
     async def _undo_declare() -> None:
         await run_in_threadpool(native.call, ns, "drop_table", DropTableRequest(id=segments))
-        await run_in_threadpool(location_claims.release, claims, location, canonical)
+        if declaration.owed is not None:
+            await run_in_threadpool(table_claims.end, database, declaration.owed)
 
     async def _take_back_declare() -> None:
         await object_grants.undo_then_take_back(context, segments=segments, uuid=table_uuid, undo=_undo_declare, reason="not_announced")
@@ -394,10 +397,12 @@ async def declare_table(
         named,
         segments=segments,
         operation=DECLARE_TABLE,
-        uuids=await uuids.table(segments, location=location, uuid=table_uuid),
-        source_uri=location,
+        uuids=await uuids.table(segments, location=declaration.location, uuid=table_uuid),
+        source_uri=declaration.location,
     )
-    declared_event = _table_event(context.token, named, action="table_declared", table_uuid=table_uuid, name=canonical, extra={"location": location})
+    declared_event = _table_event(
+        context.token, named, action="table_declared", table_uuid=table_uuid, name=canonical, extra={"location": declaration.location}
+    )
     async with _filed_or_undone(
         announcer, door="declare_table", target=fga_ids.table_object(table_uuid), announcements=[declared, declared_event], undo=_take_back_declare
     ) as filing:
@@ -408,7 +413,7 @@ async def declare_table(
             context=context,
             resolver=resolver,
             req=req,
-            location=location,
+            location=declaration.location,
             table_uuid=table_uuid,
             undo=_undo_declare,
             vendor=vendor,
@@ -418,6 +423,7 @@ async def declare_table(
         await filing.send(declared_event)
     # Remembered without the credential the declaration vended: a record on the control root holds no secret, and a
     # replay's caller asks DescribeTable for a credential of its own, as any reader of the table does.
+    await run_in_threadpool(creation.settle_the_create, database, declaration.owed)
     await converge.remember(200, response.model_copy(update={"storage_options": None}))
     return response
 
@@ -436,14 +442,15 @@ def _refuse_an_unservable_declaration(body: DeclareTableRequest | None) -> None:
         )
 
 
-async def _declare_or_take_back_the_grants(ns: LanceNamespace, *, declare: Callable[[], str], grants: object_grants.GrantsBeforeWrite) -> str:
+async def _declare_or_take_back_the_grants(
+    ns: LanceNamespace, *, declare: Callable[[], creation.Declared], grants: object_grants.GrantsBeforeWrite
+) -> creation.Declared:
     """Run ``declare``, which writes ``grants`` first, taking them back when the declaration fails."""
     try:
-        location = await run_in_threadpool(declare)
+        return await run_in_threadpool(declare)
     except Exception:
         await grants.take_back_unless_standing(ns)
         raise
-    return location
 
 
 async def _vended_declaration(
@@ -968,12 +975,12 @@ async def deregister_table(
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     canonical = fga_ids.canonical_object_id(segments)
     if table.location is not None and table.uuid is None:
-        response = await _deregister_unidentified(ns, context.settings, database, table=table, control=control, token=context.token, segments=segments)
+        response = await _deregister_unidentified(ns, database, table=table, control=control, token=context.token, segments=segments)
         await converge.remember(200, response)
         return response
     await hierarchy.require_table_unprotected(database, table, force=force)
     table_uuid = table.require_uuid()
-    await retirement.settle_a_restored_table(database, table_uuid=table_uuid, canonical=canonical)
+    table = await retirement.settle_a_restored_table(ns, database, table=table, canonical=canonical)
     known = await uuids.table(segments, uuid=table.uuid)
     # It landed once the table is registered under no name and no record filed since keeps it (`Unregistered`). Its limit:
     # the store cannot tell which actor retired a table, so another's deregister or destroying drop after this door died
@@ -989,7 +996,7 @@ async def deregister_table(
     # would leave a hidden branch whose purge failed after the detach with nothing to end it. Its cost: a detach refused
     # after the purge (a rename landing) leaves the table registered with its hidden branches deleted for good, which the
     # deregister asked for and the audit records branch by branch.
-    store = table_claims.claim_store(context.settings)
+    store = table_claims.control_root(context.settings)
     telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(context.token))
     async with (
         hidden_branches.ending(store, context.settings.storage_options(plane="data"), database, table_uuid=table_uuid, telling=telling) as purged,
@@ -1019,14 +1026,14 @@ async def deregister_table(
 
 
 async def _deregister_unidentified(
-    ns: LanceNamespace, settings: Settings, database: Database, *, table: ResolvedTable, control: ControlEmitter, token: Caller | None, segments: list[str]
+    ns: LanceNamespace, database: Database, *, table: ResolvedTable, control: ControlEmitter, token: Caller | None, segments: list[str]
 ) -> DeregisterTableResponse:
-    """Detach a table whose location carries no claim recording a uuid, and announce it ([[LH-534]]).
+    """Detach a table whose location no table's row holds, and announce it ([[LH-534]]).
 
     Its control event names it by name (``table:<name>``), because no uuid object exists to name it by.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    response = await retirement.detach(ns, settings, database, table=table, segments=segments)
+    response = await retirement.detach_unidentified(ns, database, table=table, segments=segments)
     log.warning("unidentified_table_deregistered", extra={"table": canonical, "location": table.location})
     await emit_control(
         control,
@@ -1060,16 +1067,15 @@ async def register_table(
     flag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a
     REGISTER_TABLE marker (who attached it + where).
 
-    The table's grants are written under the uuid this request mints before the backend records it ([[LH-588]]), and
-    taken back by every refusal. A registration killed after its grants and before the backend call leaves the grants
-    alone, which the drift repair revokes. One killed between the backend call and the location's claim leaves a table
-    no claim identifies (``object_uuids.UnidentifiedObjectError``, [[LH-534]]), reached only by the estate admin's
-    deregister, whose grants no claim records and the drift repair revokes too: the claim is keyed by the location as
-    the backend resolved it, which only the registration makes known.
+    The table's row claims the location the backend will hold it at before its first ``__manifest`` call, owing the
+    registration (ADR 0230 §2), and its grants are written under the uuid this request mints once the row records it and
+    before the backend records the name ([[LH-588]]); every refusal takes both back. A registration killed anywhere
+    after its claim leaves the step owed, which the catalog completes where the dataset was admitted and the name
+    resolves to the location, and otherwise undoes (:mod:`catalog.api.name_steps`).
 
-    What the registration announces is filed once the dataset is admitted, the first moment its location as the backend
-    resolved it is known, so a door failing after that still announces it, and a store refusing the filing detaches the
-    registration ([[LH-576]])."""
+    What the registration announces is filed before its dataset is admitted, so a door failing after that still
+    announces it once the catalog has settled the step, and a store refusing the filing detaches the registration
+    ([[LH-576]])."""
     # BEFORE `idem.begin`, deliberately: these are SHAPE refusals, and minting an idempotency record for a request the
     # door was never going to attempt would make the replay of a malformed call converge on nothing.
     registering.refuse_an_unservable_registration(body)
@@ -1084,6 +1090,7 @@ async def register_table(
         data_allowlist=context.settings.multibase_data_base_list,
         governed=governed_storage(context.settings, database),
         holder=fga_ids.canonical_object_id(parse_identifier(id)),
+        database=database,
     )
     body.location = table_bases.require_registrable_location(
         body.location,
@@ -1115,18 +1122,19 @@ async def register_table(
         settings=context.settings,
         so=so,
         database=database,
-        claims=table_claims.judged_claims(context.settings, database),
+        claims=table_claims.claims_of(context.settings, database),
         context=registration_context,
     )
     asked = await _clone_sources_asked(registration, context)
-    response = await _register_or_take_back_the_seed(registration, body, context=context, resolver=resolver)
-    # The location as the backend RESOLVED it, the spelling every other door keys the claim by: a `%` in
-    # the body is stored re-encoded, so the body's spelling can decode to another key.
-    stated_location = f"{root.rstrip('/')}/{body.location}"
-    claimed_location = await run_in_threadpool(registering.absolute_table_location, ns, segments, stated_location) or stated_location
-    await _require_parent_or_deregister(registration, context, resolver=resolver)
-    admission = await _admit_or_detach(registration, claimed_location, asked, context=context)
-    announcements = await _registration_announcements(registration, admission, announcer=announcer, token=context.token, uuids=uuids)
+    if asked is None:
+        # A registration made again: the backend answers it the spec's 409, and nothing is claimed or granted for it.
+        return await _register_again(registration, body)
+    owed = await registering.claim_the_location(registration)
+    response = await _register_or_take_back(registration, body, owed, context=context, resolver=resolver)
+    location = await _registered_or_detached(registration, owed, context=context)
+    await _require_parent_or_deregister(registration, owed, context, resolver=resolver)
+    admission = await _admit_or_detach(registration, owed, asked, context=context)
+    announcements = await _registration_announcements(registration, location, announcer=announcer, token=context.token, uuids=uuids)
     async with _filed_or_undone(
         announcer,
         door="register_table",
@@ -1134,89 +1142,105 @@ async def register_table(
         announcements=announcements,
         undo=partial(_take_back_the_registration, registration, admission, context=context, reason="not_announced"),
     ) as filing:
-        await _own_and_settle_the_registration(registration, admission, context=context, resolver=resolver)
+        await _record_or_take_back(registration, admission, context=context)
+        # Admitted: a clone's ending filed for the registration goes, its own end filing one from its record.
+        await run_in_threadpool(partial(table_bases.settle_admitted, admission.admitted, context=registration.context))
         for announcement in announcements:
             await filing.send(announcement)
+    await registering.settle_the_registration(registration, admission)
     await converge.remember(200, response)
     return response
 
 
-async def _clone_sources_asked(registration: registering.Registration, context: AuthzContext) -> set[str]:
-    """The uuids of the clone sources the caller was asked for, empty where a standing table of this name holds the location."""
+async def _clone_sources_asked(registration: registering.Registration, context: AuthzContext) -> set[str] | None:
+    """The uuids of the clone sources the caller was asked for; ``None`` where a standing table of this name holds the
+    location, a registration made again."""
     # A shallow clone reads its source's files, and registering it tags the source (ADR 0198 §1), so its caller must be
     # one who may tag each source, asked BEFORE anything is attached: a refused caller leaves no row, mark or claim behind.
-    # A claim whose holder no longer resolves to the location is nobody's: the registration goes on, and the claim's own
-    # take decides whether its lease has lapsed.
-    stated_claim = await run_in_threadpool(
-        location_claims.holder, table_claims.claim_store(registration.settings), f"{registration.context.root.rstrip('/')}/{registration.relative}"
-    )
-    held_by_a_standing_table = stated_claim is not None and not await run_in_threadpool(
-        table_claims.holder_is_gone, registration.ns, registration.claims, stated_claim
-    )
-    # A location another standing table holds is refused first, so the dataset there is never read for a caller it is
-    # not theirs.
-    if stated_claim is not None and held_by_a_standing_table and stated_claim.table != fga_ids.canonical_object_id(registration.segments):
-        log.warning("register_refused_held_location", extra={"table": registration.id, "location": stated_claim.location, "holder": stated_claim.table})
+    async with registration.database.reading() as session:
+        held = await lakehouse_table_rows.at_path(session, location=registration.location)
+    # A location another table's row holds (live, trashed, or waiting for the purge) is refused first, so the dataset
+    # there is never read for a caller it is not theirs.
+    if held is not None and held.name != fga_ids.canonical_object_id(registration.segments):
+        log.warning("register_refused_held_location", extra={"table": registration.id, "location": held.path, "holder": held.name})
         raise table_bases.occupied_location_refusal(registration.relative)
     # One this table's own name holds, with the table standing, is a registration made again: the backend answers it
     # TableAlreadyExists (the spec's 409), and the dataset is not read for what it clones on the way there.
-    registered_already = held_by_a_standing_table
-    asked: set[str] = set()
-    if not registered_already:
-        asked = await _require_clone_sources(
-            context,
-            location=f"{registration.context.root.rstrip('/')}/{registration.relative}",
-            so=registration.so,
-            registration_context=registration.context,
-        )
-    return asked
+    if held is not None:
+        return None
+    return await _require_clone_sources(context, location=registration.location, so=registration.so, registration_context=registration.context)
 
 
-async def _register_or_take_back_the_seed(
-    registration: registering.Registration, body: RegisterTableRequest, *, context: AuthzContext, resolver: Resolver
-) -> RegisterTableResponse:
-    """Seed the table's grants and register ``body`` with the backend, taking the seed back when it registers nothing."""
-    await object_grants.seed_before_write(
-        context,
-        resolver=resolver,
-        segments=registration.segments,
-        uuid=registration.table_uuid,
-    )
+async def _register_again(registration: registering.Registration, body: RegisterTableRequest) -> NoReturn:
+    """Answer a registration of the table this name already holds at the location, converging its base record.
+
+    Raises:
+        TableAlreadyExistsError: The backend's answer, the spec's 409.
+        InvalidInputError: The backend registered the name, which the table's row holds the location for under it: the
+            name was being detached, and this registration is detached again and refused as another table's location.
+    """
+    # A REFUSED REGISTRATION WRITES NO TUPLE ([[LH-586]], owner 2026-11-11). The spec gives this door two modes —
+    # `Create` (409) and `Overwrite` — and no ExistOk, so the 409 is the answer, and a request that is refused changes
+    # nobody's access: not an owner for its caller, and not the table's link to this namespace either. A table a rename
+    # is moving, or left half-moved, is named here and inherits from the namespace it entered, and an edge written here
+    # put every reader the move shut out back on it (measured 2026-11-11).
     try:
-        response: RegisterTableResponse = await run_in_threadpool(native.call, registration.ns, "register_table", body)
+        await run_in_threadpool(native.call, registration.ns, "register_table", body)
     except TableAlreadyExistsError:
-        await object_grants.take_back_seed(
-            context,
-            segments=registration.segments,
-            uuid=registration.table_uuid,
-            reason="not_registered",
-        )
-        # A REFUSED REGISTRATION WRITES NO TUPLE ([[LH-586]], owner 2026-11-11). The spec gives this door two
-        # modes — `Create` (409) and `Overwrite` — and no ExistOk, so the 409 is the answer, and a request that
-        # is refused changes nobody's access: not an owner for its caller, and not the table's link to this
-        # namespace either. A table a rename is moving, or left half-moved, is named here and inherits from the
-        # namespace it entered, and an edge written here put every reader the move shut out back on it (measured
-        # 2026-11-11). A table registered whose seed never ran carries no tuple at all and denies every
-        # principal: the drift report lists it as ungoverned, and the estate admin writes its edges at the
-        # tuples door.
         await registering.converge_a_registration_made_again(registration)
         raise
+    await registering.deregister(registration)
+    raise table_bases.occupied_location_refusal(registration.relative)
+
+
+async def _register_or_take_back(
+    registration: registering.Registration, body: RegisterTableRequest, owed: table_claims.Marked, *, context: AuthzContext, resolver: Resolver
+) -> RegisterTableResponse:
+    """Seed the table's grants and register ``body`` with the backend; a registration that records nothing takes the seed
+    back and ends the row it claimed."""
+    try:
+        await object_grants.seed_before_write(context, resolver=resolver, segments=registration.segments, uuid=registration.table_uuid)
+        response: RegisterTableResponse = await run_in_threadpool(native.call, registration.ns, "register_table", body)
     except Exception:
-        await object_grants.take_back_seed(
+        await object_grants.undo_then_take_back(
             context,
             segments=registration.segments,
             uuid=registration.table_uuid,
+            undo=partial(registering.release_the_location, registration, owed),
             reason="not_registered",
         )
         raise
     return response
 
 
-async def _require_parent_or_deregister(registration: registering.Registration, context: AuthzContext, *, resolver: Resolver) -> None:
-    """Refuse a registration whose namespace is not the one its request was authorized under, deregistering it first."""
+async def _registered_or_detached(registration: registering.Registration, owed: table_claims.Marked, *, context: AuthzContext) -> str:
+    """The location the backend describes the registered table at; one it describes elsewhere than the row claims, or not
+    at all, is detached and its grants taken back before it is answered."""
+    try:
+        return await registering.require_registered_where_claimed(registration, owed)
+    except Exception:
+        await _detach_and_take_back(registration, owed, context=context, reason="refused")
+        raise
+
+
+async def _detach_and_take_back(registration: registering.Registration, owed: table_claims.Marked, *, context: AuthzContext, reason: str) -> None:
+    """Detach the registration and end its row, then take its grants back once it is gone."""
+    await object_grants.undo_then_take_back(
+        context,
+        segments=registration.segments,
+        uuid=registration.table_uuid,
+        undo=partial(registering.detach_the_registration, registration, owed),
+        reason=reason,
+    )
+
+
+async def _require_parent_or_deregister(
+    registration: registering.Registration, owed: table_claims.Marked, context: AuthzContext, *, resolver: Resolver
+) -> None:
+    """Refuse a registration whose namespace is not the one its request was authorized under, detaching it first."""
     # The row is recorded by name, so the namespace it landed in is read now that it stands there ([[LH-585]]): one
     # dropped and created again since the router authorized this request is another namespace, and the registration
-    # is detached before anything is claimed, marked or announced for it.
+    # is detached before anything is admitted or announced for it.
     try:
         await object_grants.require_parent_as_authorized(
             registration.ns, context.settings, context.client, resolver=resolver, resource="table", segments=registration.segments
@@ -1227,24 +1251,26 @@ async def _require_parent_or_deregister(registration: registering.Registration, 
             resource="table",
             segments=registration.segments,
             uuid=registration.table_uuid,
-            undo=partial(registering.deregister, registration),
-            # No claim was taken for it yet, so it is a table no uuid identifies ([[LH-534]]).
-            remedy="the estate admin deregisters it before a retry",
+            undo=partial(registering.detach_the_registration, registration, owed),
+            # Its row owes the registration, which the catalog undoes while the name stands at another namespace.
+            remedy="the catalog detaches it once the registration's lease has passed",
         )
         raise
 
 
-async def _admit_or_detach(registration: registering.Registration, claimed_location: str, asked: set[str], *, context: AuthzContext) -> registering.Admission:
-    """Admit the registered dataset; a refusal detaches the registration and takes its grants back before it is answered."""
-    # AFTER THE REGISTER, because only the backend knows which root a relative location resolves against and the overlap
-    # check must see this registration's own row; BEFORE ANY RECORD, so a refused dataset gains no record entry, lineage
-    # node or event, and the grants written for it are taken back.
+async def _admit_or_detach(
+    registration: registering.Registration, owed: table_claims.Marked, asked: set[str], *, context: AuthzContext
+) -> registering.Admission:
+    """Admit the registered dataset its row holds the location for; a refusal detaches the registration and takes its
+    grants back before it is answered."""
+    # BEFORE ANY RECORD, so a refused dataset gains no record entry, lineage node or event, and the grants written for it
+    # are taken back.
     table_id = registration.id
     try:
-        judged = await registering.admit_the_registration(registration, claimed_location, asked)
+        return await registering.admit_the_registration(registration, owed, asked)
     except Exception as refusal:
         try:
-            await registering.detach_the_registration(registration, claimed_location)
+            await registering.detach_the_registration(registration, owed)
         except Exception as undo_exc:
             log.error("register_refusal_compensation_failed", extra={"table": table_id, "error": str(undo_exc)})
             raise PartiallyAppliedError(
@@ -1253,7 +1279,7 @@ async def _admit_or_detach(registration: registering.Registration, claimed_locat
                     "table": table_id,
                     "attached": True,
                     "refused": "refused" if isinstance(refusal, InvalidInputError) else "unjudged",
-                    "remedy": "deregister it before retrying",
+                    "remedy": "the catalog detaches it once the registration's lease has passed",
                 },
             ) from undo_exc
         await object_grants.take_back_seed(
@@ -1263,7 +1289,23 @@ async def _admit_or_detach(registration: registering.Registration, claimed_locat
             reason="refused",
         )
         raise
-    return registering.Admission(claimed_location=claimed_location, location=judged.verdict.location, admitted=judged.admitted)
+
+
+async def _record_or_take_back(registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext) -> None:
+    """Record the registration admitted on its row; a record that fails detaches it and takes its grants back."""
+    try:
+        await registering.record_the_admission(registration, admission)
+    except registering.AdmissionKeptError as kept:
+        # Its row keeps the location while a tag it took stands: only the name is detached here, and the catalog's undo
+        # of the step releases the rest, then the grants and the row.
+        try:
+            await registering.deregister(registration)
+        except Exception as undo_exc:  # noqa: BLE001 — the catalog's undo detaches a name that still resolves
+            log.error("register_refusal_compensation_failed", extra={"table": registration.id, "error": str(undo_exc)})
+        raise kept.failure from kept
+    except Exception:
+        await _detach_and_take_back(registration, admission.owed, context=context, reason="refused")
+        raise
 
 
 async def _take_back_the_registration(registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext, reason: str) -> None:
@@ -1278,9 +1320,9 @@ async def _take_back_the_registration(registration: registering.Registration, ad
 
 
 async def _registration_announcements(
-    registration: registering.Registration, admission: registering.Admission, *, announcer: Announcer, token: Caller | None, uuids: ObjectUuids
+    registration: registering.Registration, location: str, *, announcer: Announcer, token: Caller | None, uuids: ObjectUuids
 ) -> list[Announcement]:
-    """The marker and the control event the admitted registration files."""
+    """The marker and the control event the registration files, of the table the backend describes at ``location``."""
     named = NameResolves(segments=registration.segments, uuid=registration.table_uuid)
     # RESOLVED, not echoed — `response.location` is the caller's own relative path, which names nothing a
     # reader of the feed can open; the flag judgement above already resolved it.
@@ -1292,35 +1334,13 @@ async def _registration_announcements(
         named,
         segments=registration.segments,
         operation=REGISTER_TABLE,
-        uuids=await uuids.table(registration.segments, location=admission.location, uuid=registration.table_uuid),
-        source_uri=admission.location,
+        uuids=await uuids.table(registration.segments, location=location, uuid=registration.table_uuid),
+        source_uri=location,
     )
     registered_event = _table_event(
-        token, named, action="table_registered", table_uuid=registration.table_uuid, name=registration.canonical, extra={"location": admission.location}
+        token, named, action="table_registered", table_uuid=registration.table_uuid, name=registration.canonical, extra={"location": location}
     )
     return [registered, registered_event]
-
-
-async def _own_and_settle_the_registration(
-    registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext, resolver: Resolver
-) -> None:
-    """Seed the registered table's ownership again, and settle what its admission took."""
-    # The grants written before the backend call, written again now that the location's claim records their uuid: the
-    # drift repair revokes grants no claim records, and the claim is taken only after the backend resolved the
-    # location, so a repair landing between the two would have left the table without them.
-    try:
-        await object_grants.seed_ownership(
-            context,
-            resolver=resolver,
-            resource="table",
-            segments=registration.segments,
-            uuid=registration.table_uuid,
-        )
-    except Exception:
-        await _take_back_the_registration(registration, admission, context=context, reason="grant_failed")
-        raise
-    # Admitted and owned: a clone's ending filed for the registration goes, its own end filing one from its record.
-    await run_in_threadpool(partial(table_bases.settle_admitted, admission.admitted, context=registration.context))
 
 
 async def _require_clone_sources(
@@ -1498,12 +1518,9 @@ class _ClaimedUndrop(BaseModel):
 async def _reattach_claimed(
     ns: LanceNamespace, settings: Settings, database: Database, *, claimed: _ClaimedUndrop, body: RegisterTableRequest
 ) -> RegisterTableResponse:
-    """Take the location's claim back for the table an undrop ``claimed`` and register it again as ``body`` says."""
-    segments = parse_identifier(claimed.canonical)
+    """Confirm the table an undrop ``claimed`` still holds its location, and register it again as ``body`` says."""
     try:
-        await registering.take_the_location_back(
-            ns, settings, database, location=claimed.location, segments=segments, canonical=claimed.canonical, record_uuid=claimed.table
-        )
+        await registering.take_the_location_back(database, location=claimed.location, canonical=claimed.canonical, record_uuid=claimed.table)
     except Exception:
         # Nothing registered: the table stays in the trash as it was, and the claim is given up. A failure of the
         # withdrawal leaves the claim for the catalog to settle.
@@ -1703,7 +1720,7 @@ async def rename_table(
                 body.new_table_name,
                 new_namespace_id=body.new_namespace_id,
                 so=so,
-                claims=table_claims.judged_claims(context.settings, database),
+                database=database,
                 root=root,
                 reparent=reparent,
             )

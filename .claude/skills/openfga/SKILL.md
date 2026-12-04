@@ -140,11 +140,13 @@ a new estate-wide door adds a computed `can_<purpose>: owner` and its `model.fga
 existing verb.
 
 **Every table and namespace object is its uuid, `table:<uuid>` / `namespace:<uuid>`** (ADR 0173 §8, [[LH-524]];
-`fga_ids.table_object`, `fga_ids.namespace_object`), the uuid the catalog minted (a table's in its location claim, a namespace's
+`fga_ids.table_object`, `fga_ids.namespace_object`), the uuid the catalog minted (a table's in its row, `rask.governed_objects`, a namespace's
 its `rask.uuid`; DescribeTable and DescribeNamespace answer it). No name reaches OpenFGA: a rename writes no tuple, a
 table created again under a dropped name inherits nothing, and a name OpenFGA could not hold as an id (a space) is
 fine. A catalog door resolves the name once per request (`catalog.api.dependencies.Resolver`); a test or a seed spells
-an object by resolving the name first, never by joining it into `table:<name>`. A
+an object by resolving the name first, never by joining it into `table:<name>`. A surface listing grants names a
+table by the name its row holds now (`catalog.services.object_names`, [[LH-591]]); a read the database does not answer
+leaves the table unnamed rather than failing the answer (`object_name_rows_unread`). A
 warehouse, a project, a classification label and a transaction keep their ids.
 
 ### Testing

@@ -121,7 +121,7 @@ it on to SEE what it would write does not write it.
 
 [[LH-061]]'s REPAIR half: maintenance asks the catalog to revoke the grants of each object the drift report found no
 registry naming (`POST /management/v1/grants/ghosts/revoke`), and the catalog judges each one again on its own reads,
-refusing one a project or warehouse record, a held location claim or a trash record names. Rendered unconditionally
+refusing one a project or warehouse record, a table's row or a trash record names. Rendered unconditionally
 beside the rebuild, and DRY-RUN defaults TRUE here while the trash purge's defaults false: a wrong revoke is felt by a
 person holding a grant rather than by a reclaimer, so seeing what it would do must never be the same act as doing it.
 

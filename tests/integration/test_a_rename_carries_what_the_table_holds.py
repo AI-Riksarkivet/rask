@@ -29,10 +29,11 @@ from catalog.services import object_endings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, maintenance_due
+from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, CompactJob, DueRecord
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
+from maintenance.services import naming
 from maintenance.services.naming import policy_owners
 from maintenance.services.plan import resolve_plan
 from maintenance.services.table_pass import read_for
@@ -125,12 +126,11 @@ def test_a_rename_keeps_the_tables_protection_policy_and_contract_and_writes_no_
     gone = real_ns_client.post("/management/v1/table/lance_catalog$db$src/policy/describe")
     assert (gone.status_code, gone.json()["code"]) == (404, 4), "the name the rename left answers a policy read as a table"
     settings = MaintenanceSettings.model_validate({"MAINTENANCE_POLICY_ROOT": str(tmp_path), "MAINTENANCE_CONTROL_ROOT": str(tmp_path)})
-    claims = location_claims.ClaimStore(control_root=str(tmp_path))
-    held = location_claims.holder(claims, location)
-    assert held is not None, "no claim holds the renamed table's location"
+    held = naming.row_at(maintenance_database, location)
+    assert held is not None, "no row holds the renamed table's location"
     readings = read_for(location, held, settings, database=maintenance_database, now=datetime.now(UTC))
     assert readings is not None, "maintenance cannot read what a pass on the renamed table reads"
-    owners = policy_owners(readings.table_ids, "lance_catalog$db$dst", claims=claims)
+    owners = policy_owners(readings.table_ids, "lance_catalog$db$dst", database=maintenance_database)
     assert owners is not None, "maintenance reads no uuid for the renamed table"
     namespace = _ok(real_ns_client, "/v1/namespace/lance_catalog$db/describe")["properties"][UUID_PROPERTY]
     assert owners.namespace_uuids == [namespace], "a policy above the table is looked for under something other than its namespaces"

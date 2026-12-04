@@ -15,7 +15,6 @@ every route.
 A label authorizes nothing: no door reads one to decide whether to answer.
 """
 
-import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Annotated, Final
@@ -112,10 +111,10 @@ async def _describe(settings: CatalogStore, resolver: Resolver, *, kind: LabelSc
     )
 
 
-async def _uuid_now(ns: LanceNamespace, settings: CatalogStore, kind: LabelScope, *, segments: Sequence[str]) -> str | None:
+async def _uuid_now(ns: LanceNamespace, resolver: Resolver, kind: LabelScope, *, segments: Sequence[str]) -> str | None:
     """The uuid of the object the name holds now, ``None`` when it holds none."""
     try:
-        return (await objects.standing(ns, settings, kind, segments=list(segments))).uuid
+        return (await objects.standing(ns, await resolver.database(), kind, segments=list(segments))).uuid
     except TableNotFoundError, NamespaceNotFoundError:
         return None
 
@@ -151,7 +150,7 @@ async def _set(
         await run_in_threadpool(object_labels.attach, settings.registry_root, so, base, defined=defined, value=value)
     except conditional_records.RecordChangedError as exc:
         raise ConcurrentModificationError(f"the labels of {canonical} kept changing; set the label again") from exc
-    if await _uuid_now(ns, settings, kind, segments=segments) != uuid:
+    if await _uuid_now(ns, resolver, kind, segments=segments) != uuid:
         await run_in_threadpool(object_labels.forget, settings.registry_root, so, kind, object_uuid=uuid)
         raise TableNotFoundError(f"{kind} not found: {canonical}")
     await emit_control(
@@ -318,22 +317,17 @@ async def _standing(settings: CatalogStore, database: Database, found: Sequence[
     """Each of ``found`` whose object stands, with the name it holds now.
 
     An object in the trash keeps its records for an undrop and is addressed by nobody meanwhile, so it is neither listed
-    nor counted as carrying a label; a table is named by its location's claim, which a rename moves, and one whose
-    claim no longer names it is gone.
+    nor counted as carrying a label; a table is named by the name its row holds, which a rename moves, and one whose row
+    no longer holds its location is gone. One read of the database for every table among ``found``.
     """
-    store = table_claims.claim_store(settings)
     async with database.reading() as session:
         in_trash = await trash.kept_among(session, [attachment.uuid for attachment in found])
-
-    def judged(attachment: Attachment) -> str | None:
-        if attachment.uuid in in_trash:
-            return None
-        if attachment.kind == "table":
-            return table_claims.current_name(store, attachment.location, attachment.uuid) if attachment.location else None
-        return attachment.id
-
-    names = await asyncio.gather(*(run_in_threadpool(judged, attachment) for attachment in found))
-    return [(attachment, name) for attachment, name in zip(found, names, strict=True) if name is not None]
+    standing = [attachment for attachment in found if attachment.uuid not in in_trash]
+    tables = [attachment for attachment in standing if attachment.kind == "table" and attachment.location]
+    records = [table_claims.TableRecord(location=table.location, uuid=table.uuid) for table in tables if table.location]
+    table_names = dict(zip((table.uuid for table in tables), await run_in_threadpool(table_claims.names_now, database, records), strict=True))
+    named = ((attachment, table_names.get(attachment.uuid) if attachment.kind == "table" else attachment.id) for attachment in standing)
+    return [(attachment, name) for attachment, name in named if name is not None]
 
 
 @projects_router.get("/{id}/labels", response_model_exclude_none=True)

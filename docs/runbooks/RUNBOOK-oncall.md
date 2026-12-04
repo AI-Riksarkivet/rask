@@ -44,6 +44,7 @@ fixture's) or a user report — not a page.
 | `CatalogCommitsReannounced`, `CatalogCommitsUnauthored` or `CatalogCommitReconcileBlocked` firing | [Committed versions re-announced](#committed-versions-re-announced) |
 | `CatalogCommitFeedUnreadable` firing, `commit_feed_unreadable` WARN logs, followers of `/management/v1/commit-events` answered 503 | [The commit feed cannot be read](#the-commit-feed-cannot-be-read) |
 | `CatalogManifestReclaimFailing` firing, `manifest_reclaim_failed` WARN logs | [A root's namespace index is not reclaimed](#a-roots-namespace-index-is-not-reclaimed) |
+| `CatalogNameStepUnsettled` firing, `name_step_not_settled` ERROR logs | [A table's owed name step is not settled](#a-tables-owed-name-step-is-not-settled) |
 | `CatalogDeclarationNotConverging` firing, `declaration_converge_failed` WARN or `declaration_unreadable` ERROR logs | [The estate is not what git declares](#the-estate-is-not-what-git-declares) |
 | `LakehouseTimerStopped` firing, `timer_claim_unread` WARN or `timer_work_failed` ERROR logs | [A timer has stopped](#a-timer-has-stopped) |
 | `ErasureDerivedAfterRelease` or `ErasureLateDerivedUnwatched` firing | [A table derived from an erased table found after the release](#a-table-derived-from-an-erased-table-found-after-the-release) |
@@ -388,6 +389,22 @@ beside it (`manifest_reclaimed`, with `versions_kept`), so the failing root is t
 `cleanup_old_versions` on a live root by hand with a shorter `older_than` than the chart's retention: a catalog
 connection that holds a version it removes answers `InternalError` until it is built again.
 
+## A table's owed name step is not settled
+
+**Symptom.** `CatalogNameStepUnsettled` (warning) fires with the step (`create`, `register`, `rename`, `deregister`), and
+the catalog's `name_step_not_settled` ERROR logs name the table's uuid and the error on every tick.
+
+**Cause.** A door that changes a table's name owes the change on the table's row in `rask.governed_objects` before it
+calls the backend, and the catalog's owed-steps tick settles one whose request stopped, on what `__manifest` shows once
+the lease has passed (`catalog.api.name_steps`). It cannot settle a rename whose destination and source names other
+tables took since (`name_step_rename_without_a_name`): no name is left to register the location under. Any other error
+is the backend, the store or the catalog's database refusing the settlement.
+
+**Act.** For the rename, free one of the two names through the catalog's doors (rename or drop the table that took it);
+the next tick registers the location under it. For any other error, restore what the log names; the next tick settles
+the step. Never clear `owed_step` on the row by hand: the row is what holds the location, and the step is what says
+which name the bytes belong to.
+
 ## A table derived from an erased table found after the release
 
 **Symptom.** `ErasureDerivedAfterRelease` (critical): `erasure_late_derived` ERROR logs on the catalog name an obligation
@@ -625,6 +642,9 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   First check: the chart's stream Job's last run (a stream it did not converge), then the bus.
 - `BusPublishRefused` (warning): an event was built past the bus's claim-check size and refused unsent. First check: the
   publisher's `lineage_publish_failed` or `control_publish_failed` log.
+
+- `CatalogNameStepUnsettled` (warning): the owed-steps tick has failed for 30 minutes on a change of a table's name a
+  stopped request left owed. See [A table's owed name step is not settled](#a-tables-owed-name-step-is-not-settled).
 
 **Timers** (see also [A timer has stopped](#a-timer-has-stopped)):
 

@@ -15,6 +15,7 @@ from catalog.core import write_judge
 from catalog.services import table_claims
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import commits
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.storage.options import StorageOptions
@@ -68,6 +69,7 @@ async def require_staged_operation(
     operation: str,
     creates: bool,
     updates_existing_indices: bool,
+    database: Database,
 ) -> None:
     """Refuse a staged commit whose operation needs a rung the caller lacks, or that no door commits this way.
 
@@ -98,7 +100,7 @@ async def require_staged_operation(
     authz = authorization(context)
     if authz is None:
         return
-    table_uuid = await run_in_threadpool(table_claims.uuid_at, table_claims.claim_store(context.settings), location, segments)
+    table_uuid = await run_in_threadpool(table_claims.uuid_at, database, location, segments)
     await authz.require(relation, fga_ids.table_object(table_uuid), label=fga_ids.addressed_object("table", canonical))
 
 

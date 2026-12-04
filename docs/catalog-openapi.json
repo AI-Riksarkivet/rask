@@ -15065,7 +15065,7 @@
     },
     "/management/v1/clone-endings/{digest}/{filing}/finish": {
       "post": {
-        "description": "Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes\nwent, its location's claim, fenced while the finish acts), and remove the ending last.\n\nRefused 409 (code 19) while the ending is younger than a location claim's lease, while another finish acts on it,\nwhile another table holds the location, and while the clone itself stands there, until a day after the filing, when\nthe ending is removed with nothing released; 409 (code 14) when the ending or the claim changed under the finish. No\nsuch ending answers 404.",
+        "description": "Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes\nwent, its row where a destroying drop left it), and remove the ending last.\n\nRefused 409 (code 19) while the ending is younger than a request's lease, while another finish acts on it, while\nanother table holds the location, and while the clone itself stands there, until a day after the filing, when the\nending is removed with nothing released; 409 (code 14) when the ending changed under the finish. No such ending\nanswers 404.",
         "operationId": "finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post",
         "parameters": [
           {
@@ -16116,7 +16116,7 @@
     },
     "/management/v1/grants/ghosts/revoke": {
       "post": {
-        "description": "Revoke every grant on each object no registry names, as a drift report found them.\n\nEach object is judged again on the catalog's own reads (a project or warehouse record, a held location claim, a trash\nrecord) and one any of them names is refused, not revoked: a trashed table keeps its grants for its undrop, and a\ntable a held claim records keeps them while its door may be writing it or while it stands ([[LH-588]]).",
+        "description": "Revoke every grant on each object no registry names, as a drift report found them.\n\nEach object is judged again on the catalog's own reads (a project or warehouse row, a table's row) and one any of them\nnames is refused, not revoked: a table's row keeps its grants from the door that brings it into being until the table\nends, its time in the trash included ([[LH-588]]).",
         "operationId": "revoke_ghost_grants_management_v1_grants_ghosts_revoke_post",
         "parameters": [
           {
@@ -24831,7 +24831,7 @@
     },
     "/management/v1/trash/{kind}/{uuid}": {
       "delete": {
-        "description": "End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under\nits uuid, a table's claim and base record, and the record last.\n\nRefused 409 (code 19) while its place, or a data directory its claim names, holds an object (the purge deletes them\nfirst), while a record naming no bytes is short of its deadline, at a place whose claim records another table or\nnone, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):\nit revokes grants and ends records on the catalog's own session, for whoever asked.",
+        "description": "End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under\nits uuid, a table's base record, and the record last.\n\nRefused 409 (code 19) while its place, or a data directory its row holds, holds an object (the purge deletes them\nfirst), while a record naming no bytes is short of its deadline, at a place another table's row holds or none\nholds, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):\nit revokes grants and ends records on the catalog's own session, for whoever asked.",
         "operationId": "end_trash_management_v1_trash__kind___uuid__delete",
         "parameters": [
           {
@@ -24938,7 +24938,7 @@
     },
     "/management/v1/trash/{kind}/{uuid}/credentials": {
       "post": {
-        "description": "Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in\nits own data directories, and nothing on the control root.\n\nVended for a table record past its deadline, at a place whose claim records the record's uuid, crossing no control\nprefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at\n``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.",
+        "description": "Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in\nits own data directories, and nothing on the control root.\n\nVended for a table record past its deadline, at a place the record's own row holds, crossing no control\nprefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at\n``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.",
         "operationId": "vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post",
         "parameters": [
           {
@@ -33413,7 +33413,7 @@
     },
     "/v1/table/{id}/register": {
       "post": {
-        "description": "Register an existing table location at ``id`` via ``register_table``, refuse it when the location\noverlaps the control root, a configured base or another table, when the dataset there carries reader\nflag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a\nREGISTER_TABLE marker (who attached it + where).\n\nThe table's grants are written under the uuid this request mints before the backend records it ([[LH-588]]), and\ntaken back by every refusal. A registration killed after its grants and before the backend call leaves the grants\nalone, which the drift repair revokes. One killed between the backend call and the location's claim leaves a table\nno claim identifies (``object_uuids.UnidentifiedObjectError``, [[LH-534]]), reached only by the estate admin's\nderegister, whose grants no claim records and the drift repair revokes too: the claim is keyed by the location as\nthe backend resolved it, which only the registration makes known.\n\nWhat the registration announces is filed once the dataset is admitted, the first moment its location as the backend\nresolved it is known, so a door failing after that still announces it, and a store refusing the filing detaches the\nregistration ([[LH-576]]).",
+        "description": "Register an existing table location at ``id`` via ``register_table``, refuse it when the location\noverlaps the control root, a configured base or another table, when the dataset there carries reader\nflag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a\nREGISTER_TABLE marker (who attached it + where).\n\nThe table's row claims the location the backend will hold it at before its first ``__manifest`` call, owing the\nregistration (ADR 0230 \u00a72), and its grants are written under the uuid this request mints once the row records it and\nbefore the backend records the name ([[LH-588]]); every refusal takes both back. A registration killed anywhere\nafter its claim leaves the step owed, which the catalog completes where the dataset was admitted and the name\nresolves to the location, and otherwise undoes (:mod:`catalog.api.name_steps`).\n\nWhat the registration announces is filed before its dataset is admitted, so a door failing after that still\nannounces it once the catalog has settled the step, and a store refusing the filing detaches the registration\n([[LH-576]]).",
         "operationId": "register_table_v1_table__id__register_post",
         "parameters": [
           {

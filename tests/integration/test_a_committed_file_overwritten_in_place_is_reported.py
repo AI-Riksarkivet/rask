@@ -20,7 +20,6 @@ once no retained version names its files, under the table's vend ([[LH-219]]); w
 record is kept and the pass carries the refusal.
 """
 
-import asyncio
 import json
 import re
 import uuid
@@ -41,7 +40,6 @@ from lance import blob_array
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import file_identities, maintenance_policies
 from lakehouse.storage.client import S3Client
@@ -57,6 +55,7 @@ from maintenance.services.table_pass import TableTask
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, MAINTAIN_TIER_DOOR, VENDED, described_by, maintain_tier_door
 from tests.live_server import serve
+from tests.postgres_fixtures import OpenedPool
 from tests.postgres_server import PostgresDatabase
 from tests.vend_answers import vended
 
@@ -88,12 +87,14 @@ class _HoldingQueue:
 class _Estate:
     """The catalog on a fresh bucket, the estate key a vend stands in for, and maintenance on the same store and database."""
 
-    def __init__(self, url: str, client: httpx.Client, bucket: str, *, database: PostgresDatabase, maintenance: Database) -> None:
+    def __init__(self, url: str, client: httpx.Client, bucket: str, *, database: PostgresDatabase, maintenance: OpenedPool) -> None:
         self.url = url
         self.client = client
         self.bucket = bucket
         self.database = database
-        self.maintenance = maintenance
+        self.maintenance = maintenance.database
+        #: Maintenance's pool and the loop it was opened on, which a replica's coroutine awaiting it runs on.
+        self.maintenance_pool = maintenance
         self.stock = lance_namespace.connect("rest", {"uri": str(client.base_url)})
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
@@ -183,15 +184,15 @@ class _Estate:
         """The store's ``events`` handled as a replica handles them, then the pass of each table they held: by the
         table's uuid, what cut the pass short and the files it named."""
         queue = _HoldingQueue()
-        handler = StoreEvents(self.settings(), cast(TaskQueue, queue))
+        handler = StoreEvents(self.settings(), cast(TaskQueue, queue), database=self.maintenance)
         for event in events:
-            asyncio.run(handler.hold_passes(event))
+            self.maintenance_pool.loop.call(handler.hold_passes, event)
         results = {task.uuid: self.passed(task.location) for task in queue.held}
         return {table: (result.skipped, result.overwritten_files) for table, result in results.items()}
 
 
 @pytest.fixture
-def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, maintenance_database: Database) -> Iterator[_Estate]:
+def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, opened_maintenance_pool: OpenedPool) -> Iterator[_Estate]:
     bucket = f"lh419-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for key, value in {
@@ -210,7 +211,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: Po
     from catalog.main import app
 
     with serve(app) as url, httpx.Client(base_url=url, timeout=120) as client:
-        yield _Estate(moto_url, client, bucket, database=postgres_database, maintenance=maintenance_database)
+        yield _Estate(moto_url, client, bucket, database=postgres_database, maintenance=opened_maintenance_pool)
     get_settings.cache_clear()
 
 

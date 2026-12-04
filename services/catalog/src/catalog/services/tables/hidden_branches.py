@@ -48,7 +48,7 @@ from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 from lakehouse.records import history_fences
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 
 
@@ -242,7 +242,7 @@ def _open(hidden: HiddenBranch, so: StorageOptions) -> lance.LanceDataset:
     return open_dataset(hidden.location, storage_options=so.in_clear(), session=shared_lance_session())
 
 
-def _history(store: ClaimStore, table_uuid: str) -> history_fences.TableHistory:
+def _history(store: ControlRoot, table_uuid: str) -> history_fences.TableHistory:
     return history_fences.TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=table_uuid)
 
 
@@ -251,7 +251,7 @@ def _row_now(database: Database, hidden: HiddenBranch) -> HiddenBranch | None:
     return database.read_blocking(partial(hidden_branch_rows.get, table_uuid=hidden.table_uuid, name=hidden.name))
 
 
-def purge(store: ClaimStore, so: StorageOptions, database: Database, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None) -> bool:
+def purge(store: ControlRoot, so: StorageOptions, database: Database, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None) -> bool:
     """End what a recoverable delete kept of the branch ``hidden`` names; whether a hidden branch was deleted for good.
     With ``due_by``, only a row whose deadline has passed by then is purged.
 
@@ -308,7 +308,7 @@ def _forget_reference(hidden: HiddenBranch, so: StorageOptions) -> None:
         delete_table_object(hidden.location, so, branch_refs.reference(hidden.name))
 
 
-def settle(store: ClaimStore, so: StorageOptions, database: Database, *, hidden: HiddenBranch, now: datetime, telling: Telling) -> Settled:
+def settle(store: ControlRoot, so: StorageOptions, database: Database, *, hidden: HiddenBranch, now: datetime, telling: Telling) -> Settled:
     """Finish or undo the step a request cut part-way left the row of the branch ``hidden`` names owing, read again
     under the table's history fence for hidden-branch work (:func:`purge`): a hide whose reference file is gone is completed and one whose file
     stands is undone, a restore is completed, and a purge is finished. A hide or restore of a branch whose own versions
@@ -392,7 +392,7 @@ def _settle_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch
     return "restored" if step == "restore" else "undone"
 
 
-def purge_all(store: ClaimStore, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> list[str]:
+def purge_all(store: ControlRoot, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> list[str]:
     """Delete for good every hidden branch of the table, whatever its deadline or the step its row owes, the innermost
     first, under one hold of the table's history for hidden-branch work; their names.
 
@@ -424,7 +424,7 @@ def _purge_every(so: StorageOptions, database: Database, *, table_uuid: str, tel
 
 
 @asynccontextmanager
-async def ending(store: ClaimStore, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> AsyncGenerator[list[str]]:
+async def ending(store: ControlRoot, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> AsyncGenerator[list[str]]:
     """For a deregister: every hidden branch of the table deleted for good (:func:`purge_all`), their names handed to
     the block, then the block run, all
     under one hold of the table's history for hidden-branch work, so no branch delete hides another between the purge and

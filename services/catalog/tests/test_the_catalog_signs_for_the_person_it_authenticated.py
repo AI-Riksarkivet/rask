@@ -56,8 +56,8 @@ from lakehouse.governed.machine_identity import ServicePrincipal
 from lakehouse.governed.oidc import IDToken
 from lakehouse.governed.principal import Principal
 from lakehouse.governed.signing_key import signing_key_name
-from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.bus_double import BusDouble, session_holding
 from tests.exported_points import Exported
 from tests.postgres_server import PostgresDatabase
@@ -472,18 +472,15 @@ def test_the_catalogs_readiness_shows_the_state_of_the_connection_it_publishes_o
     assert readiness.json()["components"].get("bus") == "healthy", readiness.text
 
 
-def _made_natively(root: Path, table: list[str]) -> None:
+def _made_natively(root: Path, table: list[str], database_url: str) -> None:
     """``table`` made on the `dir` root directly, as nothing that announces would make it, in a namespace made the same
     way."""
     namespace = connect("dir", {"root": str(root)})
     namespace.create_namespace(CreateNamespaceRequest(id=table[:-1]))
     namespace.create_table(CreateTableRequest(id=table), _rows())
-    # The claim recording its uuid, which every table the catalog makes holds (ADR 0173 §6) and a write door records under.
-    from catalog.core.config import get_settings
-
+    # The row recording its uuid, which every table the catalog makes holds (ADR 0173 §6) and a write door records under.
     location = str(namespace.describe_table(DescribeTableRequest(id=table)).location)
-    store = location_claims.ClaimStore(control_root=get_settings().registry_root, storage_options={})
-    location_claims.take(store, location, "$".join(table), segments=table, is_gone=lambda _claim: False, uuid=str(uuid.uuid4()))
+    seeding.put_table(database_url, str(uuid.uuid4()), name="$".join(table), location=location, laid_out=False)
 
 
 def _version(root: Path, table: list[str]) -> int | None:
@@ -526,12 +523,13 @@ def test_a_catalog_without_its_key_takes_no_write(  # noqa: PLR0913 — the door
     table: list[str],
     answer: tuple[int, int],
     version: int | None,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """Every write is one it would announce, and each is refused before it commits, so the table stays at its version and
     a namespace is never made."""
     client = boot(httpx.Response(500), None, _person(PERSON))
     if version is not None:
-        _made_natively(tmp_path / "warehouse", table)
+        _made_natively(tmp_path / "warehouse", table, catalog_database.url)
 
     written = client.post(door, content=_rows(), headers=ARROW_STREAM) if door.endswith("/insert") else client.request(method, door, json={})
     readiness = client.get("/readyz")

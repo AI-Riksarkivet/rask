@@ -37,6 +37,7 @@ from starlette.concurrency import run_in_threadpool
 from catalog.api.dependencies import get_namespace, get_resolver, request_settings, warehouse_object
 from catalog.services import object_uuids, table_claims
 from catalog.services.table_claims import ResolvedTable
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.naming import UUID_PROPERTY
 from tests.app_state import app_of
@@ -62,19 +63,19 @@ def _described_namespace(request: DescribeNamespaceRequest | dict[str, list[str]
 class _DoubleResolver(NamedResolver):
     """Names resolve through the namespace double, as the catalog resolves them through its own connection.
 
-    A table is what the double describes, with the claim its location carries: its object is ``table:<claim uuid>``,
-    or :func:`_table` for a location no claim records, so a test whose claim is which relation is asked need not
-    claim one. A namespace is what the double describes (:func:`_described_namespace`), and a name of one segment is
+    A table is what the double describes, with the row holding its location: its object is ``table:<row uuid>``, or
+    :func:`_table` for a location no row holds, so a test whose claim is which relation is asked need not seed one. A namespace is what the double describes (:func:`_described_namespace`), and a name of one segment is
     its warehouse, as the catalog governs it ([[LH-593]]).
     """
 
-    def __init__(self, ns: LanceNamespace) -> None:
+    def __init__(self, ns: LanceNamespace, database: Database) -> None:
         super().__init__()
         self._ns = ns
+        self._database = database
 
     @override
     async def table(self, segments: list[str], *, ns: LanceNamespace | None = None) -> ResolvedTable:
-        return await run_in_threadpool(table_claims.resolve, self._ns, table_claims.claim_store(governed_settings()), list(segments))
+        return await run_in_threadpool(table_claims.resolve, self._ns, self._database, list(segments))
 
     @override
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:
@@ -102,7 +103,7 @@ def _wire(client: TestClient) -> MagicMock:
     app_of(client).dependency_overrides[request_settings] = lambda: governed_settings()
     double = app_of(client).dependency_overrides[get_namespace]()
     double.describe_namespace.side_effect = _described_namespace
-    app_of(client).dependency_overrides[get_resolver] = lambda: _DoubleResolver(double)
+    app_of(client).dependency_overrides[get_resolver] = lambda: _DoubleResolver(double, app_of(client).state.database)
     verifier = MagicMock()
     verifier.verify.return_value = person()
     app_of(client).state.oidc = verifier

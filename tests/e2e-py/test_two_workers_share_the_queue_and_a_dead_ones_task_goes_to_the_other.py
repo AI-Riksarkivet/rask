@@ -47,12 +47,12 @@ Each test claims one behaviour:
   is ended with its failure logged; an ended task's next try is held a recheck out; a message on the queue that is no task
   is ended without running.
 * A store event is acknowledged once its table's pass is held, ended at once when it is no store event, delivered again
-  after its delivery's retry delay when the store refused a claim's read, and ended on its last delivery when the store
-  refuses it on every one.
+  after its delivery's retry delay when the catalog's database did not answer the read of the table's row, and ended on its
+  last delivery when it answers none.
 * A commit announcement the catalog published, pulled from the commit lane's own consumer on LINEAGE
   (`maintenance-arrival`) by the worker's own user (`Worker.run_arrivals` over `maintenance.services.arrival.Arrivals`),
-  is acknowledged once its table's pass is held, ended at once when its body is no envelope, and, when the store refuses
-  the claim's read on every delivery, delivered again after its delivery's retry delay and ended on the worker's last.
+  is acknowledged once its table's pass is held, ended at once when its body is no envelope, and, when the catalog's
+  database answers no read of the table's row on any delivery, delivered again after its delivery's retry delay and ended on the worker's last.
   This lane is the only proof of that loop: no offline test drives it.
 
 A replica started as the service starts it (`maintenance.services.tasks.running_worker`, its queue presenting the token
@@ -111,11 +111,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, SecretStr
 
-from lakehouse.database import DatabaseSettings, open_database
+from lakehouse.database import Database, DatabaseSettings, open_database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
-from lakehouse.records import location_claims
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
 from maintenance.core.config import DATABASE_APPLICATION_NAME, MaintenanceSettings
@@ -140,7 +139,11 @@ from maintenance.services.queue_wire import (
 )
 from maintenance.services.queue_worker import Worker
 from maintenance.services.store_events import StoreEvents
+from tests import seeding
 from tests.chart.chart_render import DEFAULT_ARGS, render
+from tests.database_credentials import CredentialIssuer
+from tests.postgres_fixtures import pool_settings
+from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
 pytestmark = pytest.mark.nats_auth
@@ -1313,44 +1316,31 @@ async def test_a_worker_whose_renewal_the_signers_cannot_answer_says_so_once_and
 
 class _StoreEvents:
     """The service's own store-event handling (`maintenance.services.store_events.StoreEvents`) behind one worker, on a
-    control root of the test's own, where a claim the store cannot read is a directory standing at its key. The worker
-    ends an event on the third delivery, which the consumer the render declares at `_MAX_DELIVER` allows (one past it)."""
+    control root of the test's own, reading which table holds a key from the rows of a catalog's database of the test's
+    own through maintenance's pool, where a read the database refuses is the database taken away. The worker ends an
+    event on the third delivery, which the consumer the render declares at `_MAX_DELIVER` allows (one past it)."""
 
-    def __init__(self, fleet: _Fleet, control: Path) -> None:
+    def __init__(self, fleet: _Fleet, control: Path, *, database_url: str, lane: Database) -> None:
         self.fleet = fleet
         self.control = control
-        self.claims = location_claims.ClaimStore(control_root=str(control))
+        self.database_url = database_url
+        self.lane = lane
         self.handled: list[float] = []
         self._loops: list[asyncio.Task[None]] = []
 
     def claim(self, table: str, *, readable: bool) -> None:
-        location_claims.take(
-            self.claims,
-            f"s3://b/{table}",
-            f"lance_catalog$db${table}",
-            segments=["lance_catalog", "db", table],
-            is_gone=lambda _claim: False,
-            uuid=_uuid_of(table),
-        )
+        """Hold ``s3://b/<table>`` for the table's row, as its create leaves it; the database taken away where the read
+        of it is not ``readable``."""
+        seeding.put_table(self.database_url, _uuid_of(table), name=f"lance_catalog$db${table}", location=f"s3://b/{table}", laid_out=False)
         if not readable:
-            key = self.control / location_claims.claim_key(f"s3://b/{table}")
-            key.unlink()
-            key.mkdir()
+            seeding.take_away(self.database_url)
 
-    def make_readable(self, table: str) -> None:
-        (self.control / location_claims.claim_key(f"s3://b/{table}")).rmdir()
-        location_claims.take(
-            self.claims,
-            f"s3://b/{table}",
-            f"lance_catalog$db${table}",
-            segments=["lance_catalog", "db", table],
-            is_gone=lambda _claim: False,
-            uuid=_uuid_of(table),
-        )
+    def make_readable(self) -> None:
+        seeding.give_back(self.database_url)
 
     async def deliver(self, body: bytes) -> None:
         queue = await self.fleet.lane()
-        replica = StoreEvents(MaintenanceSettings(s3_bucket="b", control_root=str(self.control), commit_pass_delay_seconds=3600), queue)
+        replica = StoreEvents(MaintenanceSettings(s3_bucket="b", control_root=str(self.control), commit_pass_delay_seconds=3600), queue, database=self.lane)
         loop = asyncio.get_running_loop()
 
         async def handle(event: bytes) -> int:
@@ -1398,13 +1388,30 @@ class _StoreEvents:
 
 
 @pytest_asyncio.fixture
-async def store_events(fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_StoreEvents]:
+async def lane_database(
+    postgres: PostgresServer, postgres_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path: Path
+) -> AsyncIterator[Database]:
+    """Maintenance's pool on this test's database, on a credential the store's engine issued it, opened on the test's own
+    loop, where the worker's lanes await it as the service's loop does."""
+    settings = pool_settings(postgres, postgres_database, tmp_path / "maintenance-credential", issue_credential(ROLES.maintenance), role=ROLES.maintenance)
+    database = open_database(settings, application_name=DATABASE_APPLICATION_NAME)
+    try:
+        yield database
+    finally:
+        seeding.give_back(postgres_database.url)
+        await database.dispose()
+
+
+@pytest_asyncio.fixture
+async def store_events(
+    fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, lane_database: Database
+) -> AsyncIterator[_StoreEvents]:
     # The delay is drawn at random beneath a bound that doubles (`redelivery_delay`, whose draw has a test of its own);
     # drawn here at 6 s a delivery, each gap names the delivery it followed.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda delivered: 6.0 * delivered)
     control = tmp_path / "control"
     control.mkdir()
-    made = _StoreEvents(fleet, control)
+    made = _StoreEvents(fleet, control, database_url=postgres_database.url, lane=lane_database)
     try:
         yield made
     finally:
@@ -1431,26 +1438,28 @@ async def test_a_store_event_that_is_no_store_event_is_ended_at_once(store_event
 
 
 @pytest.mark.asyncio
-async def test_a_store_event_whose_claim_the_store_refused_comes_back_after_its_retry_delay(store_events: _StoreEvents, maintenance_metrics: Measured) -> None:
+async def test_a_store_event_whose_row_the_database_did_not_answer_comes_back_after_its_retry_delay(
+    store_events: _StoreEvents, maintenance_metrics: Measured
+) -> None:
     store_events.claim("flaky", readable=False)
     await store_events.deliver(_write_event("flaky/data/c.lance"))
-    assert await _until(lambda: len(store_events.handled) == 1, 30), "the event the store refused was never handled"
+    assert await _until(lambda: len(store_events.handled) == 1, 30), "the event the database did not answer was never handled"
 
-    store_events.make_readable("flaky")
+    store_events.make_readable()
 
-    assert await store_events.settled_after(2, 60), f"the event the store refused once was not settled: {store_events.handled}"
+    assert await store_events.settled_after(2, 60), f"the event the database did not answer once was not settled: {store_events.handled}"
     assert 5 <= store_events.waits()[0] < 10, f"the refused event came back after {store_events.waits()} s, not after its retry delay"
-    assert await store_events.follow_up_held("flaky"), "the event's table holds no pass once its claim was read"
+    assert await store_events.follow_up_held("flaky"), "the event's table holds no pass once its row was read"
     assert maintenance_metrics.by("maintenance.store_events.settled", "lance.maintenance.outcome") == {"retried": 1, "held": 1}
 
 
 @pytest.mark.asyncio
-async def test_a_store_event_the_store_refuses_on_every_delivery_is_ended_on_its_last(store_events: _StoreEvents, maintenance_metrics: Measured) -> None:
+async def test_a_store_event_the_database_answers_on_no_delivery_is_ended_on_its_last(store_events: _StoreEvents, maintenance_metrics: Measured) -> None:
     store_events.claim("locked", readable=False)
 
     await store_events.deliver(_write_event("locked/data/d.lance"))
 
-    assert await store_events.settled_after(3, 90), f"the event the store refused on every delivery was not ended: {store_events.handled}"
+    assert await store_events.settled_after(3, 90), f"the event the database answered on no delivery was not ended: {store_events.handled}"
     waits = store_events.waits()
     assert 5 <= waits[0] < 10 and 11 <= waits[1] < 17, f"the refused event came back after {waits} s, not after each delivery's retry delay"
     assert not await store_events.follow_up_held("locked"), "an event that was ended held its table's pass"
@@ -1462,20 +1471,22 @@ async def test_a_store_event_the_store_refuses_on_every_delivery_is_ended_on_its
 
 def _write_announcement(location: str) -> bytes:
     """The catalog's announcement of a write to the table at ``location``, naming no table uuid, so the lane reads the
-    claim there for it."""
+    table whose row holds it."""
     event = {"run": {"facets": {LANCE_FACET: {"operation": "append"}}}, "outputs": [{"name": "db.t", "facets": {"dataSource": {"uri": location}}}]}
     return json.dumps({"specversion": "1.0", "id": f"announced-{location}", "source": "rask/lane", "type": "rask.test.lane.v1", "data": event}).encode()
 
 
 class _Announcements(_StoreEvents):
     """The service's own handling of commit announcements (`maintenance.services.arrival.Arrivals`) behind one worker on
-    the commit lane's consumer, on a control root of the test's own, where a claim the store cannot read is a directory
-    standing at its key. The worker ends an announcement on its `_MAX_DELIVER`-th delivery, as the service's does
-    (`maintenance.queue.maxDeliver`); the consumer the render declares allows one more."""
+    the commit lane's consumer, reading which table holds a location as `_StoreEvents` does. The worker ends an
+    announcement on its `_MAX_DELIVER`-th delivery, as the service's does (`maintenance.queue.maxDeliver`); the consumer
+    the render declares allows one more."""
 
     async def deliver(self, body: bytes) -> None:
         queue = await self.fleet.lane()
-        arrivals = Arrivals(MaintenanceSettings(s3_bucket="b", control_root=str(self.control), commit_pass_delay_seconds=3600), queue, secrets=None)
+        arrivals = Arrivals(
+            MaintenanceSettings(s3_bucket="b", control_root=str(self.control), commit_pass_delay_seconds=3600), queue, secrets=None, database=self.lane
+        )
         loop = asyncio.get_running_loop()
 
         async def handle(announced: bytes) -> ArrivalOutcome:
@@ -1516,13 +1527,15 @@ class _Announcements(_StoreEvents):
 
 
 @pytest_asyncio.fixture
-async def announcements(fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Announcements]:
+async def announcements(
+    fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, lane_database: Database
+) -> AsyncIterator[_Announcements]:
     # The delay is drawn at random beneath a bound that doubles (`redelivery_delay`, whose draw has a test of its own);
     # drawn here at 6 s a delivery, each gap names the delivery it followed.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda delivered: 6.0 * delivered)
     control = tmp_path / "control"
     control.mkdir()
-    made = _Announcements(fleet, control)
+    made = _Announcements(fleet, control, database_url=postgres_database.url, lane=lane_database)
     try:
         yield made
     finally:
@@ -1553,14 +1566,14 @@ async def test_an_announcement_that_is_no_envelope_is_ended_at_once(announcement
 
 
 @pytest.mark.asyncio
-async def test_an_announcement_whose_claim_the_store_refuses_comes_back_after_its_retry_delay_and_is_ended_on_its_last(
+async def test_an_announcement_whose_row_the_database_never_answers_comes_back_after_its_retry_delay_and_is_ended_on_its_last(
     announcements: _Announcements, maintenance_metrics: Measured
 ) -> None:
     announcements.claim("locked", readable=False)
 
     await announcements.deliver(_write_announcement("s3://b/locked"))
 
-    assert await announcements.settled_after(_MAX_DELIVER, 60), f"the announcement the store refused on every delivery was not ended: {announcements.handled}"
+    assert await announcements.settled_after(_MAX_DELIVER, 60), f"the announcement the database answered on no delivery was not ended: {announcements.handled}"
     assert 5 <= announcements.waits()[0] < 10, f"the refused announcement came back after {announcements.waits()} s, not after its retry delay"
     assert not await announcements.follow_up_held("locked"), "an announcement that was ended held its table's pass"
     assert maintenance_metrics.by("maintenance.arrivals.settled", "lance.maintenance.outcome") == {"retried": 1, "ended": 1}

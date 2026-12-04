@@ -16,11 +16,10 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mappi
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 from uuid import UUID, uuid7
 
 from fastapi import Depends, Request
-from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ConcurrentModificationError, ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
@@ -32,7 +31,7 @@ from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, FgaClientDe
 from catalog.core.config import Settings
 from catalog.core.lineage_emit import EmitFields, LineageEmitter, UnsignedMarkerError
 from catalog.schemas import RoleRecord
-from catalog.services import announcement_intents, events_owed, principals, projects, roles, subject_tuples, table_claims
+from catalog.services import announcement_intents, events_owed, principals, projects, roles, subject_tuples
 from catalog.services.announcement_intents import (
     Announcement,
     ControlMessage,
@@ -61,8 +60,7 @@ from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.events.signing import CanonError
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.signing_key import SigningKeyUnavailableError
-from lakehouse.problems.outage import store_refusal
-from lakehouse.records import location_claims, trash, warehouse_records
+from lakehouse.records import table_rows, trash, warehouse_records
 
 
 log = logging.getLogger(__name__)
@@ -120,9 +118,14 @@ class FilingsSettled(BaseModel):
     interrupted: bool = False
 
 
+#: The changes of a table's name whose stopped request the catalog may undo, detaching a name that resolves now.
+_UNDONE_BY_THE_CATALOG: Final = frozenset({"create", "register", "rename"})
+
+
 class DropAtWorkError(Exception):
-    """A door is acting on the table a destroying drop, a deregister or a cascade filed for, so whether that door retired
-    it is not yet the store's to tell: its filing stands for a later judgement."""
+    """A door is acting on the table a destroying drop, a deregister or a cascade filed for, or a change of the table's
+    name is owed on its row, so whether the change filed for landed is not yet the store's to tell: its filing stands for
+    a later judgement."""
 
 
 class _Read(BaseModel):
@@ -402,7 +405,8 @@ class Announcer:
 
         Raises:
             ServiceUnavailableError: The store, OpenFGA or the catalog's database did not answer.
-            DropAtWorkError: A destroying drop's, a deregister's or a cascade's outcome cannot be told yet.
+            DropAtWorkError: A destroying drop's, a deregister's or a cascade's outcome cannot be told yet, or a change of a
+                table's name is owed on its row.
         """
         match evidence:
             case TupleGone() | TupleHeld():
@@ -411,8 +415,7 @@ class Announcer:
                 held, _ = await fga_reads.read_tuples(self._client, user=evidence.user, relation=evidence.relation, obj=evidence.object)
                 return bool(held) if isinstance(evidence, TupleHeld) else not held
             case NameResolves():
-                resolved = await self._resolver.table(evidence.segments)
-                return resolved.location is not None and resolved.uuid == evidence.uuid
+                return await self._resolves(evidence)
             case Unregistered():
                 return await self._unregistered(evidence)
             case NamespaceResolves():
@@ -435,6 +438,23 @@ class Announcer:
             case TrashedUnder(uuid=uuid, attempt=drop):
                 return await self._drop_landed(uuid, drop)
 
+    async def _resolves(self, evidence: NameResolves) -> bool:
+        """Whether the name ``evidence`` names resolves to its table, judged once no door owes a change of the table's name.
+
+        A create, a register or a rename owes its step on the table's row until it is settled, and the catalog completes
+        or undoes one its request left (:mod:`catalog.api.name_steps`): judged while the step is owed, a name that
+        resolves now could be detached by that undo after the event was sent.
+
+        Raises:
+            DropAtWorkError: A change of the table's name is owed on its row.
+            ServiceUnavailableError: The catalog's database did not answer.
+        """
+        row = await self._row(evidence.uuid)
+        if row is not None and row.owed_step in _UNDONE_BY_THE_CATALOG:
+            raise DropAtWorkError(f"a door owes the {row.owed_step} of table {evidence.uuid}")
+        resolved = await self._resolver.table(evidence.segments)
+        return resolved.location is not None and resolved.uuid == evidence.uuid
+
     async def _drop_landed(self, uuid: str, drop: str) -> bool:
         """Whether the recoverable drop ``drop`` retired the object ``uuid`` names: its row is marked dropped by that drop.
 
@@ -449,40 +469,37 @@ class Announcer:
     async def _unregistered(self, evidence: Unregistered) -> bool:
         """Whether the table ``evidence`` names is registered under no name and no recoverable drop keeps it.
 
-        The claim on its location is read, the door's name and the name the claim holds the table under resolved, and
-        the claim read again unchanged: a rename hands the claim over, fenced, before its destination is registered, so
-        a claim that changed or carries a fence within its lease shows a door at work, and nothing is told yet. A table a
+        The table's row is read, the door's name and the name the row holds the table under resolved, and the row read
+        again unchanged: a rename, a create, a register or a deregister owes its step on the row until the name is settled,
+        so a row owing one, or one that moved between the reads, shows a door at work, and nothing is told yet. A table a
         recoverable drop keeps was retired by that drop and not by a door that destroys or detaches, whose own retiring
-        leaves no row, or a residue's.
+        ends the row, or leaves a residue's.
 
         Raises:
-            DropAtWorkError: A door is acting on the table's location, or a drop's detach is still owed on its row.
+            DropAtWorkError: A door is acting on the table, or a drop's detach is still owed on its row.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        store = table_claims.claim_store(self._settings)
-        first = await self._read(partial(location_claims.read, store, evidence.location))
+        first = await self._row(evidence.uuid)
+        if first is not None and first.owed_step not in (None, "drop"):
+            raise DropAtWorkError(f"a door owes the {first.owed_step} of table {evidence.uuid}")
         names = [evidence.segments]
-        if first is not None and first.claim.uuid == evidence.uuid and first.claim.released_at is None and first.claim.segments != evidence.segments:
-            names.append(first.claim.segments)
+        if first is not None and not first.dropped and first.segments != evidence.segments:
+            names.append(first.segments)
         for name in names:
             resolved = await self._resolver.table_now(name)
             if resolved.location is not None and resolved.uuid == evidence.uuid:
                 return False
-        second = await self._read(partial(location_claims.read, store, evidence.location))
-        now = await self._read(partial(location_claims.store_now, store, evidence.location))
-        if (first.etag if first else None) != (second.etag if second else None) or (second is not None and second.claim.fenced_against(None, now)):
+        second = await self._row(evidence.uuid)
+        if (first.revision if first else None) != (second.revision if second else None):
             raise DropAtWorkError(f"a door is at work on table {evidence.uuid}")
-        async with self._database.reading() as session:
-            record = await trash.get(session, evidence.uuid)
-        if record is not None and record.owed_step == "drop":
+        if second is not None and second.owed_step == "drop":
             # A drop marked the table and its detach is still owed: the catalog completes it, and the table is told then.
             raise DropAtWorkError(f"the drop of table {evidence.uuid} is still to be completed")
-        return record is None or record.is_residue
+        return second is None or not second.dropped or second.residue
 
-    async def _read[T](self, read: Callable[[], T]) -> T:
-        try:
-            return await run_in_threadpool(read)
-        except OSError as exc:
-            raise store_refusal(exc, reading="whether a filed change landed", so="nothing was sent") from exc
+    async def _row(self, uuid: str) -> table_rows.TableRow | None:
+        async with self._database.reading() as session:
+            return (await table_rows.of_uuids(session, [uuid])).get(uuid)
 
     async def publish(self, *owed: OwedEvent | None) -> None:
         """Publish what each row ``owed`` holds: a control event through the control lane's emitter, a lineage marker

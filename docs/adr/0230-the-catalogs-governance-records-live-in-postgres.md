@@ -88,12 +88,28 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    fence for hidden-branch work, which excludes every other holder and stays on the object store (§4), since that fence
    is what excludes the ref writes of a branch create, delete and restore, and a reclaim's listing of the refs, which no
    row of the database sees. A table's ending deletes that fence's record after its rows.
+   *Amended 2026-12-04 ([[LH-620]] change 2, `docs/research/postgres-move/lh620-design.md`):* the location claims and
+   the data-directory claims are rows (revision 0015). A table's row in `rask.governed_objects` holds its location
+   (`claimed_path`, unique, so a place has one row), the name `__manifest` holds it under, whether the catalog laid it out
+   and a revision; a data directory a table registered is a row of `rask.data_directories`. A location that is another
+   row's, or contains or lies beneath one or a data directory, is refused, and of two such claims at once the database
+   admits one. Every change of a table's name (a create, a declare, a register, a rename, a deregister, a destroying
+   drop) owes its step on the row before its first `__manifest` call and clears it, or ends the row, in a second
+   statement after its last; the step lands only on the row at the revision the door's resolution read with nothing
+   else owed, so of two such changes at once one proceeds and the other answers 409 (code 14). No transaction is held
+   across a store call. The catalog's timer `catalog-owed-steps` settles a step a request left owed past its lease on
+   what `__manifest` shows (`catalog.api.name_steps`), and the 15-minute lease on the object store's clock is gone.
+   Revision 0015 deletes every table's row (decision 13).
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The
    directory namespace of pylance 14.0.3 has no rename (measured: `NotImplementedError`), so a rename stays a
    deregister and a register, guarded by the location claim, now a row, and finished after a crash from a row that says
    it is owed. The tables are shaped so a name column could join the object's row later.
+   *Amended 2026-12-04 ([[LH-620]] change 2):* a rename's step on the table's row records its destination and where the
+   table inherits from beside it, and the timer finishes a rename whose destination resolves to the location, withdraws
+   one whose source does, and registers the destination where neither does (the source again where another table took
+   the destination since), moving or putting back the table's parent and child edges as the request would have.
 3. **A table's commit stays where Lance puts it.** The manifest's put-if-absent at its canonical path is the commit
    point (`lance_docs/lance/format/table/transaction.md`, External Manifest Store), which is what the catalog's
    finalize does today (ADR 0157). Table data, versions, tags and branches do not move.
@@ -258,6 +274,11 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     a replica out of rotation answers nothing, the estate's own warehouse included. (d) holds for a table of the estate's
     own warehouse, and for its reads only: a stock client opens and reads it throughout, and its commit, judged by the
     table's contract (the consequences, [[LH-616]]), lands nothing, which pylance reports as an unknown outcome.
+   *Amended 2026-12-04 ([[LH-620]] change 2):* every table door resolves its name to the row holding the location, so
+   through an outage every such door answers (a)'s 503, on the estate's own warehouse too; (d) holds for a table's
+   bytes on credentials already vended, and for nothing a door serves. A name an answer shows beside what it serves (a
+   table's name in a listing of grants) is left out where the database does not answer that read, and the log names
+   the read (`object_name_rows_unread`), rather than the answer failing.
 13. **Nothing is migrated.** The estate is pre-production: the records are rebuilt (projects, warehouses and grants
     from the git declaration), and each kind's object-store code, its repairer and their tests are deleted in the
     change that replaces it. The move goes kind by kind, each change deployed and read back before the next.

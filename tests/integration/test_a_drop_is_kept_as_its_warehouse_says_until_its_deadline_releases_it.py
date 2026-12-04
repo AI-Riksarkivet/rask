@@ -46,6 +46,7 @@ from tests.integration.catalog_and_maintenance import TwoServices, audited, cata
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
 from tests.integration.store_requests import counted
+from tests.postgres_fixtures import OpenedPool
 from tests.postgres_server import PostgresDatabase
 
 
@@ -325,7 +326,9 @@ def test_a_recoverable_drop_landed_inside_a_warehouses_delete_is_ended_by_the_de
 
 
 @pytest.mark.parametrize("profile", [pytest.param(None, id="recoverable"), pytest.param({"mode": "hard"}, id="destroying")])
-def test_the_announcement_a_drop_owes_queues_its_trash_task_on_the_commit_lane(estate: _Estate, profile: dict[str, Any] | None) -> None:
+def test_the_announcement_a_drop_owes_queues_its_trash_task_on_the_commit_lane(
+    estate: _Estate, profile: dict[str, Any] | None, opened_maintenance_pool: OpenedPool
+) -> None:
     """The commit lane is handed the event the catalog owed for the drop, as its relay publishes it, and queues the
     table's trash task from it: a destroyed table's bytes go when that task runs, not at the next hourly audit."""
     raw = estate.warehouse(f"wh-{uuid.uuid4().hex[:6]}", "raw", profile)
@@ -338,7 +341,8 @@ def test_the_announcement_a_drop_owes_queues_its_trash_task_on_the_commit_lane(e
     ((announcement,),) = owed
     queue = residue_task.RecordingQueue()
 
-    answer = asyncio.run(Arrivals(maintenance_settings(), cast(TaskQueue, queue), secrets=None).hold_task(announcement.encode()))
+    arrivals = Arrivals(maintenance_settings(), cast(TaskQueue, queue), secrets=None, database=opened_maintenance_pool.database)
+    answer = opened_maintenance_pool.loop.call(arrivals.hold_task, announcement.encode())
 
     assert (answer, queue.queued) == ("held", [Task(kind="trash", uuid=dropped)])
 

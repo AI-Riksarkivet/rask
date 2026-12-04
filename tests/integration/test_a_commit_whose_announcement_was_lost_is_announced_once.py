@@ -57,6 +57,7 @@ from lakehouse.lancekit import manifest_wire
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.naming import UUID_PROPERTY
+from tests import seeding
 from tests.integration.live_catalog import CatalogBus, catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
 from tests.traces import trace_id_of
@@ -412,9 +413,9 @@ def _pending_entries() -> list[Path]:
 
 def _lapse_every_pending_entry() -> None:
     """Stamp every filed entry older than a door's lease, as the store's clock would read it once the door has stopped."""
-    from lakehouse.records import location_claims
+    from catalog.services import request_lease
 
-    lapsed = (datetime.now(UTC) - location_claims.LEASE - timedelta(minutes=1)).timestamp()
+    lapsed = (datetime.now(UTC) - request_lease.LEASE - timedelta(minutes=1)).timestamp()
     for entry in _pending_entries():
         os.utime(entry, (lapsed, lapsed))
 
@@ -610,18 +611,16 @@ def test_a_table_the_walk_could_not_read_is_filed_for_the_next_tick(tmp_path: Pa
         assert (walked.unreadable, _filed_for()) == (1, {unread})
 
 
-def test_the_entries_of_a_table_no_claim_records_any_more_are_removed_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any) -> None:
+def test_the_entries_of_a_table_no_row_holds_any_more_are_removed_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
+) -> None:
     from catalog.api import commit_reconcile
-    from catalog.core.config import get_settings
-    from lakehouse.lancekit.base_refs import decoded_path
-    from lakehouse.records import location_claims
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        # The claim on the table's location is gone, as it is once a dropped table is purged.
-        location = catalog.post("/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}).json()["location"]
-        (Path(get_settings().registry_root.removeprefix("file://")) / location_claims.claim_key(decoded_path(location))).unlink()
+        # The table's row is gone, as it is once a dropped table is purged.
+        seeding.end_trash(catalog_database.url, _uuid_of(catalog, "t"))
         _lapse_every_pending_entry()
 
         catalog_tick(catalog_url, commit_reconcile.tick)
@@ -674,9 +673,8 @@ def test_a_doors_commit_files_its_table_for_the_next_tick(
 
 def _files_beside_the_entries(root: Path) -> set[str]:
     """Every file under the catalog's root but the entries themselves, the namespace index a refused create's rollback
-    rewrites, and the location claims, where any create whose first write fails leaves the record of the location it
-    minted."""
-    apart = {"_commit_pending", "__manifest", "_locations"}
+    rewrites."""
+    apart = {"_commit_pending", "__manifest"}
     return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and not apart & set(path.parts)}
 
 

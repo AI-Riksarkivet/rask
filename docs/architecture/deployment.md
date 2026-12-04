@@ -508,7 +508,7 @@ A client integrates with it as its production release does ([[XC-189]]), with no
 ## State stores
 
 - **The object store** (RustFS in development, the platform's S3 in production): every Lance table the catalog
-  governs, and the catalog's governance records not yet moved to its database (the trash and the location claims among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
+  governs, and the catalog's governance records not yet moved to its database (a table's history fence, commit turns and base record among them). Lance puts its commit CAS in the store, so no table's commit needs a database.
 - **Postgres**: the catalog's database (`catalog`, schema `rask`: the principals, the events it owes the bus, the
   provenance of each announced commit (ADR 0231), and each record kind as ADR 0230 moves it) and OpenFGA's datastore,
   served by the `postgres` fixture (`rask-postgres`) in development and by the platform in production; the chart runs

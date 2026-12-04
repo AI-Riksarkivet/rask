@@ -5,8 +5,7 @@ when the catalog makes the table, when a commit lands on it, and when its next d
 (:mod:`maintenance.services.queue`); one replica's worker runs this pass for it, and no other runs one for the same table
 meanwhile. The pass:
 
-1. **Is it still the table the task names.** Its location's claim must still record the task's uuid, and no trash record
-   may keep it. A table gone or in the trash gets no pass and no next time, and its due record goes; a trashed table's
+1. **Is it still the table the task names.** The row holding its location must be the task's uuid's, and not dropped. A table gone or in the trash gets no pass and no next time, and its due record goes; a trashed table's
    own trash task decides what follows. A table in a bucket maintenance does not govern (a deactivated warehouse's), and
    a declared table, which holds no dataset until its first commit, are read no further and wait for the recheck.
 2. **Names and plans it** from the ``__manifest`` of its own bucket and the policy registry, as every maintenance reader
@@ -16,7 +15,7 @@ meanwhile. The pass:
    and its committed files (:mod:`maintenance.services.committed_files`).
 4. **When it next needs a pass** (:func:`next_due`), read again after the pass, which the worker schedules.
 
-What a pass costs follows the one table, never the estate: its claim, its trash record, its bucket's ``__manifest``, the
+What a pass costs follows the one table, never the estate: its row, its bucket's ``__manifest``, the
 policies, and its own datasets. Blocking S3/Lance work; the worker runs :func:`run_table_pass` in the threadpool.
 """
 
@@ -42,9 +41,10 @@ from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.features import flags_from_open_error, manifest_base_path_refs, manifest_feature_flags, mixes_data_file_versions
 from lakehouse.lancekit.lance_session import affordable_cache_bytes, open_dataset
 from lakehouse.lancekit.versions import committed_at
-from lakehouse.records import base_registry, data_directories, location_claims, maintenance_policies, trash, warehouse_records
+from lakehouse.records import base_registry, data_directories, maintenance_policies, warehouse_records
 from lakehouse.records.history_fences import TableHistory
 from lakehouse.records.maintenance_due import delete_due
+from lakehouse.records.table_rows import TableRow
 from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions, on_s3
 from lakehouse.storage.uri import split_s3_uri
@@ -76,7 +76,7 @@ from maintenance.services.expiry import (
     lost_staged_manifests,
 )
 from maintenance.services.floor import raise_stands
-from maintenance.services.naming import PolicyOwners, TableIds, claim_store, policy_owners, read_uuids
+from maintenance.services.naming import PolicyOwners, TableIds, policy_owners, read_uuids, row_at
 from maintenance.services.plan import DatasetPlan, PlanContext, cadence_skip, last_maintained, resolve_plan
 
 
@@ -321,7 +321,7 @@ def _data_directories(
     None for a branch, whose files are its table's, and none for a table whose manifest declares no plain base outside
     its own root: the record is read only for a table that could hold a directory. A record that cannot be read names
     none this pass, so the pass reclaims nothing on the base and expires the table's versions as usual; the next pass
-    reads it again. Only a directory the record names and whose claim records the table's uuid is ever listed, so neither
+    reads it again. Only a directory the record names and the table's row holds is ever listed, so neither
     a base a writer planted in the manifest nor one another table holds is reclaimed, a table the trash keeps under this
     table's name included ([[LH-575]]).
     """
@@ -336,8 +336,8 @@ def _data_directories(
         return []
     try:
         recorded = data_directories.recorded_directories(base_record_reader(settings, options)(uri))
-        held = [directory for directory in recorded if data_directories.claimed_by(claim_store(settings), directory, uuid)]
-    except (base_registry.UnreadableBaseRecordError, OSError, ValueError) as exc:
+        held = [directory for directory in recorded if data_directories.claimed_by(readings.database, directory, uuid)]
+    except (base_registry.UnreadableBaseRecordError, OSError, ValueError, LanceNamespaceError) as exc:
         log.warning("maintenance_base_record_unreadable", extra={"uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return []
     if unheld := [directory.path for directory in recorded if directory not in held]:
@@ -398,7 +398,7 @@ def _expire_in_span(
         started = perf_counter()
         result = _expire(uri, named, plan, readings=readings, settings=settings, opened=opened)
         if _lane_of(result) is not None:
-            result.uuids = read_uuids(readings.table_ids, named.table, claims=claim_store(settings))
+            result.uuids = read_uuids(readings.table_ids, named.table, database=readings.database)
         result.duration_seconds = round(perf_counter() - started, 3)
         span.set_attribute("lance.maintenance.duration_seconds", result.duration_seconds)
         if result.refused is not None:
@@ -744,7 +744,7 @@ def governs(location: str, *, warehouse: str, settings: MaintenanceStore, databa
     return record is not None and not record.is_deactivated
 
 
-def read_for(location: str, held: location_claims.LocationClaim, settings: MaintenanceSettings, *, database: Database, now: datetime) -> PassReadings | None:
+def read_for(location: str, held: TableRow, settings: MaintenanceSettings, *, database: Database, now: datetime) -> PassReadings | None:
     """What a pass on the table ``held`` names at ``location`` reads before touching it, or ``None`` when no decision is
     possible.
 
@@ -764,18 +764,18 @@ def read_for(location: str, held: location_claims.LocationClaim, settings: Maint
     if ids is None:
         return None
     policies: list[maintenance_policies.PolicyRecord] = []
-    owners = policy_owners(ids, held.table, claims=claim_store(settings))
+    owners = policy_owners(ids, held.name, database=database)
     if owners is not None:
         try:
             policy = database.read_blocking(
                 partial(maintenance_policies.governing_policy, table_uuid=owners.table_uuid, namespace_uuids=owners.namespace_uuids, location=location)
             )
         except (OSError, LanceNamespaceError) as exc:
-            log.error("maintenance_policy_unreadable", extra={"uuid": held.uuid, "table": held.table, "error": str(exc)[:300]})
+            log.error("maintenance_policy_unreadable", extra={"uuid": held.uuid, "table": held.name, "error": str(exc)[:300]})
             return None
         policies = [policy] if policy is not None else []
     context = PlanContext(policies=policies, now=now, older_than=timedelta(days=settings.older_than_days))
-    return PassReadings(table_ids=ids, context=context, table=held.table, owners=owners, database=database)
+    return PassReadings(table_ids=ids, context=context, table=held.name, owners=owners, database=database)
 
 
 def held_location(location: str) -> str:
@@ -811,23 +811,17 @@ def _datasets_of(location: str, settings: MaintenanceStore) -> list[str] | None:
     return [location, *(f"{location.rstrip('/')}/{BRANCH_CONTAINER}/{name}" for name in branches)]
 
 
-def _kept_by_the_trash(database: Database, table_uuid: str) -> bool | None:
-    """Whether a drop keeps the table ``table_uuid`` names in the trash; ``None`` when the catalog's database does not
-    answer, which decides nothing and the pass retries."""
-    try:
-        return database.read_blocking(partial(trash.keeps, uuid=table_uuid))
-    except LanceNamespaceError as exc:
-        log.warning("maintenance_trash_unreadable", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
-        return None
-
-
 def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> PassOutcome:
     """One table's pass: the table and each branch, then when it next needs one. Never raises for one dataset's failure,
-    which its result carries; a store that cannot be read to decide whether the task's table still stands raises, so the
-    worker retries the task."""
+    which its result carries; a catalog database that does not answer whether the task's table still stands decides
+    nothing, and the pass is held a retry out."""
     now = now or datetime.now(UTC)
     options = settings.storage_options()
-    held = location_claims.holder(claim_store(settings), task.location)
+    try:
+        held = row_at(database, task.location)
+    except LanceNamespaceError as exc:
+        log.warning("maintenance_table_row_unread", extra={"uuid": task.uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
+        return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
     if held is None:
         log.info("maintenance_task_table_gone", extra={"uuid": task.uuid, "location": task.location})
         delete_due(settings.resolved_control_root, options, task.uuid)
@@ -837,10 +831,8 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
         # names is gone, and its due record is left to its own pass.
         log.warning("maintenance_task_names_anothers_location", extra={"uuid": task.uuid, "location": task.location, "held_by": held.uuid})
         return PassOutcome(ended="gone")
-    if (trashed := _kept_by_the_trash(database, task.uuid)) is None:
-        return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
-    if trashed:
-        log.info("maintenance_task_table_trashed", extra={"uuid": task.uuid, "table": held.table})
+    if held.dropped:
+        log.info("maintenance_task_table_trashed", extra={"uuid": task.uuid, "table": held.name})
         delete_due(settings.resolved_control_root, options, task.uuid)
         return PassOutcome(ended="trashed")
     if (governed := governs(task.location, warehouse=held.segments[0], settings=settings, database=database)) is not True:
@@ -851,14 +843,14 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
     location = held_location(task.location)
     datasets = _datasets_of(location, settings)
     if datasets is None:
-        log.info("maintenance_task_table_unwritten", extra={"uuid": task.uuid, "table": held.table})
+        log.info("maintenance_task_table_unwritten", extra={"uuid": task.uuid, "table": held.name})
         return PassOutcome(next_due=now + timedelta(hours=settings.recheck_hours))
     readings = read_for(task.location, held, settings, database=database, now=now)
     if readings is None:
         return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
     results = [maintain_dataset(uri, readings=readings, settings=settings) for uri in datasets]
     due = next_due(results, readings=readings, settings=settings)
-    log.info("maintenance_table_pass", extra={"uuid": task.uuid, "table": held.table, "next_due": due.isoformat(), **memory_readings()})
+    log.info("maintenance_table_pass", extra={"uuid": task.uuid, "table": held.name, "next_due": due.isoformat(), **memory_readings()})
     return PassOutcome(results=results, next_due=due)
 
 

@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from lakehouse.database import Database
 from lakehouse.events.bus import processing
 from lakehouse.events.bus_delivery import envelope_of
 from lakehouse.events.door_verdict import DoorMode, DoorVerdict, judge
@@ -52,11 +53,9 @@ from lakehouse.events.lineage_events import LANCE_FACET, dataset_uuids
 from lakehouse.events.published_keys import PublishedKeys
 from lakehouse.events.signing import signature_of, verify_signature
 from lakehouse.governed.signing_key import published_key_fetch
-from lakehouse.records import location_claims
 from lakehouse.records.commit_records import is_canonical_uuid
-from lakehouse.storage.credential import StoreCredentialUnavailableError
 from maintenance.core.metrics import ArrivalOutcome, SignatureDoor, record_signature_refused, record_signature_would_refuse
-from maintenance.services.naming import claim_store
+from maintenance.services.naming import row_at
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import ARRIVALS_CONSUMER, Task
 
@@ -160,9 +159,11 @@ def _bounded(value: object) -> str | None:
 class Arrivals:
     """What one replica does with the commit lane's deliveries: holds the task each admitted announcement asks for."""
 
-    def __init__(self, settings: MaintenanceSettings, queue: TaskQueue, *, secrets: SecretStore | None) -> None:
+    def __init__(self, settings: MaintenanceSettings, queue: TaskQueue, *, secrets: SecretStore | None, database: Database) -> None:
         self._settings = settings
         self._queue = queue
+        #: The catalog's database, whose table rows say which table holds a location an event names without a uuid.
+        self._database = database
         #: The process's session with its secret store, which the signers' published keys are read under.
         self._secrets = secrets
         #: This replica's key reader, built on first use and kept so its cache outlives one delivery.
@@ -210,19 +211,13 @@ class Arrivals:
         return "held" if held else "covered"
 
     def _claimed_uuid(self, location: str) -> str | None:
-        """The uuid of the table holding ``location``'s claim, for an event that names none; ``None`` when no table does,
-        or its claim cannot be read as one. Blocking.
+        """The uuid of the table whose row holds ``location``, for an event that names none; ``None`` when no table's
+        row does. Blocking.
 
         Raises:
-            OSError: The store refused, or could not be reached for, the claim's read.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        try:
-            held = location_claims.holder(claim_store(self._settings), location)
-        except ValueError as exc:
-            log.warning("maintenance_arrival_claim_unreadable", extra={"location": _bounded(location), "error": str(exc)[:_MAX_LOGGED_CHARS]})
-            return None
-        except StoreCredentialUnavailableError as exc:
-            raise OSError(f"the claim at {_bounded(location)} could not be read: {exc}") from exc
+        held = row_at(self._database, location)
         return held.uuid if held is not None else None
 
     async def _judged(self, arrived: dict[str, Any], *, event_id: object) -> DoorVerdict:

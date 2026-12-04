@@ -33,9 +33,8 @@ from catalog.api.pagination import MAX_LIST_LIMIT
 from catalog.api.v1.endpoints import tables as t_ep
 from catalog.core import native
 from catalog.core.config import Settings
-from catalog.services import namespace_subtrees, table_claims
+from catalog.services import namespace_subtrees
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -91,13 +90,10 @@ def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, mo
     calls: list[str] = []
     settings = _settings(tmp_path)
     descendants = [GovernedObject(kind="table", segments=["bronze", f"t{i}"], uuid=str(uuid4())) for i in range(8)]
-    claims = table_claims.claim_store(settings)
     for item in descendants:
-        # Each table holds its location's claim under its uuid, as the door that made it left it: the cascade detaches
-        # a table only under the claim its name resolves to.
-        location_claims.take(
-            claims, f"s3://bkt/{item.segments[-1]}.lance", "$".join(item.segments), segments=item.segments, is_gone=lambda _claim: False, uuid=item.uuid
-        )
+        # Each table's row holds its location under its uuid, as the door that made it left it: the cascade detaches a
+        # table only under the row its name resolves to.
+        seeding.put_table(catalog_database.url, item.uuid, name="$".join(item.segments), location=f"s3://bkt/{item.segments[-1]}.lance")
 
     own_uuid = str(uuid4())
 

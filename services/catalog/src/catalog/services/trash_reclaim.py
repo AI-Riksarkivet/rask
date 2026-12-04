@@ -10,7 +10,7 @@ write of its own on the store and no client that writes grants, so every write i
   which lists and deletes at the location and in the table's own data directories and reaches nothing on the control
   root;
 - the ending of a released record, once nothing it names holds a byte: the catalog revokes what grants remain, ends the
-  records the object holds under its uuid, its base record and its claims, and the trash record last
+  records the object holds under its uuid, its base record, and its row last
   (:func:`end_records`, the same ending the warehouse cascade gives its trash).
 
 The release comes first because its claim and an undrop's are one statement each on the object's row, so of the two
@@ -20,8 +20,8 @@ vended on the deadline alone let maintenance delete a dropped table's bytes and 
 unannounced, three minutes after its deadline and twelve before its release.
 
 Every judgement reads only what no session can write: the kind and uuid the door names, the record the catalog filed
-under them in its database, and the claim on the record's location, which must record that uuid, so a record naming another table's
-place is refused rather than vended for. Whether a live object holds the place or the name again is the door's to ask
+under them in its database, and the row holding the record's location, which must be the record's own, so a record naming
+another table's place is refused rather than vended for. Whether a live object holds the place or the name again is the door's to ask
 (``catalog.api.v1.endpoints.trash_reclaim``), through the request's own resolution. A refusal is counted on the row
 (:func:`catalog.services.trashing.note_refusal`), as maintenance's own refusals are, so an object refused tick after tick
 sorts behind the ones that move (:func:`lakehouse.records.trash.due_for_purge`).
@@ -36,13 +36,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import CatalogStore
 from catalog.core.vending import ReclaimScope
-from catalog.services import table_claims
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_segments, store_of
-from lakehouse.records import clone_sources, location_claims, trash
+from lakehouse.records import clone_sources, table_rows, trash
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 from lakehouse.records.data_directories import directories_to_end, directory_uri
-from lakehouse.records.location_claims import LocationClaim
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.storage.stored_objects import list_under
 from lakehouse.table_paths import objects_at
@@ -74,28 +74,21 @@ def _settling(record: TrashRecord) -> str | None:
     return f"a {record.owed_step} of the object is still settling; the catalog completes or withdraws it within its lease"
 
 
-def location_claim(settings: CatalogStore, record: TrashRecord) -> LocationClaim | None:
-    """The claim on the record's location, held or released; ``None`` for a record naming no location, or no claim.
-
-    Raises:
-        ValueError: The stored claim is not a claim.
-        StorageError: The store refused the read, or did not answer it.
-    """
-    location = record.location
-    if not location:
+async def place_holder(session: AsyncSession, record: TrashRecord) -> TableRow | None:
+    """The row holding the record's location; ``None`` for a record naming no location, or a location no row holds."""
+    if not record.location:
         return None
-    found = location_claims.read(table_claims.claim_store(settings), location)
-    return found.claim if found is not None else None
+    return await table_rows.at_path(session, record.location)
 
 
-def vend_refusal(record: TrashRecord, claim: LocationClaim | None, *, kind: TrashKind, uuid: str) -> str | None:
+def vend_refusal(record: TrashRecord, holder: TableRow | None, *, kind: TrashKind, uuid: str) -> str | None:
     """Why no session deleting the record's bytes is vended, or ``None``: a released table's, at its own place."""
     location = record.location
     if kind != "table" or not location:
         return "the record names no bytes, so no session deletes anything of it; end it once it is released"
     if (settling := _settling(record)) is not None:
         return settling
-    if (misplaced := _place_refusal(location, claim, uuid=uuid)) is not None:
+    if (misplaced := _place_refusal(location, holder, uuid=uuid)) is not None:
         return misplaced
     if not record.past_deadline():
         return "the record is short of its deadline, so its bytes are still an undrop's to restore"
@@ -118,7 +111,7 @@ def clone_refusal(settings: CatalogStore, record: TrashRecord) -> str | None:
     return None
 
 
-def end_refusal(settings: CatalogStore, record: TrashRecord, claim: LocationClaim | None, *, kind: TrashKind, uuid: str) -> str | None:
+def end_refusal(settings: CatalogStore, database: Database, record: TrashRecord, *, holder: TableRow | None, kind: TrashKind, uuid: str) -> str | None:
     """Why the record is not ended yet, or ``None``: released, and naming no byte or at its own place holding none.
 
     A released table record whose bytes are gone is ended at any time, as the purge leaves one after its deletes and a
@@ -127,6 +120,7 @@ def end_refusal(settings: CatalogStore, record: TrashRecord, claim: LocationClai
     Raises:
         UnreadableBaseRecordError: The table's base record exists and cannot be read.
         OSError: The store refused, or could not be reached for, a listing.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     location = record.location
     if location and kind == "namespace":
@@ -139,9 +133,9 @@ def end_refusal(settings: CatalogStore, record: TrashRecord, claim: LocationClai
         return _UNRELEASED
     if not location:
         return None
-    if (misplaced := _place_refusal(location, claim, uuid=uuid)) is not None:
+    if (misplaced := _place_refusal(location, holder, uuid=uuid)) is not None:
         return misplaced
-    if held := _objects_held(settings, record, uuid=uuid):
+    if held := _objects_held(settings, database, record, uuid=uuid):
         return f"its place still holds {held} object(s); the purge deletes them first"
     return None
 
@@ -155,16 +149,17 @@ def release_refusal(record: TrashRecord) -> str | None:
     return f"the record is short of its deadline {record.expires_at}, so it is still an undrop's"
 
 
-def scope_of(settings: CatalogStore, record: TrashRecord, *, uuid: str) -> ReclaimScope:
-    """What the purge of ``record`` deletes: its table's bytes at its location, and in the data directories its claim
-    names ([[LH-286]], :func:`lakehouse.records.data_directories.directories_to_end`).
+def scope_of(settings: CatalogStore, database: Database, record: TrashRecord, *, uuid: str) -> ReclaimScope:
+    """What the purge of ``record`` deletes: its table's bytes at its location, and in the data directories its row
+    holds ([[LH-286]], :func:`lakehouse.records.data_directories.directories_to_end`).
 
     Raises:
         UnreadableBaseRecordError: The table's base record exists and cannot be read.
-        StorageError: The store refused a read of the record or a claim, or did not answer it.
+        StorageError: The store refused a read of the record, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     location = record.location
-    directories = directories_to_end(_registry(settings), location, uuid=uuid)
+    directories = directories_to_end(_registry(settings), database, location, uuid=uuid)
     return ReclaimScope(location=location, data_directories=tuple(directory_uri(directory) for directory in directories))
 
 
@@ -172,29 +167,29 @@ def _registry(settings: CatalogStore) -> BaseRegistry:
     return BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
 
 
-def _place_refusal(location: str, claim: LocationClaim | None, *, uuid: str) -> str | None:
+def _place_refusal(location: str, holder: TableRow | None, *, uuid: str) -> str | None:
     """Why ``location`` is not the trashed table's own place, or ``None``.
 
     It names one place below a store root and crosses no control prefix, as the catalog's destructive drop requires of
-    a location it deletes, and its claim records the record's uuid: the claim is what a create, a register or a rename
-    writes for the table holding a place, and a recoverable drop keeps it for the trashed uuid, so no record can steer
-    a reclaim to a place another table holds or one no table holds.
+    a location it deletes, and the row holding it is the record's own: a create, a register or a rename claims a place
+    for its table's row, and a recoverable drop keeps the row, so no record can steer a reclaim to a place another table
+    holds or one no table holds.
     """
     segments = decoded_segments(location)
     if segments is None or (store_of(location) != "file" and len(segments) < 2):
         return f"the record's location {location!r} names no single place below a store root"
     if crossed := sorted(CONTROL_PREFIXES.intersection(segments)):
         return f"the record's location {location!r} crosses the control prefix(es) {crossed}"
-    if claim is None:
-        return f"no claim on {location!r} records the trashed table, so nothing shows the place is its own"
-    if claim.uuid != uuid:
-        return f"the claim on {location!r} records another table, so the place is not this record's"
+    if holder is None:
+        return f"no table's row holds {location!r}, so nothing shows the place is the trashed table's own"
+    if holder.uuid != uuid:
+        return f"another table's row holds {location!r}, so the place is not this record's"
     return None
 
 
-def _objects_held(settings: CatalogStore, record: TrashRecord, *, uuid: str) -> int:
-    """How many objects the record's location, in both spellings, and the data directories its claim names still hold."""
+def _objects_held(settings: CatalogStore, database: Database, record: TrashRecord, *, uuid: str) -> int:
+    """How many objects the record's location, in both spellings, and the data directories its row holds still hold."""
     so = settings.storage_options()
     location = record.location
-    directories = directories_to_end(_registry(settings), location, uuid=uuid)
+    directories = directories_to_end(_registry(settings), database, location, uuid=uuid)
     return len(objects_at(location, so)) + sum(len(list_under(directory_uri(directory), so)) for directory in directories)

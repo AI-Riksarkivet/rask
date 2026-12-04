@@ -799,12 +799,12 @@ async def _cascade_subtrees(
     for name in held:
         segments = parse_identifier(name)
         try:
-            namespace = await objects.standing(ns, settings, "namespace", segments=segments)
+            namespace = await objects.standing(ns, database, "namespace", segments=segments)
             listed = await run_in_threadpool(namespace_subtrees.collect_descendants, ns, segments)
         except NamespaceNotFoundError:
             subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=None, descendants=[]))
             continue
-        descendants = await objects.identify_descendants(ns, settings, listed)
+        descendants = await objects.identify_descendants(ns, database, listed)
         subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=namespace.uuid, descendants=descendants))
     doomed = [item for subtree in subtrees for item in subtree.guarded]
     await hierarchy.require_descendants_unprotected(database, doomed, force=force)

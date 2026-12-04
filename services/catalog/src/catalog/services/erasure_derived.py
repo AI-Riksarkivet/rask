@@ -16,16 +16,15 @@ A derived table is:
 
 * ``followed`` while an obligation recorded on it follows this one, open or released, directly or through a chain
   (:func:`catalog.services.erasure_obligations.followed_tables`);
-* ``failed`` while a location claim is held for it, live or recoverably dropped, and no obligation follows this one on
-  it, which keeps the obligation open;
-* ``held`` once deregistered with its bytes still at its location: the claim is released, so no obligation can be
-  recorded on it, and the bytes may hold the subject, so the obligation stays open until they are deleted; and while
-  a destroying drop's bytes wait for the purge, which no request deletes and no undrop restores;
-* ``gone`` once no obligation can be recorded on it and nothing of it stands: its claim released and no dataset at its
-  location, or no claim recording it any more, its location taken by another table since.
+* ``failed`` while its row stands in the catalog's database, live or recoverably dropped, and no obligation follows this
+  one on it, which keeps the obligation open;
+* ``held`` once deregistered with its bytes still at the location provenance last saw it at: its row is gone, so no
+  obligation can be recorded on it, and the bytes may hold the subject, so the obligation stays open until they are
+  deleted; and while a destroying drop's bytes wait for the purge, which no request deletes and no undrop restores;
+* ``gone`` once no obligation can be recorded on it and nothing of it stands: no row and no dataset at its last location,
+  or its last location held by another table's row since.
 
-The claims are read whole (:func:`lakehouse.records.location_claims.every_claim`): a claim that cannot be read may be
-the table's own, which would otherwise pass as gone.
+The rows are read in the walk's own transaction, so the tables it reached and where each stands are one reading.
 
 A declaration is kept whether its commit landed or not, so a commit that failed after declaring names its table derived
 too: a superset is the safe direction.
@@ -34,29 +33,28 @@ too: a superset is the safe direction.
 not so is not reached. A release is final: a table the walk reaches only after it, whose declaration came before it (a
 declaration whose transaction was still open when the verification read), is a late derived table, which the commit
 reconciler's tick lists on the obligation and pages (:func:`watch_released`). A deregistered table registered again at
-its location is a table of a new uuid that no link names, and the claim it takes leaves the old uuid named by no claim,
-so it reads as gone.
+its location is a table of a new uuid that no link names, whose row holds the location, so the old uuid reads as gone.
 
 Every function is BLOCKING IO, run on a worker thread: the provenance rows are read on the database's own loop in one
 read-only transaction (:meth:`lakehouse.database.Database.read_blocking`).
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
-from functools import cache, partial
+from functools import partial
 from typing import Final
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.core.config import CatalogStore, Settings
-from catalog.services import erasure_obligations, provenance, table_claims
+from catalog.core.config import Settings
+from catalog.services import erasure_obligations, provenance
 from catalog.services.erasure import OPEN_OUTCOMES, SurfaceResult, derived_key, derived_surface
 from catalog.services.erasure_obligations import ErasureObligation
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import key_uri, store_of
-from lakehouse.records import location_claims, trash
+from lakehouse.records import table_rows, trash
 from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions
 
@@ -70,7 +68,7 @@ _AWAITING_PURGE: Final = (
     "they are deleted"
 )
 _DROPPED: Final = "it was dropped with its bytes, so nothing of it can hold the subject or an obligation"
-_RELOCATED: Final = "no claim records it any more: another table took its location since, and may hold its bytes under a uuid no link names"
+_RELOCATED: Final = "another table took its location since, and may hold its bytes under a uuid no link names"
 
 
 def judge(settings: Settings, database: Database, so: StorageOptions, *, obligation: ErasureObligation) -> list[SurfaceResult]:
@@ -79,14 +77,13 @@ def judge(settings: Settings, database: Database, so: StorageOptions, *, obligat
     Raises:
         ServiceUnavailableError: The catalog's database did not answer the walk.
         InternalError: The catalog's database refused a statement of the walk.
-        OSError: A claim or a derived table's location could not be read.
-        ValueError: A claim record is malformed.
+        OSError: A derived table's location could not be read.
 
     The verification reports any of them as a failed ``derived`` surface, which keeps the obligation open.
     """
     derivation = database.read_blocking(partial(_Derivation.read, source=UUID(obligation.table_uuid)))
     obligations = erasure_obligations.list_obligations(settings.registry_root, settings.storage_options())
-    return _judged_walk(settings, so, derivation, obligation=obligation, obligations=obligations, claimed=partial(_claimed, settings))
+    return _judged_walk(so, derivation, store=store_of(settings.root), obligation=obligation, obligations=obligations)
 
 
 class LateDerived(BaseModel):
@@ -107,19 +104,16 @@ def watch_released(settings: Settings, database: Database, so: StorageOptions) -
     Raises:
         ServiceUnavailableError: The catalog's database did not answer the walk.
         InternalError: The catalog's database refused a statement of the walk.
-        OSError: The obligations or a claim could not be read.
-        ValueError: A claim record is malformed.
+        OSError: The obligations or a derived table's location could not be read.
     """
     obligations = erasure_obligations.list_obligations(settings.registry_root, settings.storage_options())
     released = [o for o in obligations if o.released_at is not None]
     if not released:
         return []
     derivations = database.read_blocking(partial(_read_each, sources=[UUID(o.table_uuid) for o in released]))
-    # One reading of the claims for every obligation this tick judges, and only once one needs them.
-    claimed = cache(partial(_claimed, settings))
     found: list[LateDerived] = []
     for obligation, derivation in zip(released, derivations, strict=True):
-        late = _late(settings, so, derivation, obligation=obligation, obligations=obligations, claimed=claimed)
+        late = _late(so, derivation, store=store_of(settings.root), obligation=obligation, obligations=obligations)
         if late and (added := erasure_obligations.list_late_derived(settings.registry_root, settings.storage_options(), obligation.obligation_id, late=late)):
             found.append(LateDerived(obligation_id=obligation.obligation_id, tables=added))
     return found
@@ -130,21 +124,13 @@ async def _read_each(session: AsyncSession, *, sources: Sequence[UUID]) -> list[
     return [await _Derivation.read(session, source=source) for source in sources]
 
 
-def _late(
-    settings: CatalogStore,
-    so: StorageOptions,
-    derivation: _Derivation,
-    *,
-    obligation: ErasureObligation,
-    obligations: Sequence[ErasureObligation],
-    claimed: _Claimed,
-) -> list[str]:
+def _late(so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation, obligations: Sequence[ErasureObligation]) -> list[str]:
     released_at = obligation.released_at
     if released_at is None:
         return []
     owed = {
         key
-        for surface in _judged_walk(settings, so, derivation, obligation=obligation, obligations=obligations, claimed=claimed)
+        for surface in _judged_walk(so, derivation, store=store, obligation=obligation, obligations=obligations)
         if surface.outcome in OPEN_OUTCOMES and (key := derived_key(surface.surface)) is not None
     } - set(obligation.late_derived)
     # A table the walk reached names a declaration from a table it reached; one with no time read is listed, since nothing
@@ -152,28 +138,22 @@ def _late(
     return sorted(key for key in owed if (at := derivation.first_declared.get(key)) is None or at < released_at)
 
 
-type _Claimed = Callable[[], tuple[frozenset[str], Mapping[str, str]]]
-
-
 def _judged_walk(
-    settings: CatalogStore,
-    so: StorageOptions,
-    derivation: _Derivation,
-    *,
-    obligation: ErasureObligation,
-    obligations: Sequence[ErasureObligation],
-    claimed: _Claimed,
+    so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation, obligations: Sequence[ErasureObligation]
 ) -> list[SurfaceResult]:
-    """Each table ``derivation`` reached, judged against every obligation recorded and the claims ``claimed`` reads."""
+    """Each table ``derivation`` reached, judged against every obligation recorded and where its rows stand."""
     ordered = sorted(derivation.depths, key=lambda key: (derivation.depths[key], key))
     if not ordered:
         return []
     followed = erasure_obligations.followed_tables(obligations, obligation.obligation_id)
     unfollowed = [key for key in ordered if key not in followed]
-    held, released = claimed() if unfollowed else (frozenset(), {})
-    store = store_of(settings.root)
-    kept = frozenset(key for key in unfollowed if key not in held and key in released and objectfs.is_lance_dataset_root(key_uri(store, released[key]), so))
-    standing = _Standing(followed=frozenset(followed), awaiting_purge=derivation.awaiting_purge, held=held, kept=kept, released=frozenset(released))
+    left = derivation.last_seen_at
+    kept = frozenset(
+        key for key in unfollowed if key in left and key not in derivation.relocated and objectfs.is_lance_dataset_root(key_uri(store, left[key]), so)
+    )
+    standing = _Standing(
+        followed=frozenset(followed), awaiting_purge=derivation.awaiting_purge, held=derivation.held, kept=kept, relocated=derivation.relocated
+    )
     return [_judged(key, derivation.names.get(key, key), standing, obligation_id=obligation.obligation_id) for key in ordered]
 
 
@@ -186,12 +166,12 @@ class _Standing(BaseModel):
     followed: frozenset[str]
     #: Those a destroying drop removed whose bytes the purge has not deleted yet.
     awaiting_purge: frozenset[str]
-    #: Those a location claim is held for.
+    #: Those whose row stands.
     held: frozenset[str]
-    #: Those deregistered with a dataset still at their released claim's location.
+    #: Those with no row and a dataset still at the location provenance last saw them at.
     kept: frozenset[str]
-    #: Those a released claim records.
-    released: frozenset[str]
+    #: Those with no row whose last location another table's row holds.
+    relocated: frozenset[str]
 
 
 class _Derivation(BaseModel):
@@ -207,6 +187,12 @@ class _Derivation(BaseModel):
     first_declared: dict[str, datetime]
     #: The derived tables a destroying drop removed whose bytes the purge has not deleted yet.
     awaiting_purge: frozenset[str]
+    #: The derived tables whose row stands, live or in the trash.
+    held: frozenset[str]
+    #: Where provenance last saw each derived table with no row: the path a location decodes to, which a store key is.
+    last_seen_at: dict[str, str]
+    #: The derived tables with no row whose last location another table's row holds.
+    relocated: frozenset[str]
 
     @classmethod
     async def read(cls, session: AsyncSession, *, source: UUID) -> _Derivation:
@@ -215,27 +201,19 @@ class _Derivation(BaseModel):
         tables = [table.uuid for table in walked]
         seen = await provenance.seen(session, tables)
         first = await provenance.first_declared(session, tables, inputs=[source, *tables])
+        rows = await table_rows.of_uuids(session, [str(table) for table in tables])
+        last_seen_at = {str(uuid): table.location for uuid, table in seen.items() if table.location and str(uuid) not in rows}
+        holding = await table_rows.at_keys(session, set(last_seen_at.values()))
+        relocated = {key for key, path in last_seen_at.items() if path in holding}
         return cls(
             depths={str(table.uuid): table.depth for table in walked},
             names={str(uuid): table.name for uuid, table in seen.items()},
             first_declared={str(uuid): at for uuid, at in first.items()},
             awaiting_purge=frozenset(await trash.awaiting_purge_among(session, [str(table) for table in tables])),
+            held=frozenset(rows),
+            last_seen_at=last_seen_at,
+            relocated=frozenset(relocated),
         )
-
-
-def _claimed(settings: CatalogStore) -> tuple[frozenset[str], Mapping[str, str]]:
-    """The uuid of every table a location claim is held for (a live table's, and a dropped one's the trash keeps: for its
-    undrop, or until the purge deletes its bytes), and the store key of every other table a released claim still records."""
-    held: set[str] = set()
-    released: dict[str, str] = {}
-    for claim in location_claims.every_claim(table_claims.claim_store(settings)):
-        if claim.uuid is None:
-            continue
-        if claim.released_at is None:
-            held.add(claim.uuid)
-        else:
-            released[claim.uuid] = claim.location
-    return frozenset(held), {table_uuid: location for table_uuid, location in released.items() if table_uuid not in held}
 
 
 def _judged(key: str, name: str, standing: _Standing, *, obligation_id: str) -> SurfaceResult:
@@ -244,7 +222,7 @@ def _judged(key: str, name: str, standing: _Standing, *, obligation_id: str) -> 
     surface = derived_surface(key)
     if key in standing.followed:
         return SurfaceResult(surface=surface, outcome="followed", detail=f"{name}, derived from this table: {_FOLLOWED}")
-    # Before the held claims: a destroyed table keeps its claim until the purge, and no obligation can be recorded on it.
+    # Before the held rows: a destroyed table keeps its row until the purge, and no obligation can be recorded on it.
     if key in standing.awaiting_purge:
         return SurfaceResult(surface=surface, outcome="held", detail=f"{name}, derived from this table: {_AWAITING_PURGE}")
     if key in standing.held:
@@ -255,4 +233,4 @@ def _judged(key: str, name: str, standing: _Standing, *, obligation_id: str) -> 
         return SurfaceResult(surface=surface, outcome="failed", detail=owed)
     if key in standing.kept:
         return SurfaceResult(surface=surface, outcome="held", detail=f"{name}, derived from this table: {_DEREGISTERED}")
-    return SurfaceResult(surface=surface, outcome="gone", detail=f"{name}, derived from this table: {_DROPPED if key in standing.released else _RELOCATED}")
+    return SurfaceResult(surface=surface, outcome="gone", detail=f"{name}, derived from this table: {_RELOCATED if key in standing.relocated else _DROPPED}")

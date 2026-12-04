@@ -187,8 +187,8 @@ class TestThePublicDoor:
     def test_a_refused_dataset_keeps_no_owner_and_gains_no_lineage_node_or_event(
         self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch, case: str, status: int
     ) -> None:
-        """The judgement runs before both emits and the seed written again once the claim holds the uuid, and a refusal
-        takes back the seed written before the backend call ([[LH-588]]); the clean case proves the spies are wired.
+        """The judgement runs before both emits, and a refusal takes back the seed written once the row records the uuid and
+        before the backend call ([[LH-588]]); the clean case proves the spies are wired.
 
         ``unstable`` is a dataset created without stable row ids: its `_rowid` is an address compaction
         rewrites and its change feed answers empty windows (`lance_docs/lance/format/table/row_id_lineage.md:73-83`).
@@ -239,7 +239,7 @@ class TestThePublicDoor:
         assert resp.status_code == status, resp.text
         # A dataset the door cannot read is refused at its clone sources' read, before any seed: its bytes are there and
         # are no dataset, which no retry clears, so the answer is the spec's Internal and not a store that did not answer.
-        seeded = {"clean": ["control", "lineage", "seed", "seed"], "unreadable": []}
+        seeded = {"clean": ["control", "lineage", "seed"], "unreadable": []}
         assert sorted(called) == seeded.get(case, ["seed", "taken back"]), called
         assert _is_registered(catalog, "lance_catalog$db$t") is (case == "clean"), "a refused registration must leave nothing attached"
 
@@ -288,7 +288,7 @@ class TestThePublicDoor:
         resp = catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"})
 
         assert resp.status_code == 503, resp.text
-        assert resp.json()["attached"] is True and "deregister" in resp.json()["remedy"]
+        assert resp.json()["attached"] is True and "the catalog detaches it" in resp.json()["remedy"]
 
     def test_a_registered_table_is_announced_at_its_resolved_location(self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The caller sends a relative location; the lineage edge and the control event must carry the absolute one."""

@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from catalog.services import contracts, protections
 from catalog.services import maintenance_policies as kept_policies
-from lakehouse.records import location_claims, object_records, trash
+from lakehouse.records import object_records, trash
 from lakehouse.records.base_registry import BaseRegistry, forget_base_record
 
 
@@ -44,11 +44,11 @@ async def end_what_it_keeps(settings: CatalogStore, database: Database, kind: Li
 
 async def end_trashed(settings: CatalogStore, database: Database, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
     """End what the trashed object ``uuid`` kept for an undrop besides its grants: its data contract and maintenance
-    policy, the records it holds under its uuid, a table's base record and claim, then its own row, then a table's history
-    fence.
+    policy, the records it holds under its uuid, a table's base record, then its own row, which holds its location and
+    data directories, then a table's history fence.
 
     The row goes last: it is all that still names what the object holds, so a failure before it is deleted leaves it for
-    the next attempt to end. Every step is idempotent. The base record is forgotten with its data directories' claims
+    the next attempt to end. Every step is idempotent. The base record is forgotten before the row
     (:func:`lakehouse.records.base_registry.forget_base_record`): a caller that deletes the bytes deletes the directories
     before this.
 
@@ -60,22 +60,20 @@ async def end_trashed(settings: CatalogStore, database: Database, record: trash.
     """
     async with database.writing() as session:
         await _end_what_it_governs(session, kind, uuid=uuid)
-    await run_in_threadpool(_end_stored, settings, record, kind=kind, uuid=uuid)
+    await run_in_threadpool(partial(_end_stored, settings, database, record, kind=kind, uuid=uuid))
     async with database.writing() as session:
         await protections.forget(session, uuid)
     if kind == "table":
         await run_in_threadpool(partial(object_records.end_history_fence, settings.registry_root, settings.storage_options(), uuid=uuid))
 
 
-def _end_stored(settings: CatalogStore, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
+def _end_stored(settings: CatalogStore, database: Database, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
     control_root, storage_options = settings.registry_root, settings.storage_options()
     object_records.end_object_records(control_root, storage_options, kind, uuid=uuid)
     if record.location:
-        # The base record first: forgetting it deletes the tag a clone holds on each source, and one the store will not
+        # Before the row: forgetting the record deletes the tag a clone holds on each source, and one the store will not
         # delete must leave the location held, or a clone registered there next would hold a tag of the same name.
-        forget_base_record(BaseRegistry(control_root=control_root, storage_options=storage_options), record.location, uuid=uuid)
-        claims = location_claims.ClaimStore(control_root=control_root, storage_options=storage_options)
-        location_claims.release(claims, record.location, record.id, uuid=uuid)
+        forget_base_record(BaseRegistry(control_root=control_root, storage_options=storage_options), database, record.location, uuid=uuid)
 
 
 def end_a_destroyed_table(settings: CatalogStore, database: Database, *, uuid: str) -> None:

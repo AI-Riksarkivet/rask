@@ -31,7 +31,8 @@ from typing import Final
 from pydantic import BaseModel, Field
 
 from lakehouse.records import control_prefixes
-from lakehouse.records.location_claims import ClaimStore, claim_digest
+from lakehouse.records.clone_sources import location_digest
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.record_store import delete_record
 from lakehouse.storage import conditional_records
 from lakehouse.storage.stored_objects import list_under
@@ -102,15 +103,15 @@ class EndingChangedError(Exception):
 
 
 def digest_of(location: str) -> str:
-    """The digest the endings of the clone at ``location``, in either spelling, are kept under: its claim's and its tag's."""
-    return claim_digest(location)
+    """The digest the endings of the clone at ``location``, in either spelling, are kept under: its tag's."""
+    return location_digest(location)
 
 
 def _key(digest: str, filing: str) -> str:
     return f"{PREFIX}/{digest}/{filing}{_SUFFIX}"
 
 
-def file(store: ClaimStore, intent: EndingIntent, *, filing: str) -> CloneEnding:
+def file(store: ControlRoot, intent: EndingIntent, *, filing: str) -> CloneEnding:
     """File ``intent`` for the request ``filing``, before its door removes anything.
 
     Raises:
@@ -123,7 +124,7 @@ def file(store: ClaimStore, intent: EndingIntent, *, filing: str) -> CloneEnding
     return ending
 
 
-def standing(store: ClaimStore) -> list[tuple[str, str]]:
+def standing(store: ControlRoot) -> list[tuple[str, str]]:
     """The ``(digest, filing)`` of every ending standing, off one listing of the prefix: no ending is read.
 
     Raises:
@@ -137,7 +138,7 @@ def standing(store: ClaimStore) -> list[tuple[str, str]]:
     return found
 
 
-def stands_at(store: ClaimStore, location: str) -> bool:
+def stands_at(store: ControlRoot, location: str) -> bool:
     """Whether an ending stands at ``location``, in either spelling, off one listing of its digest.
 
     Raises:
@@ -146,7 +147,7 @@ def stands_at(store: ClaimStore, location: str) -> bool:
     return bool(list_under(f"{store.control_root.rstrip('/')}/{PREFIX}/{digest_of(location)}", store.storage_options))
 
 
-def read(store: ClaimStore, digest: str, filing: str) -> EndingRead | None:
+def read(store: ControlRoot, digest: str, filing: str) -> EndingRead | None:
     """The ending ``filing`` filed under ``digest``, with its ETag and the store's clock; ``None`` when none stands.
 
     Raises:
@@ -158,7 +159,7 @@ def read(store: ClaimStore, digest: str, filing: str) -> EndingRead | None:
     return EndingRead(ending=CloneEnding.model_validate(found.stored.record), etag=found.stored.etag, at=found.at)
 
 
-def remove(store: ClaimStore, ending: CloneEnding) -> bool:
+def remove(store: ControlRoot, ending: CloneEnding) -> bool:
     """Remove ``ending``, its holds released; ``False`` when it was gone already.
 
     Raises:
@@ -167,7 +168,7 @@ def remove(store: ClaimStore, ending: CloneEnding) -> bool:
     return delete_record(store.control_root, store.storage_options, _key(ending.digest, ending.filing))
 
 
-def mark(store: ClaimStore, read_as: EndingRead, *, token: str) -> None:
+def mark(store: ControlRoot, read_as: EndingRead, *, token: str) -> None:
     """Mark the ending ``read_as`` found as being finished by request ``token``, under that read's ETag.
 
     Raises:

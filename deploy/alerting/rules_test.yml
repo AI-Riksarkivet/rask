@@ -1319,6 +1319,29 @@ tests:
               summary: "The catalog cannot reclaim a root's namespace index history"
               description: "The catalog's manifest reclaim tick has failed on a root on consecutive ticks, so every namespace operation there keeps a version of `__manifest` again and a dropped namespace or table stays readable in that history. Read the catalog's `manifest_reclaim_failed` logs for the root and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-roots-namespace-index-is-not-reclaimed"
 
+  # A rename no tick settles pages once its failures have held for 30 minutes; a create that failed on a few ticks and
+  # then settled pages nothing.
+  - interval: 1m
+    input_series:
+      - series: 'catalog_name_steps_failed_total{lance_catalog_step="rename"}'
+        values: "0+2x60"
+      - series: 'catalog_name_steps_failed_total{lance_catalog_step="create"}'
+        values: "0 2 4 6+0x57"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CatalogNameStepUnsettled
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CatalogNameStepUnsettled
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              service: "catalog"
+              lance_catalog_step: "rename"
+            exp_annotations:
+              summary: "The catalog cannot settle a table's owed rename"
+              description: "The catalog's owed-steps tick has failed for 30 minutes on a rename a stopped request left owed on a table's row, so the table keeps its location held under a change nobody finishes. Read the catalog's `name_step_not_settled` logs for the table and the error, and `name_step_rename_without_a_name` for a rename whose two names other tables took. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tables-owed-name-step-is-not-settled"
+
   # A declared object the converge tick keeps failing on pages from its third failed tick, while its series is new and,
   # past fifteen minutes, through the increase; an object that failed once and then converged pages nothing.
   - interval: 1m

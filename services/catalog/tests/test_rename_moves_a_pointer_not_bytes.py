@@ -34,24 +34,17 @@ from lance_namespace import (
     connect,
 )
 
-from catalog.services import table_claims
-from catalog.services.table_claims import TableClaims
 from catalog.services.tables import rename
 from lakehouse.database import Database
-from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import judged
+from tests.door_tables import held_and_resolved
+from tests.postgres_server import PostgresDatabase
 
 
 def _namespace(tmp_path: Path):  # noqa: ANN202 - LanceNamespace, no exported protocol
     ns = connect("dir", {"root": str(tmp_path)})
     ns.create_namespace(CreateNamespaceRequest(id=["ns1"]))
     return ns
-
-
-def _claims(tmp_path: Path, database: Database) -> TableClaims:
-    """The location claims on the namespace's own root, as the shipped chart lays out the control root."""
-    return judged(ClaimStore(control_root=str(tmp_path)), database)
 
 
 def _written(ns, segments: list[str], *, appends: int = 2) -> str:  # noqa: ANN001
@@ -63,7 +56,7 @@ def _written(ns, segments: list[str], *, appends: int = 2) -> str:  # noqa: ANN0
     return location
 
 
-def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog_pool: Database) -> None:
+def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
     """The spec allows a rename to change namespace, and under `<hash>_<object_id>` naming the
     namespace is part of the object_id — so this is the case that would most look like it needs a
     relocation, and does not."""
@@ -73,11 +66,11 @@ def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog
 
     new_segments, location = rename.rename_table(
         ns,
-        table_claims.resolve(ns, _claims(tmp_path, catalog_pool), ["ns1", "old"]),
+        held_and_resolved(ns, catalog_pool, postgres_database.url, ["ns1", "old"]),
         "moved",
         new_namespace_id=["ns2"],
         so=StorageOptions(),
-        claims=_claims(tmp_path, catalog_pool),
+        database=catalog_pool,
         root=str(tmp_path),
     )
 
@@ -85,7 +78,7 @@ def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog
     assert location == source
 
 
-def test_a_v1_root_table_is_refused_rather_than_copied(tmp_path: Path, catalog_pool: Database) -> None:
+def test_a_v1_root_table_is_refused_rather_than_copied(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
     """Compatibility mode stores a root table at `<name>.lance`, where location IS the name, and the
     spec's rule is that renaming it "transitions to the V2 hash-based path naming" — a relocation.
 
@@ -99,16 +92,16 @@ def test_a_v1_root_table_is_refused_rather_than_copied(tmp_path: Path, catalog_p
     with pytest.raises(InvalidInputError, match="(?i)root"):
         rename.rename_table(
             ns,
-            table_claims.resolve(ns, _claims(tmp_path, catalog_pool), ["roottable"]),
+            held_and_resolved(ns, catalog_pool, postgres_database.url, ["roottable"]),
             "renamed",
             new_namespace_id=None,
             so=StorageOptions(),
-            claims=_claims(tmp_path, catalog_pool),
+            database=catalog_pool,
             root=str(tmp_path),
         )
 
 
-def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool: Database) -> None:
+def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
     """Retiring the source first means a failure after it must restore it, or a legitimate rename that
     trips on its destination leaves the table reachable by NO id — bytes intact and invisible, which is
     the worse half of the trade this ordering makes.
@@ -134,11 +127,11 @@ def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool
         with pytest.raises(RuntimeError, match="register refused"):
             rename.rename_table(
                 ns,
-                table_claims.resolve(ns, _claims(tmp_path, catalog_pool), ["ns1", "keepme"]),
+                held_and_resolved(ns, catalog_pool, postgres_database.url, ["ns1", "keepme"]),
                 "newname",
                 new_namespace_id=None,
                 so=StorageOptions(),
-                claims=_claims(tmp_path, catalog_pool),
+                database=catalog_pool,
                 root=str(tmp_path),
             )
     finally:
@@ -147,7 +140,7 @@ def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool
     assert ns.describe_table(DescribeTableRequest(id=["ns1", "keepme"])).location == source, "a failed rename left the table reachable by no id at all"
 
 
-def test_a_branched_table_renames_because_nothing_moves(tmp_path: Path, catalog_pool: Database) -> None:
+def test_a_branched_table_renames_because_nothing_moves(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
     """The refusal this door used to make, and why it is gone.
 
     A branch is a shallow clone that references its source root by ABSOLUTE path, so the BYTE-COPY
@@ -171,11 +164,11 @@ def test_a_branched_table_renames_because_nothing_moves(tmp_path: Path, catalog_
 
     new_segments, location = rename.rename_table(
         ns,
-        table_claims.resolve(ns, _claims(tmp_path, catalog_pool), ["ns1", "branched"]),
+        held_and_resolved(ns, catalog_pool, postgres_database.url, ["ns1", "branched"]),
         "renamed",
         new_namespace_id=None,
         so=StorageOptions(),
-        claims=_claims(tmp_path, catalog_pool),
+        database=catalog_pool,
         root=str(tmp_path),
     )
 

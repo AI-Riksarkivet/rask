@@ -21,28 +21,20 @@ import uuid
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import boto3
 import pytest
-from moto.core import DEFAULT_ACCOUNT_ID
 from moto.server import ThreadedMotoServer
-from moto.sts.models import sts_backends
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel
 from tests.moto_iam import iam_enforced
 from tests.postgres_fixtures import OpenedPool
 
 from lakehouse.process.supervision import Supervisor
-from lakehouse.records import location_claims
-from lakehouse.storage import store_session
-from lakehouse.storage.credential import S3KeyPair
-from lakehouse.storage.objectfs import lance_storage_options
-from lakehouse.storage.store_session import SessionCache, start_store_session
+from lakehouse.storage.store_session import start_store_session
 from maintenance.core.config import MaintenanceSettings
-from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
 from maintenance.services.reconcile import Reconciled, reconcile
-from maintenance.services.store_events import StoreEvents
 
 
 #: What maintenance's canned policy lets its own identity read: every bucket's name, and every object.
@@ -149,37 +141,3 @@ async def test_the_drift_report_lists_the_stores_buckets_under_the_services_sess
     # moto's backends are process-global, so another test's buckets on this worker are listed too.
     found = [orphan.bucket for orphan in report.orphan_buckets if orphan.bucket in {store.swept, store.orphan}]
     assert (unread, found) == ([], [store.orphan])
-
-
-@pytest.mark.asyncio
-async def test_a_store_event_reads_its_tables_claim_under_the_session_in_force(store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = _settings(store, tmp_path)
-    directory, table_uuid = str(uuid.uuid4()), str(uuid.uuid4())
-    location = f"s3://{store.swept}/{directory}"
-    rig = lance_storage_options(store.url, S3KeyPair(access_key_id=store.rig_key, secret_access_key=SecretStr("rig")), "us-east-1")
-    claims = location_claims.ClaimStore(control_root=settings.resolved_control_root, storage_options=rig)
-    location_claims.take(claims, location, "db$t", segments=["db", "t"], is_gone=lambda _claim: False, uuid=table_uuid)
-    clock = _Clock()
-    monkeypatch.setattr(store_session, "SESSIONS", SessionCache(clock=clock))
-    identity = settings.web_identity
-    assert identity is not None, "a service projecting a token has a web identity"
-    follow_ups = _FollowUps()
-    async with Supervisor() as loops:
-        session = await start_store_session(identity, session_name="maintenance", duration_seconds=settings.s3_session_seconds, loops=loops)
-        assert session is not None, "a service projecting a token holds a session"
-        try:
-            replica = StoreEvents(settings, cast(TaskQueue, follow_ups))
-            first = store_session.held_session(identity).access_key_id
-            clock.now = settings.s3_session_seconds / 2 + 1
-            assert session.refresh_if_due(), "half the session's life is used, so it is exchanged again"
-            backend = sts_backends[DEFAULT_ACCOUNT_ID]["aws"]
-            backend.assumed_roles = [role for role in backend.assumed_roles if role.access_key_id != first]
-            event = {
-                "Records": [{"eventName": "s3:ObjectCreated:Put", "s3": {"bucket": {"name": store.swept}, "object": {"key": f"{directory}/data/x.lance"}}}]
-            }
-
-            held = await replica.hold_passes(json.dumps(event).encode())
-        finally:
-            await session.stop()
-
-    assert (held, follow_ups.held) == (1, [Task(kind="table", uuid=table_uuid, location=location)])

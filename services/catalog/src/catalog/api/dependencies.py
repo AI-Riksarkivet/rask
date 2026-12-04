@@ -374,20 +374,24 @@ class Resolver:
         """
         await require_active_warehouse(self._request, self._settings, warehouse_id)
 
+    async def database(self) -> Database:
+        """The catalog's database, which a table's row is read from."""
+        return await get_database(self._request)
+
     async def table(self, segments: list[str], *, ns: LanceNamespace | None = None) -> ResolvedTable:
-        """The table ``segments`` names, resolved to its location and that location's claim (``ns``: the connection to read it through)."""
+        """The table ``segments`` names, resolved to its location and the row holding it (``ns``: the connection to read it through)."""
         key = tuple(segments)
         if not segments:
             return ResolvedTable(segments=[])
         if key not in self._tables:
             connection = ns if ns is not None else await self._connection(segments)
-            self._tables[key] = await run_in_threadpool(table_claims.resolve, connection, table_claims.claim_store(self._settings), list(segments))
+            self._tables[key] = await run_in_threadpool(table_claims.resolve, connection, await get_database(self._request), list(segments))
         return self._tables[key]
 
     async def table_now(self, segments: list[str]) -> ResolvedTable:
         """The table ``segments`` names as the store holds it now, resolved afresh: for a judgement that orders its own
         reads, which this request's earlier resolution of the name would not."""
-        return await run_in_threadpool(table_claims.resolve, await self._connection(segments), table_claims.claim_store(self._settings), list(segments))
+        return await run_in_threadpool(table_claims.resolve, await self._connection(segments), await get_database(self._request), list(segments))
 
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:
         """The properties of the namespace ``segments`` names, or ``None`` when no namespace has that name (``ns``: the
@@ -519,7 +523,7 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
     """A door's table, which records the author of each write it commits (ADR 0187)."""
     return DoorTable(
         ns,
-        table_claims.judged_claims(settings, database),
+        table_claims.claims_of(settings, database),
         resolved,
         judge=declared_base_judge(settings, database),
         file_commit=door_commit_filer(settings),
@@ -530,7 +534,7 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
 def door_commit_filer(settings: Settings) -> table_claims.CommitFiler | None:
     """What a door files a commit it is about to make with (`catalog.services.table_claims.commit_filer`); ``None`` where
     the commit reconciler's timer is off, since nothing would read an entry or remove it."""
-    return table_claims.commit_filer(table_claims.claim_store(settings)) if settings.commit_reconcile_period_seconds else None
+    return table_claims.commit_filer(table_claims.control_root(settings)) if settings.commit_reconcile_period_seconds else None
 
 
 DoorTableDep = Annotated[DoorTable, Depends(get_door_table)]
@@ -671,12 +675,12 @@ class ObjectUuids:
             return None
 
     async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids:
-        """A table's uuid and its namespace's: ``uuid`` when the door resolved one, else the claim at ``location``, else the name's."""
+        """A table's uuid and its namespace's: ``uuid`` when the door resolved one, else the row at ``location``, else the name's."""
         ns = await self._connection(segments) if segments else None
         if ns is None:
             return DatasetUuids(table_uuid=uuid)
-        claims = table_claims.claim_store(self._settings)
-        table_uuid = uuid or await run_in_threadpool(partial(object_uuids.table_uuid, ns, claims, segments, location=location))
+        database = await get_database(self._request)
+        table_uuid = uuid or await run_in_threadpool(partial(object_uuids.table_uuid, ns, database, segments, location=location))
         return DatasetUuids(table_uuid=table_uuid, namespace_uuid=await self._namespace_uuid(segments[:-1], ns=ns))
 
     async def _namespace_uuid(self, segments: list[str], *, ns: LanceNamespace) -> str | None:
@@ -703,7 +707,7 @@ class ObjectUuids:
         if ns is None:
             return None
         try:
-            resolved = await run_in_threadpool(table_claims.resolve, ns, table_claims.claim_store(self._settings), segments)
+            resolved = await run_in_threadpool(table_claims.resolve, ns, await get_database(self._request), segments)
         except BaseException as exc:  # noqa: BLE001 — an unresolved input is an incarnation the event goes without, a native panic too
             if not is_fault(exc):
                 raise

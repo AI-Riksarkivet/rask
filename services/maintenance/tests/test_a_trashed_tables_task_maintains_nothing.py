@@ -27,7 +27,7 @@ from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
-from lakehouse.records import location_claims, maintenance_due
+from lakehouse.records import maintenance_due
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
@@ -53,12 +53,11 @@ def settings(tmp_path: Path) -> MaintenanceSettings:
     return MaintenanceSettings(MAINTENANCE_CONTROL_ROOT=str(control), MAINTENANCE_POLICY_ROOT=str(control))
 
 
-def _governed(uri: str, table: str, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch) -> TableTask:
-    """The task of the table ``uri`` holds, its claim taken as a catalog door takes one and its row named in the
-    ``__manifest`` the pass reads."""
+def _governed(uri: str, table: str, database_url: str, monkeypatch: pytest.MonkeyPatch) -> TableTask:
+    """The task of the table ``uri`` holds, its row in the catalog's database as a catalog door leaves one and its name in
+    the ``__manifest`` the pass reads."""
     uuid = str(uuid4())
-    claims = location_claims.ClaimStore(control_root=settings.resolved_control_root, storage_options={})
-    location_claims.take(claims, normalise(uri), table, segments=table.split("$"), is_gone=lambda _claim: False, uuid=uuid)
+    seeding.put_table(database_url, uuid, name=table, location=normalise(uri))
     named = TableIds(by_location={normalise(uri): table}, namespace_uuids={"db": str(uuid4())})
     monkeypatch.setattr(table_pass, "table_ids_of", lambda *_a, **_k: named)
     return TableTask(uuid=uuid, location=uri)
@@ -91,7 +90,7 @@ def test_a_trashed_tables_task_touches_nothing(
     """THE ACCEPTANCE CRITERION: the dropped table, and its branch, are left alone."""
     dropped = _dataset(tmp_path / "dropped.lance")
     lance.dataset(dropped).create_branch("backfill")
-    trashed = _governed(dropped, "db$dropped", settings, monkeypatch)
+    trashed = _governed(dropped, "db$dropped", catalog_database.url, monkeypatch)
     dropped_at = datetime.now(UTC) - (timedelta(days=30) if past_its_deadline else timedelta(0))
     seeding.put_trash(catalog_database.url, trashed.uuid, name="db$dropped", location=dropped, dropped_at=dropped_at, deadline=dropped_at + timedelta(days=7))
     versions = [version["version"] for version in lance.dataset(dropped).versions()]
@@ -102,29 +101,13 @@ def test_a_trashed_tables_task_touches_nothing(
     assert [version["version"] for version in lance.dataset(dropped).versions()] == versions
 
 
-def test_an_unreadable_trash_raises_so_the_task_is_retried(
-    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
-) -> None:
-    """Fail toward NOT reclaiming, as the policy registry does: whether the table is in the trash decides whether it may
-    be touched, so a read that cannot answer decides nothing, and the worker delivers the task again."""
-    task = _governed(_dataset(tmp_path / "live.lance"), "db$live", settings, monkeypatch)
-
-    def _unreachable(*_a: object, **_k: object) -> bool:
-        raise OSError("control root unreachable")
-
-    monkeypatch.setattr(table_pass.trash, "keeps", _unreachable)
-
-    with pytest.raises(OSError, match="control root unreachable"):
-        run_table_pass(task, settings, database=maintenance_database)
-
-
 def test_a_task_naming_a_table_at_anothers_location_leaves_that_tables_due_record(
-    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
+    tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
     """A task's location is its announcer's word: one that names a table at a place another table holds says nothing of
     whether that table is gone, so its due record stands for its own pass to refresh."""
-    standing = _governed(_dataset(tmp_path / "standing.lance"), "db$standing", settings, monkeypatch)
-    elsewhere = _governed(_dataset(tmp_path / "elsewhere.lance"), "db$elsewhere", settings, monkeypatch)
+    standing = _governed(_dataset(tmp_path / "standing.lance"), "db$standing", catalog_database.url, monkeypatch)
+    elsewhere = _governed(_dataset(tmp_path / "elsewhere.lance"), "db$elsewhere", catalog_database.url, monkeypatch)
     control = str(settings.resolved_control_root)
     due = maintenance_due.DueRecord(table="db$standing", uuid=standing.uuid, location=standing.location, version=2, evaluated_at=datetime.now(UTC))
     maintenance_due.write_due(control, StorageOptions(), due)

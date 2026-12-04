@@ -45,7 +45,7 @@ from moto.sts.models import sts_backends
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities, history_fences, location_claims
+from lakehouse.records import file_identities, history_fences
 from lakehouse.records.record_store import record_key
 from tests import seeding
 from tests.iam_verdict import permits
@@ -275,23 +275,22 @@ def _emptied_before_its_release(estate: _Estate, monkeypatch: pytest.MonkeyPatch
 
 
 def _filed_at(estate: _Estate, uuid: str, location: str) -> None:
-    """Hold the row ``uuid`` names as one naming ``location``, its drop otherwise as it was."""
-    row = _row(estate, uuid)
-    seeding.put_trash(estate.database_url, uuid, name=row["dropped_as"], dropped_at=row["dropped_at"], deadline=row["deadline"], location=location)
+    """Hold the trash record ``uuid`` names as one naming ``location``, its row and its drop otherwise as they were."""
+    seeding.refile_trash(estate.database_url, uuid, location=location)
 
 
 def _short_of_its_deadline(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
     return _dropped(estate, monkeypatch, grace_days="1")[0]
 
 
-def _at_a_place_another_table_claims(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
+def _at_a_place_another_tables_row_holds(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
     uuid, _ = _due(estate, monkeypatch)
     _, kept = _dropped(estate, monkeypatch, grace_days="1", name="kept")
     _filed_at(estate, uuid, kept)
     return uuid
 
 
-def _at_a_place_no_table_claims(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
+def _at_a_place_no_row_holds(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
     uuid, _ = _due(estate, monkeypatch)
     _filed_at(estate, uuid, f"s3://{estate.bucket}/db-unclaimed")
     return uuid
@@ -302,8 +301,8 @@ def _at_a_place_no_table_claims(estate: _Estate, monkeypatch: pytest.MonkeyPatch
     [
         pytest.param("POST /credentials", _short_of_its_deadline, id="session-short-of-its-deadline"),
         pytest.param("POST /credentials", _past_its_deadline, id="session-before-its-release"),
-        pytest.param("POST /credentials", _at_a_place_another_table_claims, id="session-at-another-tables-place"),
-        pytest.param("POST /credentials", _at_a_place_no_table_claims, id="session-at-an-unclaimed-place"),
+        pytest.param("POST /credentials", _at_a_place_another_tables_row_holds, id="session-at-another-tables-place"),
+        pytest.param("POST /credentials", _at_a_place_no_row_holds, id="session-at-an-unclaimed-place"),
         pytest.param("POST /release", _short_of_its_deadline, id="release-short-of-its-deadline"),
         pytest.param("DELETE ", _short_of_its_deadline, id="end-with-its-bytes"),
         pytest.param("DELETE ", _emptied_before_its_release, id="end-before-its-release"),
@@ -315,9 +314,9 @@ def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
     """[[XC-084]] Maintenance ends the trash only through the catalog's doors, which judge each record on what no session
     can write: a drop still recoverable is neither released nor vended a session, a drop past its deadline is vended
     nothing and ended only once released (the release that tells each person who loses access comes first), a drop's
-    place must be the one its claim keeps for its own uuid (so no row names its way to another table's bytes, trashed
-    or held), and a drop is ended only once its place holds nothing. Each refusal is counted on the row, as maintenance's
-    own are."""
+    place must be the one its own row holds (so no record names its way to another table's bytes, trashed or held),
+    and a drop is ended only once its place holds nothing. Each refusal is counted on the row, as maintenance's own
+    are."""
     uuid = arrange(estate, monkeypatch)
     method, _, act = door.partition(" ")
 
@@ -359,16 +358,14 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
 
 def test_the_catalog_ends_a_trash_record_whose_place_holds_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """[[XC-084]] Once a released record's place holds no byte, the catalog ends it under its own identity: the record
-    goes, and the claim it kept on its place is released, so the place is free again."""
+    goes with the row that held its place, so the place is free again."""
     uuid, location = _released(estate, monkeypatch)
     for key in [o["Key"] for o in estate.s3.list_objects_v2(Bucket=estate.bucket, Prefix=f"{_within(location, estate.bucket)}/").get("Contents", [])]:
         estate.s3.delete_object(Bucket=estate.bucket, Key=key)
 
     ended = estate.client.delete(f"/management/v1/trash/table/{uuid}")
 
-    kept = seeding.read_trash(estate.database_url, uuid)
-    claim = json.loads(estate.s3.get_object(Bucket=estate.bucket, Key=location_claims.claim_key(location))["Body"].read())
-    assert (ended.status_code, kept, claim["uuid"], claim["released_at"] is not None) == (200, None, uuid, True), ended.text
+    assert (ended.status_code, seeding.read_trash(estate.database_url, uuid), seeding.table_at(estate.database_url, location)) == (200, None, None), ended.text
 
 
 #: A final manifest, in either naming scheme: what only the catalog's finalize may write.

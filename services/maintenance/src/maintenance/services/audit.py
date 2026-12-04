@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
-from lakehouse.records import location_claims, trash
+from lakehouse.records import table_rows, trash
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.commit_records import is_canonical_uuid
 from maintenance.core.config import MaintenanceCatalogDoor, MaintenanceSettings, MaintenanceStore
@@ -42,7 +42,7 @@ from maintenance.services.credentials import (
     grant_census,
     reclaim_idempotency_keys,
 )
-from maintenance.services.naming import claim_store, claimed_location
+from maintenance.services.naming import claimed_location
 from maintenance.services.orphan_check import FLOOR
 from maintenance.services.purge import held_by, purge_expired_trash, refusal_log_entry
 from maintenance.services.queue import QueueUnreachableError, TaskQueue
@@ -226,7 +226,9 @@ async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconci
         end_trash(record.kind, record.uuid, settings)
 
     options = settings.storage_options()
-    probe = partial(held_by, storage_options=options, registry=BaseRegistry(control_root=settings.resolved_control_root, storage_options=options))
+    probe = partial(
+        held_by, storage_options=options, registry=BaseRegistry(control_root=settings.resolved_control_root, storage_options=options), database=database
+    )
     swept = await run_in_threadpool(sweep_tombstones, settings, report=report, probe=probe, delete=_clear)
     payload["tombstone_sweep"] = swept.model_dump(mode="json")
     if swept.swept or swept.refused or swept.failed:
@@ -332,7 +334,7 @@ async def _queue_what_holds_nothing(settings: MaintenanceSettings, queue: TaskQu
     behind (measured, :meth:`TaskQueue.held`), so a table whose pass ran and scheduled nothing is found here too.
 
     The tables and the trash are the drift report's own reads of this run (``sources``), so the audit reads each claim
-    once; only where the report could not read them all are the claims and the trash read here.
+    once; only where the report could not read them all are the tables' rows and the trash read here.
 
     A table's first check is held by its first pass, and each check holds its next, so a table found here lost its
     check's schedule, or predates the checks. Its check is held a jittered time within the floor rather than queued at
@@ -342,7 +344,8 @@ async def _queue_what_holds_nothing(settings: MaintenanceSettings, queue: TaskQu
     """
     tables = sources.live_tables()
     if tables is None:
-        tables = await run_in_threadpool(_held_tables, settings)
+        async with database.reading() as session:
+            tables = _held_tables(settings, await table_rows.every_table(session))
     records = sources.trash if sources.trash is not None and not sources.trash_error else None
     if records is None:
         async with database.reading() as session:
@@ -401,7 +404,6 @@ async def _queued(
             yield "trash"
 
 
-def _held_tables(settings: MaintenanceStore) -> dict[str, str]:
-    """Each table's location by its uuid, off every held claim, as an announcement names it (:func:`claimed_location`)."""
-    claims = claim_store(settings)
-    return {claim.uuid: claimed_location(settings.resolved_control_root, claim) for claim in location_claims.held_claims(claims) if claim.uuid is not None}
+def _held_tables(settings: MaintenanceStore, rows: list[table_rows.TableRow]) -> dict[str, str]:
+    """Each table's location by its uuid, off every table's row, as an announcement names it (:func:`claimed_location`)."""
+    return {row.uuid: claimed_location(settings.resolved_control_root, row) for row in rows}

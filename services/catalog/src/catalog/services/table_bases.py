@@ -14,10 +14,10 @@ table registered at ``.`` is vended ``<bucket>/*`` and one at ``_bases`` is vend
 
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 from uuid import UUID
 
 import pyarrow as pa
-import pyarrow.fs as pafs
 from lance_namespace import (
     ConcurrentModificationError,
     DescribeTableRequest,
@@ -29,39 +29,28 @@ from lance_namespace import (
     PermissionDeniedError,
     UnsupportedOperationError,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from catalog.core import blobs, formats, native
 from catalog.core.base_judge import BaseJudge, GovernedStorage
-from catalog.core.config import shared_lance_session
 from catalog.core.identifiers import is_spelled_as_a_uuid
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
 from catalog.core.vending import IAM_POLICY_SYNTAX
 from catalog.services import clone_ending_records, provenance
+from catalog.services import table_rows as catalog_rows
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.base_refs import decoded_segments, location_in_store, location_within, names_a_location, normalise, store_of
 from lakehouse.lancekit.features import FLAG_MIXED_DATA_FILE_VERSIONS, BasePathRef
-from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import base_registry, clone_sources, control_prefixes, location_claims
+from lakehouse.records import base_registry, clone_sources, table_rows
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import HistoryFencedError
 from lakehouse.storage import conditional_records
-from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
-
-#: The spec's object index on a ``dir`` root (``<root>/__manifest``): one row per namespace and table,
-#: and for a table its ``location`` relative to the root (lh279 s1). The only location index the
-#: exclusivity rule needs.
-_MANIFEST_DIR = control_prefixes.NAMESPACE_INDEX
-_TABLE_ROW = "table"
-
-#: Rows a namespace root's manifest can hold for one location are the registering table's own and,
-#: if the rule is being broken, somebody else's.
-_ONE_TABLE = 1
 
 
 def create_entries(external_blob_bases: Sequence[str], data_bases: Sequence[tuple[str, str]]) -> list[base_registry.RecordedBase]:
@@ -155,7 +144,7 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
       the credential to sibling objects and ``${`` as a policy variable it substitutes
       (:data:`catalog.core.vending.IAM_POLICY_SYNTAX`, [[LH-437]], [[LH-526]]);
     - no segment may begin with ``_`` once decoded: every control-root prefix does (``_bases``,
-      ``_locations``, ``_trash``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
+      ``_policies``, ``_trash``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
       every vend without anyone remembering to list it. Judged decoded, so a ``%5F`` is refused on this
       door's own word rather than on the backend re-encoding it;
     - its first segment, the directory directly under the namespace root, may not be spelled as a uuid once decoded
@@ -204,27 +193,6 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
     return relative
 
 
-def _manifest_table_locations(root: str, storage_options: StorageOptions) -> list[str]:
-    """Every table location the namespace root's ``__manifest`` records, normalised and absolute."""
-    fs, base = fs_and_base(root, storage_options)
-    if fs.get_file_info(f"{base}/{_MANIFEST_DIR}/_versions").type != pafs.FileType.Directory:
-        return []
-    manifest = open_dataset(f"{root.rstrip('/')}/{_MANIFEST_DIR}", storage_options=storage_options.in_clear(), session=shared_lance_session())
-    rows = manifest.to_table(columns=["object_type", "location"])
-    locations: list[str] = []
-    for kind, stored in zip(rows.column("object_type").to_pylist(), rows.column("location").to_pylist(), strict=True):
-        if kind != _TABLE_ROW or stored is None:
-            continue
-        text = str(stored).strip()
-        if "://" in text:
-            locations.append(normalise(text))
-        elif text.strip("/") in ("", "."):
-            locations.append(normalise(root))
-        else:
-            locations.append(normalise(f"{root.rstrip('/')}/{text.strip('/')}"))
-    return locations
-
-
 def occupied_location_refusal(relative: str) -> InvalidInputError:
     """The refusal of a register at a location another table resolves to or holds.
 
@@ -232,32 +200,6 @@ def occupied_location_refusal(relative: str) -> InvalidInputError:
     two answered, and neither names the other table: the caller may hold no grant on it ([[LH-436]]).
     """
     return InvalidInputError(f"register location {relative!r} equals, contains or sits under another table's location")
-
-
-def require_exclusive_location(root: str, relative: str, storage_options: StorageOptions) -> None:
-    """Refuse a registered location that equals, contains or sits under another registered table's.
-
-    Asked AFTER the backend has recorded this registration, and that order is the concurrency answer:
-    the manifest commits are serialised by the store, so of two registrations that overlap, the later
-    one always reads the earlier one's row and refuses. Asked before, both could read a manifest
-    holding neither and both succeed.
-
-    Raises:
-        InvalidInputError: Another table's location overlaps this one.
-        ServiceUnavailableError: The store did not answer the manifest's read, so nothing was judged.
-        InternalError: The manifest is there and could not be read, so nothing was judged.
-    """
-    mine = normalise(f"{root.rstrip('/')}/{relative}")
-    try:
-        locations = _manifest_table_locations(root, storage_options)
-    except Exception as exc:
-        log.warning("register_manifest_unreadable", extra={"root": root, "error": str(exc)[:300]})
-        raise store_refusal(exc, reading="reading the namespace's object index", so="the registered location was not judged") from exc
-    same = sum(1 for location in locations if location == mine)
-    overlapping = [location for location in locations if location != mine and (location_within(location, mine) or location_within(mine, location))]
-    if same > _ONE_TABLE or overlapping:
-        log.warning("register_refused_overlapping_location", extra={"location": mine, "overlaps": overlapping[:5], "same": same})
-        raise occupied_location_refusal(relative)
 
 
 class CloneAdmission(BaseModel):
@@ -357,22 +299,17 @@ def _pins_a_table(entry: base_registry.RecordedBase) -> bool:
 
 
 def _governed_source(pin: _Pin, context: RegistrationContext) -> clone_sources.CloneSource | None:
-    """The table the catalog governs at the source root ``pin`` names, as the clone reads it, or ``None`` when no claim
+    """The table the catalog governs at the source root ``pin`` names, as the clone reads it, or ``None`` when no row
     holds it.
 
     Raises:
-        ServiceUnavailableError: The store did not answer the claim's read.
-        InternalError: The claim could not be read otherwise: the store refused the read, or what it holds is no claim.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    claims = location_claims.ClaimStore(control_root=context.registry.control_root, storage_options=context.registry.storage_options)
-    try:
-        held = location_claims.holder(claims, pin.ref.path)
-    except (ValueError, OSError) as exc:
-        raise store_refusal(exc, reading="reading the claim of a clone's source", so="the clone was not judged") from exc
-    if held is None or held.uuid is None:
+    held = context.database.read_blocking(partial(table_rows.at_path, location=pin.ref.path))
+    if held is None:
         return None
     return clone_sources.CloneSource(
-        location=pin.ref.path, table_uuid=held.uuid, table=held.table, segments=held.segments, version=pin.version, branch=pin.branch
+        location=pin.ref.path, table_uuid=held.uuid, table=held.name, segments=held.segments, version=pin.version, branch=pin.branch
     )
 
 
@@ -544,6 +481,9 @@ def _beneath_an_approved_base(path: str, data_allowlist: Sequence[str]) -> bool:
 class RegistrationContext(BaseModel):
     """What the register door judges a registration against, resolved once per request."""
 
+    # A pool is no pydantic type; what the door was handed is what the rows are read through.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     #: The namespace root the backend resolved the relative location against.
     root: str
     #: Where the base records live.
@@ -556,6 +496,8 @@ class RegistrationContext(BaseModel):
     governed: GovernedStorage | None = None
     #: The registering table's canonical id: the holder of the data directories it is admitted with ([[LH-252]]).
     holder: str
+    #: Where each table's row, and the data directories it holds, are read and claimed.
+    database: SkipValidation[Database]
 
 
 class RegistrationVerdict(BaseModel):
@@ -587,12 +529,12 @@ class Admitted(BaseModel):
     ending: clone_ending_records.CloneEnding | None = None
 
 
-def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: list[str], *, relative: str, context: RegistrationContext) -> RegistrationVerdict:
+def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: list[str], *, context: RegistrationContext) -> RegistrationVerdict:
     """Judge the dataset a registration just attached ([[LH-279]]); it writes nothing.
 
-    In order: the location the backend RESOLVED, under the root of the table's own warehouse; no other
-    registered table may overlap it (:func:`require_exclusive_location`, asked after the
-    registration so a concurrent overlap is caught by whichever lands second); the dataset must not carry
+    In order: the location the backend RESOLVED, under the root of the table's own warehouse, which the table's row
+    already holds alone (no other table's row equals, contains or sits beneath it, :func:`catalog.services.table_rows.claim`);
+    the dataset must not carry
     reader flag 256, must have stable row ids and must carry no ``lance.compaction.*`` config ([[LH-538]]); and every base it declares must be its own, configured, approved, already recorded,
     or a source it reads through as a shallow clone (:func:`entries_for_registration`, :func:`admit_clone`). The door
     then asks the caller's read on each clone source and admits it (:func:`admit_registered_table`), so a refused
@@ -607,16 +549,14 @@ def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: lis
     absent and registers unjudged.
 
     Raises:
-        InvalidInputError: Another table overlaps the location, the dataset mixes data file versions, it
-            has no stable row ids, it carries compaction config, or it declares a base nothing sanctions.
-        ServiceUnavailableError: The store did not answer a read of the location, the object index or the record, so
-            nothing was judged.
+        InvalidInputError: The dataset mixes data file versions, it has no stable row ids, it carries compaction
+            config, or it declares a base nothing sanctions.
+        ServiceUnavailableError: The store did not answer a read of the location or the record, so nothing was judged.
         InternalError: One of them is there and could not be read, or the backend describes no location for the
             table it just registered, so nothing was judged.
     """
     table = fga_ids.canonical_object_id(segments)
     location = _registered_location(ns, segments, table=table)
-    require_exclusive_location(context.root, relative, so)
     try:
         facts = registered_dataset_facts(location, so)
     except Exception as exc:
@@ -690,9 +630,7 @@ def _refuse_an_unservable_dataset(facts: RegisteredDataset, *, table: str, locat
         raise InvalidInputError(f"the dataset at {location!r} cannot be registered: {facts.index_overlap.describe()}")
 
 
-def admit_registered_table(
-    so: StorageOptions, *, segments: list[str], verdict: RegistrationVerdict, clone_uuid: str, context: RegistrationContext, database: Database
-) -> Admitted:
+def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, clone_uuid: str, context: RegistrationContext) -> Admitted:
     """Write what a judged registration is admitted with: each clone source's tag, the data directories, the record, and
     a clone's links to the tables it reads through.
 
@@ -703,9 +641,9 @@ def admit_registered_table(
     is undone when a later step fails, and :func:`release_admitted` undoes it for the door's own undo; an undo that
     cannot release everything leaves the ending standing and answers the failure that stopped the registration.
 
-    A clone holds its sources' rows, so each source is a table it was written from, confirmed as a link on ``database``
-    (ADR 0231) before the clone is admitted: a registration whose process dies part-way leaves a link and never an admitted
-    clone without one. A link is never deleted, so one refused after it leaves it, naming a table that may never stand:
+    A clone holds its sources' rows, so each source is a table it was written from, confirmed as a link on the context's
+    database (ADR 0231) before the clone is admitted: a registration whose process dies part-way leaves a link and never
+    an admitted clone without one. A link is never deleted, so one refused after it leaves it, naming a table that may never stand:
     a superset is the safe direction for an erasure. Called on a worker thread, whose request's loop writes the links.
 
     Raises:
@@ -721,13 +659,12 @@ def admit_registered_table(
         for source in verdict.sources:
             _tag(source, clone_location=verdict.location, so=so, context=context)
             admitted.tagged.append(source.location)
-        claimant = location_claims.DirectoryClaimant(uuid=clone_uuid, root=verdict.location, table=context.holder, segments=segments)
-        admitted.directories = claim_registered_directories(context.registry, verdict.entries, claimant)
+        admitted.directories = claim_registered_directories(context, verdict.entries, table_uuid=clone_uuid)
         admitted.claim = base_registry.claim_bases(context.registry, verdict.location, verdict.entries) if verdict.holds_dataset else None
         if verdict.sources:
             clone = provenance.SeenTable(uuid=UUID(clone_uuid), name=context.holder, location=verdict.location)
             sources = [provenance.SeenTable(uuid=UUID(source.table_uuid), name=source.table, location=source.location) for source in verdict.sources]
-            provenance.link_clone_from_thread(database, clone=clone, sources=sources)
+            provenance.link_clone_from_thread(context.database, clone=clone, sources=sources)
     except Exception:
         try:
             release_admitted(admitted, clone_location=verdict.location, so=so, context=context)
@@ -749,7 +686,7 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
         ServiceUnavailableError: The store did not answer the filing; the registration refuses before any tag is taken.
         InternalError: The ending could not be filed otherwise; the registration refuses before any tag is taken.
     """
-    claims = _claim_store(context)
+    claims = _control_root(context)
     intent = clone_ending_records.EndingIntent(
         location=verdict.location,
         table=context.holder,
@@ -768,8 +705,8 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
         raise store_refusal(exc, reading=f"filing the record of what {context.holder} holds as a clone", so="it was not registered") from exc
 
 
-def _claim_store(context: RegistrationContext) -> location_claims.ClaimStore:
-    return location_claims.ClaimStore(control_root=context.registry.control_root, storage_options=context.registry.storage_options)
+def _control_root(context: RegistrationContext) -> ControlRoot:
+    return ControlRoot(control_root=context.registry.control_root, storage_options=context.registry.storage_options)
 
 
 def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None:
@@ -779,7 +716,7 @@ def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None
     if admitted.ending is None:
         return
     try:
-        clone_ending_records.remove(_claim_store(context), admitted.ending)
+        clone_ending_records.remove(_control_root(context), admitted.ending)
     except OSError as exc:
         log.warning("clone_ending_left_standing", extra={"location": admitted.ending.location, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
@@ -816,7 +753,7 @@ def release_admitted(admitted: Admitted, *, clone_location: str, so: StorageOpti
     if admitted.claim is not None:
         claim = admitted.claim
         _attempt(lambda: base_registry.release_claim(context.registry, claim))
-    _attempt(lambda: base_registry.release_data_directories(context.registry, admitted.directories, uuid=admitted.uuid))
+    _attempt(lambda: context.database.write_blocking(partial(catalog_rows.remove_directories, table_uuid=admitted.uuid, directories=admitted.directories)))
     for source in admitted.tagged:
         _attempt(lambda source=source: clone_sources.release(source, clone_location=clone_location, storage_options=so))
     if failures:
@@ -824,24 +761,23 @@ def release_admitted(admitted: Admitted, *, clone_location: str, so: StorageOpti
     settle_admitted(admitted, context=context)
 
 
-def claim_registered_directories(
-    registry: base_registry.BaseRegistry, entries: Sequence[base_registry.RecordedBase], claimant: location_claims.DirectoryClaimant
-) -> list[str]:
-    """Claim each admitted data directory for ``claimant``, refusing one another table holds ([[LH-252]]): one that
-    stands, a table the trash keeps for its undrop included, whatever name it is called by ([[LH-575]]).
+def claim_registered_directories(context: RegistrationContext, entries: Sequence[base_registry.RecordedBase], *, table_uuid: str) -> list[str]:
+    """Claim each admitted data directory for the table ``table_uuid``, refusing one another table holds ([[LH-252]]):
+    one that stands, a table the trash keeps for its undrop included, whatever name it is called by ([[LH-575]]). The
+    directories claimed.
 
     Raises:
-        InvalidInputError: Another table holds one of the directories — a registration declaring it would
-            read that table's fragments and be vended GET on them.
+        InvalidInputError: Another table holds one of the directories, or a location containing one or beneath one — a
+            registration declaring it would read that table's fragments and be vended GET on them.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
+    directories = [entry.path for entry in entries if entry.role is base_registry.BaseRole.DATA]
     try:
-        return base_registry.claim_data_directories(registry, entries, claimant)
-    except location_claims.LocationHeldError as held:
-        log.warning(
-            "register_refused_held_data_directory",
-            extra={"table": claimant.table, "directory": held.claim.location, "holder": held.claim.uuid},
-        )
+        context.database.write_blocking(partial(catalog_rows.add_directories, table_uuid=table_uuid, directories=directories))
+    except catalog_rows.LocationHeldError as held:
+        log.warning("register_refused_held_data_directory", extra={"table": context.holder, "directory": held.path, "holder": held.holder})
         raise InvalidInputError(
-            f"the dataset declares the data directory {held.claim.location!r}, which another table holds; a table's data "
+            f"the dataset declares the data directory {held.path!r}, which another table holds; a table's data "
             "directory is its own, so the catalog does not admit a second table reading through it"
         ) from None
+    return directories

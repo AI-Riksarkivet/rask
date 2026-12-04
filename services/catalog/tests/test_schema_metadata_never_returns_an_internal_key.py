@@ -21,7 +21,7 @@ from catalog.services.table_claims import DoorTable
 from catalog.services.tables import creation, schema
 from lakehouse.database import Database
 from lakehouse.records import base_registry
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged_at
 
@@ -51,7 +51,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         holder="$".join(TABLE_ID),
     )
     schema.update_schema_metadata(
-        door_table(namespace, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool),
+        door_table(namespace, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool),
         StorageOptions(),
         {INTERNAL: "r-123"},
         transaction_properties=STAMP,
@@ -62,7 +62,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
+    return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_the_write_answers_the_map_without_the_internal_key(table: DoorTable) -> None:

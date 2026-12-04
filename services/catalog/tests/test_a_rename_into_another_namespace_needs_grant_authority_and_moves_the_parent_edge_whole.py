@@ -11,13 +11,14 @@ own ([[LH-235]]):
   refused 400 and changes nothing;
 - a rename that keeps its namespace asks on it what a create asks there;
 - however a rename into another namespace ends, the table inherits from the namespace it is named in, and is named a
-  child of no other. Its parent edge moves while the rename holds the table's location claim, in one write and before
+  child of no other. Its parent edge moves while the rename owes its step on the table's row, in one write and before
   the name, and its ``child`` edge follows once the name is registered: a rename that is undone, by its backend or by
   an OpenFGA that loses an answer or stops answering, puts the edge back; a table between its two names is ended by
-  neither namespace's removal; a rename that loses the claim moves nothing, whichever rename won it; a move that went
-  no further, its rename dead as it reached the backend, is finished by asking again, and so is the move of a table
+  neither namespace's removal; a rename refused at the table's row, another having landed since it resolved the table,
+  moves nothing, whichever rename landed; a move that went no further, its rename dead as it reached the backend, is
+  withdrawn by the catalog's timer once its lease is out and finished by asking again, and so is the move of a table
   left inheriting from both namespaces; and a rival rename landed as this one arrives moves nothing, since the
-  rename holds the claim until the table's edges are whole ([[LH-586]]);
+  rename owes its step until the table's edges are whole ([[LH-586]]);
 - a door that finds the table standing under the name it is asked for writes no tuple: a registration made again is
   refused, and a create that keeps the table, or its owner's Overwrite, links no table, so none puts the readers of the
   namespace a rename left back on it, and a create that loses the race to the name keeps the winner's table and owns
@@ -32,7 +33,6 @@ inheriting from both namespaces, and one inheriting from none.
 
 import asyncio
 from collections.abc import Callable
-from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -47,8 +47,10 @@ from lance_namespace.errors import ErrorCode
 from openfga_sdk import OpenFgaClient
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
-from lakehouse.records import location_claims
+from tests import seeding
+from tests.app_state import app_of
 from tests.governed_catalog import ROWS
+from tests.postgres_server import PostgresDatabase
 
 
 class _RivalBefore:
@@ -183,6 +185,7 @@ class _Scene(NamedTuple):
     estate: Any
     monkeypatch: pytest.MonkeyPatch
     table: str
+    database_url: str
 
     def space(self, name: str) -> str:
         """The object namespace ``name``'s grants are held by."""
@@ -219,20 +222,21 @@ def _the_backend_does_not_detach_the_source(scene: _Scene) -> None:
     _land_before(scene, "deregister_table", _unanswered)
 
 
-def _a_rival_rename_takes_the_claim_first(scene: _Scene, *, into: str) -> None:
+def _a_rival_rename_lands_before_its_step_is_owed(scene: _Scene, *, into: str) -> None:
     from catalog.services import table_claims
 
-    hand_over, pending = table_claims.hand_over, [True]
+    mark, pending = table_claims.mark, [True]
 
     def _after_the_rival(*args: Any, **kwargs: Any) -> object:
-        # Disarmed before the rival sends anything: its own rename hands the claim over through this too.
+        # The rival renames the table after this rename resolved it and before it owes its step on the table's row.
+        # Disarmed before the rival sends anything, since its own rename owes its step through this too.
         if pending:
             pending.clear()
             moved = _move(scene.estate, "lance_catalog$open$t", into, name="u")
             assert moved.status_code == 200, moved.text
-        return hand_over(*args, **kwargs)
+        return mark(*args, **kwargs)
 
-    scene.monkeypatch.setattr(table_claims, "hand_over", _after_the_rival)
+    scene.monkeypatch.setattr(table_claims, "mark", _after_the_rival)
 
 
 def _answering(scene: _Scene, write: Callable[[Callable[..., Any], Any], Any]) -> None:
@@ -279,7 +283,7 @@ def _a_rival_rename_lands_as_it_arrives(scene: _Scene) -> None:
 
     async def _rival_before_the_arrival(send: Callable[[], Any], body: Any) -> object:
         # The arrival's Write names the table a child of the namespace it entered. The rival lands before it, when the
-        # name is registered and the rename still holds the claim; disarmed first, as its own rename writes through this.
+        # name is registered and the rename still owes its step; disarmed first, as its own rename writes through this.
         if pending and any((held.user, held.relation, held.object) == arriving for held in body.writes or ()):
             pending.clear()
             await asyncio.to_thread(_move, scene.estate, "lance_catalog$managed$t", "lance_catalog$third")
@@ -292,9 +296,10 @@ class _Died(BaseException):
     """The process serving a rename is gone: nothing the rename had left to do runs, as after a kill."""
 
 
-def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene) -> None:
-    """Leave ``open$t`` as a rename into ``managed`` leaves it when its process dies between moving the parent edge
-    and its first backend call: named in ``open``, inheriting from ``managed``, its claim handed to a name nothing holds."""
+def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene, *, at: str = "deregister_table") -> None:
+    """Leave ``open$t`` as a rename into ``managed`` leaves it when its process dies as it reaches the backend's ``at``:
+    inheriting from ``managed``, its rename owed on the table's row, named in ``open`` where it dies before detaching the
+    source and named nowhere where it dies before registering the destination."""
     from catalog.services.tables import rename as table_rename
 
     rename = table_rename.rename_table
@@ -311,15 +316,42 @@ def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene) -> None
             raise ServiceUnavailableError("the catalog serving the rename died") from None
 
     scene.monkeypatch.setattr(table_rename, "rename_table", _until_it_dies)
-    _land_before(scene, "deregister_table", _die)
+    _land_before(scene, at, _die)
     died = _move(scene.estate, "lance_catalog$open$t", "lance_catalog$managed")
     assert died.status_code == 503, died.text
 
 
 def _an_earlier_rename_moved_the_parent_edge_and_went_no_further(scene: _Scene) -> None:
     _a_rename_into_managed_dies_as_it_reaches_the_backend(scene)
-    # The dead rename's claim names a table that never came to be, and every door waits its lease out.
-    scene.monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
+    # The dead rename's step is owed on the table's row, so every change of its name waits for the catalog's timer, which
+    # settles it once the lease a request runs for is out: the source still resolves, so the rename is withdrawn.
+    from catalog.api import owed_steps
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+    from catalog.services.request_lease import LEASE
+
+    (owed,) = seeding.owed_tables(scene.database_url)
+    seeding.age_table_step(scene.database_url, owed, by=2 * LEASE)
+    client = scene.estate.client
+    assert client.portal is not None
+    client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings()))
+
+
+def _an_earlier_rename_detached_its_source_and_went_no_further(scene: _Scene) -> None:
+    _a_rename_into_managed_dies_as_it_reaches_the_backend(scene, at="register_table")
+    # Neither name resolves to the table's location once the lease is out, so the catalog's timer registers the
+    # destination there and finishes the rename: the request asking again names a table that is no longer there, which
+    # the move's check refuses as it refuses any name the mover holds nothing on.
+    from catalog.api import owed_steps
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+    from catalog.services.request_lease import LEASE
+
+    (owed,) = seeding.owed_tables(scene.database_url)
+    seeding.age_table_step(scene.database_url, owed, by=2 * LEASE)
+    client = scene.estate.client
+    assert client.portal is not None
+    assert client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings())).settled == 1
 
 
 def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
@@ -348,22 +380,22 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
             id="a-rename-whose-source-is-not-detached-puts-the-edge-back",
         ),
         pytest.param(
-            partial(_a_rival_rename_takes_the_claim_first, into="lance_catalog$managed"),
+            partial(_a_rival_rename_lands_before_its_step_is_owed, into="lance_catalog$managed"),
             (409, ErrorCode.CONCURRENT_MODIFICATION.value),
             "lance_catalog$managed$u",
             {"lance_catalog$managed"},
             {"lance_catalog$managed"},
             {"dave"},
-            id="the-rename-that-wins-the-claim-moves-the-edge-and-the-one-that-loses-it-leaves-it-there",
+            id="the-rename-that-owes-its-step-first-moves-the-edge-and-the-one-refused-leaves-it-there",
         ),
         pytest.param(
-            partial(_a_rival_rename_takes_the_claim_first, into="lance_catalog$open"),
+            partial(_a_rival_rename_lands_before_its_step_is_owed, into="lance_catalog$open"),
             (409, ErrorCode.CONCURRENT_MODIFICATION.value),
             "lance_catalog$open$u",
             {"lance_catalog$open"},
             {"lance_catalog$open"},
             {"erin"},
-            id="a-rename-that-loses-the-claim-has-moved-no-edge",
+            id="a-rename-refused-at-the-tables-row-has-moved-no-edge",
         ),
         pytest.param(
             _the_answer_to_the_move_is_lost,
@@ -391,6 +423,15 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
             {"lance_catalog$managed"},
             {"dave"},
             id="a-move-that-went-no-further-is-finished-by-asking-again",
+        ),
+        pytest.param(
+            _an_earlier_rename_detached_its_source_and_went_no_further,
+            (403, ErrorCode.PERMISSION_DENIED.value),
+            "lance_catalog$managed$t",
+            {"lance_catalog$managed"},
+            {"lance_catalog$managed"},
+            {"dave"},
+            id="a-rename-cut-after-detaching-its-source-is-finished-by-the-catalog",
         ),
         pytest.param(
             _it_inherits_from_both_namespaces,
@@ -421,20 +462,18 @@ def test_however_a_rename_into_another_namespace_ends_the_table_inherits_from_th
     parents: set[str],
     children: set[str],
     readers: set[str],
+    catalog_database: PostgresDatabase,
 ) -> None:
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-
     location = str(_create_table(estate, "lance_catalog$open$t")["location"])
-    scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"))
+    scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"), catalog_database.url)
     found(scene)
 
     answered = _move(estate, "lance_catalog$open$t", "lance_catalog$managed")
 
     assert (answered.status_code, answered.json().get("code")) == answer, answered.text
     assert _object(estate, "table", named) == scene.table, f"the table is not the one named {named}"
-    holder = location_claims.holder(table_claims.claim_store(get_settings()), location)
-    assert holder is not None and holder.table == named, f"the table's location is claimed for {holder and holder.table}, not for the name it has"
+    holder = seeding.table_at(catalog_database.url, location)
+    assert holder is not None and holder.name == named, f"the table's row holds its location under {holder and holder.name}, not the name it has"
     held = estate.store.tuples()
     assert {parent for parent, relation, child in held if relation == "parent" and child == scene.table} == {scene.space(name) for name in parents}
     assert {parent for child, relation, parent in held if relation == "child" and child == scene.table} == {scene.space(name) for name in children}
@@ -536,11 +575,12 @@ def test_a_door_that_finds_a_table_standing_grants_nothing_and_a_refused_registr
     answer: tuple[int, int | None],
     found: Callable[[_Scene], set[tuple[str, str, str]]],
     adds: Callable[[_Scene, set[tuple[str, str, str]]], set[tuple[str, str, str]]],
+    catalog_database: PostgresDatabase,
 ) -> None:
     # A registered table, since only a registered table's location can be registered again.
     lance.write_dataset(pa.ipc.open_stream(ROWS).read_all(), str(tmp_path / "held"), data_storage_version="2.2", enable_stable_row_ids=True)
     estate.ok("/v1/table/lance_catalog$open$t/register", "alice", json={"location": "held"})
-    scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"))
+    scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"), catalog_database.url)
     lacking = found(scene)
     held = estate.store.tuples()
 
@@ -631,6 +671,7 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
     rival: _Rival,
     answers: list[tuple[int, int | None]],
     cascade_answer: tuple[int, int | None],
+    catalog_database: PostgresDatabase,
 ) -> None:
     from catalog.core.config import get_settings
 
@@ -647,7 +688,7 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
         for name in listed:
             answered[name] = rival.act(estate, name)
 
-    lands(_Scene(estate, monkeypatch, listed["t"]), _act_on_both)
+    lands(_Scene(estate, monkeypatch, listed["t"], catalog_database.url), _act_on_both)
 
     dropped = _post(estate, "/v1/namespace/lance_catalog$open/drop", "alice", json={"behavior": "Cascade"})
 

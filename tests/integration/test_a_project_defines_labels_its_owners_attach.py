@@ -12,17 +12,18 @@ from pathlib import Path
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from lance_namespace import DescribeTableRequest
 
 from catalog.api.dependencies import get_control_emitter
 from catalog.core.config import get_settings
-from catalog.services import object_uuids, table_claims
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.records.warehouse_records import WarehouseRecord
-from tests import served_warehouses
+from tests import seeding, served_warehouses
 from tests.app_state import app_of
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog
+from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -43,7 +44,7 @@ def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.fixture
-def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
+def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase) -> GovernedCatalog:
     """Project ``acme`` with ``warehouse``, namespace ``sales`` holding ``orders`` and ``refunds``.
 
     alice administers the project and owns everything in it, as the doors that made it seed her; bob owns ``orders``
@@ -61,7 +62,7 @@ def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> Gov
     assert client.post(f"/v1/namespace/{SALES}/create", json={}).status_code == 200
     for table in (ORDERS, REFUNDS):
         assert client.post(f"/v1/table/{table}/create?mode=create", content=ROWS, headers=ARROW).status_code == 200
-    orders, refunds = _object(warehouse, "table", ORDERS), _object(warehouse, "table", REFUNDS)
+    orders, refunds = _table_object(warehouse, ORDERS, catalog_database.url), _table_object(warehouse, REFUNDS, catalog_database.url)
     catalog.store.write(
         (catalog.person("bob"), "owner", orders),
         (catalog.person("bob"), "member", project),
@@ -71,15 +72,14 @@ def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> Gov
     return catalog
 
 
-def _object(warehouse: WarehouseRecord, kind: str, name: str) -> str:
-    """The FGA object the catalog governs ``name`` as, read where the catalog keeps its uuid (ADR 0173 §8)."""
+def _table_object(warehouse: WarehouseRecord, name: str, database_url: str) -> str:
+    """The FGA object the catalog governs the table ``name`` as, read where the catalog keeps its uuid: the row holding
+    the location ``name`` resolves to (ADR 0173 §8)."""
     ns = served_warehouses.catalog_of(get_settings(), warehouse)
-    segments = name.split("$")
-    if kind == "namespace":
-        return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, segments))
-    table_uuid = object_uuids.table_uuid(ns, table_claims.claim_store(get_settings()), segments)
-    assert table_uuid is not None, f"table {name} carries no uuid"
-    return fga_ids.table_object(table_uuid)
+    location = ns.describe_table(DescribeTableRequest(id=name.split("$"))).location
+    held = seeding.table_at(database_url, str(location))
+    assert held is not None, f"no row holds table {name}"
+    return fga_ids.table_object(held.uuid)
 
 
 def _define(client: TestClient, body: Mapping[str, object]) -> httpx2.Response:
@@ -132,7 +132,9 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
     assert _code(client.get(f"/management/v1/projects/{PROJECT}/labels")) == (404, 4)
 
 
-def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(estate: GovernedCatalog, warehouse: WarehouseRecord) -> None:
+def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
+    estate: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase
+) -> None:
     """bob owns ``orders``: he attaches ``domain=finance``, is refused a value the label does not allow, a label the
     project does not define and a marker with a value (13), and ``refunds``, which he does not own (15). A rename keeps
     the labels, since they are kept under the table's uuid."""
@@ -156,7 +158,7 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(es
     described = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={})
     assert described.json()["labels"] == {"domain": "finance", "pii": None}
     # An owner who is no member of the project still reads what it may attach, on the object it reads.
-    estate.store.write((estate.person("erin"), "owner", _object(warehouse, "table", f"{SALES}$ledger")))
+    estate.store.write((estate.person("erin"), "owner", _table_object(warehouse, f"{SALES}$ledger", catalog_database.url)))
     estate.act_as("erin")
     offered = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["available"]
     assert sorted(d["name"] for d in offered) == ["domain", "pii"]

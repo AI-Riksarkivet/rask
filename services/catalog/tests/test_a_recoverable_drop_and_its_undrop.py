@@ -33,12 +33,10 @@ from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import Resolver
 from catalog.api.idempotency import KeyedDoor
 from catalog.core.config import Settings
-from catalog.services import table_claims
 from catalog.services.owed_control import NoControl
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_holding
@@ -89,12 +87,10 @@ def _location(segments: list[str]) -> str:
     return f"{_ROOT}/{'_'.join(segments)}.lance"
 
 
-def _stand(settings: Settings, *tables: str) -> None:
-    """Each table's location claim, recording its uuid, as the door that made the table took it."""
-    store = table_claims.claim_store(settings)
+def _stand(database_url: str, *tables: str) -> None:
+    """Each table's row holding its location under its uuid, as the door that made the table left it."""
     for canonical in tables:
-        segments = canonical.split("$")
-        location_claims.take(store, _location(segments), canonical, segments=segments, is_gone=lambda _claim: False, uuid=_uuid(canonical))
+        seeding.put_table(database_url, _uuid(canonical), name=canonical, location=_location(canonical.split("$")))
 
 
 class _RecordingNamespace:
@@ -132,11 +128,11 @@ class _RecordingNamespace:
 # ---------------------------------------------------------------- the doors (shipped handlers)
 
 
-def _resolved(settings: Settings) -> ResolvedTable:
+def _resolved(database_url: str) -> ResolvedTable:
     """The table the door's name resolved to, as the router's resolution hands it to the handler."""
-    _stand(settings, "bronze$pages")
+    _stand(database_url, "bronze$pages")
     location = _location(["bronze", "pages"])
-    return ResolvedTable(segments=["bronze", "pages"], location=location, claim=location_claims.read(table_claims.claim_store(settings), location))
+    return ResolvedTable(segments=["bronze", "pages"], location=location, claim=seeding.table_at(database_url, location))
 
 
 def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
@@ -149,7 +145,7 @@ def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
     return asyncio.run(_ran())
 
 
-def _drop_table(settings: Settings, ns: Any) -> Any:
+def _drop_table(settings: Settings, ns: Any, database_url: str) -> Any:
     from catalog.api.v1.endpoints import tables as t_ep
 
     async def _dropped() -> Any:  # noqa: ANN401 — the door's own answer
@@ -160,7 +156,7 @@ def _drop_table(settings: Settings, ns: Any) -> Any:
                 id="bronze$pages",
                 keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
                 ns=ns,  # structural stand-in, recorded not mocked
-                table=_resolved(settings),
+                table=_resolved(database_url),
                 announcer=unfiled(NoControl()),
                 so=StorageOptions(),
                 uuids=NO_OBJECT_UUIDS,
@@ -196,7 +192,7 @@ def test_purge_true_still_destroys_immediately(tmp_path: Any, catalog_database: 
             id="bronze$pages",
             keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
             ns=ns,
-            table=_resolved(settings),
+            table=_resolved(catalog_database.url),
             context=AuthzContext(client=None, settings=settings, token=None),
             announcer=unfiled(NoControl()),
             so=StorageOptions(),
@@ -233,7 +229,7 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
         )
 
 
-def test_a_recoverable_drop_keeps_the_owner_grants(tmp_path: Any) -> None:
+def test_a_recoverable_drop_keeps_the_owner_grants(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
     """Found by driving the DEPLOYED catalog, not by a unit test (these run FGA off): the drop revoked
     the table's tuples unconditionally, so after a recoverable drop the one person who needed to undrop
     it — its owner — was denied. A recoverable drop leaves an object that still exists; its grants die
@@ -248,7 +244,7 @@ def test_a_recoverable_drop_keeps_the_owner_grants(tmp_path: Any) -> None:
     original = object_grants.revoke_ownership
     object_grants.revoke_ownership = revoked
     try:
-        _drop_table(settings, ns)
+        _drop_table(settings, ns, catalog_database.url)
     finally:
         object_grants.revoke_ownership = original
     revoked.assert_not_awaited()
@@ -290,12 +286,12 @@ class _CascadableNamespace(_TrashableNamespace):
         return CreateNamespaceResponse()
 
 
-def _drop_namespace_cascade(settings: Settings, ns: Any, *, purge: bool = False) -> Any:
+def _drop_namespace_cascade(settings: Settings, ns: Any, database_url: str, *, purge: bool = False) -> Any:
     from lance_namespace import DropNamespaceRequest
 
     from catalog.api.v1.endpoints import namespaces as n_ep
 
-    _stand(settings, "bronze$pages", "bronze$inner$t2")
+    _stand(database_url, "bronze$pages", "bronze$inner$t2")
     return _with_database(
         lambda database: n_ep.drop_namespace(
             database=database,
@@ -319,7 +315,7 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     both tables, both namespaces — has a trash record undrop can act on."""
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
-    _drop_namespace_cascade(settings, ns)
+    _drop_namespace_cascade(settings, ns, catalog_database.url)
 
     assert not any(c.endswith(":cascade") for c in ns.calls), "the destructive native cascade ran despite a grace period"
     assert "deregister_table:bronze$pages" in ns.calls
@@ -349,7 +345,7 @@ def test_a_purging_cascade_removes_bottom_up_and_a_table_holding_no_data_leaves_
     """
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
-    _drop_namespace_cascade(settings, ns, purge=True)
+    _drop_namespace_cascade(settings, ns, catalog_database.url, purge=True)
     assert "drop_namespace:bronze:restrict" in ns.calls  # the root, once every child is gone
     assert not any(c.endswith(":cascade") for c in ns.calls)
     # Each table's row goes by deregister, and a residue record lives only while bytes wait for the purge ([[LH-532]]).
@@ -364,7 +360,7 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
 
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
-    _drop_namespace_cascade(settings, ns)
+    _drop_namespace_cascade(settings, ns, catalog_database.url)
     ns.calls.clear()
     root = next(row for row in seeding.trashed(catalog_database.url) if row["dropped_as"] == "bronze")
     earlier = str(uuid4())
@@ -420,7 +416,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
         )
 
 
-def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
     """The deadline the owner is racing must be visible on the namespace rung too, with the uuid an undrop names it by."""
     from catalog.api.v1.endpoints import namespaces as n_ep
 
@@ -431,6 +427,6 @@ def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: 
         return _with_database(lambda database: n_ep.namespace_tasks(id="bronze", resolver=_resolver(settings, ns, monkeypatch, database=database)))
 
     assert _tasks() == []
-    _drop_namespace_cascade(settings, ns)
+    _drop_namespace_cascade(settings, ns, catalog_database.url)
     entries = _tasks()
     assert [entry.uuid for entry in entries] == [_uuid("bronze")] and entries[0].expires_at, "the undrop deadline is invisible"

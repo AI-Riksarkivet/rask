@@ -15,7 +15,7 @@ the trash again, so a table dropped since its pass began is not reclaimed.
 
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -40,7 +40,7 @@ from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
 from maintenance.services.due import TableIds
 from maintenance.services.expiry import DatasetResult
-from maintenance.services.naming import claim_store, policy_owners
+from maintenance.services.naming import policy_owners
 from maintenance.services.plan import PlanContext
 from tests import seeding
 from tests.integration.maintenance_vend_doors import CATALOG_URL, described_by, maintain_tier_door
@@ -73,8 +73,9 @@ class _Estate:
     def versions(self) -> list[int]:
         return [int(version["version"]) for version in lance.dataset(self.location, storage_options=self.key.in_clear()).versions()]
 
-    def swept(self, policies: list[dict[str, object]] | None = None) -> DatasetResult:
-        """Maintenance's own pass over the table under ``policies``, every version but the current one reclaimable."""
+    def swept(self, policies: list[dict[str, object]] | None = None, *, location_of: Callable[[str], str] | None = None) -> DatasetResult:
+        """Maintenance's own pass over the table under ``policies``, every version but the current one reclaimable, each
+        vend answered over the location ``location_of`` gives (the catalog's describe, unless given)."""
         now = datetime.now(UTC)
         # The uuid of each row above the table, the warehouse's own among them, as its `__manifest` row holds it.
         described = {name: self.client.post(f"/v1/namespace/{name}/describe", json={}) for name in ("lance_catalog", "lance_catalog$db")}
@@ -99,10 +100,10 @@ class _Estate:
             table_ids=ids,
             context=PlanContext(policies=list(policies or []), now=now, older_than=timedelta(0)),
             table=TABLE,
-            owners=policy_owners(ids, TABLE, claims=claim_store(settings)),
+            owners=policy_owners(ids, TABLE, database=self.database),
             database=self.database,
         )
-        with maintain_tier_door(described_by(self.client)):
+        with maintain_tier_door(location_of or described_by(self.client)):
             return table_pass.maintain_dataset(self.location, readings=readings, settings=settings)
 
 
@@ -204,9 +205,14 @@ def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: 
     policy: dict[str, object] = {"kind": "table", "id": TABLE, "uuid": estate.table_uuid, "compact_enabled": True, "compact_interval_hours": 24}
     stale = maintenance_due.DueRecord(table=TABLE, uuid=estate.table_uuid, location=estate.location, version=1, evaluated_at=datetime.now(UTC))
     maintenance_due.write_due(estate.root, estate.key, stale)
-    seeding.put_trash(catalog_database.url, estate.table_uuid, name=TABLE, location=estate.location)
+    described = described_by(estate.client)
 
-    result = estate.swept([policy])
+    def _vended_then_dropped(table: str) -> str:
+        location = described(table)
+        seeding.put_trash(catalog_database.url, estate.table_uuid, name=TABLE, location=estate.location)
+        return location
+
+    result = estate.swept([policy], location_of=_vended_then_dropped)
 
     assert (result.trashed, result.error, result.old_versions_removed, estate.versions()) == (estate.table_uuid, None, 0, versions)
     stamped = maintenance_policies.read_state(estate.root, estate.key, seeding.policy(policy), table_uuid=estate.table_uuid, uri=estate.location)

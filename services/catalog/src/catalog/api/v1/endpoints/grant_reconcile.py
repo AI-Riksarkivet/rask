@@ -12,20 +12,15 @@ The router guard leaves these paths to their handlers (``rungs._RESOURCES`` name
 router's own dependency, as the decision door's is.
 """
 
-from functools import partial
-
-from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
-from lance_namespace import PermissionDeniedError
+from fastapi import APIRouter, Depends
 
 from catalog.api.authz import decisions, door_gates, object_grants
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep, get_database, namespace_for_table
-from catalog.core.config import Settings
-from catalog.services import grant_reconcile, table_claims
+from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep
+from catalog.services import grant_reconcile
 from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.maintenance_doors import GhostRevokeRequest, GhostRevokeResponse, GrantCensusResponse, TenancyRebuildRequest, TenancyRebuildResponse
-from lakehouse.records import location_claims, warehouse_records
+from lakehouse.records import warehouse_records
 
 
 async def require_can_reconcile_grants(context: AuthzContextDep) -> None:
@@ -50,40 +45,20 @@ async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCens
 
 
 @management_router.post("/ghosts/revoke")
-async def revoke_ghost_grants(*, body: GhostRevokeRequest, request: Request, context: AuthzContextDep, database: DatabaseDep) -> GhostRevokeResponse:
+async def revoke_ghost_grants(*, body: GhostRevokeRequest, context: AuthzContextDep, database: DatabaseDep) -> GhostRevokeResponse:
     """Revoke every grant on each object no registry names, as a drift report found them.
 
-    Each object is judged again on the catalog's own reads (a project or warehouse record, a held location claim, a trash
-    record) and one any of them names is refused, not revoked: a trashed table keeps its grants for its undrop, and a
-    table a held claim records keeps them while its door may be writing it or while it stands ([[LH-588]]).
+    Each object is judged again on the catalog's own reads (a project or warehouse row, a table's row) and one any of them
+    names is refused, not revoked: a table's row keeps its grants from the door that brings it into being until the table
+    ends, its time in the trash included ([[LH-588]]).
     """
-    held = await run_in_threadpool(grant_reconcile.held_table_claims, context.settings)
     answer = GhostRevokeResponse()
     for obj in dict.fromkeys(body.objects):
-        claim = held.get(obj)
-        reason = await _claim_refusal(request, context.settings, claim) if claim is not None else None
-        if reason is None:
-            reason = await grant_reconcile.ghost_refusal(database, context.settings, obj)
-        if reason is not None:
+        if (reason := await grant_reconcile.ghost_refusal(database, context.settings, obj)) is not None:
             answer.refused[obj] = reason
             continue
         answer.revoked[obj] = await object_grants.revoke_ghost_object(context, obj)
     return answer
-
-
-async def _claim_refusal(request: Request, settings: Settings, claim: location_claims.LocationClaim) -> str | None:
-    """:func:`grant_reconcile.claim_refusal` on the store's clock, asking the claim's warehouse whether its table stands.
-
-    Raises:
-        ServiceUnavailableError: The backend could not tell whether the table stands.
-    """
-    store = table_claims.judged_claims(settings, await get_database(request))
-    now = await run_in_threadpool(location_claims.store_now, store, claim.location)
-    try:
-        ns = await namespace_for_table(request, settings, claim.segments)
-    except PermissionDeniedError:
-        return "the warehouse of the table its location claim records is deactivated"
-    return await run_in_threadpool(partial(grant_reconcile.claim_refusal, claim, now=now, stands=partial(table_claims.holder_stands, ns, store, claim)))
 
 
 @management_router.post("/tenancy/rebuild")

@@ -133,12 +133,18 @@ async def change_announced(
 
 async def arm(session: AsyncSession, object_uuid: str, *, kind: Literal["table", "namespace"], by: str) -> bool:
     """Arm the protection of the ``kind`` object ``object_uuid`` names, naming ``by`` as who armed it; ``False`` where a
-    drop has marked the object, which is then in the trash and takes no protection.
+    drop has marked the object, which is then in the trash and takes no protection, or where no table's row stands.
 
     One statement, whose condition is the arming's whole judgement: a drop's mark is one statement on the same row, so of
-    an arming and a drop racing, the one the database takes first decides the other."""
-    armed = insert(GovernedObjectRow).values(object_uuid=uuid.UUID(object_uuid), kind=kind, protected=True, protected_by=by)
+    an arming and a drop racing, the one the database takes first decides the other. A table's row stands from the door
+    that made it, so its arming is an update; a namespace's row is written by the first change that needs one."""
+    key = uuid.UUID(object_uuid)
     standing = col(GovernedObjectRow.dropped_at).is_(None)
+    if kind == "table":
+        armed_row = update(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == "table", standing)
+        done = await session.exec(armed_row.values(protected=True, protected_by=by).returning(col(GovernedObjectRow.object_uuid)))
+        return done.scalars().first() is not None
+    armed = insert(GovernedObjectRow).values(object_uuid=key, kind=kind, protected=True, protected_by=by)
     done = await session.exec(
         armed.on_conflict_do_update(
             index_elements=["object_uuid"], set_={"protected": True, "protected_by": armed.excluded.protected_by}, where=standing

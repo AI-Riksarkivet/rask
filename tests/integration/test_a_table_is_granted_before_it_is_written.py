@@ -3,9 +3,9 @@
 Every ``table`` relation resolves through a direct tuple or ``from parent``, so a table holding no tuple denies every
 principal, its creator included. Create, declare and register therefore write the table's grants (its owner, and its
 ``parent`` and ``child`` edges, keyed by the uuid the door mints) before the backend write that records the table, and a
-process killed between the two leaves either the table with its grants or the grants alone. Grants alone are a ghost's,
-and the drift repair revokes them once nothing can still record a table under their uuid: no location claim does, or the
-one that does has outlived its lease with no table standing at it.
+process killed between the two leaves either the table with its grants or the grants alone. The door owes its step on the
+table's row before either write, so a kill leaves it owed: once the step has outlived the lease a request runs for, the
+catalog's timer completes a table its name names at the row's location and otherwise revokes the grants and ends the row.
 
 ONE ESTATE ON MOTO, TWO SERVICES (`catalog_and_maintenance`): the real catalog app as alice, deciding on a real OpenFGA
 store of the test's own that holds what its doors write, and the real maintenance audit with drift repair armed, asking
@@ -25,7 +25,6 @@ refuses every retry.
 
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import timedelta
 from typing import Any
 
 import lance
@@ -34,16 +33,21 @@ import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import ServiceUnavailableError
 
+from catalog.api import owed_steps
+from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services.tables import creation
+from catalog.services.request_lease import LEASE
+from catalog.services.tables import creation, registering
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed import fga_writes
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
+from tests import seeding
+from tests.app_state import app_of
 from tests.governed_catalog import StoreTuples
 from tests.integration.catalog_and_maintenance import audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
+from tests.postgres_server import PostgresDatabase
 
 
 PROJECT = "acme"
@@ -156,7 +160,11 @@ def _a_vend_and_its_undo_failing(monkeypatch: pytest.MonkeyPatch, killed: list[s
     ],
 )
 def test_a_door_killed_between_its_two_writes_leaves_no_table_without_its_grants(
-    estate: _Estate, monkeypatch: pytest.MonkeyPatch, door: Callable[[_Estate, str], None], kill: Callable[[pytest.MonkeyPatch, list[str]], None]
+    estate: _Estate,
+    monkeypatch: pytest.MonkeyPatch,
+    door: Callable[[_Estate, str], None],
+    kill: Callable[[pytest.MonkeyPatch, list[str]], None],
+    catalog_database: PostgresDatabase,
 ) -> None:
     table = f"{estate.namespace}$t"
     before = estate.tables_granted()
@@ -169,12 +177,60 @@ def test_a_door_killed_between_its_two_writes_leaves_no_table_without_its_grants
     # Its owner, its parent edge and its namespace's child edge naming it.
     assert standing is None or len(estate.store.naming([standing]).get(standing, set())) == 3, f"{table} stands holding {estate.store.naming([standing])}"
 
-    # Every claim the kill left has outlived its lease.
-    monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
+    # Every step the kill left owed has outlived its lease, and the catalog's timer settles it.
+    for owed in seeding.owed_tables(catalog_database.url):
+        seeding.age_table_step(catalog_database.url, owed, by=2 * LEASE)
+    assert estate.catalog.portal is not None
+    estate.catalog.portal.call(owed_steps.tick, Tick(app_of(estate.catalog), get_settings()))
     with catalog_doors(estate.catalog):
         audited(estate.maintenance)
 
     assert estate.tables_granted() - before == ({standing} if standing else set())
+
+
+def _before_its_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _killed(*_args: object, **_kwargs: object) -> None:
+        raise Killed
+
+    monkeypatch.setattr(registering, "admit_the_registration", _killed)
+
+
+def _once_its_admission_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = registering.record_the_admission
+
+    async def _killed(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the record's own arguments
+        await record(*args, **kwargs)
+        raise Killed
+
+    monkeypatch.setattr(registering, "record_the_admission", _killed)
+
+
+@pytest.mark.parametrize(
+    ("kill", "kept"), [pytest.param(_before_its_admission, False, id="unadmitted"), pytest.param(_once_its_admission_is_recorded, True, id="admitted")]
+)
+def test_a_register_killed_once_the_backend_recorded_it_is_completed_only_when_admitted(
+    estate: _Estate, kill: Callable[[pytest.MonkeyPatch], None], kept: bool, catalog_database: PostgresDatabase
+) -> None:
+    """A registration the backend recorded, whose process ended before its dataset was judged, is undone by the catalog's
+    timer: the name no longer resolves and nothing of it stays granted, so a dataset nobody admitted is never governed.
+    One that ended once its admission was recorded is completed: it stands with its owner and both parent edges."""
+    table = f"{estate.namespace}$t"
+    before = estate.tables_granted()
+    with pytest.MonkeyPatch.context() as killing:
+        kill(killing)
+        _register(estate, table)
+    owed = seeding.owed_tables(catalog_database.url)
+    assert len(owed) == 1, "the kill left no registration owed on the table's row"
+
+    seeding.age_table_step(catalog_database.url, owed[0], by=2 * LEASE)
+    assert estate.catalog.portal is not None
+    settled = estate.catalog.portal.call(owed_steps.tick, Tick(app_of(estate.catalog), get_settings()))
+
+    standing = estate.standing(table)
+    assert (settled.settled, standing is not None, seeding.owed_tables(catalog_database.url)) == (1, kept, [])
+    granted = estate.tables_granted() - before
+    assert granted == ({standing} if standing else set()), granted
+    assert standing is None or len(estate.store.naming([standing]).get(standing, set())) == 3, estate.store.naming([standing])
 
 
 def _create_kept(estate: _Estate, table: str) -> tuple[int, dict[str, object]]:

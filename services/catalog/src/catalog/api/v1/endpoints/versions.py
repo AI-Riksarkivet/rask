@@ -330,6 +330,7 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
             operation=commit.staged.operation,
             creates=commit.staged.creates,
             updates_existing_indices=commit.staged.updates_existing_indices,
+            database=commit.table.database,
         )
         judge = commit.table.judge
         record = await run_in_threadpool(judge.read_record, commit.location)

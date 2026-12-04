@@ -2294,20 +2294,20 @@ def test_two_contract_sets_at_once_have_one_winner_and_a_refused_one_leaves_the_
     second = _without_v("3.0.0")
     reading = contract_doors._require_described
     reads: dict[str, int] = {}
-    held, release = threading.Event(), threading.Event()
+    reached, release = threading.Event(), threading.Event()
 
-    def described(door_table: table_claims.DoorTable, so: StorageOptions, contract: contracts.Contract, *, trashed: bool | None = None) -> None:
+    def described(door_table: table_claims.DoorTable, so: StorageOptions, contract: contracts.Contract, *, held: contract_doors.Held | None = None) -> None:
         reads[contract.version] = reads.get(contract.version, 0) + 1
         if contract.version == first["version"] and reads[contract.version] == 2:
-            held.set()
+            reached.set()
             assert release.wait(30), "the first set was never released"
-        reading(door_table, so, contract, trashed=trashed)
+        reading(door_table, so, contract, held=held)
 
     monkeypatch.setattr(contract_doors, "_require_described", described)
     dropped = None
     with ThreadPoolExecutor(2) as pool:
         first_set = pool.submit(_answered, served, f"{_CONTRACT_DOOR}/set", first)
-        assert held.wait(30), "the first set never reached its second read of the table"
+        assert reached.wait(30), "the first set never reached its second read of the table"
         second_set = pool.submit(_answered, served, f"{_CONTRACT_DOOR}/set", second)
         until_waiting_on_a_lock(catalog_database, 1, unless=second_set.done)
         if breaks_the_first:

@@ -110,9 +110,18 @@ of one; a registered table keeps the location its registrar named.
 _Avoid_: path, directory, prefix, table root
 
 **Location claim**:
-The catalog's record of which table holds a location, and of that table's uuid. One table holds a location at a time: a
-rename hands the claim to the new name, and destroying the table releases it.
+A table's row holding its location: the path the location decodes to, which no other table's row may equal, contain or
+lie beneath, beside the table's uuid and the name `__manifest` holds it under. The row stands from the door that makes
+the table until its ending, its time in the trash included; a rename changes only the name it holds, and the table's
+end deletes it. A data directory a table registered outside its location is held the same way, by a row of its own.
 _Avoid_: lock, lease, ownership record
+
+**Owed step**:
+A change of a table's name (a create, register, rename or deregister) that a door marks on the table's row before its
+first `__manifest` call and clears, or ends the row with, after its last. The mark lands only on the row as the door's
+resolution read it with nothing else owed, so of two such changes at once one is refused. A step a stopped request
+left owed is settled by the catalog's own timer on what `__manifest` shows, once a request's lease has passed.
+_Avoid_: lock, pending rename, intent
 
 **History fence**:
 The record that keeps a table's reclaims and its tag and branch writes from overlapping: either may hold it, never both

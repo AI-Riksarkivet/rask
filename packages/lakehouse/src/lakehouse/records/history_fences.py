@@ -12,7 +12,7 @@ per table on the control root, keyed by the table's uuid (ADR 0173 §8), listing
 share it, and so do two ref writes, since what the fence closes is a ref written while a reclaim runs; a holder whose
 kind excludes the take's (``_EXCLUSIVE``, and the paragraphs below) refuses it (:class:`HistoryFencedError`), and the
 caller answers 409 or leaves its work for the next tick. The store picks the winner: a take is a create-if-absent or
-a replace under the ETag it read (:mod:`lakehouse.storage.conditional_records`), as a location claim's is.
+a replace under the ETag it read (:mod:`lakehouse.storage.conditional_records`).
 
 A BRANCH CREATE HOLDS IT ALONE ([[LH-413]]). Lance joins a branch name onto ``tree/`` verbatim and keeps each ref in its own
 file (``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout, § Branch Metadata Path), so ``a`` and

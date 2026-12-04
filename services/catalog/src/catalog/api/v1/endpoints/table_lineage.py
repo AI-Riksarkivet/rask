@@ -14,10 +14,9 @@ from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated
 from uuid import UUID
 
-import anyio
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import TableVersionNotFoundError
@@ -27,9 +26,9 @@ from catalog.api.authz import decisions
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, ResolvedTableDep
 from catalog.core import version_retention
-from catalog.core.config import CatalogStore
 from catalog.services import provenance, table_claims
 from catalog.services.tables import versions
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 
 
@@ -132,29 +131,21 @@ class _Named(BaseModel):
     standing: bool
 
 
-#: How many claims one answer reads at once while it names the tables it shows.
-_NAMING_AT_ONCE: Final = 8
+def _names_now(database: Database, seen: dict[UUID, provenance.SeenTable], tables: Sequence[UUID]) -> dict[UUID, _Named]:
+    """Each of ``tables`` named as its row names it now, or by the name it was last recorded under where no row holds its
+    recorded location under its uuid any more. One read of the catalog's database for them all. Blocking.
 
-
-async def _names_now(settings: CatalogStore, seen: dict[UUID, provenance.SeenTable], tables: Sequence[UUID]) -> dict[UUID, _Named]:
-    """Each of ``tables`` named as its location's claim names it now, or by the name it was last recorded under where the
-    claim no longer records it; each claim is read from the object store, at most :data:`_NAMING_AT_ONCE` at a time."""
-    store = table_claims.claim_store(settings)
-    gate = anyio.Semaphore(_NAMING_AT_ONCE)
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    located = [table for table in tables if (row := seen.get(table)) is not None and row.location]
+    records = [table_claims.TableRecord(location=seen[table].location or "", uuid=str(table)) for table in located]
+    current = dict(zip(located, table_claims.names_now(database, records), strict=True))
     named: dict[UUID, _Named] = {}
-
-    async def name(table: UUID) -> None:
+    for table in tables:
         row = seen.get(table)
-        recorded = row.name if row is not None else str(table)
-        current = None
-        if row is not None and row.location:
-            async with gate:
-                current = await run_in_threadpool(table_claims.current_name, store, row.location, str(table))
-        named[table] = _Named(name=current or recorded, standing=current is not None)
-
-    async with anyio.create_task_group() as group:
-        for table in tables:
-            group.start_soon(name, table)
+        now = current.get(table)
+        named[table] = _Named(name=now or (row.name if row is not None else str(table)), standing=now is not None)
     return named
 
 
@@ -215,7 +206,7 @@ async def _lineage(*, direction: Direction, depth: int, table: ResolvedTableDep,
         # links between tables the caller may see are answered.
         links = await provenance.links_among(session, [start, *(entry.uuid for entry in walked.tables)])
         seen = await provenance.seen(session, [entry.uuid for entry in shown])
-    named = await _names_now(context.settings, seen, [entry.uuid for entry in shown])
+    named = await run_in_threadpool(_names_now, database, seen, [entry.uuid for entry in shown])
     in_sight = _in_sight(start, links, hidden=hidden, direction=direction, depth=depth)
     return TableLineage(
         table=fga_ids.canonical_object_id(table.segments),
@@ -293,7 +284,7 @@ async def version_provenance(
     shown = [input_uuid for input_uuid in read if input_uuid not in hidden]
     async with database.reading() as session:
         seen = await provenance.seen(session, shown)
-    named = await _names_now(context.settings, seen, shown)
+    named = await run_in_threadpool(_names_now, database, seen, shown)
     inputs = [
         ProvenanceInput(
             uuid=str(input_uuid),

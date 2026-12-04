@@ -164,9 +164,16 @@ def store_of(uri: str) -> str:
 
 
 def key_uri(store: str, key: str) -> str:
-    """Where the store key ``key`` is listed in the store ``store`` names (:func:`store_of`): an absolute path in ``file``,
-    else under the store's scheme. A key is the decoded form a location claim and a base record keep (:func:`decoded_path`)."""
-    return f"/{key}" if store == "file" else f"{store}://{key}"
+    """Where the store key ``key`` is listed in the store ``store`` names (:func:`store_of`), spelled so it decodes back
+    to ``key``: ``decoded_path(key_uri(store, key)) == key``. A key is the decoded form a table's row and a base record
+    keep (:func:`decoded_path`).
+
+    A ``%`` in the key is a character of the directory's name, so it is escaped, as ``describe_table`` spells it: measured
+    on pylance 15.0.0, a table registered at ``a%41`` is described at ``…/a%2541``. The file store is spelled as a
+    ``file://`` URI, which pylance decodes, because it opens a bare path literally: ``<root>/a%2541`` fails to open where
+    ``file://<root>/a%2541`` opens the table at ``a%41``.
+    """
+    return f"{store}://{'/' if store == 'file' else ''}{key.replace('%', '%25')}"
 
 
 def location_in_store(outer: str, inner: str) -> bool:

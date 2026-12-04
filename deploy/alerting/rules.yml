@@ -283,6 +283,25 @@ groups:
             readable in that history. Read the catalog's `manifest_reclaim_failed` logs for the root and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-roots-namespace-index-is-not-reclaimed
 
+      # A change of a table's name whose request stopped is settled by the catalog's owed-steps tick, every 30 s
+      # (`LANCE_OWED_STEPS_PERIOD_SECONDS`), which catches a table it cannot settle and goes on, so the timer itself
+      # reports the tick as ran. One failure is a blip the next tick repairs; failures held for 30 minutes are a step no
+      # tick settles: a rename whose two names other tables took since, or the catalog's database or the backend refusing
+      # it. The series is made by the first failure.
+      - alert: CatalogNameStepUnsettled
+        expr: sum by (lance_catalog_step) (increase(catalog_name_steps_failed_total[15m])) > 0
+        for: 30m
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "The catalog cannot settle a table's owed {{ $labels.lance_catalog_step }}"
+          description: >-
+            The catalog's owed-steps tick has failed for 30 minutes on a {{ $labels.lance_catalog_step }} a stopped request left
+            owed on a table's row, so the table keeps its location held under a change nobody finishes. Read the catalog's
+            `name_step_not_settled` logs for the table and the error, and `name_step_rename_without_a_name` for a rename whose
+            two names other tables took. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tables-owed-name-step-is-not-settled
+
       # The catalog converges the estate's projects, warehouses and service grants onto what git declares, once a minute
       # (XC-213, ADR 0206). One tick's failure is a blip the next tick repairs; the same object failing on three ticks
       # within fifteen minutes is a declaration the estate does not hold.

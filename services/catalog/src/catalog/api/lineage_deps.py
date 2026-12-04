@@ -48,8 +48,7 @@ async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> l
     seen: list[provenance.SeenTable] = []
     for input_uuid, entry in declared.items():
         resolved = await resolver.table(list(entry.table))
-        location = resolved.claim.claim.location if resolved.claim is not None else resolved.location
-        seen.append(provenance.SeenTable(uuid=UUID(input_uuid), name=fga_ids.canonical_object_id(entry.table), location=location))
+        seen.append(provenance.SeenTable(uuid=UUID(input_uuid), name=fga_ids.canonical_object_id(entry.table), location=resolved.location))
     return seen
 
 

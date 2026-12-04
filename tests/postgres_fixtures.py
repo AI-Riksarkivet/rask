@@ -175,20 +175,11 @@ class OpenedPool(BaseModel):
         return self.loop.call(partial(call, *args, database=self.database, **kwargs))
 
 
-@contextmanager
-def opened_pool(
-    server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str, application_name: str
-) -> Generator[OpenedPool]:
-    """A pool of ONE connection acting as the base role ``role`` on ``database`` at ``server``, on ``credential`` rendered
-    under ``credentials`` as the kubelet writes a mounted Secret, its connections reporting ``application_name``.
-
-    The pool runs on an event loop of its own thread, as a service's runs on its process's loop, so code the test runs on
-    another thread reads through it (`Database.read_blocking`) as a service's threads do: a maintenance pass, a door's
-    commit judging the contract it keeps. A coroutine that awaits the pool, as a service's own loop runs one, is run on
-    that loop (``loop.call``).
-    """
+def pool_settings(server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str) -> DatabaseSettings:
+    """The settings of a pool of ONE connection acting as the base role ``role`` on ``database`` at ``server``, on
+    ``credential`` rendered under ``credentials`` as the kubelet writes a mounted Secret."""
     database_credentials.render(credentials, credential)
-    settings = DatabaseSettings.model_validate(
+    return DatabaseSettings.model_validate(
         {
             "database_host": "127.0.0.1",
             "database_port": server.port,
@@ -201,6 +192,21 @@ def opened_pool(
             "database_acquire_timeout_seconds": _ACQUIRE_TIMEOUT_SECONDS,
         }
     )
+
+
+@contextmanager
+def opened_pool(
+    server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str, application_name: str
+) -> Generator[OpenedPool]:
+    """A pool of ONE connection acting as the base role ``role`` on ``database`` at ``server``, on ``credential`` rendered
+    under ``credentials`` as the kubelet writes a mounted Secret, its connections reporting ``application_name``.
+
+    The pool runs on an event loop of its own thread, as a service's runs on its process's loop, so code the test runs on
+    another thread reads through it (`Database.read_blocking`) as a service's threads do: a maintenance pass, a door's
+    commit judging the contract it keeps. A coroutine that awaits the pool, as a service's own loop runs one, is run on
+    that loop (``loop.call``).
+    """
+    settings = pool_settings(server, database, credentials, credential, role=role)
     with start_blocking_portal() as portal:
         pool = portal.call(partial(open_database, settings, application_name=application_name))
         try:

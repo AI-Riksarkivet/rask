@@ -26,14 +26,14 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from catalog.services import request_lease
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.records import location_claims
 
 
 #: How long a filing belongs to the door that filed it. A request runs at most the request deadline, so past this the
 #: door has stopped and what it filed is the store's to decide.
-LEASE = location_claims.LEASE
+LEASE = request_lease.LEASE
 
 
 class _Evidence(BaseModel):

@@ -1,5 +1,10 @@
 """How a dataset that already exists enters the catalog, and how a table's location is taken back at an undrop: the
-registration's admission against its claim and its base record, its convergence when made again, and its undoing.
+registration's admission against its row and its base record, its convergence when made again, and its undoing.
+
+A registration's row claims the location before its first ``__manifest`` call, owing the registration to the door, and
+records on the row when the dataset is admitted; the door settles it once the table is announced. A door that stops
+leaves it to the catalog, which completes a registration that was admitted and whose name resolves to the location, and
+otherwise undoes it: the name detached, what the admission took released, the grants taken back and the row ended.
 
 The door authorizes the caller, seeds and takes back grants and files what it announces; nothing here reads a request
 or a grant.
@@ -7,6 +12,7 @@ or a grant.
 
 import logging
 from functools import partial
+from typing import Final
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -28,9 +34,12 @@ from catalog.core.formats import refuse_properties_kept_nowhere, reject_unsuppor
 from catalog.core.modes import RegisterMode
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
 from catalog.services import clone_endings, commit_reconcile, object_endings, table_bases, table_claims
+from catalog.services import table_rows as table_rows_catalog
 from lakehouse.database import Database
+from lakehouse.lancekit.base_refs import key_uri, store_of
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, location_claims, trash
+from lakehouse.records import base_registry, table_rows, trash
+from lakehouse.records.table_rows import claimed_path
 from lakehouse.storage.options import StorageOptions
 
 
@@ -104,13 +113,36 @@ class Registration(BaseModel):
     claims: table_claims.TableClaims
     context: table_bases.RegistrationContext
 
+    @property
+    def location(self) -> str:
+        """Where the backend holds the registered table, spelled as the store opens it: the namespace root and the
+        location the caller named, joined literally. A ``%`` there is part of a directory's name, which the backend keeps
+        re-encoded: measured on pylance 15.0.0, a table registered at ``a%41`` is described at ``<root>/a%2541``."""
+        root = self.context.root
+        return key_uri(store_of(root), f"{claimed_path(root)}/{self.relative}")
+
+
+#: What a registration records beside its step once its dataset is admitted: the catalog completes only such a one.
+ADMITTED: Final = "admitted"
+
+
+class AdmissionKeptError(Exception):
+    """A registration failed after its admission, and what the admission took could not all be released: its row keeps
+    the location, as at every end of a clone whose tag the store keeps, and the step is left to the catalog, whose undo
+    releases the rest and ends the row."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__(f"the registration failed ({failure}) and what its admission took could not all be released")
+        #: What stopped the registration, which its door answers.
+        self.failure = failure
+
 
 class Admission(BaseModel):
-    """What admitting a registered dataset decided: where its claim is keyed, where it resolves, and what it took."""
+    """What admitting a registered dataset decided: the registration its row owes, where it resolves, and what it took."""
 
     model_config = ConfigDict(frozen=True)
 
-    claimed_location: str
+    owed: table_claims.Marked
     location: str
     admitted: table_bases.Admitted
 
@@ -210,15 +242,15 @@ async def _converge_the_base_record(registration: Registration, registered: str,
         log.warning("register_converge_refused_unrecorded_bases", extra={"table": registration.id, "location": registered})
         return
     # [[LH-252]] A data directory another table holds is never converged into this one's record, and one is
-    # claimed only for the uuid the location's claim records ([[LH-575]]).
-    standing = await run_in_threadpool(location_claims.holder, table_claims.claim_store(registration.settings), registered)
-    if standing is None or standing.uuid is None:
+    # claimed only for the uuid the location's row records ([[LH-575]]).
+    async with registration.database.reading() as session:
+        standing = await table_rows.at_path(session, location=registered)
+    if standing is None:
         log.warning("register_converge_refused_unidentified", extra={"table": registration.id, "location": registered})
         return
-    claimant = location_claims.DirectoryClaimant(uuid=standing.uuid, root=registered, table=registration.context.holder, segments=registration.segments)
     held = False
     try:
-        await run_in_threadpool(table_bases.claim_registered_directories, registration.context.registry, entries, claimant)
+        await run_in_threadpool(partial(table_bases.claim_registered_directories, registration.context, entries, table_uuid=standing.uuid))
     except InvalidInputError:
         held = True
     if held:
@@ -235,60 +267,86 @@ async def deregister(registration: Registration) -> None:
     await run_in_threadpool(native.call, registration.ns, "deregister_table", DeregisterTableRequest(id=registration.segments))
 
 
-async def _release_the_location(registration: Registration, claimed_location: str) -> None:
-    """Release the location's claim this registration took, and end the records kept under its uuid."""
-    # The location's claim goes with the row; one another table holds is not this registration's to free.
-    # The records kept under this request's uuid go last, once no table holds it.
-    # Only the claim this registration took, under the uuid it minted: a take refused (another request's fence) took
-    # none, and the claim standing there is another table's under the same name.
-    await run_in_threadpool(partial(location_claims.release, registration.claims, claimed_location, registration.canonical, uuid=registration.table_uuid))
+async def release_the_location(registration: Registration, owed: table_claims.Marked | None) -> None:
+    """End the row this registration claimed, and the records kept under its uuid."""
+    # Only the row this registration claimed, under the uuid it minted: a claim refused took none, and the row standing
+    # there is another table's.
+    if owed is not None:
+        await run_in_threadpool(table_claims.end, registration.database, owed)
     await object_endings.end_what_it_keeps(registration.settings, registration.database, "table", uuid=registration.table_uuid)
 
 
-async def detach_the_registration(registration: Registration, claimed_location: str) -> None:
-    """Deregister the table and release its location's claim."""
+async def detach_the_registration(registration: Registration, owed: table_claims.Marked | None) -> None:
+    """Deregister the table and end the row its registration claimed, where it claimed one."""
     await deregister(registration)
-    await _release_the_location(registration, claimed_location)
+    await release_the_location(registration, owed)
 
 
-async def admit_the_registration(registration: Registration, claimed_location: str, asked: set[str]) -> _AdmittedDataset:
-    """Mark the table's heads, take its location's claim, judge its dataset and admit it."""
+async def require_registered_where_claimed(registration: Registration, owed: table_claims.Marked) -> str:
+    """The location the backend describes the registered table at, which is the one its row claimed; the row's where the
+    backend does not describe it, since the registration landed and only the read after it failed.
+
+    Raises:
+        InternalError: The backend resolved the location elsewhere than the row claims.
+    """
+    described = await run_in_threadpool(absolute_table_location, registration.ns, registration.segments, None)
+    if described is None:
+        return registration.location
+    if claimed_path(described) != owed.row.path:
+        log.error("register_resolved_elsewhere", extra={"table": registration.id, "claimed": owed.row.path, "described": claimed_path(described)})
+        raise InternalError(f"the backend resolved {registration.id} at another location than the one its row claimed")
+    return described
+
+
+async def claim_the_location(registration: Registration) -> table_claims.Marked:
+    """Mark the table's heads, then claim the location the backend will hold it at for the registration's row.
+
+    Raises:
+        InvalidInputError: Another table's row holds the location, one containing it, or one beneath it.
+        ConcurrentModificationError: Another claim held an overlapping location past the wait, or a clone's ending
+            stands at the location.
+    """
     # The commit marks first, at each ref's head ([[LH-550]]): every version the dataset holds now was committed past
-    # every door, and the claim is what makes the table one the commit reconciler reads.
+    # every door, and the row is what makes the table one the commit reconciler reads.
     await run_in_threadpool(
-        partial(commit_reconcile.mark_registered_heads, registration.settings, registration.so, location=claimed_location, table_uuid=registration.table_uuid)
+        partial(
+            commit_reconcile.mark_registered_heads, registration.settings, registration.so, location=registration.location, table_uuid=registration.table_uuid
+        )
     )
-    # Then the location's claim ([[LH-204]]): a rename holding it, or a table a recoverable drop is keeping it for,
-    # refuses this registration even when the manifest shows no other row at the location. A rename between its two
-    # names holds the claim fenced ([[LH-586]]), and that refusal is a concurrent change (409, code 14): the location is
-    # held by a table in flight, and the same registration is judged afresh once the rename has ended.
+    # Then the row ([[LH-204]]): a table that holds the location, a trashed one included, or one a rename is moving,
+    # refuses this registration even when the manifest shows no other row at the location.
     try:
-        await run_in_threadpool(
+        owed = await run_in_threadpool(
             partial(
-                table_claims.claim_new_table,
-                registration.ns,
-                registration.claims,
-                claimed_location,
-                table=registration.canonical,
-                segments=registration.segments,
+                table_claims.claim,
+                registration.database,
+                registration.location,
                 table_uuid=registration.table_uuid,
+                table=registration.canonical,
+                laid_out=False,
+                step="register",
             )
         )
-    except location_claims.LocationFencedError as fenced:
-        log.warning("register_refused_fenced_location", extra={"table": registration.id, "location": fenced.claim.location, "holder": fenced.claim.table})
-        raise ConcurrentModificationError(f"cannot register {registration.id}: another request is acting on the table at its location; retry") from None
-    except location_claims.LocationHeldError as held:
-        log.warning("register_refused_held_location", extra={"table": registration.id, "location": held.claim.location, "holder": held.claim.table})
+    except table_rows_catalog.LocationHeldError as held:
+        log.warning("register_refused_held_location", extra={"table": registration.id, "location": held.path, "holder": held.holder})
         raise table_bases.occupied_location_refusal(registration.relative) from None
-    # Holding the claim, so of this registration and the finish of an ending at the location, the second sees the first
-    # (ADR 0198 §1): the clone that ended here may hold tags of the very names this one would take.
-    await run_in_threadpool(clone_endings.refuse_registration_while_ending, registration.claims, claimed_location)
+    # Holding the location, so of this registration and the finish of an ending there, the second sees the first (ADR
+    # 0198 §1): the clone that ended here may hold tags of the very names this one would take.
+    try:
+        await run_in_threadpool(clone_endings.refuse_registration_while_ending, registration.claims, registration.location)
+    except Exception:
+        await run_in_threadpool(table_claims.end, registration.database, owed)
+        raise
+    return owed
+
+
+async def admit_the_registration(registration: Registration, owed: table_claims.Marked, asked: set[str]) -> Admission:
+    """Judge the registered dataset its row now holds the location for, and admit it."""
     verdict = await run_in_threadpool(
         table_bases.judge_registered_table,
         registration.ns,
         registration.so,
         registration.segments,
-        relative=registration.relative,
         context=registration.context,
     )
     # The sources judged on the registered dataset are the ones its caller was asked for: one that differs (the source
@@ -297,39 +355,76 @@ async def admit_the_registration(registration: Registration, claimed_location: s
         log.warning("register_refused_unasked_clone_source", extra={"table": registration.id, "sources": [source.table for source in unasked]})
         raise table_bases.refused_clone(unasked[0].location)
     admitted = await run_in_threadpool(
-        partial(
-            table_bases.admit_registered_table,
-            registration.so,
-            segments=registration.segments,
-            verdict=verdict,
-            clone_uuid=registration.table_uuid,
-            context=registration.context,
-            database=registration.database,
-        )
+        partial(table_bases.admit_registered_table, registration.so, verdict=verdict, clone_uuid=registration.table_uuid, context=registration.context)
     )
-    return _AdmittedDataset(verdict=verdict, admitted=admitted)
+    return Admission(owed=owed, location=verdict.location, admitted=admitted)
 
 
-class _AdmittedDataset(BaseModel):
-    """What admitting a registered dataset judged it, and what the admission took."""
+async def record_the_admission(registration: Registration, admission: Admission) -> None:
+    """Record on the row that the registration's dataset was admitted, once what it announces is filed: a registration
+    the catalog completes was admitted in full and filed, and one it finds unrecorded it undoes.
 
-    model_config = ConfigDict(frozen=True)
+    Raises:
+        ConcurrentModificationError: The catalog settled the registration meanwhile; what the admission took is released.
+        AdmissionKeptError: The record failed and what the admission took could not all be released.
+    """
+    owed = admission.owed
+    try:
+        recorded = await run_in_threadpool(table_claims.record, registration.database, owed, {ADMITTED: True})
+    except Exception as failure:
+        await _release_or_leave(registration, admission, failure)
+        raise
+    if not recorded:
+        log.error("register_settled_by_the_catalog", extra={"table": registration.id})
+        settled = ConcurrentModificationError(f"the registration of {registration.id} was settled by the catalog while it was being admitted")
+        await _release_or_leave(registration, admission, settled)
+        raise settled
 
-    verdict: table_bases.RegistrationVerdict
-    admitted: table_bases.Admitted
 
-
-async def undo_the_admitted_registration(registration: Registration, admission: Admission) -> None:
-    """Deregister the admitted table, release what its admission took, then its location's claim."""
-    # The row first: while the table is attached its record must stay, because its manifest still declares those
-    # bases. Then the entries, directories and clone tags this registration took, and the location's claim last,
-    # as at every other end of a clone: a tag the store keeps leaves the location held, so no clone registered
-    # there next takes a tag of the same name while this one stands.
-    await deregister(registration)
+async def _release_the_admission(registration: Registration, admission: Admission) -> None:
     await run_in_threadpool(
         partial(table_bases.release_admitted, admission.admitted, clone_location=admission.location, so=registration.so, context=registration.context)
     )
-    await _release_the_location(registration, admission.claimed_location)
+
+
+async def _release_or_leave(registration: Registration, admission: Admission, failure: Exception) -> None:
+    """Release what ``admission`` took, for a registration ``failure`` stopped; where that fails, leave its step to the
+    catalog at once.
+
+    Raises:
+        AdmissionKeptError: A release failed.
+    """
+    try:
+        await _release_the_admission(registration, admission)
+    except Exception as kept:
+        log.error("register_admission_kept", extra={"table": registration.id, "error": f"{type(kept).__name__}: {kept}"[:300]})
+        await run_in_threadpool(table_claims.leave_to_the_catalog, registration.database, admission.owed)
+        raise AdmissionKeptError(failure) from kept
+
+
+async def settle_the_registration(registration: Registration, admission: Admission) -> None:
+    """Clear the registration the admitted table's row owes, the door done with it. Logged, never raised: the catalog
+    completes a registration left owed that was admitted and whose name resolves to the location."""
+    try:
+        settled = await run_in_threadpool(table_claims.settle, registration.database, admission.owed)
+    except Exception as exc:  # noqa: BLE001 — the table is registered, owned and announced
+        log.warning("register_left_owed", extra={"table": registration.id, "error": str(exc)[:300]})
+        return
+    if not settled:
+        # Only the catalog settles a registration its door owes, once the request outran its lease: it found this one
+        # admitted, so it completed it as this door would have.
+        log.warning("register_settled_by_the_catalog", extra={"table": registration.id})
+
+
+async def undo_the_admitted_registration(registration: Registration, admission: Admission) -> None:
+    """Deregister the admitted table, release what its admission took, then end its row."""
+    # The ``__manifest`` row first: while the table is attached its record must stay, because its manifest still
+    # declares those bases. Then the entries, directories and clone tags this registration took, and the table's row last,
+    # as at every other end of a clone: a tag the store keeps leaves the location held, so no clone registered
+    # there next takes a tag of the same name while this one stands.
+    await deregister(registration)
+    await _release_the_admission(registration, admission)
+    await release_the_location(registration, admission.owed)
 
 
 class DropToRestore(BaseModel):
@@ -343,22 +438,18 @@ class DropToRestore(BaseModel):
     standing: str | None = None
 
 
-async def take_the_location_back(
-    ns: LanceNamespace, settings: Settings, database: Database, *, location: str, segments: list[str], canonical: str, record_uuid: str
-) -> None:
-    """Take back the claim on ``location`` the drop kept for the table under ``record_uuid``."""
-    # The drop kept the location's claim for this id ([[LH-204]]), so this take is the retry of an
-    # existing hold; another holder means another table now resolves to these bytes, and re-attaching
-    # this id would put two live ids on one dataset.
-    try:
-        kept = await run_in_threadpool(table_claims.take, ns, table_claims.judged_claims(settings, database), location, table=canonical, segments=segments)
-    except location_claims.LocationFencedError as fenced:
-        if fenced.claim.uuid != record_uuid:
-            raise InvalidTableStateError(f"cannot undrop {canonical}: its location is now held by another table") from None
-        # The fence is a request's on this very table: a drop of it settling, whose fence lapses within its lease.
-        raise ConcurrentModificationError(f"cannot undrop {canonical}: a drop of this table is still settling; retry once its lease has passed") from None
-    except location_claims.LocationHeldError as held:
-        log.warning("undrop_refused_held_location", extra={"table": canonical, "location": held.claim.location, "holder": held.claim.table})
-        raise InvalidTableStateError(f"cannot undrop {canonical}: its location is now held by another table") from None
-    if kept.uuid != record_uuid:
-        raise InternalError(f"the claim on {canonical}'s location records another uuid than its trash record, so its grants cannot be found")
+async def take_the_location_back(database: Database, *, location: str, canonical: str, record_uuid: str) -> None:
+    """Refuse an undrop of the table ``record_uuid`` unless its own row still holds ``location``.
+
+    The drop kept the table's row ([[LH-204]]), so the location is still this table's; another row there means another
+    table now resolves to these bytes, and re-attaching this id would put two live ids on one dataset.
+
+    Raises:
+        InvalidTableStateError: Another table's row holds the location.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    async with database.reading() as session:
+        held = await table_rows.at_path(session, location=location)
+    if held is not None and held.uuid != record_uuid:
+        log.warning("undrop_refused_held_location", extra={"table": canonical, "location": location, "holder": held.name})
+        raise InvalidTableStateError(f"cannot undrop {canonical}: its location is now held by another table")

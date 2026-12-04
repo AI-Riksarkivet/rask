@@ -16,15 +16,15 @@ from fastapi.testclient import TestClient
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import Settings, get_settings
-from catalog.core.identifiers import parse_identifier
-from catalog.services import table_claims
-from lakehouse.records import location_claims, maintenance_due
+from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import DUE_PREFIX, CompactionDue, DueRecord, write_due
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import governed_settings
 from tests.governed_catalog import GovernedCatalog
 from tests.integration.openfga_grants import Grants, act_as
+from tests.postgres_server import PostgresDatabase
 
 
 AUTH = {"Authorization": "Bearer t"}
@@ -41,22 +41,22 @@ def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
     return settings, grants
 
 
-def _recorded(settings: Settings, table: str, tmp_path: Path) -> DueRecord:
+def _recorded(settings: Settings, table: str, tmp_path: Path, database_url: str) -> DueRecord:
     """A due record for ``table``, a table the catalog holds at a location of its own."""
     table_uuid, location = str(uuid4()), f"{tmp_path}/{uuid4()}"
-    location_claims.take(table_claims.claim_store(settings), location, table, segments=parse_identifier(table), is_gone=lambda _claim: False, uuid=table_uuid)
+    seeding.put_table(database_url, table_uuid, name=table, location=location)
     record = DueRecord(table=table, uuid=table_uuid, location=location, version=6, compaction=DUE, evaluated_at=datetime.now(UTC))
     write_due(settings.registry_root, settings.storage_options(), record)
     return record
 
 
-def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path) -> None:
+def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path, catalog_database: PostgresDatabase) -> None:
     settings = get_settings()
-    mine, _theirs, gone = (_recorded(settings, table, tmp_path) for table in ("acme$mine", "acme$theirs", "acme$gone"))
+    mine, _theirs, gone = (_recorded(settings, table, tmp_path, catalog_database.url) for table in ("acme$mine", "acme$theirs", "acme$gone"))
     # `acme$gone` was dropped and `acme$mine` is a name a table holds now ([[LH-523]]): the record's table is gone, so it
     # names no table and is shown to no one, whatever its name or its uuid could be granted. alice still holds a grant on
     # the gone table's uuid, as one a purge has not yet revoked would be.
-    location_claims.release(table_claims.claim_store(settings), gone.location, "acme$gone")
+    seeding.end_trash(catalog_database.url, gone.uuid)
     write_due(settings.registry_root, settings.storage_options(), gone.model_copy(update={"table": "acme$mine"}))
     governed_catalog.store.write(*((governed_catalog.person("alice"), "maintainer", f"table:{record.uuid}") for record in (mine, gone)))
     # One object under the prefix that is no record at all: it is left out, and the list is still answered to everyone.
@@ -70,14 +70,14 @@ def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: Govern
 
 
 def test_a_walk_a_page_at_a_time_reads_each_record_a_bounded_number_of_times(
-    real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
     """[[LH-562]]: the door pages on the records' keys and reads, names and judges records only as a page fills, so
     walking the list a page at a time reads each record fewer than twice here, where reading every record for every
     page read the list once per page."""
     client = real_ns_client
     settings, grants = _governed(client, tmp_path)
-    records = [_recorded(settings, f"acme$t{index}", tmp_path) for index in range(4)]
+    records = [_recorded(settings, f"acme$t{index}", tmp_path, catalog_database.url) for index in range(4)]
     grants.grant("alice", *(("can_maintain", f"table:{record.uuid}") for record in records[1:]))
     act_as(client, "alice")
     read: list[str] = []

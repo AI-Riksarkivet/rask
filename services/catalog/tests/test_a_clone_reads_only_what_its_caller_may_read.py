@@ -21,7 +21,8 @@ import pytest
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed import fga_ids
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 #: The Lance Namespace spec's code for a refusal on authorization (`spec.yaml`).
@@ -77,15 +78,21 @@ def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — th
         pytest.param("carol", "stray", "can_read_data", id="a-source-no-table-holds"),
     ],
 )
-def test_a_clone_is_registered_only_by_a_caller_who_may_read_and_tag_its_source(cloned: Any, tmp_path: Path, who: str, dataset: str, lacking: str) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+def test_a_clone_is_registered_only_by_a_caller_who_may_read_and_tag_its_source(  # noqa: PLR0913 — the case and what it reads
+    cloned: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    tmp_path: Path,
+    who: str,
+    dataset: str,
+    lacking: str,
+    catalog_database: PostgresDatabase,
+) -> None:
     refused = cloned.client.post(f"/v1/table/lance_catalog$db2${dataset}/register", json={"location": dataset}, headers=cloned.bearer(who))
 
     assert (refused.status_code, refused.headers["content-type"], refused.json()["code"]) == (403, "application/problem+json", PERMISSION_DENIED), refused.text
     assert refused.json()["detail"] == f"{lacking} required on {_source_root(tmp_path / dataset)}"
     absent = cloned.client.post(f"/v1/table/lance_catalog$db2${dataset}/describe", json={}, headers=cloned.bearer("alice"))
     assert absent.status_code == 404, f"the refused registration was left attached: {absent.text}"
-    claims = location_claims.ClaimStore(control_root=str(tmp_path))
-    assert location_claims.read(claims, str(tmp_path / dataset)) is None, "the refused registration claimed the clone's location before it was asked"
+    assert seeding.table_at(catalog_database.url, str(tmp_path / dataset)) is None, "the refused registration held the clone's location before it was asked"
 
 
 def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_source(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog

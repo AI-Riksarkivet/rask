@@ -228,7 +228,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     from catalog.api.dependencies import request_settings
     from catalog.core import native
     from catalog.core.config import get_settings
-    from catalog.services import idempotency_records, table_claims
+    from catalog.services import idempotency_records, trashing
     from catalog.services.tables import creation
     from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 
@@ -263,7 +263,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         if case == "lost":
             during.setattr(keyed_doors.Converge, "remember", lost)
         if case == "retired-by-another":
-            during.setattr(table_claims, "fence", faults)
+            during.setattr(trashing, "mark_dropped", lost)
         if case == "died-before-the-change":
             during.setattr(creation, "create_table", faults)
         if case == "died-before-the-detach":

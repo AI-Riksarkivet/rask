@@ -12,6 +12,7 @@ from typing import Any, Final, Literal
 
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -20,6 +21,7 @@ from lakehouse.records import maintenance_due, maintenance_policies
 from lakehouse.records.maintenance_due import DueRecord
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 from lakehouse.records.record_store import put_record
+from lakehouse.records.table_rows import TableRow, claimed_path
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseRow, warehouse_record
 from lakehouse.storage.options import StorageOptions
 
@@ -157,13 +159,10 @@ def put_policy(database_url: str, record: dict[str, Any] | maintenance_policies.
 
 def put_protection(database_url: str, object_uuid: str, *, kind: Literal["table", "namespace"], armed_by: str) -> None:
     """Hold the ``kind`` object ``object_uuid`` names as protected, armed by ``armed_by``, the row the catalog's database at
-    ``database_url`` keeps for it, replacing any."""
-    with psycopg.connect(database_url, autocommit=True) as connection:
-        connection.execute(
-            f"INSERT INTO {SCHEMA}.governed_objects (object_uuid, kind, protected, protected_by) VALUES (%s, %s, true, %s)"  # noqa: S608 — the schema is a constant
-            " ON CONFLICT (object_uuid) DO UPDATE SET kind = excluded.kind, protected = true, protected_by = excluded.protected_by",
-            (object_uuid, kind, armed_by),
-        )
+    ``database_url`` keeps for it. A table's row a door made keeps the location it holds; one seeded here holds a place
+    of its own, under its uuid, laid out by the catalog."""
+    held = {"name": object_uuid, "claimed_path": claimed_path(f"s3://seeded/{object_uuid}"), "catalog_laid_out": True} if kind == "table" else {}
+    _put_row(database_url, object_uuid, {"kind": kind, "protected": True, "protected_by": armed_by}, inserted_only=held)
 
 
 def read_policy(database_url: str, kind: str, key: str) -> maintenance_policies.PolicyRecord | None:
@@ -189,20 +188,130 @@ def put_cadence_stamp(
 def put_trash(database_url: str, object_uuid: str, *, name: str, kind: Literal["table", "namespace"] = "table", **columns: Any) -> None:  # noqa: ANN401 — a column's value
     """Hold the ``kind`` object ``object_uuid`` names as dropped under ``name``, the row the catalog's database at
     ``database_url`` keeps for it, replacing any: dropped now and restorable for a week, unless ``columns`` (the row's
-    own, such as ``deadline``, ``location``, ``released_at`` or ``residue``) say otherwise."""
+    own, such as ``deadline``, ``location``, ``released_at`` or ``residue``) say otherwise. A table's row a door made keeps
+    the location it holds; one seeded here holds its ``location``, under the name it was dropped as, laid out by the
+    catalog."""
     now = datetime.now(UTC)
     row = {"kind": kind, "dropped_as": name, "dropped_at": now, "deadline": now + timedelta(days=7), "dropped_by": "dex~alice"} | columns
-    if isinstance(row.get("properties"), dict):
-        row["properties"] = Jsonb(row["properties"])
-    names = [sql.Identifier(each) for each in row]
+    held: dict[str, Any] = {}
+    if kind == "table":
+        location = columns.get("location") or f"s3://seeded/{object_uuid}"
+        held = {"name": name, "claimed_path": claimed_path(str(location)), "catalog_laid_out": True}
+        if "location" in columns:
+            row, held = held | row, {}
+    _put_row(database_url, object_uuid, row, inserted_only=held)
+
+
+def refile_trash(database_url: str, object_uuid: str, *, location: str) -> None:
+    """Point the trash record ``object_uuid`` names at ``location``, the place its row holds left as it is: a record no
+    door writes, which names a place its own row does not hold."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"UPDATE {SCHEMA}.governed_objects SET location = %s WHERE object_uuid = %s", (location, object_uuid))  # noqa: S608 — the schema is a constant
+
+
+def put_table(database_url: str, table_uuid: str, *, name: str, location: str, laid_out: bool = True, **columns: Any) -> None:  # noqa: ANN401 — a column's value
+    """Hold ``location`` for the live table ``table_uuid`` under the canonical ``name``, the row a create (``laid_out``)
+    or a register leaves in the catalog's database at ``database_url``, replacing any; ``columns`` are the row's own,
+    such as ``owed_step``."""
+    row = {"kind": "table", "name": name, "claimed_path": claimed_path(location), "catalog_laid_out": laid_out} | columns
+    _put_row(database_url, table_uuid, row)
+
+
+def put_data_directory(database_url: str, table_uuid: str, directory: str) -> None:
+    """Hold the data ``directory`` for the table ``table_uuid``, whose row the catalog's database at ``database_url``
+    already keeps, as a write registering it there leaves it."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.data_directories (path, object_uuid) VALUES (%s, %s)",  # noqa: S608 — the schema is a constant
+            (claimed_path(directory), table_uuid),
+        )
+
+
+def data_directory_holder(database_url: str, directory: str) -> str | None:
+    """The uuid of the table the catalog's database at ``database_url`` holds the data ``directory`` for, or ``None``."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT object_uuid FROM {SCHEMA}.data_directories WHERE path = %s",  # noqa: S608 — the schema is a constant
+            (claimed_path(directory),),
+        ).fetchone()
+    return None if found is None else str(found[0])
+
+
+def _put_row(database_url: str, object_uuid: str, row: dict[str, Any], *, inserted_only: dict[str, Any] | None = None) -> None:
+    """Write ``row`` as the object's row, replacing those of its columns a row already holds; ``inserted_only`` are
+    columns written only where no row stands yet."""
+    written = {key: Jsonb(value) if isinstance(value, dict) else value for key, value in ({**(inserted_only or {}), **row}).items()}
+    names = [sql.Identifier(each) for each in written]
     statement = sql.SQL("INSERT INTO {table} (object_uuid, {names}) VALUES (%s, {values}) ON CONFLICT (object_uuid) DO UPDATE SET {updates}").format(
         table=sql.Identifier(SCHEMA, "governed_objects"),
         names=sql.SQL(", ").join(names),
         values=sql.SQL(", ").join(sql.Placeholder() for _ in names),
-        updates=sql.SQL(", ").join(sql.SQL("{0} = excluded.{0}").format(each) for each in names),
+        updates=sql.SQL(", ").join(sql.SQL("{0} = excluded.{0}").format(sql.Identifier(each)) for each in row),
     )
     with psycopg.connect(database_url, autocommit=True) as connection:
-        connection.execute(statement, (object_uuid, *row.values()))
+        connection.execute(statement, (object_uuid, *written.values()))
+
+
+def _table_row(found: dict[str, Any] | None) -> TableRow | None:
+    if found is None:
+        return None
+    return TableRow(
+        uuid=str(found["object_uuid"]),
+        name=found["name"],
+        path=found["claimed_path"],
+        catalog_laid_out=found["catalog_laid_out"],
+        revision=found["revision"],
+        dropped=found["dropped_at"] is not None,
+        residue=found["residue"],
+        owed_step=found["owed_step"],
+        owed_by=found["owed_by"],
+    )
+
+
+def read_table(database_url: str, table_uuid: str) -> TableRow | None:
+    """The row the catalog's database at ``database_url`` keeps for the table ``table_uuid``, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s AND kind = 'table'", (table_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
+    return _table_row(found)
+
+
+def table_at(database_url: str, location: str) -> TableRow | None:
+    """The row of the table holding ``location`` in the catalog's database at ``database_url``, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE claimed_path = %s", (claimed_path(location),)).fetchone()  # noqa: S608 — the schema is a constant
+    return _table_row(found)
+
+
+def tables(database_url: str) -> list[TableRow]:
+    """Every table's row the catalog's database at ``database_url`` keeps, dropped or not, ordered by its uuid."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE kind = 'table' ORDER BY object_uuid").fetchall()  # noqa: S608 — the schema is a constant
+    return [row for row in map(_table_row, found) if row is not None]
+
+
+def owed_tables(database_url: str) -> list[str]:
+    """The uuids of the live tables a change of their name is owed on, in the catalog's database at ``database_url``."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT object_uuid FROM {SCHEMA}.governed_objects WHERE kind = 'table' AND owed_step IS NOT NULL AND dropped_at IS NULL"  # noqa: S608 — the schema is a constant
+        ).fetchall()
+    return [str(each[0]) for each in found]
+
+
+def owe_table_step(database_url: str, table_uuid: str, *, step: str, by: str) -> None:
+    """Owe ``step`` on the live table ``table_uuid``'s row for the request ``by``, as a door under way leaves it."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"UPDATE {SCHEMA}.governed_objects SET owed_step = %s, owed_by = %s, owed_since = clock_timestamp(), revision = revision + 1"  # noqa: S608 — the schema is a constant
+            " WHERE object_uuid = %s AND kind = 'table' AND dropped_at IS NULL",
+            (step, by, table_uuid),
+        )
+
+
+def age_table_step(database_url: str, table_uuid: str, *, by: timedelta) -> None:
+    """Move the step owed on the live table ``table_uuid`` ``by`` into the past, past the lease a stopped request is given."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"UPDATE {SCHEMA}.governed_objects SET owed_since = owed_since - %s WHERE object_uuid = %s", (by, table_uuid))  # noqa: S608 — the schema is a constant
 
 
 def age_trash(database_url: str, object_uuid: str, *, by: timedelta) -> None:
@@ -244,3 +353,19 @@ def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str
     """The due record maintenance holds for the table ``table_uuid``, or ``None``."""
     name = maintenance_due.due_key(table_uuid).rsplit("/", 1)[-1]
     return maintenance_due.read_due_named(control_root, storage_options, name)
+
+
+def take_away(database_url: str) -> None:
+    """Have the database at ``database_url`` refuse every new connection, as a database taken away does, its sessions
+    ended. Asked from the server's own database, since the server refuses it on a session of the database it takes away."""
+    name = str(conninfo_to_dict(database_url)["dbname"])
+    with psycopg.connect(make_conninfo(database_url, dbname="postgres"), autocommit=True) as owner:
+        owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(name)))
+        owner.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()", (name,))
+
+
+def give_back(database_url: str) -> None:
+    """Have the database at ``database_url`` take connections again, after :func:`take_away`."""
+    name = str(conninfo_to_dict(database_url)["dbname"])
+    with psycopg.connect(make_conninfo(database_url, dbname="postgres"), autocommit=True) as owner:
+        owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(name)))

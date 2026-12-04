@@ -15,14 +15,15 @@ from uuid import uuid4
 import lance
 import pyarrow as pa
 import pytest
+from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
-from lakehouse.records import location_claims
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
 from maintenance.services.naming import TableIds
 from maintenance.services.table_pass import TableTask, memory_readings, run_table_pass
+from tests import seeding
 
 
 #: The readings whose whole purpose is to be compared with each other. Named once: a lane that reports
@@ -31,7 +32,7 @@ _MEMORY_KEYS = frozenset({"lance_session_bytes", "lance_session_cap_bytes", "pyt
 
 
 def test_the_pass_line_reports_every_reading(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, maintenance_database: Database
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
     """A pass whose line carries a subset of the readings cannot answer the row's comparison."""
     control = tmp_path / "control"
@@ -40,8 +41,7 @@ def test_the_pass_line_reports_every_reading(
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(pa.table({"n": pa.array([1, 2], pa.int64())}), uri)
     uuid = str(uuid4())
-    claims = location_claims.ClaimStore(control_root=settings.resolved_control_root, storage_options={})
-    location_claims.take(claims, normalise(uri), "db$t", segments=["db", "t"], is_gone=lambda _claim: False, uuid=uuid)
+    seeding.put_table(catalog_database.url, uuid, name="db$t", location=normalise(uri))
     named = TableIds(by_location={normalise(uri): "db$t"}, namespace_uuids={"db": str(uuid4())})
     monkeypatch.setattr(table_pass, "table_ids_of", lambda *_a, **_k: named)
 

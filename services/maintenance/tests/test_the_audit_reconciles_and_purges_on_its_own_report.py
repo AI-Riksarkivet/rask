@@ -24,8 +24,6 @@ from tests.postgres_server import PostgresDatabase
 
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter
-from lakehouse.records import location_claims
-from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import audit
 from maintenance.services.purge import TrashPurgeReport
@@ -242,11 +240,11 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
 
     _Reconciler().stand_in(monkeypatch)
     settings = _settings().model_copy(update={"control_root": str(tmp_path)})
-    claims = location_claims.ClaimStore(control_root=str(tmp_path), storage_options=StorageOptions())
     names = ("scheduled", "queued", "lost", "trashed", "released", "destroyed")
-    tables = {name: (str(uuid4()), f"{tmp_path}/{name}") for name in names}
+    # Spelled as maintenance names a table's location from its row (`lakehouse.lancekit.base_refs.key_uri`).
+    tables = {name: (str(uuid4()), f"file://{tmp_path}/{name}") for name in names}
     for name, (table_uuid, location) in tables.items():
-        location_claims.take(claims, location, f"db${name}", segments=["db", name], is_gone=lambda _claim: False, uuid=table_uuid)
+        seeding.put_table(catalog_database.url, table_uuid, name=f"db${name}", location=location)
     trashed_uuid, trashed_at = tables["trashed"]
     namespace_uuid = str(uuid4())
     seeding.put_trash(catalog_database.url, tables["released"][0], name="db$released", location=tables["released"][1], released_at=datetime.now(UTC))
@@ -282,20 +280,19 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
     )
 
 
-def _three_tables_no_task_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MaintenanceSettings:
+def _three_tables_no_task_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, database_url: str) -> MaintenanceSettings:
     _Reconciler().stand_in(monkeypatch)
-    claims = location_claims.ClaimStore(control_root=str(tmp_path), storage_options=StorageOptions())
     for name in ("a", "b", "c"):
-        location_claims.take(claims, f"{tmp_path}/{name}", f"db${name}", segments=["db", name], is_gone=lambda _claim: False, uuid=str(uuid4()))
+        seeding.put_table(database_url, str(uuid4()), name=f"db${name}", location=f"{tmp_path}/{name}")
     return _settings(orphan_check_enabled=False).model_copy(update={"control_root": str(tmp_path)})
 
 
 def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(
-    opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """No answer says nothing of the stream, and a failed audit is delivered again and run whole, its reconcile and its
     repairs included. So the audit says what it left unqueued and ends: the next hour's finds it holding nothing still."""
-    settings = _three_tables_no_task_holds(tmp_path, monkeypatch)
+    settings = _three_tables_no_task_holds(tmp_path, monkeypatch, catalog_database.url)
     queue = _HoldingQueue({}, takes=1)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.audit"):
@@ -308,10 +305,12 @@ def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(
     ]
 
 
-def test_an_audit_the_bus_refuses_fails_so_its_page_fires(opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_audit_the_bus_refuses_fails_so_its_page_fires(
+    opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A refusal is the bus answering, and it answers the same next hour: the audit not completing is what pages for a
     backstop that queues nothing."""
-    settings = _three_tables_no_task_holds(tmp_path, monkeypatch)
+    settings = _three_tables_no_task_holds(tmp_path, monkeypatch, catalog_database.url)
     queue = _HoldingQueue({}, takes=1, then=QueueUnavailableError)
 
     with pytest.raises(QueueUnavailableError):

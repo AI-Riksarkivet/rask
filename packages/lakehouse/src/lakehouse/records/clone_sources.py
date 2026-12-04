@@ -9,7 +9,7 @@ first transaction names (:func:`clone_reference`), and every door that ends the 
 (:func:`release`). Measured on pylance 13.0.0 (2026-11-08): a clone of a tagged version read all its rows after its
 source was overwritten, compacted and cleaned at age 0, and failed (``Not found``) once the tag was deleted.
 
-The tag is named for the clone's location (:func:`tag_of`), digested as its location's claim is keyed, so every door
+The tag is named for the clone's location (:func:`tag_of`), digested from the path it decodes to, the key its table's row holds, so every door
 that forgets the clone's base record releases what it holds without knowing more (`base_registry.forget_base_record`),
 and a re-registration of the same bytes takes the same tag. It is also the source's own record of who reads it: a drop
 that destroys a table's bytes, and the purge of a trashed one, refuse while one stands (:func:`clones_reading`). No
@@ -19,6 +19,7 @@ writer can plant one: no vend puts under ``_refs/`` (`lakehouse.lancekit.table_l
 Every function is blocking IO.
 """
 
+import hashlib
 import logging
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Final
@@ -28,7 +29,6 @@ from pydantic import BaseModel, ConfigDict
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
-from lakehouse.records import location_claims
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage import objectfs, stored_objects
 
@@ -49,6 +49,7 @@ __all__ = [
     "clones_reading",
     "delete_tag",
     "destroy_order",
+    "location_digest",
     "release",
     "release_all",
     "tag_of",
@@ -118,10 +119,15 @@ class CloneSource(BaseModel):
     branch: str | None = None
 
 
+def location_digest(location: str) -> str:
+    """The SHA-256 of the path ``location`` decodes to, in either spelling: one name for one location."""
+    return hashlib.sha256(decoded_path(location).encode()).hexdigest()
+
+
 def tag_of(clone_location: str) -> str:
     """The tag the clone at ``clone_location``, in either spelling, holds on each source it reads through: the SHA-256 of
-    the path it decodes to, as `lakehouse.records.location_claims` keys the location's claim."""
-    return f"{TAG_PREFIX}{location_claims.claim_digest(clone_location)}"
+    the path it decodes to (:func:`location_digest`)."""
+    return f"{TAG_PREFIX}{location_digest(clone_location)}"
 
 
 def clone_reference(clone: lance.LanceDataset) -> CloneReference | None:

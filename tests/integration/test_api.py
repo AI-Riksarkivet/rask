@@ -37,9 +37,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.services import table_bases
 from catalog.services.tables.versions import CommitReadback
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.lancekit.features import DATA_STORAGE_VERSION_KEY, STABLE_ROW_IDS_KEY
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records.location_claims import ClaimStore
 from tests import seeding
 from tests.app_state import app_of
 from tests.callers import person
@@ -347,7 +347,7 @@ class _NativePanic(BaseException):
         pytest.param("catalog.services.tables.versions.open_resolved_dataset", None, id="the-pinned-open"),
         pytest.param("catalog.services.tables.versions.manifest_bytes.commit_time", None, id="the-commit-time"),
         pytest.param("catalog.services.tables.versions.facet_fields", None, id="the-schema-facet"),
-        pytest.param("catalog.services.object_uuids.location_claims", None, id="the-table-uuid"),
+        pytest.param("catalog.services.object_uuids.table_rows", None, id="the-table-uuid"),
         pytest.param("catalog.api.dependencies.namespace_for_warehouse", None, id="the-uuid-connection"),
         pytest.param("lance.LanceDataset.read_transaction", "committed_files_unrecorded", id="the-landed-transaction"),
         pytest.param("catalog.services.committed_files.added", "committed_files_unrecorded", id="the-landed-files"),
@@ -367,7 +367,7 @@ def test_a_committed_write_whose_read_back_panics_answers_committed(
         raise _NativePanic("called `Result::unwrap()` on an `Err` value")
 
     # A module the read-back reaches through is replaced where it is looked up, so the door's own uses of it are untouched.
-    monkeypatch.setattr(where, SimpleNamespace(read=_panics) if where.endswith("location_claims") else _panics)
+    monkeypatch.setattr(where, SimpleNamespace(at_path=_panics) if where.endswith("table_rows") else _panics)
     as_a_caller_sees_it = TestClient(real_ns_client.app, raise_server_exceptions=False)
     as_a_caller_sees_it.portal = real_ns_client.portal
 
@@ -461,12 +461,12 @@ class _InputResolvedOncePanics:
     def __getattr__(self, name: str) -> object:
         return getattr(self._real, name)
 
-    def resolve(self, ns: LanceNamespace, store: ClaimStore, segments: list[str]) -> object:
+    def resolve(self, ns: LanceNamespace, database: Database, segments: list[str]) -> object:
         if segments == ["lance_catalog", "db", "src"]:
             self._seen += 1
             if self._seen > 1:
                 raise _NativePanic("called `Result::unwrap()` on an `Err` value")
-        return self._real.resolve(ns, store, segments)
+        return self._real.resolve(ns, database, segments)
 
 
 def _read_from_a_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Any, str]:
@@ -592,7 +592,7 @@ def test_deregister_emits_marker_before_revoking_tuples(client: TestClient, fake
     assert order == ["emit", "revoke"]  # marker first, while the caller's grant still authorizes ingest
 
 
-def test_register_emits_the_resolved_location_not_the_relative_one(client: TestClient, fake_ns: MagicMock, monkeypatch) -> None:
+def test_register_emits_the_resolved_location_not_the_relative_one(client: TestClient, fake_ns: MagicMock, monkeypatch, tmp_path: Path) -> None:
     # The regression this closes, at the layer that would have caught it: `register_table` ECHOES the
     # caller's path, so a caller registering `t.lance` had `t.lance` stamped as the marker's `source_uri`
     # — which opens as nothing, classifies MISSING_ON_STORAGE, and reports a live registered table as
@@ -600,13 +600,13 @@ def test_register_emits_the_resolved_location_not_the_relative_one(client: TestC
     from lance_namespace import DescribeTableResponse, RegisterTableResponse
 
     fake_ns.register_table.return_value = RegisterTableResponse(location="t.lance")
-    fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://bucket/9f_db$t")
+    fake_ns.describe_table.return_value = DescribeTableResponse(location=f"file://{tmp_path}/t.lance")
     _judge_as_single_version(monkeypatch)
     captured = _capture_emit(monkeypatch)
 
     resp = client.post("/v1/table/lance_catalog$db$t/register", json={"location": "t.lance"})
     assert resp.status_code == 200
-    assert captured["source_uri"] == "s3://bucket/9f_db$t", "the marker must carry a URI the sweep can open"
+    assert captured["source_uri"] == f"file://{tmp_path}/t.lance", "the marker must carry a URI the sweep can open"
 
 
 def test_declare_emits_versionless_marker(client: TestClient, fake_ns: MagicMock, monkeypatch, claim_described: Callable[[str], str]) -> None:
@@ -921,16 +921,14 @@ def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestCl
     # name the table holds now ([[LH-523]]). Two warehouses, a table policy in each — the rival's record must never
     # cross, and acme's table, renamed since its policy was set, is listed as `wh-a$db$u`.
     from catalog.api.dependencies import request_settings
-    from catalog.services import table_claims
-    from lakehouse.records import location_claims
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     seeding.put_warehouse(catalog_database.url, {"id": "wh-z", "bucket": "other-wh", "project": "other", "status": "active"})
     renamed, location = str(uuid4()), f"s3://acme-wh/{uuid4()}"
-    # The rename handed the table's claim, and the uuid it records, to the table's new name.
-    location_claims.take(table_claims.claim_store(s), location, "wh-a$db$u", segments=["wh-a", "db", "u"], is_gone=lambda _claim: False, uuid=renamed)
+    # The rename moved the table's row, and the uuid it records, to the table's new name.
+    seeding.put_table(catalog_database.url, renamed, name="wh-a$db$u", location=location)
     seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-a$db$t", "uuid": renamed, "location": location, "retention_days": 7})
     seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-z$rival$t", "uuid": str(uuid4()), "retention_days": 1})
 
@@ -961,16 +959,12 @@ def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: 
     # still governing it — is still the tenant's. Narrowing here would hide the retention record an
     # operator is looking for at exactly the moment they are offboarding.
     from catalog.api.dependencies import request_settings
-    from catalog.services import table_claims
-    from lakehouse.records import location_claims
 
     s = _project_policy_settings(tmp_path)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     seeding.put_warehouse(catalog_database.url, {"id": "wh-old", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
     table_uuid, location = str(uuid4()), f"s3://acme-old/{uuid4()}"
-    location_claims.take(
-        table_claims.claim_store(s), location, "wh-old$arch$t", segments=["wh-old", "arch", "t"], is_gone=lambda _claim: False, uuid=table_uuid
-    )
+    seeding.put_table(catalog_database.url, table_uuid, name="wh-old$arch$t", location=location)
     seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-old$arch$t", "uuid": table_uuid, "location": location, "compact_enabled": False})
 
     body = _list_policies_for(client, "acme")

@@ -30,14 +30,13 @@ from time import monotonic
 from typing import Final
 from urllib.parse import unquote_plus
 
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from lakehouse.database import Database
 from lakehouse.lancekit import table_layout
-from lakehouse.records import location_claims
-from lakehouse.storage.credential import StoreCredentialUnavailableError
+from lakehouse.records import table_rows
 from maintenance.core.config import MaintenanceSettings
-from maintenance.services.naming import claim_store, claimed_location
+from maintenance.services.naming import claimed_location
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
 
@@ -121,9 +120,11 @@ def table_roots(stored: StoredKey) -> list[str]:
 class StoreEvents:
     """What one replica does with the store's events: hold the pass of each table one writes under."""
 
-    def __init__(self, settings: MaintenanceSettings, queue: TaskQueue) -> None:
+    def __init__(self, settings: MaintenanceSettings, queue: TaskQueue, *, database: Database) -> None:
         self._settings = settings
         self._queue = queue
+        #: The catalog's database, whose table rows say which table holds the root an event's key is under.
+        self._database = database
         #: Each root asked about lately: until when the answer stands, and the table found there, or none.
         self._found: dict[str, tuple[float, Task | None]] = {}
         #: Each table whose follow-up this replica holds, until it fires: until then that follow-up covers every write.
@@ -135,7 +136,7 @@ class StoreEvents:
 
         Raises:
             ValueError: ``body`` is no store event.
-            OSError: The store refused, or could not be reached for, a claim's read.
+            ServiceUnavailableError: The catalog's database did not answer which table's row holds a key.
             QueueUnavailableError: The bus did not take a follow-up.
         """
         tables: dict[str, Task] = {}
@@ -164,23 +165,16 @@ class StoreEvents:
         return None
 
     async def _claimed(self, root: str) -> Task | None:
-        """The table whose claim holds the store key ``root``, or ``None`` when no table holds it.
+        """The table whose row holds the store key ``root``, or ``None`` when no table's row holds it.
 
         Raises:
-            OSError: The store refused, or could not be reached for, the claim's read.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        try:
-            # The claim store is built at each read: it signs with the session in force now, and the one held when the
-            # replica started expires within the hour.
-            claim = await run_in_threadpool(location_claims.holder, claim_store(self._settings), f"s3://{root}")
-        except ValueError as exc:
-            log.warning("maintenance_store_event_claim_unreadable", extra={"root": root, "error": str(exc)[:300]})
+        async with self._database.reading() as session:
+            held = (await table_rows.at_keys(session, [root])).get(root)
+        if held is None:
             return None
-        except StoreCredentialUnavailableError as exc:
-            raise OSError(f"the claim on {root} could not be read: {exc}") from exc
-        if claim is None or claim.uuid is None:
-            return None
-        return Task(kind="table", uuid=claim.uuid, location=claimed_location(self._settings.resolved_control_root, claim))
+        return Task(kind="table", uuid=held.uuid, location=claimed_location(self._settings.resolved_control_root, held))
 
     @staticmethod
     def _remember[V](memory: dict[str, V], key: str, value: V) -> None:

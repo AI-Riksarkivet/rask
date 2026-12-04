@@ -25,7 +25,9 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
-from lakehouse.records import location_claims
+from tests.postgres_server import PostgresDatabase
+
+from lakehouse.database import Database
 from lakehouse.records.base_registry import BaseOrigin, BaseRegistry, BaseRole, RecordedBase, claim_bases
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
@@ -33,6 +35,7 @@ from maintenance.services import tombstones
 from maintenance.services.outcomes import Failed
 from maintenance.services.purge import held_by
 from maintenance.services.reconcile import OrphanedTrash, ReconcileReport
+from tests import seeding
 
 
 _GONE = "s3://dead-wh/ns$t.lance"
@@ -80,23 +83,26 @@ class _Deleter:
         self.seen.append(record.uuid)
 
 
-def test_a_record_whose_bytes_stand_only_in_its_data_directories_is_refused(tmp_path: Path) -> None:
+def test_a_record_whose_bytes_stand_only_in_its_data_directories_is_refused(
+    tmp_path: Path, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> None:
     """The sweep's probe asks every place the catalog's end door judges ([[LH-286]]): the table's location, in both
-    spellings, and each data directory its claim names on its table. A table whose fragments sit on a data base holds
+    spellings, and each data directory its row holds. A table whose fragments sit on a data base holds
     them there with its root already empty, and a record swept on the root alone strands them, or is refused by the
     door the sweep then asks."""
     control, options = f"file://{tmp_path / 'control'}", StorageOptions()
     location, directory = f"file://{tmp_path / 'gone' / 'ns$t'}", tmp_path / "base" / "t"
     registry = BaseRegistry(control_root=control, storage_options=options)
     claim_bases(registry, location, [RecordedBase(path=f"file://{directory}", role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
-    claimant = location_claims.DirectoryClaimant(uuid=_GONE_UUID, root=location, table="ns$t", segments=["ns", "t"])
-    location_claims.take_directory(location_claims.ClaimStore(control_root=control), f"file://{directory}", claimant)
+    seeding.put_trash(catalog_database.url, _GONE_UUID, name="ns$t", location=location, residue=True)
+    seeding.put_data_directory(catalog_database.url, _GONE_UUID, f"file://{directory}")
     directory.mkdir(parents=True)
     (directory / "0.lance").write_bytes(b"a fragment")
     finding = OrphanedTrash(id="ns$t", uuid=_GONE_UUID, kind="table", location=location)
 
     planned, refused = tombstones.plan_sweep(
-        ReconcileReport(checked_at="2026-09-20T00:00:00Z", orphaned_trash=[finding]), probe=partial(held_by, storage_options=options, registry=registry)
+        ReconcileReport(checked_at="2026-09-20T00:00:00Z", orphaned_trash=[finding]),
+        probe=partial(held_by, storage_options=options, registry=registry, database=maintenance_database),
     )
 
     assert (planned, [(one.kind, one.id, one.uuid) for one in refused]) == ([], [("table", "ns$t", _GONE_UUID)]), (planned, refused)

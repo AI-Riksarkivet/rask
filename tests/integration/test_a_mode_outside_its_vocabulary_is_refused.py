@@ -36,7 +36,7 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import insert_into_table
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table
 
@@ -192,7 +192,7 @@ def test_the_data_plane_refuses_it_without_the_door(tmp_path: Path, branch: str 
     ns = connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
     create_table(ns, StorageOptions(), ["db", "t"], table=_id_table(), root=str(tmp_path / "data"), mode="create", registry=None)
-    table = door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), ["db", "t"], database=catalog_pool)
+    table = door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), ["db", "t"], database=catalog_pool)
     if branch is not None:
         table.open(StorageOptions()).create_branch(branch, None)
 

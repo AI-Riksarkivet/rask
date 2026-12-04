@@ -1,7 +1,7 @@
 """Each table's orphan check is a task of its own, and holds its next check by what it found (owner, 2026-11-09/10).
 
 Driven through the worker's own `run_task` for an `orphans` task, over a moto store, for a table registered in a real
-`dir` namespace's `__manifest`, its location claimed under its uuid as a catalog door claims it. What the bus does with
+`dir` namespace's `__manifest`, its location held by the table's row under its uuid as a catalog door holds it. What the bus does with
 a schedule is the bus lane's claim; here the queue records what the check asks of it, with `TaskQueue`'s signatures.
 
 The interval rule: the floor F is a day and the ceiling C `MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS`. Stranded or
@@ -40,7 +40,7 @@ from lakehouse.database import SCHEMA, Database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, record_store
+from lakehouse.records import record_store
 from lakehouse.storage.credential import S3KeyPair, StoreCredentialUnavailableError
 from lakehouse.storage.errors import StorageError, store_call
 from lakehouse.storage.objectfs import lance_storage_options
@@ -48,7 +48,7 @@ from lakehouse.storage.options import StorageOptions
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
 from maintenance.core.lineage_emit import NoopEmitter
-from maintenance.services import orphans
+from maintenance.services import orphan_check, orphans
 from maintenance.services.floor import raise_listing_floor
 from maintenance.services.orphan_check import OrphanCheckIncompleteError
 from maintenance.services.orphans import OrphanFile
@@ -163,12 +163,12 @@ def _rows(n: int) -> pa.Table:
     return pa.table({"id": pa.array(range(n), pa.int64())})
 
 
-def _table(
-    *, bucket: str, options: StorageOptions, control: str | None = None, registered: bool = True, uuid_: str | None = None, warehouse: str = "lance_catalog"
+def _table(  # noqa: PLR0913 — the table's place and what holds it
+    *, database_url: str, bucket: str, options: StorageOptions, registered: bool = True, uuid_: str | None = None, warehouse: str = "lance_catalog"
 ) -> Task:
     """A table of one version in ``bucket``, registered (or not) in its ``__manifest`` as ``<warehouse>$db$events`` under
-    the warehouse's own row (a catalog on the bucket made it already, or this does), its location claimed on the ``control`` root (``bucket``'s own by default) under a fresh
-    uuid; the check's task for it."""
+    the warehouse's own row (a catalog on the bucket made it already, or this does), its location held by a table row
+    under a fresh uuid; the check's task for it."""
     root = f"s3://{bucket}"
     segments = [warehouse, "db", "events"]
     lance.write_dataset(_rows(3), f"{root}/{LOCATION}", storage_options=options.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
@@ -180,8 +180,7 @@ def _table(
         namespace.register_table(RegisterTableRequest(id=segments, location=LOCATION))
         described = str(namespace.describe_table(DescribeTableRequest(id=segments)).location)
     table_uuid = str(uuid.uuid4())
-    claims = location_claims.ClaimStore(control_root=control or root, storage_options=options)
-    location_claims.take(claims, described, "$".join(segments), segments=segments, is_gone=lambda _claim: False, uuid=table_uuid)
+    seeding.put_table(database_url, table_uuid, name="$".join(segments), location=described, laid_out=not registered)
     return Task(kind="orphans", uuid=uuid_ or table_uuid, location=described)
 
 
@@ -279,7 +278,7 @@ def test_a_check_holds_the_next_by_what_it_found(
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    task = _table(bucket=bucket, options=store, registered=registered, uuid_=str(uuid.uuid4()) if another_uuid else None)
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store, registered=registered, uuid_=str(uuid.uuid4()) if another_uuid else None)
     task = task.model_copy(update={"interval_hours": ran_at})
     shape(task=task, moto_url=moto_url, bucket=bucket, options=store, monkeypatch=monkeypatch, database_url=catalog_database.url)
     version = lance.dataset(task.location, storage_options=store.in_clear()).version
@@ -292,13 +291,13 @@ def test_a_check_holds_the_next_by_what_it_found(
     assert lance.dataset(task.location, storage_options=store.in_clear()).version == version, "a check that raised no floor wrote a version"
 
 
-def _in_a_bucket_nothing_configures(*, moto_url: str, bucket: str, store: StorageOptions) -> Task:
+def _in_a_bucket_nothing_configures(*, database_url: str, moto_url: str, bucket: str, store: StorageOptions) -> Task:
     elsewhere = f"{bucket}-elsewhere"
     _s3(moto_url).create_bucket(Bucket=elsewhere)
-    return _table(bucket=elsewhere, options=store, control=f"s3://{bucket}")
+    return _table(database_url=database_url, bucket=elsewhere, options=store)
 
 
-def _in_a_deactivated_warehouse_in_a_configured_bucket(*, bucket: str, store: StorageOptions, **_: Any) -> Task:
+def _in_a_deactivated_warehouse_in_a_configured_bucket(*, database_url: str, bucket: str, store: StorageOptions, **_: Any) -> Task:
     """The table is in a warehouse offboarding has deactivated, whose bucket is also the one this deployment configures
     (`MAINTENANCE_S3_BUCKET`): the warehouse's status is what decides, not the configured list."""
     record_store.put_record(
@@ -307,13 +306,13 @@ def _in_a_deactivated_warehouse_in_a_configured_bucket(*, bucket: str, store: St
         "_warehouses/wh-gone.json",
         record={"id": "wh-gone", "bucket": bucket, "root_uri": f"s3://{bucket}", "project": "acme", "status": "deactivated"},
     )
-    return _table(bucket=bucket, options=store, warehouse="wh-gone")
+    return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-gone")
 
 
-def _under_a_first_segment_naming_no_warehouse(*, bucket: str, store: StorageOptions, **_: Any) -> Task:
+def _under_a_first_segment_naming_no_warehouse(*, database_url: str, bucket: str, store: StorageOptions, **_: Any) -> Task:
     """The table's name begins with an id no warehouse record holds and that is not the estate's own: no warehouse the
     catalog serves, whatever bucket it is in."""
-    return _table(bucket=bucket, options=store, warehouse="wh-nowhere")
+    return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-nowhere")
 
 
 @pytest.mark.parametrize(
@@ -332,20 +331,20 @@ def test_a_table_in_a_bucket_maintenance_does_not_govern_is_checked_at_the_ceili
     settings: Callable[..., MaintenanceSettings],
     placed: Callable[..., Task],
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """A deactivated warehouse's table, one outside every bucket this deployment configures, or one whose name begins
     with no warehouse's id is no table maintenance writes to, so its check waits the ceiling. A table in a registered
     warehouse is judged by that warehouse's status; only one in the estate's own warehouse falls to the buckets this
     deployment configures."""
-    task = placed(moto_url=moto_url, bucket=bucket, store=store)
+    task = placed(moto_url=moto_url, bucket=bucket, store=store, database_url=catalog_database.url)
     started = datetime.now(UTC)
 
     assert _next(_check(task, settings(), database=maintenance_database), task, started) == (24 * 30, 30 * DAY)
 
 
 def _its_manifests_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
-    del database_url
-    task = _table(bucket=bucket, options=store)
+    task = _table(database_url=database_url, bucket=bucket, options=store)
     s3 = _s3(moto_url)
     for entry in s3.list_objects_v2(Bucket=bucket, Prefix=f"{LOCATION}/_versions/")["Contents"]:
         s3.put_object(Bucket=bucket, Key=entry["Key"], Body=b"not a manifest")
@@ -358,20 +357,22 @@ def _its_warehouses_row_unreadable(*, moto_url: str, bucket: str, store: Storage
     seeding.put_warehouse(database_url, {"id": "wh-refused", "bucket": bucket, "project": "acme"})
     with psycopg.connect(database_url, autocommit=True) as owner:
         owner.execute(sql.SQL("REVOKE SELECT ON {} FROM {}").format(sql.Identifier(SCHEMA, "warehouses"), sql.Identifier(ROLES.maintenance)))
-    return _table(bucket=bucket, options=store, warehouse="wh-refused")
+    return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-refused")
 
 
-def _its_claim_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
-    del database_url
-    task = _table(bucket=bucket, options=store)
-    _s3(moto_url).put_object(Bucket=bucket, Key=location_claims.claim_key(task.location), Body=b"not a claim")
+def _its_row_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
+    """A table whose row the catalog's database refuses maintenance, as an operator's revoked grant leaves it."""
+    del moto_url
+    task = _table(database_url=database_url, bucket=bucket, options=store)
+    with psycopg.connect(database_url, autocommit=True) as owner:
+        owner.execute(sql.SQL("REVOKE SELECT ON {} FROM {}").format(sql.Identifier(SCHEMA, "governed_objects"), sql.Identifier(ROLES.maintenance)))
     return task
 
 
 @pytest.mark.parametrize(
     ("placed", "unread"),
     [
-        pytest.param(_its_claim_unreadable, r"^the claim or the trash could not be read", id="its-claim"),
+        pytest.param(_its_row_unreadable, r"^the table's row could not be read", id="its-row"),
         pytest.param(_its_manifests_unreadable, r"^ValueError: Encountered corrupt file .*manifest is only 14 bytes", id="its-manifests"),
         pytest.param(_its_warehouses_row_unreadable, r"^the table's warehouse could not be read$", id="its-warehouses-row"),
     ],
@@ -405,10 +406,11 @@ def _outcomes(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def _refused(status: int) -> StorageError:
-    """What the claim's read raises for the store's ``status``: its client's failure mapped by the store seam."""
+    """What a read of the table's objects raises for the store's ``status``: its client's failure mapped by the store
+    seam."""
     answer: Any = {"Error": {"Code": "ServiceUnavailable"}, "ResponseMetadata": {"HTTPStatusCode": status}}
     try:
-        with store_call("reading the claim"):
+        with store_call("opening the table's objects"):
             raise ClientError(answer, "GetObject")
     except StorageError as mapped:
         return mapped
@@ -418,7 +420,7 @@ def _refused(status: int) -> StorageError:
 @pytest.mark.parametrize(
     "failure",
     [
-        pytest.param(_refused(503), id="the-store-answers-503-to-the-claims-read"),
+        pytest.param(_refused(503), id="the-store-answers-503-to-the-tables-objects"),
         pytest.param(StoreCredentialUnavailableError("the store session has lapsed"), id="the-pods-store-session-has-lapsed"),
     ],
 )
@@ -432,15 +434,17 @@ def test_a_check_the_store_does_not_answer_is_an_incomplete_check(  # noqa: PLR0
     caplog: pytest.LogCaptureFixture,
     failure: Exception,
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
-    """The claim is read through the S3 client, whose failures the store seam maps, and the pod's store session can lapse
-    before any read: neither is an answer about the table, so each is counted and said as an incomplete check."""
-    task = _table(bucket=bucket, options=store)
+    """The table's objects are read through the store client, whose failures the store seam maps, and the pod's store
+    session can lapse before any read: neither is an answer about the table, so each is counted and said as an
+    incomplete check."""
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
 
     def unanswered(*_args: object, **_kwargs: object) -> None:
         raise failure
 
-    monkeypatch.setattr(location_claims, "holder", unanswered)
+    monkeypatch.setattr(orphan_check, "fs_and_base", unanswered)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.orphan_check"), pytest.raises(OrphanCheckIncompleteError):
         _check(task, settings(), database=maintenance_database)
@@ -481,13 +485,14 @@ def test_a_stranded_table_has_its_floor_raised_and_its_pass_held(
     outcome: str,
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """The raise is ONE metadata-only commit, the catalog's at its floor door ([[LH-575]]), that moves the floor above the
     stranded file once a pass cleans beneath it: the check holds that pass, and its own next check past the retention
     the cleanup waits on. A dry run, answered at the same door, or a raise the catalog refuses, writes nothing and holds
     the next check at the floor; the real catalog answers the door, so what maintenance sends is what it reads. A table
     whose policy keeps its whole history is never cleaned, so a raise would buy it only a version: none is asked for."""
-    task = _table(bucket=bucket, options=store)
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     if policy is not None:
         seeding.put_policy(postgres_database.url, {"kind": "table", "id": TABLE, "uuid": task.uuid, **policy})
     _a_second_after(_plant(moto_url, bucket, f"_transactions/9-{uuid.uuid4()}.txn"))
@@ -539,6 +544,7 @@ def test_a_stamped_table_is_raised_again_only_once_its_floor_has_moved(
     raised_again: bool,
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """A commit alone does not move the floor: the manifests beneath it must be cleaned. While they stand another raise
     buys only a version, so a stamped table is not raised; once a pass has cleaned them the floor sits at the raise, and
@@ -546,7 +552,7 @@ def test_a_stamped_table_is_raised_again_only_once_its_floor_has_moved(
 
     The cleaning is the table's own pass, which cleans beneath a standing raise from the first reclaimable version: this
     table has one, far under `MAINTENANCE_MIN_VERSIONS_TO_EXPIRE`, as a table that commits seldom has."""
-    task = _table(bucket=bucket, options=store)
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     seeding.put_policy(postgres_database.url, {"kind": "table", "id": TABLE, "uuid": task.uuid, "retain_versions": 1})
     lance.dataset(task.location, storage_options=store.in_clear()).update_config({FLOOR_KEY: str(time.time())})
     if cleaned:
@@ -561,7 +567,7 @@ def test_a_stamped_table_is_raised_again_only_once_its_floor_has_moved(
 
 
 def test_a_raise_reads_its_floor_and_its_stamp_as_one_reading(
-    *, moto_url: str, bucket: str, store: StorageOptions, catalog: TestClient, settings: Callable[..., MaintenanceSettings]
+    *, moto_url: str, bucket: str, store: StorageOptions, catalog: TestClient, settings: Callable[..., MaintenanceSettings], catalog_database: PostgresDatabase
 ) -> None:
     """The floor and the last raise's stamp are judged together, so they are read off one handle: a store that answers
     the floor's reads and then fails a second open leaves no "never raised" to act on, and a table raised already, whose
@@ -571,7 +577,7 @@ def test_a_raise_reads_its_floor_and_its_stamp_as_one_reading(
     13.0.0, the floor's open lists the table's ``_versions/`` once and its version listing once more, so a later listing
     is another open's. The store answers each later listing 503, as one that cannot serve it does, until the raise asks
     the catalog's floor door, so a raise that read "never raised" commits on a store that answers again."""
-    task = _table(bucket=bucket, options=store)
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     lance.dataset(task.location, storage_options=store.in_clear()).update_config({FLOOR_KEY: str(time.time())})
     planted = f"_transactions/9-{uuid.uuid4()}.txn"
     stranded = [
@@ -605,11 +611,12 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
     settings: Callable[..., MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
     maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """A commit landing during the check writes its transaction file after the referenced set was read, so the file looks
     stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1038-1045`), and a
     file the check cannot place before it began reading is not a finding."""
-    task = _table(bucket=bucket, options=store)
+    task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     read = orphans.referenced_paths_of
 
     def _a_commit_lands(ds: lance.LanceDataset, uri: str) -> tuple[set[str], int]:
@@ -624,11 +631,11 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
 
 
 def test_a_tables_pass_holds_its_first_check_a_day_out(
-    *, bucket: str, store: StorageOptions, settings: Callable[..., MaintenanceSettings], maintenance_database: Database
+    *, bucket: str, store: StorageOptions, settings: Callable[..., MaintenanceSettings], maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
     """A table's pass holds a check unless one is held already (`TaskQueue.schedule_first` expects the check's schedule to
     hold nothing), so a table's first pass starts its checks and a later one replaces none."""
-    check = _table(bucket=bucket, options=store)
+    check = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     started = datetime.now(UTC)
 
     queue = _check(check.model_copy(update={"kind": "table"}), settings(), database=maintenance_database)

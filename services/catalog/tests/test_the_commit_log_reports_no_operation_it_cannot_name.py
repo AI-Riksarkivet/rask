@@ -31,7 +31,7 @@ import pytest
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import versions
 from lakehouse.database import Database
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import judged, record_judge
 
@@ -48,7 +48,7 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
     for value in (2, 3, 4):
         lance.write_dataset(pa.table({"id": [value]}), uri, mode="append")
     lance.dataset(uri).optimize.compact_files()
-    store = ClaimStore(control_root=str(tmp_path / "control"))
+    store = ControlRoot(control_root=str(tmp_path / "control"))
     return DoorTable(
         cast(Any, None),
         judged(store, catalog_pool),

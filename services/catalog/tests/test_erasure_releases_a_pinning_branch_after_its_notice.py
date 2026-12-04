@@ -42,7 +42,6 @@ from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.records.history_fences import HistoryWork, TableHistory
-from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
@@ -73,9 +72,9 @@ def _created(root: Path, catalog_pool: Database) -> LanceNamespace:
     return ns
 
 
-def _table_uuid(ns: LanceNamespace, tmp_path: Path) -> str:
-    """The uuid the table's claim records, which a release names it by (ADR 0173 §8)."""
-    return table_claims.resolve(ns, ClaimStore(control_root=str(tmp_path / "control")), _TABLE_ID).require_uuid()
+def _table_uuid(ns: LanceNamespace, database: Database) -> str:
+    """The uuid the table's row records, which a release names it by (ADR 0173 §8)."""
+    return table_claims.resolve(ns, database, _TABLE_ID).require_uuid()
 
 
 def _tagged_over_a_plain_delete(root: Path, catalog_pool: Database) -> LanceNamespace:
@@ -109,12 +108,14 @@ type Release = Callable[[], release_tick.ErasureReleaseTick]
 
 
 @contextmanager
-def _catalog(ns: LanceNamespace, tmp_path: Path, *, grace_days: int, emitter: ControlEmitterDouble, clock: _Clock) -> Generator[tuple[TestClient, Release]]:
+def _catalog(
+    ns: LanceNamespace, tmp_path: Path, *, grace_days: int, emitter: ControlEmitterDouble, clock: _Clock, catalog_pool: Database
+) -> Generator[tuple[TestClient, Release]]:
     """The erasure doors on one app, and the release's tick over that app, judged by ``clock`` and announced on ``emitter``."""
     settings = catalog_settings(LANCE_CONTROL_ROOT=str(tmp_path / "control"), LANCE_ERASURE_RELEASE_GRACE_DAYS=grace_days)
     application = erasure_doors(ns, settings)
 
-    table = f"table:{_table_uuid(ns, tmp_path)}"
+    table = f"table:{_table_uuid(ns, catalog_pool)}"
 
     async def _owners(obj: str) -> list[str]:
         # The owners of the table's uuid, which its grants are held by (ADR 0173 §8); any other object has none.
@@ -153,7 +154,7 @@ def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadli
     ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
 
-    with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock) as (client, run_release):
+    with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (client, run_release):
         obligation = _record(client)
         erasure_job(open_by_name(ns, StorageOptions(), _TABLE_ID).uri, PREDICATE).run()
         verified = _verify(client, obligation)
@@ -163,7 +164,7 @@ def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadli
         due = datetime.fromisoformat(release["due_at"])
         assert (release["refs"], release["notified"], due) == (refs, ["user:dex~alice%40corp", "user:dex~olivia"], clock.now + timedelta(days=7))
         notices = [event for event in emitter.events if event.action == _NOTICE]
-        table = f"table:{_table_uuid(ns, tmp_path)}"
+        table = f"table:{_table_uuid(ns, catalog_pool)}"
         assert [(e.object_id, e.object_name, e.actor, e.extra["subject"], e.extra["refs"], datetime.fromisoformat(e.extra["due_at"])) for e in notices] == [
             (table, "db$subjects", "user:dex~alice%40corp", subject, refs, due) for subject in ("user:dex~alice%40corp", "user:dex~olivia")
         ]
@@ -196,14 +197,14 @@ def test_a_release_an_earlier_verification_scheduled_settles_the_obligation_only
     obligation released, so that verification leaves it open and names the pin."""
     ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
-    with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock) as (client, _run_release):
+    with _catalog(ns, tmp_path, grace_days=7, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (client, _run_release):
         obligation = _record(client)
         erasure_job(open_by_name(ns, StorageOptions(), _TABLE_ID).uri, PREDICATE).run()
         earlier = erasure_release.new_release(
             [Pin(ref=scheduled, holds="main@2")],
             release_id=obligation,
             table="db$subjects",
-            table_uuid=_table_uuid(ns, tmp_path),
+            table_uuid=_table_uuid(ns, catalog_pool),
             location=open_by_name(ns, StorageOptions(), _TABLE_ID).uri,
             requested_by="user:dex~alice",
             notified=["user:dex~alice", "user:dex~olivia"],
@@ -244,7 +245,7 @@ def test_a_release_cut_short_is_finished_at_the_reference_it_recorded(
         pins,
         release_id="0" * 32,
         table="db$subjects",
-        table_uuid=_table_uuid(ns, tmp_path),
+        table_uuid=_table_uuid(ns, catalog_pool),
         location=open_by_name(ns, StorageOptions(), _TABLE_ID).uri,
         requested_by="user:dex~alice",
         notified=["user:dex~alice"],
@@ -252,7 +253,7 @@ def test_a_release_cut_short_is_finished_at_the_reference_it_recorded(
     )
     erasure_release.schedule(str(tmp_path / "control"), StorageOptions(), release)
 
-    with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock) as (_client, run_release):
+    with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (_client, run_release):
         recorded = open_by_name(ns, StorageOptions(), _TABLE_ID).version
         if dies_in == "recreate":
             _dies_once(monkeypatch, lance.LanceDataset, "create_branch", after=0)
@@ -279,7 +280,7 @@ def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path
     ns = _pinned_subtree(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
     pins = [Pin(ref="tag:t1", holds="deeper@3"), Pin(ref="branch:deeper", holds="work@3"), Pin(ref="branch:work", holds="main@2")]
-    table_uuid = _table_uuid(ns, tmp_path)
+    table_uuid = _table_uuid(ns, catalog_pool)
     release = erasure_release.new_release(
         pins,
         release_id="1" * 32,
@@ -294,7 +295,7 @@ def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path
     branches, tags = _branches(ns), open_by_name(ns, StorageOptions(), _TABLE_ID).tags.list()
     TableHistory(control_root=str(tmp_path / "control"), storage_options={}, table_uuid=table_uuid).take(HistoryWork.RECLAIM)
 
-    with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock) as (_client, run_release):
+    with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (_client, run_release):
         tick = run_release()
 
     assert tick.changed == 0, tick
@@ -354,7 +355,7 @@ def test_a_failed_surface_is_answered_and_stored_in_the_catalogs_words(
     """A failure's own text goes to the log: the verification's answer and the obligation the listing serves to every
     maintainer of the table say what failed, never what the failure said."""
     ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
-    with _catalog(ns, tmp_path, grace_days=7, emitter=ControlEmitterDouble(), clock=_Clock()) as (client, _run_release):
+    with _catalog(ns, tmp_path, grace_days=7, emitter=ControlEmitterDouble(), clock=_Clock(), catalog_pool=catalog_pool) as (client, _run_release):
         _PLANTED[surface](client, monkeypatch)
         obligation = _record(client)
         erasure_job(open_by_name(ns, StorageOptions(), _TABLE_ID).uri, PREDICATE).run()

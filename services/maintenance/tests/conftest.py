@@ -14,7 +14,6 @@ from tests.postgres_server import PostgresDatabase
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
@@ -22,6 +21,7 @@ from maintenance.services import credentials, table_pass
 from maintenance.services.expiry import DatasetResult
 from maintenance.services.naming import TableIds, policy_owners
 from maintenance.services.plan import DatasetPlan, PlanContext
+from tests import seeding
 
 
 @pytest.fixture(autouse=True)
@@ -57,12 +57,15 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestCli
 
 
 @pytest.fixture
-def maintain_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Callable[..., DatasetResult]:
+def maintain_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> Callable[..., DatasetResult]:
     """One dataset's pass through the table pass's real per-dataset path (`table_pass.maintain_dataset`), outside a task.
 
     ``plan`` stands in for what the policy registry resolves to, and ``table_id`` for the table the catalog's
     ``__manifest`` names the dataset as: maintenance acts on no dataset it cannot name that way ([[LH-520]]). The table
-    carries a uuid as every catalog door gives one: its location's claim records it, and each namespace above it has its
+    carries a uuid as every catalog door gives one: its row in the catalog's database records it (the door's own, where a
+    door made the table), and each namespace above it has its
     own in its ``__manifest`` row, since maintenance refuses a table whose policy owners it cannot identify ([[LH-523]]).
     A named dataset's due record lands under a control root in ``tmp_path``, where a pass would write it to the catalog's.
     """
@@ -73,15 +76,15 @@ def maintain_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_da
         now = datetime.now(UTC)
         settings = settings.model_copy(update={"control_root": str(tmp_path / "control")})
         segments = table_id.split(CATALOG_DELIMITER)
-        claims = location_claims.ClaimStore(control_root=settings.resolved_control_root, storage_options=settings.storage_options())
-        location_claims.take(claims, normalise(uri), table_id, segments=segments, is_gone=lambda _claim: False, uuid=str(uuid4()))
+        if seeding.table_at(catalog_database.url, normalise(uri)) is None:
+            seeding.put_table(catalog_database.url, str(uuid4()), name=table_id, location=normalise(uri))
         namespaces = {CATALOG_DELIMITER.join(segments[:depth]): str(uuid4()) for depth in range(1, len(segments))}
         ids = TableIds(by_location={normalise(uri): table_id}, namespace_uuids=namespaces)
         readings = table_pass.PassReadings(
             table_ids=ids,
             context=PlanContext(policies=[], now=now, older_than=timedelta(days=settings.older_than_days)),
             table=table_id,
-            owners=policy_owners(ids, table_id, claims=claims),
+            owners=policy_owners(ids, table_id, database=maintenance_database),
             database=maintenance_database,
         )
         return table_pass.maintain_dataset(uri, readings=readings, settings=settings)

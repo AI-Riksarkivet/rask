@@ -72,9 +72,16 @@ func (m *Rask) NatsAuth(
 		WithFile("job/nats", dag.Container().From(natsStreamJobImage).File("/usr/local/bin/nats"), executable).
 		WithFile("bus-signer", src.DockerBuild(dagger.DirectoryDockerBuildOpts{Dockerfile: busSignerDockerfile, Target: "build"}).File("/out/bus-signer"), executable).
 		WithNewFile("images.json", string(manifest))
+	// The worker's store-event and commit lanes read which table holds a key from the catalog's database, so the lane
+	// carries the suite's Postgres install where root `conftest.py::postgres` starts it, as Test's does.
+	postgres, err := postgresInstall(ctx, src.File(postgresValues))
+	if err != nil {
+		return "", err
+	}
 
 	return m.base(src).
 		With(withRenderableChart).
+		WithDirectory("/src/.localbin/postgres", postgres).
 		WithDirectory("/opt/nats-auth", tools).
 		WithFile("/opt/nats-auth/values.yaml", values).
 		WithEnvVariable("RASK_NATS_AUTH_TOOLS", "/opt/nats-auth").

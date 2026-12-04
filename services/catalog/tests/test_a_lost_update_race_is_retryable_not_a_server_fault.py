@@ -20,7 +20,7 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.writes import delete_from_table, update_table
 from lakehouse.database import Database
 from lakehouse.records import base_registry
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged_at
 
@@ -52,7 +52,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
+    return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_the_doors_still_answer_and_advance_the_version(table: DoorTable) -> None:

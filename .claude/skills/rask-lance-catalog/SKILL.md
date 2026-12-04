@@ -39,23 +39,31 @@ Two contracts stack here, and confusing them is how bugs happen:
   `tables.rename.rename_table` retires the source pointer and re-registers the destination at the source's
   own location, so version history, row count and the directory all survive untouched — every V2 reader
   finds a table through its row's `location` (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md:55`).
-  THE LOCATION CLAIM IS THE DOOR'S RACE ARBITRATION ([[LH-204]]), not the call order: the `dir` backend
+  THE TABLE'S ROW IS THE DOOR'S RACE ARBITRATION ([[LH-204]], ADR 0230 §1), not the call order: the `dir` backend
   arbitrates only object-id ADDs, so a register at an occupied location commits and two deregisters of one
   id both succeed (measured on pylance 12.0.0: eight barrier-threaded renames left eight live ids on one
-  dataset, where `drop_table` on any destroys the others' bytes). The rename hands the location's claim
-  (`lakehouse.records.location_claims`, `_locations/` on the control root, put-if-not-exists then
-  ETag) from source to destination before either backend call, stamped with a per-request token so two
-  renames into ONE destination are not each other's retry; the losers answer 409 code 14, and a failed
-  retire or destination register puts the source back and hands the claim back under that token. **The claim is
-  handed over FENCED for the rename** ([[LH-586]], `location_claims.hand_over`): until the destination is registered
-  it names a table the backend does not describe, which any other take reads as a gone holder and a registration of
-  the destination's own name as an ended table's claim to replace under a new uuid (measured 2026-11-11 on a
-  registered table: that RegisterTable answered 200 over the renamed table's bytes, under a uuid none of its grants
-  reach). The fence refuses every other request's take (`LocationFencedError`), drop, deregister and rename until the
-  rename lifts it, once its `child` edge is written, so a RegisterTable of the destination landed inside the rename
-  answers 409 code 14 and detaches the row it attached; where that row still stands as the rename registers its
-  destination, the rename answers the name's conflict (409 code 5) with the source put back. A dead rename's fence
-  lapses with its claim's `LEASE`. **A rename keeps its table in its warehouse** ([[LH-593]]): a destination naming
+  dataset, where `drop_table` on any destroys the others' bytes). A table's row in `rask.governed_objects` holds its
+  location (`claimed_path`, the decoded path, under a unique index; `lakehouse.records.table_rows.TableRow`), and every
+  change of the table's name is a STEP OWED ON THAT ROW (`owed_step`, `owed_by`). The rename marks `rename` before
+  either backend call (`catalog.services.table_claims.mark`), which lands only on the row at the revision the door's
+  resolution read with nothing else owed, so of N concurrent renames of one source exactly one marks and the rest answer
+  409 code 14 before touching the backend; the mark records the destination, the location and where the table inherits
+  from (`tables.rename.RenameDetail`). No transaction is held across a store call: the rename makes its two
+  `__manifest` calls, then clears its step in a second statement (`table_claims.settle`, the row held under the
+  destination's name from then on), and a failed retire or destination register puts the source back and withdraws
+  the step (`table_claims.put_back`; `leave_to_the_catalog` where a call may have landed). **While the step is owed
+  nothing else acts on the table** ([[LH-586]]): every other mark, a drop's included, refuses 409 code 14, and a
+  registration of any name at the location is refused 400 code 13 (`table_bases.occupied_location_refusal`), so a
+  RegisterTable of the destination landed inside the rename cannot attach a second id to the renamed table's bytes
+  (measured 2026-11-11 on a registered table with nothing refusing it: that RegisterTable answered 200 over the
+  renamed table's bytes, under a uuid none of its grants reach). Two renames into ONE destination are arbitrated by
+  `register_table` itself: the loser answers the name's conflict (409 code 5) with its source put back. A request that
+  stops between its mark and its settle leaves the step owed; once a request's lease has passed
+  (`catalog.services.request_lease.LEASE`, 15 min, judged on the database's clock) the catalog's `catalog-owed-steps`
+  timer settles it on what `__manifest` shows (`catalog.api.name_steps`): finished where the destination resolves to
+  the row's location, withdrawn where the source does, and where neither does the destination is registered there (the
+  source again where another table took the destination), its parent and child edges moved or put back to match. A
+  rename whose own settle finds the step gone answers 409 code 14: the catalog settled it. **A rename keeps its table in its warehouse** ([[LH-593]]): a destination naming
   another warehouse, or no namespace of one, is refused 400 by the rename door
   (`hierarchy.require_rename_within_its_warehouse`, called in `endpoints/tables.py`), since a rename moves a pointer in one directory catalog and never
   bytes, so no rename crosses tenants. **A rename into another namespace takes the table's grants along, so it asks
@@ -63,14 +71,14 @@ Two contracts stack here, and confusing them is how bugs happen:
   (`rungs.rename_relation`, asked by the router) and `can_accept_moved_table` on the namespace it enters in
   `can_create_table`'s (`door_gates.require_rename_destination`), so under managed access a writer brings no table in
   and an owner inside takes none out; a rename that keeps its namespace asks `can_drop` on the table and
-  `can_create_table` on that namespace. Where the table inherits from moves while the rename holds the claim
+  `can_create_table` on that namespace. Where the table inherits from moves while the rename is owed on the table's row
   (`tables.rename.Reparent`, built by `object_grants.parent_edge_mover`), so the name and the edge have one arbiter. Its
   `parent` edge moves in one OpenFGA Write BEFORE the name; its `child` edge on the source is taken away with it and
   the one on the destination is written only once the name is registered there, because a namespace's removal ends
   every object its `child` edges name (`object_grants.end_removed_subtree`) and a table between its two names is in
-  neither namespace's listing. An undone rename returns the edge before the claim is handed back, and so does a
+  neither namespace's listing. An undone rename returns the edge before its step is cleared, and so does a
   move whose answer OpenFGA lost. The arrival (`object_grants._arrive_at_destination`) writes the `child` edge while the
-  rename still holds the claim fenced ([[LH-586]]), so no rival rename, drop or cascade acts on the table between its
+  rename is still owed on the row ([[LH-586]]), so no rival rename, drop or cascade acts on the table between its
   registration and its edges being whole. A `parent` edge already at the destination is an earlier attempt's and is
   finished by renaming there again, and so is the move of a table found inheriting from the namespace it is named in
   and the one it enters both (`_settle_an_unmoved_edge` takes the first away); one anywhere else refuses the rename
@@ -78,57 +86,65 @@ Two contracts stack here, and confusing them is how bugs happen:
   ([[LH-586]], owner 2026-11-11): a RegisterTable answered 409 changes no grant, whatever its table lacks, and a
   create that keeps a table, or its owner's Overwrite, writes no tuple either, so none puts the readers of the namespace
   a rename left, or died leaving, back on the table. **A table's grants are written before the table** ([[LH-588]]):
-  create and declare write them (owner, `parent` and `child`, under the uuid the door minted) once the location's claim
-  records that uuid and before the backend records the table (`object_grants.GrantsBeforeWrite`, the `before_register` of
-  `tables.creation.declare_table`); register writes them before its native register and again once its claim records the
-  uuid (`object_grants.seed_before_write`). Every refusal and failed write takes them back (`object_grants.take_back_seed`), unless
+  create and declare write them (owner, `parent` and `child`, under the uuid the door minted) once the table's row
+  holds the location under that uuid and before the backend records the table (`object_grants.GrantsBeforeWrite`, the `before_register` of
+  `tables.creation.declare_table`); register writes them once its row holds the location and before its native register
+  (`object_grants.seed_before_write`). Every refusal and failed write takes them back (`object_grants.take_back_seed`), unless
   a table stands under the uuid. A door killed between its grants and its backend write leaves grants alone, which the
-  drift repair revokes: the ghost door keeps a table's grants for a held claim only within its `LEASE`, while it is
-  fenced, or while its table stands or the trash keeps it (`grant_reconcile.claim_refusal`). Residual: a registration
-  killed between its native register and its claim leaves a table no claim identifies ([[LH-534]]). Pinned by
+  drift repair revokes: the ghost door keeps a table's grants while its row stands, from the door that makes the table
+  until its end, its time in the trash included (`grant_reconcile.ghost_refusal`); a create or register that stopped
+  owing its step is undone by the catalog's timer, its grants revoked with its row. Residual: a registration
+  killed between its native register and its row leaves a table no row identifies ([[LH-534]]). Pinned by
   `tests/integration/test_a_table_is_granted_before_it_is_written.py`, and on a real OpenFGA by
   `services/catalog/tests/test_a_rename_into_another_namespace_needs_grant_authority_and_moves_the_parent_edge_whole.py`.
-  A destructive drop or cascade refuses 409 while the claim names another
-  live holder. **A door acts on the table its name resolved to** ([[LH-521]], ADR 0173 §7): the drop, deregister
+  A destructive drop or cascade refuses 409 while another table's row holds the location
+  (`table_claims.require_no_other_holder`). **A door acts on the table its name resolved to** ([[LH-521]], ADR 0173 §7): the drop, deregister
   and rename doors take `ResolvedTableDep` (`catalog.api.dependencies.get_resolved_table`, solved once per request:
-  the table's location and that location's claim with its ETag, `table_claims.resolve`) and never describe the name
-  again. A drop or deregister FENCES that claim under the ETag it read before its backend call
-  (`location_claims.fence`, lifted by `lift_fence`; a fence its request never lifted lapses after `LEASE`), and a
-  rename hands it over under that ETag (`location_claims.hand_over`): a rename landing after the door's read
-  answers the door 409 code 14, one landing after the fence answers 409 itself, and every take refuses a claim
-  another request has fenced. Each refuses 409 while the claim names another live table, deregister included.
+  `table_claims.resolve`, blocking and asked through `run_in_threadpool`, reads `__manifest` once and the row at that
+  location, `ResolvedTable.claim`, whose uuid is the table's, ADR 0173) and never describe the name again. Each marks
+  its step on the row at the revision it read before its backend call: a deregister owes `deregister`
+  (`table_claims.mark`), and a drop marks the row dropped in the statement that judges its protection
+  (`trashing.mark_dropped`, owing `drop` until its detach is confirmed). A rename landing after the door's read answers
+  the door 409 code 14 ("it changed while this request was being served"), one landing after the mark answers 409
+  itself, and a row that is dropped answers every door 409. A deregister of a table an unfinished undrop restored
+  settles that undrop on the row first and then resolves the name again before its mark, since settling moves the
+  row's revision (`retirement.settle_a_restored_table`). A deregister that stops is settled by the timer: the name
+  detached where it still resolves to the location, the tags the table held as a clone released, and the row ended.
   **A cascade removes each table as that door does** ([[LH-586]]): the namespace door's destroying and recoverable
-  cascades and the warehouse delete resolve each listed table's name again and fence its claim
-  (`table_claims.fence_listed`) before its row goes, so a rename landed inside a table's removal answers 409 itself.
+  cascades and the warehouse delete resolve each listed table's name again (`table_claims.still_listed`) and mark its
+  row (the warehouse delete owes `deregister`, a namespace cascade marks it dropped) before its `__manifest` row goes,
+  so a rename landed inside a table's removal answers 409 itself.
   A listed table whose name names nothing by then left since the listing (a drop of its own, or a rename that carried
   it out alive): the cascade skips it and ends, announces and tracks only what it removed itself; one whose name
   another table took answers the cascade 409. The destroying cascade and the warehouse delete resolve each name as
   its turn comes; the recoverable cascade resolves every name before its first write (concurrently), so a table that
-  changed since answers it 409 at that table's turn. Measured 2026-11-11 without the fence: the rename answered 200,
-  the cascade 200 (the recoverable one 404, the warehouse's 503), and the moved table stood with every tuple revoked
-  or a trash record against it.
-  Create, declare, register and both undrops take a claim, a recoverable drop
-  keeps it for the trashed table's uuid, and a deregister, a destructive drop of a table holding no dataset, and the purge release it (a destructive drop of a dataset keeps it for the purge, [[LH-618]]). A release replaces
-  the claim it read with the same claim stamped `released_at`, under that claim's ETag, and never deletes the
-  record ([[LH-458]], ADR 0172): a hand-over landing between its read and its write survives, and `holder` and
-  `take` read a released claim as a free location. A holder that no
-  longer resolves to its location is taken over only after `LEASE` (15 min), timed on the object store's clock: every
-  stamp and every lease is judged by the `Date` of the store's answer (`conditional_records.StoreRead.at`, ADR 0179), never a pod's
-  (`tests/integration/test_a_lease_is_timed_on_the_stores_clock.py`). Pinned by
+  changed since answers it 409 at that table's turn. Measured 2026-11-11 with nothing holding the table during its
+  removal: the rename answered 200, the cascade 200 (the recoverable one 404, the warehouse's 503), and the moved table
+  stood with every tuple revoked or a trash record against it.
+  Create, declare and register write the table's row (`table_claims.claim`, owing `create` or `register`; a create into
+  a table an earlier request declared takes the declared row, `take_declared`); the row stands through a recoverable
+  drop and both undrops, and a deregister, a destructive drop of a table holding no dataset, and the trash's end delete
+  it (a destructive drop of a dataset leaves it, marked residue, for the purge, [[LH-618]]), with the table's
+  `rask.data_directories` rows. ONE TABLE PER PLACE: a claim takes `pg_advisory_xact_lock` on every prefix of each path
+  it claims, sorted, then refuses (`catalog.services.table_rows.LocationHeldError`) a location equal to another table's
+  in either spelling, containing one, or beneath one, data directories included; two overlapping claims at once hold
+  one and refuse the other, and one that waits past the bound answers 409 code 14. A create or register that stops
+  owing its step is settled by the timer: completed where its name resolves to the row's location, undone otherwise (a
+  create's `.lance-reserved` marker deleted, the table's grants revoked, the row and its data directories ended). A
+  step the timer cannot settle is logged, counted (`catalog.name_steps.failed`) and left for its next tick; a settled
+  one counts `catalog.name_steps.settled`. Pinned by
   `tests/integration/test_concurrent_renames_leave_one_id_per_location.py` (with a drop, a recoverable drop and a
-  deregister racing a rename, the rival landed after the door read its claim and as it acts) and
-  `packages/lakehouse/tests/test_a_release_frees_only_the_claim_it_read.py`. The spec's *minimum* is 8 metadata ops; we carry the whole list
+  deregister racing a rename, the rival landed after the door read the row and as it acts) and
+  `services/catalog/tests/test_a_location_is_held_by_one_table_and_none_beneath_it.py`. The spec's *minimum* is 8 metadata ops; we carry the whole list
   including versioning, tags, branches, indices and transactions.
 - **Every other table door acts on that resolution too** ([[LH-530]]): each door that reads or writes a table's data or
   metadata takes `DoorTableDep` (`table_claims.DoorTable`), opens and commits at the location the resolution read, never
-  at the name, and each open refuses 409 code 14 (`TableChangedError`) unless the location's claim is the one the
-  resolution read (its ETag) (`DoorTable.require_held`): a drop, a re-create, a rename, a deregister and a re-register
-  each write the claim. A recoverable drop leaves it as it was and marks the table's row dropped, so where a drop keeps
-  the claim's table (`table_claims.kept_in_trash`, read on the door's own transaction where it holds one) the open also
-  asks `require_named`, since an undrop that stopped after its registration leaves the row marked beside the live table
-  it restored. Every write Lance serves on a handle commits through one opened there, main's merge, restore and schema
+  at the name, and each open refuses 409 code 14 (`TableChangedError`) unless the row holding the location is the one
+  the resolution read, at its revision, and not dropped (`DoorTable.require_held`, `require_held_as` on the door's own
+  transaction where it holds one): a drop, an undrop, a rename and a deregister each move the revision, and a table
+  created or registered at the location since holds another uuid. Every write Lance serves on a handle commits through one opened there, main's merge, restore and schema
   metadata included. A native call takes the name and no location, so around it the door asks whether the name still
-  resolves to the location under that claim (`require_named`): after a native read, its answer discarded and its failure
+  resolves to the location under that row (`require_named`): after a native read, its answer discarded and its failure
   told the change first (`DoorTable.read_natively`), and right before a write Lance serves only through the namespace
   (`DoorTable.write_natively`): both version finalizes (`version/create`'s and `commit_stamped`'s, the backend's
   put-if-not-exists), drop_index, whose system-index refusal is the namespace's and not Lance's, and backfill. A plain
@@ -144,10 +160,9 @@ Two contracts stack here, and confusing them is how bugs happen:
   merge reads an absent insert flag as an insert. Residual, stated: a write through a handle can land between its guard
   and Lance's commit, and reach another table only where a registered location is deregistered and registered again in
   that window; a native write can reach another table only where a drop and a create land between its guard and the
-  backend's own resolution of the name, one describe later; a native read is unguarded only against the name leaving the
-  location and returning to it within the one call: a recoverable drop (of the table, or of its namespace's cascade),
-  another table created under the name and gone again, then the undrop, which leave the claim's bytes, and so its ETag,
-  as they were. Pinned by `services/catalog/tests/test_a_door_acts_only_on_the_object_its_name_resolved_to.py`, which
+  backend's own resolution of the name, one describe later; a native read's answer is kept only where, after it, the
+  name resolves to the location under the row at the revision the resolution read (`table_claims._same_table`), and the
+  name leaves a location only by a drop, a rename or a deregister, each of which moves that revision. Pinned by `services/catalog/tests/test_a_door_acts_only_on_the_object_its_name_resolved_to.py`, which
   lands a drop and a re-create after the router authorized each door, and, on a handle write and a native read, a
   recoverable drop and a create, and a deregister and a register at the same location. A namespace door reads its
   namespace through `objects.identify_namespace(resolver, …)`, the uuid the router judged, and asks
@@ -162,17 +177,18 @@ Two contracts stack here, and confusing them is how bugs happen:
   it for the relay to announce the replaced namespace's drop under this door), at Overwrite's drop, and at each
   namespace a cascade drops. The destroying cascade's descendant namespaces are dropped unchecked by name. A refusal
   part-way through a cascade leaves the tables and namespaces already removed as the walk listed them (each table under
-  its fence), and its filing is judged by the relay of events owed from what the store shows: each table it removed is announced, and
+  its own mark), and its filing is judged by the relay of events owed from what the store shows: each table it removed is announced, and
   so is the root's drop, under this door, though another request dropped the root (`NamespaceResolves` holds once the
   name names another namespace).
-- **Every table and namespace has a uuid the catalog mints** ([[LH-519]], ADR 0173). A table's lives in its location
-  claim: create, declare and register mint it (`table_claims.claim_new_table`; a declaration takes its claim before any
-  backend call, and a failed one removes its marker and releases the claim, [[LH-520]]), a create into a table an
-  earlier request declared keeps that declaration's, a rename hands it over, a recoverable drop and both undrops keep it,
-  and a destroy or deregister releases it, so a re-created name or a re-registered location gets a new one. A new
-  table's take replaces a claim its own name still holds: its door's backend call found the name free, so that claim is
-  an ended table's whose release was lost, unless another request holds it fenced, as a rename holds the claim it
-  handed to its destination ([[LH-586]]). A namespace's is its `rask.uuid` property in its `__manifest` row: both create doors and the provenance boot
+- **Every table and namespace has a uuid the catalog mints** ([[LH-519]], ADR 0173). A table's is its row's key in
+  `rask.governed_objects`: create, declare and register mint it and write the row (`table_claims.claim`; a declaration
+  writes its row before any backend call, and a failed one removes its marker and ends the row, [[LH-520]]), a create
+  into a table an earlier request declared keeps that declaration's (`take_declared`), a rename keeps it and changes the
+  name the row holds, a recoverable drop and both undrops keep it, and a destroy or deregister ends the row, so a
+  re-created name or a re-registered location gets a new one. A row nothing ended keeps its location from every new
+  table, whatever its name: a stopped door's row owes its step, which the timer settles and so frees or keeps the
+  location ([[LH-586]]). Revision 0015 of the schema deletes every table row it finds (nothing is migrated, ADR 0230 §13), so a table made
+  before it is unidentified until the estate admin deregisters it. A namespace's is its `rask.uuid` property in its `__manifest` row: both create doors and the provenance boot
   mint it (`identifiers.with_minted_uuid`), an undrop restores it from its trashed row's `properties`, and an Overwrite mints a new
   one. DescribeTable and DescribeNamespace answer each as `rask.uuid`, and every create, declare, register and namespace
   door refuses a caller's `rask.*` property (only an admin's `rask.requires_run` on a namespace). Pinned by
@@ -192,7 +208,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   to a reader of the warehouse; a caller holding nothing on it is answered 403 for any name in it, and for a warehouse
   that does not exist, alike. Pinned by
   `services/catalog/tests/test_an_absent_object_is_not_found_rather_than_forbidden.py` on a real OpenFGA. A rename writes no tuple, except
-  that a rename into another namespace moves the table's parent and child edges, under the rename's claim
+  that a rename into another namespace moves the table's parent and child edges while the rename is owed on the row
   (`object_grants.parent_edge_mover`, [[LH-568]]); a table created again
   under a dropped name is another uuid and inherits nothing; a name holding a space never reaches OpenFGA. Every
   listing batch-checks its own candidates on their uuids and fills its page (`visible_pages.authorized_page`, [[LH-223]]);
@@ -206,21 +222,22 @@ Two contracts stack here, and confusing them is how bugs happen:
   Pinned by `services/catalog/tests/test_a_grant_is_held_by_the_objects_uuid.py` and
   `services/catalog/tests/test_a_listing_judges_its_own_candidates.py`.
 - **An object that records no uuid holds no grant, and only the estate admin's deregister reaches it** ([[LH-534]]). A
-  table whose location carries no claim recording a uuid, or a namespace with no `rask.uuid`, raises
+  table whose location no row holds, or a namespace with no `rask.uuid`, raises
   `object_uuids.UnidentifiedObjectError` (code 18) at every door that resolves it. A listing leaves it out and logs
   `listing_left_out_unidentified_object` at ERROR with its name and location, so it never fails the listing for every
   caller. `POST /v1/table/{id}/deregister` on such a table asks `can_deregister_unidentified_table` on the estate root in place of
   `can_deregister` (`write_doors._rung_check`) and refuses anyone else with the refusal an absent name gets; the door
-  fences the location, detaches the row, releases the claim and announces `table_deregistered` naming it
+  detaches the `__manifest` row and announces `table_deregistered` naming it
   `table:<name>` with no `object_uuid`. It emits no lineage marker, since an output no uuid names names no object any grant reaches
   ([[LH-166]]). A namespace that records no uuid has no such door. Measured live 2026-10-24: a rename on helm rev 4
-  (before LH-528's second commit) re-registered its table at a location no claim named. Pinned by
+  (before LH-528's second commit) re-registered its table at a location nothing held for it. Pinned by
   `services/catalog/tests/test_the_estate_admin_deregisters_a_table_no_uuid_identifies.py` and the listing test above.
 - **A table the catalog makes lives at `<namespace root>/<table uuid>`** ([[LH-520]], ADR 0173 §5), the namespace root
   being the root of the warehouse its name's first segment names (`NamespaceRootDep`; CONTEXT.md's
   `<warehouse root>/<table uuid>`), the catalog's own root for the estate's warehouse. Create and declare
   run the `dir` catalog's own DeclareTable steps with the catalog choosing the location (`tables.creation.declare_table`): mint
-  the uuid and take the location's claim before any backend call, write `.lance-reserved` there, then record the row
+  the uuid and write the table's row holding the location (owing `create`) before any backend call, write
+  `.lance-reserved` there, then record the `__manifest` row
   through RegisterTable's relative location, which answers `is_only_declared` until data lands (measured on pylance
   13.0.0). The backend's own DeclareTable refuses every location but its `<hash>_<object_id>`, so the catalog never calls
   it; a declare naming a location is refused 400, a table id of fewer than three segments 400 (a table lies in a namespace
@@ -231,7 +248,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   `object_store_path`, so `version/create` too) uses the key it decodes to once, and so does a destructive drop: the
   table door and the namespace cascade judge the bytes, remove the row with DeregisterTable and delete under the decoded
   key and the spelling themselves (`tables.destroy.destroy_table`, [[LH-532]]), since the backend's own drop deletes where
-  `Path::join` percent-encodes the location. The door marks the table's row dropped as residue (`residue`, grace 0) in the statement that judges its protection, with the drop's event owed, right before its `__manifest` row goes (`destroy_table`'s `before_removal`). **No table drop deletes bytes in the request** ([[LH-618]], AC5): where the location holds a dataset the door deletes nothing, confirms its step and answers `DropTableResponse.transaction_id` (`<table id>$<its uuid>`, `Running` at DescribeTransaction), leaving the row, the claim (`table_claims.kept_in_trash`), the base record, the policy and the table's grants; undrop refuses it (409). Maintenance's trash task of the table (queued by the drop's announcement, by the hourly audit for a cascade's tables) asks the release door, which revokes the grants and tells each person (`grant_revoked`), then deletes the bytes and data directories under a reclaim session and asks the end door, whatever `trashPurge` says (`maintenance.services.purge.purge_record`); a refusal reschedules it with a doubling wait. A clone's tags on its sources are released in the request (`clone_endings.release_the_tags`), else its ending stays for maintenance's clone-ending finish (`clone_endings.finish`). A location holding only a declaration's marker is emptied in the request and the row ended there (`retirement._end_destroyed`), with no `transaction_id` and its grants revoked by the door. The one delete left in a request is the warehouse door's `?purge_bucket=true`, which empties the bucket and answers `objects_purged` (owner, 2026-12-04); a warehouse delete that keeps its bucket refuses 409 (`ContainerHoldsError`, `holds` naming them) while a destroyed table's bytes wait there, since it would end their rows and maintenance reads no deleted warehouse's bucket (`warehouses._require_no_bytes_awaiting_the_purge`). The purge deletes `_versions/` last. The control prefixes a drop, the purge and discovery refuse are one set, `lakehouse.records.control_prefixes`. The register door refuses a location in
+  `Path::join` percent-encodes the location. The door marks the table's row dropped as residue (`residue`, grace 0) in the statement that judges its protection, with the drop's event owed, right before its `__manifest` row goes (`destroy_table`'s `before_removal`). **No table drop deletes bytes in the request** ([[LH-618]], AC5): where the location holds a dataset the door deletes nothing, confirms its step and answers `DropTableResponse.transaction_id` (`<table id>$<its uuid>`, `Running` at DescribeTransaction), leaving the row (which keeps holding the location), the base record, the policy and the table's grants; undrop refuses it (409). Maintenance's trash task of the table (queued by the drop's announcement, by the hourly audit for a cascade's tables) asks the release door, which revokes the grants and tells each person (`grant_revoked`), then deletes the bytes and data directories under a reclaim session and asks the end door, whatever `trashPurge` says (`maintenance.services.purge.purge_record`); a refusal reschedules it with a doubling wait. A clone's tags on its sources are released in the request (`clone_endings.release_the_tags`), else its ending stays for maintenance's clone-ending finish (`clone_endings.finish`). A location holding only a declaration's marker is emptied in the request and the row ended there (`retirement._end_destroyed`), with no `transaction_id` and its grants revoked by the door. The one delete left in a request is the warehouse door's `?purge_bucket=true`, which empties the bucket and answers `objects_purged` (owner, 2026-12-04); a warehouse delete that keeps its bucket refuses 409 (`ContainerHoldsError`, `holds` naming them) while a destroyed table's bytes wait there, since it would end their rows and maintenance reads no deleted warehouse's bucket (`warehouses._require_no_bytes_awaiting_the_purge`). The purge deletes `_versions/` last. The control prefixes a drop, the purge and discovery refuse are one set, `lakehouse.records.control_prefixes`. The register door refuses a location in
   a uuid-spelled directory directly under the namespace root (`identifiers.is_spelled_as_a_uuid`): that is the catalog's
   layout. Pinned by `tests/integration/test_warehouse_routing.py`,
   `services/catalog/tests/test_a_stock_client_opens_on_the_vended_credential.py` and
@@ -553,9 +570,10 @@ the rule:
   table's uuid, the ref, its incarnation and the version (`catalog.core.commit_ids`), and its `eventTime` is the
   commit's own time, so every announcement of one commit is one run, under one envelope id, on the commit feed. The `catalog-commit-reconcile` timer's tick
   (`catalog.api.commit_reconcile`) lists the entries doors filed before their commits (`_commit_pending/`, one a request,
-  removed once older than a door's lease and the grace; a door that cannot file one answers 503), takes the location
-  claim of each table they name whose name still describes to it (the `catalog-commit-walk` timer takes every held
-  claim instead, which is what counts a version committed past every door), reads each ref's
+  removed once older than a door's lease and the grace; a door that cannot file one answers 503), reads the row
+  holding the location each entry names, while it holds the entry's uuid (`table_rows.at_path`; the `catalog-commit-walk`
+  timer takes every table's row instead, `table_rows.every_table`, which is what counts a version committed past every
+  door), reads each ref's
   versions after its mark (`_commit_marks/`) older than `LANCE_COMMIT_RECONCILE_GRACE_SECONDS`, looks each up among the
   table's rows of `rask.provenance` recorded inside the horizon (one query a table, `provenance.recorded_since`, through
   `Database.read_blocking` from the pass's thread; keyed by the table's uuid, ref, incarnation and version, so a renamed
@@ -580,16 +598,24 @@ the rule:
   and only once each confirmed version's author record is deleted: a delete the store refuses holds the mark below it.
   A registered table's first mark is its register's ([[LH-550]]): the register door mints the table's uuid, marks each
   ref at its head (`commit_reconcile.mark_registered_heads`, answered by `store_refusal` as its two other guards are, the
-  read of a clone's source's claim and the filing of the clone's ending: 503 code 17 where the store did not answer, 500
-  code 18 for any other failure, a claim no reader can take for one among them; a dataset pylance
+  read of the row holding a clone's source and the filing of the clone's ending: 503 code 17 where the store or the
+  catalog's database did not answer, 500 code 18 for any other failure; a dataset pylance
   refuses over its feature flags is left to the judge, which refuses it, 400 for flag 256 and 503 for any other) and
-  only then takes the location's claim, which is what makes a table one the tick reads. The versions a register attaches
+  only then writes the table's row holding the location (`registering.claim_the_location`, owing `register`), before
+  its native register, which is what makes a table one the tick reads. The door then admits the dataset, files its
+  announcements and records the admission on the row (`registering.record_the_admission`, `{"admitted": true}` in
+  `owed_detail`); the catalog's timer completes a stopped register only once its row records it admitted and its name
+  resolves to the location, and otherwise detaches it, forgets its base record and tags, revokes its grants and ends
+  the row (`catalog.api.name_steps`), so a dataset nobody admitted is never governed. While a table's row owes a
+  `create`, `register` or `rename`, the relay leaves the filings that judge its name (`announcing._resolves`): the
+  timer decides first. A rename whose two names other tables took since stays owed (`name_step_rename_without_a_name`,
+  alert `CatalogNameStepUnsettled`). The versions a register attaches
   were committed past every door, so none is announced or counted, whatever `rask.author` it carries; its
   `register_table` marker is their announcement. A refused or undone register ends the records under that uuid.
   The catalog refuses an announced write while it holds no commit id key (`api/signing_gate.py`). A table's lifecycle markers (declare, register, rename (one `RENAME`
   dataset change naming the old id as `previousIdentifier`, ADR 0191),
   drop, deregister) are filed before their change, with the control event each door sends, as `intended` rows of `rask.events_owed` written in one committed transaction before the change (`Announcer.announcing`, `events_owed.intend`; the row's `evidence` an `announcement_intents.Filed`: door, target, identity, the judge's evidence and the store's clock at the filing), each marked owed and published by the door after its change (`Filing.send`), or in the change's own transaction where that change is a row (`Filing.owe`: offboarding, role end, project create and delete, warehouse delete, which marks its end owed with the counts it actually had). A door that fails after its change has them judged and sent by the relay of events owed (`catalog.api.events_relay`, `Announcer.settle_left`) once the lease has passed, under the run id and event id the door built, and a filing whose change did not land deleted (ADR 0205, ADR 0230 §7, [[LH-576]]); the namespace and warehouse cascades file theirs the same way; a door that files on an object reads what stands intended there first, reuses an earlier filing's id for the same change, and judges a filing past its lease before its change. Pinned by
-  `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`. A destroying drop, a deregister and each table of a cascade are judged landed by `Unregistered`, never by the name alone: the table's uuid resolves neither at the door's name nor at the name its location's claim holds it under (a rename hands the claim over, so a table renamed since a door that never reached it is no retire), and the trash keeps it, by a record the store stamped no earlier than the filing, exactly where the door trashes (a recoverable cascade); a deregister ends a stale record its live table carried, under its fence; a filing whose evidence carries an unknown field is never judged: the relay deletes it unread once past its lease (`event_owed_filing_unreadable`, `catalog.events_owed.filings_unreadable`); one whose judgement raises or a drop at work leaves is counted (`catalog.events_owed.filings_left`) and measured (`catalog.events_owed.oldest_intended_age`, alert `CatalogEventsIntendedPastLease`), and the next pass resumes past it; the trash release's wait for a standing filing (409 code 19) notes nothing on the record; a claim that changed or carries a live fence while judged leaves the filing for the next pass. Pinned by
+  `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`. A destroying drop, a deregister and each table of a cascade are judged landed by `Unregistered`, never by the name alone: the table's uuid resolves neither at the door's name nor at the name its row holds it under (a rename changes the name the row holds, so a table renamed since a door that never reached it is no retire), read between two reads of the row that find it at one revision, and no recoverable drop keeps it (`Announcer._unregistered`); while the row owes a step other than a drop, a door is at work on it and the filing stays untold until the step settles, and a drop whose detach is still owed is told once the catalog completes it; a recoverable drop is judged landed by its mark on the row (`TrashedUnder`); a filing whose evidence carries an unknown field is never judged: the relay deletes it unread once past its lease (`event_owed_filing_unreadable`, `catalog.events_owed.filings_unreadable`); one whose judgement raises or a drop at work leaves is counted (`catalog.events_owed.filings_left`) and measured (`catalog.events_owed.oldest_intended_age`, alert `CatalogEventsIntendedPastLease`), and the next pass resumes past it; the trash release's wait for a standing filing (409 code 19) notes nothing on the record. Pinned by
   `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`.
 
 ## The declaration: the catalog converges what git declares ([[XC-213]], ADR 0206)
@@ -662,7 +688,7 @@ estate's admin and roles) and, live,
 | State | Store |
 | --- | --- |
 | table data + versions | Lance datasets on object storage (rustfs) |
-| project registry, warehouse registry (each warehouse holding its bucket's claim), the declared-grant ledger | rows of `rask.projects`, `rask.warehouses` and `rask.declared_grants` in the catalog's database (`lakehouse.records.project_records.ProjectRow`, `lakehouse.records.warehouse_records.WarehouseRow`, `catalog.core.rows.DeclaredGrantRow`; revision 0005; their keys compare by code point, `COLLATE "C"`, revision 0006). Their races are the database's (ADR 0230 §1, §10): a warehouse's id and its bucket are unique, a row deleted with its bytes kept among them, so of two creates naming either the second's insert waits on the first's row and is refused 409 code 2 once it commits, leaving no row, tuple or catalog row (`services/catalog/tests/test_writes_racing_on_a_project_or_warehouse_are_decided_by_the_database.py`); a create holds its project's row `FOR SHARE` and a project's delete marks its row before it reads the warehouses naming it, so neither outruns the other; a warehouse's delete marks its row (`deleting_by`) before its first destructive step, every create refuses a marked row (409 code 14), and the delete's end acts only on the row it marked; a project's or warehouse's mark lands only on the row its delete read, unchanged in `protected` and `managed_by`, and a marked row takes no status, protection or adoption write (`_updated` in both services answers 409 code 14); a create's grants are taken back by `catalog.services.granted_creates` (inside its transaction when the grant fails, under the id's advisory lock and only while no row of the id stands when the commit is refused), so no failed create takes back another's; every field change is one `UPDATE` of the fields it names, so a re-POST never reverts a concurrent deactivation or arming. A row is typed by its columns and checks, so none is unreadable. A test arranges a row with `tests/seeding.py` (`put_project`, `put_warehouse`). Trash records of tables and namespaces stay plain overwrites on the control root: they carry no read-modify-write, so there is no carried-forward field to lose. |
+| project registry, warehouse registry (each warehouse holding its bucket's claim), the declared-grant ledger | rows of `rask.projects`, `rask.warehouses` and `rask.declared_grants` in the catalog's database (`lakehouse.records.project_records.ProjectRow`, `lakehouse.records.warehouse_records.WarehouseRow`, `catalog.core.rows.DeclaredGrantRow`; revision 0005; their keys compare by code point, `COLLATE "C"`, revision 0006). Their races are the database's (ADR 0230 §1, §10): a warehouse's id and its bucket are unique, a row deleted with its bytes kept among them, so of two creates naming either the second's insert waits on the first's row and is refused 409 code 2 once it commits, leaving no row, tuple or catalog row (`services/catalog/tests/test_writes_racing_on_a_project_or_warehouse_are_decided_by_the_database.py`); a create holds its project's row `FOR SHARE` and a project's delete marks its row before it reads the warehouses naming it, so neither outruns the other; a warehouse's delete marks its row (`deleting_by`) before its first destructive step, every create refuses a marked row (409 code 14), and the delete's end acts only on the row it marked; a project's or warehouse's mark lands only on the row its delete read, unchanged in `protected` and `managed_by`, and a marked row takes no status, protection or adoption write (`_updated` in both services answers 409 code 14); a create's grants are taken back by `catalog.services.granted_creates` (inside its transaction when the grant fails, under the id's advisory lock and only while no row of the id stands when the commit is refused), so no failed create takes back another's; every field change is one `UPDATE` of the fields it names, so a re-POST never reverts a concurrent deactivation or arming. A row is typed by its columns and checks, so none is unreadable. A test arranges a row with `tests/seeding.py` (`put_project`, `put_warehouse`). A table's or namespace's trash (dropped, deadline, the step a drop, undrop or release still owes) is columns of its own row in `rask.governed_objects`, beside its protection and, for a table, its location (`claimed_path`). |
 | principals' offboarding records | rows of `rask.principals` in the catalog's database (`catalog.core.rows.PrincipalRow`): written once, never updated or deleted; the catalog's role holds `SELECT, INSERT` on the table and nothing more |
 | a table's and a namespace's deletion protection and its trash | rows of `rask.governed_objects` in the catalog's database (`lakehouse.records.governed_objects.GovernedObjectRow`, revisions 0011 and 0012): one per object whose protection was ever armed, that a drop marked (an undrop returns it to a live object's), or that holds a hidden branch's row (`rask.hidden_branches`, its child under `ON DELETE CASCADE`), keyed by the uuid the catalog minted for it, `protected` and `protected_by` set together (a check). The arming door writes protection in the transaction that owes the event announcing it, the guards read it (one query for a cascade's subtree) and the object's ending deletes the row; no row is an unprotected, live object (ADR 0230 §13). The trash columns (`dropped_at`, `deadline`, `dropped_as`, `location`, `namespace_uuid`, `cascade`, `properties`, `residue`, `drop_id`, the owed step `owed_step`/`owed_by`/`owed_since`, `released_at`, `refusals`/`refused_at`/`refusal`) are written only by `catalog.services.trashing` and read through `lakehouse.records.trash`; maintenance holds `SELECT` on the table and nothing more |
 | roles, data contracts, maintenance policies | rows of `rask.roles`, `rask.contracts` and `rask.maintenance_policies` in the catalog's database (`catalog.core.rows.RoleRow` and `ContractRow`; `lakehouse.records.maintenance_policies.PolicyRow`, the library's since maintenance reads it): each written only by the catalog's role, through its doors, which validate what they write, so no row is unreadable; maintenance's role holds `SELECT` on the policies and nothing else. A table's contract and policy and a namespace's policy are keyed by the object's uuid and ended with it, beside its records on the control root (`catalog.services.object_endings`); a role delete revokes its grants before it removes its row, so a failure leaves a grant missing, never one too many |
@@ -701,7 +727,8 @@ per-table/namespace/project POLICY that governs a table's pass is
 `catalog.schemas.PolicyRequest` (retention, retain_versions, compact_enabled, interval, target rows),
 resolved **winner-takes-all** — the table's own record shadows the nearest namespace's which shadows the
 project record, and the winner supplies EVERY field. Maintenance matches a table and its ancestor namespaces by the
-uuids `__manifest` and the location claims record (`maintenance.services.naming.policy_owners`); a table whose uuid, or
+uuids `__manifest` and the table rows record (`maintenance.services.naming.policy_owners`, the row read by
+`naming.row_at`); a table whose uuid, or
 an ancestor's, cannot be read is refused (gate `unidentified`), never maintained under the defaults, since the record it
 cannot find may be a legal hold. Every reader of a setting reads it through
 `lakehouse.records.maintenance_policies.PolicySettings` (the door's types, so `"false"` reads false). A policy is a row only
@@ -720,14 +747,14 @@ governing their data. The project-scoped surface is the console's project page, 
   (`force` turns those locks as it turns the warehouse's), and selects its own trash (`warehouses.trash_owned_by`: every
   trashed row whose `dropped_as` begins with the warehouse's id, `trash.under`, so a sibling's on a shared bucket is never
   among them), so a refusal changes nothing. It ends that trash FIRST, so a re-issue selects the same rows: each trashed
-  object's grants, policy, claim and base record, its row last. Then, one namespace at a time, it detaches every table with `deregister_table` (the bytes stay
+  object's grants, policy and base record, its row (which holds a table's location and data directories) last. Then, one namespace at a time, it detaches every table with `deregister_table` (the bytes stay
   unless `purge_bucket`, and only a purge forgets the base record), drops the namespaces deepest first (the `dir` drop
   is Restrict whatever `behavior` says), and only then ends what each object held, children first, through
   `object_grants.end_removed_subtree`: its control-root records, then its policy and contract rows, then its grants. The grants go last because the
   `child` edge each object left on its parent is what finds it again: a re-issue lists only what still stands, so the
   walk follows the edges as well as the catalog's listing, and ends what an earlier failed attempt left. It skips an
   object the trash keeps (`objects.trashed_among`, one query), whose records and grants stay: for its undrop, or, for a table a destroying drop left to the purge, until its release and end. Of the tables it listed it ends only
-  those it removed itself, each under its claim's fence ([[LH-586]], "A cascade removes each table as that door does"
+  those it removed itself, each under its own mark on the table's row ([[LH-586]], "A cascade removes each table as that door does"
   above): one a rename carried out before its turn keeps its grants. The namespace door's destroyed cascade
   (`catalog.services.namespace_subtrees.destroy_subtree`, a generator) announces each table on `lineage.events.v1` as it goes and ends the subtree through the same
   walk, as do its Restrict, Skip and Overwrite paths. A part-way failure answers 503 `PartiallyAppliedError` naming
@@ -735,8 +762,10 @@ governing their data. The project-scoped surface is the console's project page, 
   revoke as it lands and a partly revoked object's removed tuples through `fga_writes.RevokeInterruptedError`; re-issuing the call
   finishes it. A guard's refusal (a spec error answered 4xx, `endpoints.warehouses._a_refusal`) raised before any step
   counted answers as itself, since a guard refuses before its step writes; a store's or OpenFGA's failure is partial even
-  with nothing counted, since the step it stopped may have landed ([[LH-572]]). A destroyed table's base record and location claim are keyed by its location, which nothing names once
-  the table is gone, so a failure between its drop and their release leaves them (the claim lapses after its lease).
+  with nothing counted, since the step it stopped may have landed ([[LH-572]]). A destroyed table's base record is keyed by its location, which nothing names once the table is gone, so a
+  failure between its drop and the record's release leaves it; the table's row, keyed by its uuid, stays marked
+  residue until the purge ends it, and a warehouse delete's table that stopped owing its deregister is settled by the
+  catalog's timer.
   Pinned by `tests/integration/test_a_warehouse_cascade_revokes_a_grant_only_once_its_object_is_gone.py`,
   `tests/integration/test_a_namespace_cascade_revokes_a_grant_only_once_its_object_is_gone.py` and
   `services/catalog/tests/test_a_warehouse_delete_ends_only_its_own_trash.py`.
@@ -801,8 +830,8 @@ governing their data. The project-scoped surface is the console's project page, 
   (`trash_doors.listing_key`); every trash door answers `trash_doors.entry`, `expired` read by `TrashRecord.past_deadline`. A trashed object's row is read as a `lakehouse.records.trash.TrashRecord` (`trash.record`) carrying the database's clock it was read at (`read_at`), which `past_deadline` judges by, so the catalog's replicas and maintenance agree on which side of a deadline a drop is; every change to a row is `catalog.services.trashing`'s.
   Pinned by `services/catalog/tests/test_a_warehouses_trash_lists_what_its_caller_may_see.py`. The row keeps
   `namespace_uuid` (its namespace's at the drop) and, when a cascade marked it, `cascade` (the dropped namespace's
-  uuid). A new table's claim never takes a location the trash keeps for its name's dropped table
-  (`table_claims.kept_in_trash`). The purge judges a table record live by its location and a namespace record by its
+  uuid). A new table's claim never takes a location the trash keeps for its name's dropped table: the trashed
+  table's row still holds it (`LocationHeldError`). The purge judges a table record live by its location and a namespace record by its
   uuid, never by its name, so it reclaims a trashed table while a table created since under the name stands. Pinned
   by `services/catalog/tests/test_an_undrop_restores_the_trashed_table_its_caller_names.py` and
   `tests/integration/test_maintenance_finds_a_table_under_the_spelling_the_catalog_records.py`. A table's pass never
@@ -865,12 +894,13 @@ governing their data. The project-scoped surface is the console's project page, 
   `file_identities.end` deletes with the records). A door resolves the uuid from the name it is addressed by
   as the request resolved it (`ResolvedTable.require_uuid`, `objects.identify_namespace`; a deliberate fresh read is
   `objects.standing`) and refuses `InternalError` for an object that records none,
-  never reading it as unprotected. A rename moves no record and no grant, only its data directories' claims (and, into
-  another namespace, its parent edge); a table created later under a dropped name holds a new uuid and inherits nothing,
+  never reading it as unprotected. A rename moves no record and no grant (only, into another namespace, its parent
+  edge), and its row changes only the name it holds: the row and its data directories are keyed by the uuid; a table created later under a dropped name holds a new uuid and inherits nothing,
   even where an ending was lost. Every door that ends an object (drop, deregister, a cascade, the trash purge) ends that
   list through `object_records.end_object_records`, under the uuids it read before the object went. The hold, due,
-  erasure and project-policy listings name each table as it is named now (`table_claims.names_now`: its location's
-  claim's holder while the claim carries the record's uuid) and filter it under that name; a record whose table is gone
+  erasure and project-policy listings name each table as it is named now (`table_claims.names_now`: the name the
+  row of the record's uuid holds, while that row is not dropped and holds the record's location; one read of the
+  database however many records) and filter it under that name; a record whose table is gone
   names no table and is listed to no one, since the name it kept may belong to a new table now. A door resolves its
   table once and opens the location it resolved (`table_claims.DoorTable`), so a uuid and a location never come
   from two resolutions. Pinned by
@@ -888,7 +918,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `_set_warehouse_status` all collapse `PermissionDenied → TableNotFound`, so "not yours" and "does
   not exist" are byte-identical and the door cannot enumerate ids. CREATE doors deliberately do the
   opposite (`require_project_exists` 404s naming `POST /management/v1/projects`) because that 404 is a fix the
-  caller needs. Class rule, not a per-endpoint judgement call. **A location claim's refusal names no holder**
+  caller needs. Class rule, not a per-endpoint judgement call. **A refusal over a held location names no holder**
   ([[LH-436]]): the holder is a table the caller may hold no grant on, so a register at a held location answers
   the overlap judge's own sentence (`table_bases.occupied_location_refusal`), and the undrop, rename, destructive
   drop and data-directory refusals say "another table". Each logs the holder at WARNING for the operator.
@@ -1090,7 +1120,7 @@ governing their data. The project-scoped surface is the console's project page, 
   Any other `%` is a name: `describe_table` answers a registered location's non-ASCII characters percent-encoded
   (`räksmörgås` -> `r%C3%A4ksm%C3%B6rg%C3%A5s`), so a rule refusing every `%` would strand those tables. A first segment
   spelled as a uuid is refused: the catalog lays out the tables it makes there ([[LH-520]]).
-  AFTER the register and before the seed, `judge_registered_table` opens the dataset at
+  AFTER the register, its row already holding the location, `judge_registered_table` opens the dataset at
   the location the backend RESOLVED: another registered table overlapping it, flag 256 (mixed data file
   versions, sticky; the message names the recreate remedy) or a declared base nothing sanctions is a 400
   `InvalidInput`; an open the store did not answer is a 503 and a dataset that is there and does not open a 500 (code 18,
@@ -1101,9 +1131,8 @@ governing their data. The project-scoped surface is the console's project page, 
   instead of refusing, so a governed table is never stranded in the trash. A re-register that lands on
   the 409 path writes no tuple ([[LH-586]]); it converges the table's base record, never for a flag-256 dataset or one
   declaring a base nothing sanctions, and a refusal
-  whose detach fails is a 503 `PartiallyAppliedError` naming `attached: true`. A registration whose claim another request
-  holds fenced answers 409 code 14, never the occupied-location 400: the same call is judged afresh once that
-  request has ended. Only
+  whose detach fails is a 503 `PartiallyAppliedError` naming `attached: true`. A registration at a location a table's
+  row holds, whatever step that row owes, answers the occupied-location 400 code 13, before any clone-ending check. Only
   `main` is judged. Pinned by `services/catalog/tests/test_a_register_refuses_a_table_that_mixes_file_versions.py`
   (flag 256) and `tests/integration/test_a_planted_base_is_refused_and_freezes_nothing.py` (spelling,
   overlaps and bases).
@@ -1215,15 +1244,16 @@ governing their data. The project-scoped surface is the console's project page, 
   location in both spellings and its data directories, nothing on the control root, a whole-bucket place refused, and
   none while a registered clone's tag stands on the table, `trash_reclaim.clone_refusal`, ADR 0198 §1);
   `DELETE ...` ends a released object once its place holds nothing (`catalog.services.object_endings.end_trashed`:
-  its policy and contract, the records it holds under its uuid, its base record and with it a clone's tags, its claim,
-  then its row); `POST .../refusals` counts maintenance's own refusals on the row. A door refuses while another request's
+  its policy and contract, the records it holds under its uuid, its base record and with it a clone's tags, then its
+  row, which holds its location and data directories, then a table's history fence); `POST .../refusals` counts maintenance's own refusals on the row. A door refuses while another request's
   step on the object is owed. The release comes first, so the telling of each person who loses access precedes any
   delete; maintenance's purge selects released rows only (`trash.due_for_purge`, least refused first, as the database
   orders them), and the daily scan releases
   before it purges (`audit.run_scan`), so a record the scan releases is purged and ended in the same run (measured on
   helm rev 25: without the order the purge deleted a drop's bytes and revoked its
   grants unannounced three minutes after its deadline). The catalog judges on reads no session writes: the path's kind
-  and uuid, the row it marked, and the location's claim, which must record that uuid; a refusal is 409 code 19 and
+  and uuid, the row it marked, and the row holding the record's location, which must be that uuid's
+  (`trash_reclaim.place_holder`); a refusal is 409 code 19 and
   counted on the row (`trashing.note_refusal`: `refusals`, `refused_at`, `refusal`).
   **Maintenance holds no OpenFGA credential** (ADR 0197): its drift reconciler reads the grant census and asks for its
   repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`;
@@ -1314,36 +1344,38 @@ governing their data. The project-scoped surface is the console's project page, 
   (`tables._require_clone_sources`), so a refused caller leaves no row, mark or claim: 403 code 15, and for a caller
   holding nothing on a source one sentence (`can_read_data required on <source root>`) whether a governed table is at
   the source's root or not, naming only that root ([[LH-436]]); 400 when the source no longer keeps that version, 409 code
-  14 while a reclaim holds its history. Every door that ends the clone releases the tag BEFORE the location's claim
-  (`base_registry.release_clone_sources`, `forget_base_record`), and keeps a tag the location's claim names another
-  table for (a clone registered there since holds one of the same name); a deregister that cannot delete it answers
+  14 while a reclaim holds its history. Every door that ends the clone releases the tag BEFORE it ends the table's row
+  (`base_registry.release_clone_sources`, `forget_base_record`), and keeps a tag while another table's row holds the
+  location (a clone registered there since holds one of the same name); a deregister that cannot delete it answers
   503 PartiallyAppliedError with the location still held. While a tag stands, a destructive drop of the source refuses 409
   code 19 (`tables.destroy.require_no_clone_reading`), a destroying cascade removes each source after the clones it removes
   with it and refuses 409 code 19 while a clone outside it reads one of its tables (`clone_sources.destroy_order`), and
   the trash credentials door vends no session to delete a trashed source's bytes. **A failed end is finished by the
   record its door filed** (owner 2026-11-10, "Intent record"; ADR 0198's amendment of that day): each of the four doors
   ending a clone (deregister, a destructive drop, a namespace's destroying cascade, a warehouse cascade) files the
-  clone's ending, one object per filing at `_clone_endings/<the claim's digest>/<filing token>.json`
+  clone's ending, one object per filing at `_clone_endings/<sha256 of the decoded location>/<filing token>.json`
   (`catalog.services.clone_ending_records`, `catalog.services.clone_endings`), naming its location, uuid, sources and whether its base
   record goes, BEFORE its row goes (a destructive drop and a destroying cascade through `destroy_table`'s
   `before_removal`, once every judgement has passed, so a refusal files none), and deletes it last; a door whose native
   call failed leaves it, since no describe tells the clone's row from a same-name registration's; a store that will not
   delete a tag leaves it standing, and maintenance's audit asks `GET
   /management/v1/clone-endings` and `POST /management/v1/clone-endings/{digest}/{filing}/finish` (rung
-  `can_reclaim_trash`, as the trash doors; audited `clone_ending_finish`). The finish acts once a claim's `LEASE` has
-  passed since the filing and no other finish's mark is younger, on the claim it read: held for another uuid, or for the
-  clone standing there (its door never removed it, or is still at work), it releases nothing and leaves the ending (409
-  code 19), removing it with nothing released only once the clone has stood a day past the filing (`STANDING_BOUND`);
-  held for the clone gone, it FENCES the claim under that read's ETag (moved: 409 code 14), releases each source's tag,
-  the base record where the bytes went and the fenced claim, and deletes the ending last. A registration at a location
-  where an ending stands is refused 409 code 14 once it holds the claim (`clone_endings.refuse_registration_while_ending`),
-  so no finish can release a new clone's tags. No request releases a claim another table holds: the register undo and
-  the finish name the uuid they own (`location_claims.release(..., uuid=...)`), and so do both cascades, under their
-  own fence, since a table's bytes can take longer to go than a fence stands ([[LH-586]]); the drop door and
-  deregister release by name under their own fence, which refuses every other take while it stands; the create and
-  declare undos act on a location named after a uuid they minted; data-directory claims record no uuid and are released
-  by name by the table the location's claim names; the trash's end (`object_endings.end_trashed`) releases a claim
-  the trashed row keeps from every other take. The finish forgets a base record only where the door meant the bytes to go and no dataset stands there. No reader judges a clone gone (owner 2026-11-09). Measured on pylance 13.0.0, Lance itself commits a rewrite that loses or duplicates rows and an
+  `can_reclaim_trash`, as the trash doors; audited `clone_ending_finish`). The finish acts once a request's lease
+  (`request_lease.LEASE`) has passed since the filing and no other finish's mark is younger (an ending that changed under
+  the finish answers 409 code 14), judged on the row holding the location as it reads it (`table_rows.at_path`):
+  another table's, it releases nothing and leaves the ending (409 code 19); the clone's, marked residue by a destroying
+  drop, it releases the tags (and, with no dataset left, ends what the clone held, its row included,
+  `object_endings.end_a_destroyed_table`); the clone's, filed by its own registration, it releases the tags only where the
+  clone's base record names fewer sources than the ending; the clone's otherwise (its door never removed it, or is still at work), it
+  releases nothing and leaves the ending (409 code 19), removing it with nothing released only once the clone has stood
+  a day past the filing (`STANDING_BOUND`); no row, it releases each source's tag and the base record where the bytes
+  went, and deletes the ending last. A registration at a location where an ending stands is refused 409 code 14 once
+  its row holds the location (`clone_endings.refuse_registration_while_ending`), so no finish can release a new clone's
+  tags. No request ends a row another request's step holds: `table_claims.end` and `settle` land only on the row the
+  request's own step is owed on (`owed_by`), so the register undo, the deregister, the warehouse cascade and the create
+  and declare undos end only the row they marked; a drop ends nothing by name, and the trash's end
+  (`object_endings.end_trashed`) ends the trashed table's row by its uuid; a table's `rask.data_directories` rows go
+  with its row. The finish forgets a base record only where the door meant the bytes to go and no dataset stands there. No reader judges a clone gone (owner 2026-11-09). Measured on pylance 13.0.0, Lance itself commits a rewrite that loses or duplicates rows and an
   index naming a base or an empty directory, so the judge is what refuses them.
   **Provenance travels in the spec Context** ([[LH-225]]): the staged manifest's `rask.*` transaction properties name
   the run, `version/create` refuses a commit adding data under the run rule without a run and inputs, and the finalize's
@@ -1413,11 +1445,12 @@ governing their data. The project-scoped surface is the console's project page, 
   reconciler's tick lists a late derived table (found after the release, first declared before it) in the
   obligation's `late_derived` and counts `catalog.erasure.late_derived`, which pages (`ErasureDerivedAfterRelease`). Each derived table is a
   `derived:<uuid>` surface: `followed` while an obligation recorded on it names this one in `follows`, directly or through
-  a chain (`erasure_obligations.followed_tables`); `failed` while a claim is held for it (live or in the trash) and none
-  does, which keeps the obligation open, as an unreadable walk or claim does; `held` once deregistered with a dataset
-  still at its released claim's location (`objectfs.is_lance_dataset_root`, at `base_refs.key_uri`), or destroyed with
-  its bytes still waiting for the purge (a residue row), open until those bytes are deleted; `gone` once dropped with its bytes, or named by no claim at all (`location_claims.every_claim`, read
-  whole). The source's predicate never judges a derived table. A reader is shown a derived table (its uuid, and its
+  a chain (`erasure_obligations.followed_tables`); `failed` while its row stands (live or in the trash) and none
+  does, which keeps the obligation open, as an unreadable walk or row does; `held` once deregistered with a dataset
+  still at the location provenance last saw it at and no other table's row there (`objectfs.is_lance_dataset_root`, at
+  `base_refs.key_uri`), or destroyed with its bytes still waiting for the purge (a residue row), open until those bytes
+  are deleted; `gone` once dropped with its bytes, or with no row and its last location held by another table's row
+  (`table_rows.of_uuids` and `at_path`, read in the walk's one transaction). The source's predicate never judges a derived table. A reader is shown a derived table (its uuid, and its
   recorded name in the detail) only while holding `can_get_metadata` on it; the rest are counted in one `derived` surface, in the
   report and the obligation views alike (`erasure.shown`). Each tag the verification drops is announced as an untargeted
   `table_tag_deleted` control event naming the tag, the ref it pinned (`tables.versions.tag_event_ref`, the tag door's own) and
@@ -1439,7 +1472,7 @@ governing their data. The project-scoped surface is the console's project page, 
   orphans — but partially-failed writes and unpurged buckets do. **Each table's orphan check** finds them (owner,
   2026-11-09/10; ADR 0198's 2026-11-10 amendment): a task of its own per table (`maintenance.task.orphans.<uuid>`,
   `services/orphan_check.py`) that takes its table's claim (`table.<uuid>`, so never beside its pass), applies the
-  pass's guards (claim uuid, `trash.keeps`, `governs`, a `__manifest` row), scans the main dataset
+  pass's guards (the row at the location holds the task's uuid, `trash.keeps`, `governs`, a `__manifest` row), scans the main dataset
   (`orphans.scan_dataset`, with an age cut: a file not surely before the scan began reading is no finding), raises the
   listing floor on its own findings (`floor.raise_listing_floor`, which asks the catalog's `maintenance/floor` door to
   commit the stamp, ADR 0204; then a follow-up pass of the table), logs one
@@ -1514,7 +1547,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `CompactionOptions` has no `target_bases` and a rewrite would move the rows into the root (owner, 2026-10-24). The
   trash purge deletes a dropped table's data directories after its root and before the catalog forgets its base record, and
   so does every catalog door that ends a table with its bytes (`lakehouse.records.data_directories`, one rule for
-  which directories: a `data` entry on a plain base whose claim names the table, held or released by it): a purging
+  which directories: a `data` entry on a plain base whose `rask.data_directories` row names the table's uuid,
+  `data_directories.claimed_by`): a purging
   warehouse cascade (`warehouse_removal.detach_table` before the deregister, so a failed delete leaves the table for the re-issue;
   `warehouse_removal.forget_trashed` before the row) and a create's undo. A cascade keeping its bucket keeps the directories. Pinned by
   `tests/integration/test_a_data_bases_bytes_are_reclaimed.py`.
@@ -1563,7 +1597,9 @@ governing their data. The project-scoped surface is the console's project page, 
   directory the store keeps (`…/räksmörgås`) and an event names the encoded one.
   **Every other maintenance reader of a location the catalog records reads it the same way** ([[LH-319]]). A
   location maintenance holds is a store key, compared as listed: discovery's, the `__manifest`'s, and a table task's,
-  whose pass finds the table's claim at the task's location (the claim's own, or a write event's `dataSource` URL) and
+  whose pass finds the table's row at the task's location (the row's own path, or a write event's `dataSource` URL;
+  `maintenance.services.naming.row_at`, and `StoreEvents` and `Arrivals` read the row holding a store key or an
+  announced location the same way, `table_rows.at_path`) and
   then reads that location as the key it decodes to (`table_pass.held_location`), so its table id, policy, cadence
   stamp and vend check are every reader's own. A location the catalog recorded is a URL, read once as the key it decodes to. That covers:
   - the purge, which reclaims a trashed table under the key its row's location decodes to and the `.lance-reserved` marker
@@ -1598,7 +1634,7 @@ governing their data. The project-scoped surface is the console's project page, 
   catalog re-declares it on every table it writes (`catalog.core.provenance_stamp.declare_dataset_id`, which DROPS an
   inherited id when none is given). When
   you check a declared-id chain, ask not "is an id stamped" but "whose uuid, on the table that derived it": the catalog
-  stamps the uuid its location claim holds, never the name (`tables.creation._named_by_its_uuid`, ADR 0173 §10).
+  stamps the uuid its row holds, never the name (`tables.creation._named_by_its_uuid`, ADR 0173 §10).
 
   **EVERY TABLE IS WRITTEN THROUGH THE CATALOG, and the writer is the user's pipeline** (ADR 0154, ADR 0155): a table
   is a `table:` object with a record and ownership tuples from its first row, and the catalog announces every committed
@@ -1758,7 +1794,7 @@ governing their data. The project-scoped surface is the console's project page, 
   nothing but the `catalog-manifest-reclaim` timer (`catalog.api.manifest_reclaim`) bounds it: Lance's own
   `cleanup_old_versions(older_than=catalog.manifestReclaim.retainSeconds)` on the catalog's root and every registered
   warehouse's. A root it keeps failing on pages (`CatalogManifestReclaimFailing`, counted on
-  `catalog.manifest_reclaim.failed`, whose log line names the root). Maintenance never touches it: a pass runs on a table a claim names, and `discovery` skips `__` directories. A `dir` connection reloads by
+  `catalog.manifest_reclaim.failed`, whose log line names the root). Maintenance never touches it: a pass runs on a table a row holds, and `discovery` skips `__` directories. A `dir` connection reloads by
   probing only the version after the one it holds (lance v13.0.0 `DatasetConsistencyWrapper::reload`), so a reclaim
   that removed that successor would leave the connection answering `InternalError` for good (measured); that is why
   `NamespaceConnections` builds a connection again once it is a quarter of the retention old. Never run a cleanup on an

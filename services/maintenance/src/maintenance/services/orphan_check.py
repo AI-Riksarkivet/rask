@@ -29,20 +29,19 @@ Blocking S3/Lance work; the worker runs :func:`run_orphan_check` in the threadpo
 
 import logging
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Final
 
+from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel
 
 from lakehouse.database import Database
-from lakehouse.records import location_claims, trash
 from lakehouse.storage import objectfs
 from lakehouse.storage.credential import StoreCredentialUnavailableError
 from lakehouse.storage.objectfs import fs_and_base
 from maintenance.core.config import MaintenanceSettings, MaintenanceStore
 from maintenance.core.metrics import OrphanCheckOutcome, record_orphan_check
 from maintenance.services.floor import FloorRaise, raise_listing_floor
-from maintenance.services.naming import PolicyOwners, claim_store
+from maintenance.services.naming import PolicyOwners, row_at
 from maintenance.services.orphans import DatasetOrphanScan, OrphanFile, scan_dataset
 from maintenance.services.plan import PlanContext, resolve_plan
 from maintenance.services.queue_wire import ORPHAN_CHECK_FLOOR_HOURS, Task
@@ -100,16 +99,14 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now
     if not settings.orphan_check_enabled:
         return OrphanCheck(outcome="disabled", next_check=None), None
     try:
-        held = location_claims.holder(claim_store(settings), task.location)
-        if held is None or held.uuid != task.uuid:
-            return OrphanCheck(outcome="gone", next_check=None), None
-        if database.read_blocking(partial(trash.keeps, uuid=task.uuid)):
-            return OrphanCheck(outcome="trashed", next_check=None), None
-    except (OSError, ValueError) as exc:
-        # How the two reads fail: the store refusing or not answering (`OSError`, pyarrow's for the trash and the
-        # store's own family for the claim), and a record that is there and is none (`ValueError`). Each decides
-        # nothing about the table.
-        raise OrphanCheckIncompleteError(f"the claim or the trash could not be read: {exc}") from exc
+        held = row_at(database, task.location)
+    except LanceNamespaceError as exc:
+        # The catalog's database not answering decides nothing about the table.
+        raise OrphanCheckIncompleteError(f"the table's row could not be read: {exc}") from exc
+    if held is None or held.uuid != task.uuid:
+        return OrphanCheck(outcome="gone", next_check=None), None
+    if held.dropped:
+        return OrphanCheck(outcome="trashed", next_check=None), None
     governed = governs(task.location, warehouse=held.segments[0], settings=settings, database=database)
     if governed is None:
         raise OrphanCheckIncompleteError("the table's warehouse could not be read")
@@ -120,7 +117,7 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now
         raise OrphanCheckIncompleteError("the table's __manifest rows or its policy could not be read")
     location = held_location(task.location)
     table = readings.table_ids.table_of(location)
-    if table is None or table != held.table or readings.owners is None:
+    if table is None or table != held.name or readings.owners is None:
         return OrphanCheck(outcome="unnamed", next_check=FLOOR), None
     checked, found = _decide(task, table=table, location=location, context=readings.context, owners=readings.owners, settings=settings)
     return checked.model_copy(update={"table": table}), found

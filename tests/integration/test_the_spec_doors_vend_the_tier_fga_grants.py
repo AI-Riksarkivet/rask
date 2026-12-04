@@ -49,13 +49,13 @@ def vendor(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[st
     """Alice signed in with FGA on, and a vendor that records each tier it is asked for.
 
     Every name holds an object (``NamedResolver``): the claim is which tier a grant opens, not how a name resolves. The
-    table resolves to the location ``fake_ns`` describes, whose claim records its uuid, which its credential is scoped
-    by (ADR 0173 §6).
+    table resolves to the location ``fake_ns`` describes, whose row records its uuid, which its credential is scoped by
+    (ADR 0173 §6).
     """
     app_of(client).dependency_overrides[request_settings] = lambda: governed_settings()
-    claims = table_claims.claim_store(governed_settings())
-    app_of(client).dependency_overrides[get_resolver] = lambda: NamedResolver(tables=lambda segments: table_claims.resolve(fake_ns, claims, segments))
     claim_described("lance_catalog$db$t")
+    held = table_claims.resolve(fake_ns, app_of(client).state.database, ["lance_catalog", "db", "t"])
+    app_of(client).dependency_overrides[get_resolver] = lambda: NamedResolver(tables=lambda segments: held.model_copy(update={"segments": segments}))
     verifier = MagicMock()
     verifier.verify.return_value = person()
     app_of(client).state.oidc = verifier

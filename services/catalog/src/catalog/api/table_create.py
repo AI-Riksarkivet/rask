@@ -230,7 +230,7 @@ async def create_governed_table(
         # The table asked about is the one overwritten ([[LH-530]]).
         overwriting = table_claims.DoorTable(
             ns,
-            table_claims.judged_claims(context.settings, database),
+            table_claims.claims_of(context.settings, database),
             overwritten,
             judge=declared_base_judge(context.settings, database),
             file_commit=door_commit_filer(context.settings),
@@ -262,7 +262,7 @@ async def create_governed_table(
         external_blob_bases=[external_base] if external_base else [],
         data_bases=data_base or None,
         registry=registry,
-        claims=table_claims.judged_claims(context.settings, database),
+        claims=table_claims.claims_of(context.settings, database),
         holder=table_id,
         transaction_properties=run_context.commit_properties(run, author=created_by, operation=operation),
         # The author the reconciler signs a lost announcement of this write for (ADR 0187).
@@ -281,7 +281,7 @@ async def create_governed_table(
     # was granted, before it was written ([[LH-588]]); one the request found standing holds its own grants and gains
     # none, since granting the caller `owner` on it would seize it (audit: CRITICAL), and the grants written for a uuid
     # it did not keep (a declaration that lost the race to the name) are taken back.
-    table_uuid = await run_in_threadpool(table_claims.uuid_at, table_claims.claim_store(context.settings), response.location or "", segments)
+    table_uuid = await run_in_threadpool(table_claims.uuid_at, database, response.location or "", segments)
     await grants.take_back_unless_kept(table_uuid)
     # Record provenance authoritatively: the catalog knows the verified principal. The
     # canonical id names the lineage Dataset as the catalog names the table, and the event carries the table's uuid,

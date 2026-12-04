@@ -159,7 +159,7 @@ async def seed_before_write(context: AuthzContext, *, resolver: Resolver, segmen
     table does ([[LH-588]]), so no table stands without them.
 
     A process killed between the two writes leaves the grants alone, which the drift repair revokes as a ghost's once
-    nothing can still record a table under their uuid (:func:`catalog.services.grant_reconcile.claim_refusal`). A seed
+    no table's row records their uuid (:func:`catalog.services.grant_reconcile.row_refusal`). A seed
     that fails is taken back before its error is raised, so a grant whose answer OpenFGA lost leaves nothing either.
     """
     try:
@@ -487,7 +487,7 @@ async def _settle_an_unmoved_edge(authz: Authorization, *, obj: str, source: str
 async def _arrive_at_destination(authz: Authorization, *, obj: str, destination: str) -> None:
     """Name ``obj`` a child of namespace ``destination`` once its name is registered there: the end of its move.
 
-    The rename still holds the table's claim fenced ([[LH-586]]), so between the registration and this step no other
+    The rename is still owed on the table's row ([[LH-586]]), so between the registration and this step no other
     rename moves the table on, no drop ends it and no cascade removes it: its ``parent`` edge is where
     :func:`_leave_source` put it, and the ``child`` edge written here names a table that lives in ``destination``.
     A removal of the namespace the table left ends only what it removed itself, so it takes no tuple of this table.
@@ -526,11 +526,11 @@ async def parent_edge_mover(context: AuthzContext, *, resolver: Resolver, obj: s
     """How a rename of table ``source`` to ``destination`` takes ``obj``'s parent edge along, or ``None`` when it has
     none to take: the rename keeps its namespace, or FGA is off (:func:`authorization`).
 
-    A rename into another namespace moves its table while it holds the location's claim, in a thread
+    A rename into another namespace moves its table while it owes the rename on the table's row, in a thread
     (``tables.rename.rename_table``), and its parent edge moves there too, so the name and where the table inherits from
     change under one arbiter: until the destination is registered no other rename moves this table's edge, and an
-    undone rename has returned the edge before the claim is free ([[LH-568]]). The arrival runs once the name is
-    registered, while the rename still holds the claim fenced (:func:`_arrive_at_destination`). Each step runs on the
+    undone rename has returned the edge before its step is cleared ([[LH-568]]). The arrival runs once the name is
+    registered, while the rename is still owed (:func:`_arrive_at_destination`). Each step runs on the
     event loop this was built on, the request's, and the thread waits for it.
 
     Raises:
@@ -553,6 +553,8 @@ async def parent_edge_mover(context: AuthzContext, *, resolver: Resolver, obj: s
         leave=waited(partial(_leave_source, authz, obj=obj, source=left, destination=entered)),
         arrive=waited(partial(_arrive_at_destination, authz, obj=obj, destination=entered)),
         put_back=waited(partial(_return_to_source, authz, obj=obj, source=left, destination=entered)),
+        left=left,
+        entered=entered,
     )
 
 

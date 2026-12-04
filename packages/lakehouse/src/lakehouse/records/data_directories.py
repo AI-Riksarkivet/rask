@@ -1,26 +1,28 @@
 """A table's own directories on its data bases, and the one rule for which of them ending the table deletes ([[LH-286]]).
 
 A table spreading its fragments over approved data bases keeps them in a directory of its own beneath each base
-([[LH-252]]). Its base record names the directory and a location claim on the control root holds it for the table, so
-no other table writes or reads there. Those bytes are the table's storage as much as its root is, and once the record
-is forgotten no maintenance pass and no purge finds them again: both read a table's directories off its record. So
-every path that ends a table with its bytes, the catalog's destructive drops and purging cascades and maintenance's
-purge, deletes the table's directories before the record goes (:func:`delete_table_directories`, then
-:func:`lakehouse.records.base_registry.forget_base_record`).
+([[LH-252]]). Its base record names the directory and a row of ``rask.data_directories`` holds it for the table, so no
+other table writes or reads there (:mod:`lakehouse.records.table_rows`). Those bytes are the table's storage as much as
+its root is, and once the record is forgotten no maintenance pass and no purge finds them again: both read a table's
+directories off its record. So every path that ends a table with its bytes, the catalog's destructive drops and purging
+cascades and maintenance's purge, deletes the table's directories before the record goes, and the table's row last
+(:func:`delete_table_directories`, then :func:`lakehouse.records.base_registry.forget_base_record`).
 
-ONLY A DIRECTORY THE TABLE'S CLAIM NAMES IS DELETED: a ``data`` entry on a plain base whose claim records the table's
-uuid, held or released by it (:func:`last_claimed_by`). A claim recording another table's uuid, or none, as an approved
-base itself has where a record was written before [[LH-252]], leaves that directory to whoever's bytes it holds, and the
-table still ends. By uuid, never by name ([[LH-575]]): a table registered under a dropped table's name shares the name and
-none of its bytes.
+ONLY A DIRECTORY THE TABLE HOLDS IS DELETED: a ``data`` entry on a plain base whose row names the table's uuid
+(:func:`claimed_by`). A directory no row holds, or another table's, as an approved base itself is where a record was
+written before [[LH-252]], is left to whoever's bytes it holds, and the table still ends. By uuid, never by name
+([[LH-575]]): a table registered under a dropped table's name shares the name and none of its bytes. The directory rows
+end with the table's row, so a retry of an ending that stopped before it still finds them.
 """
 
 import logging
+from functools import partial
 
 from pydantic import BaseModel, ConfigDict
 
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import key_uri
-from lakehouse.records import location_claims
+from lakehouse.records import table_rows
 from lakehouse.records.base_registry import BaseRecord, BaseRegistry, BaseRole, RecordedBase, read_base_record
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.stored_objects import delete_objects, list_under
@@ -33,7 +35,6 @@ __all__ = [
     "delete_table_directories",
     "directories_to_end",
     "directory_uri",
-    "last_claimed_by",
     "recorded_directories",
 ]
 
@@ -62,44 +63,28 @@ def directory_uri(directory: RecordedBase) -> str:
     return key_uri(directory.store, directory.path)
 
 
-def claimed_by(claims: location_claims.ClaimStore, directory: RecordedBase, uuid: str) -> bool:
-    """Whether the table ``uuid`` holds ``directory``'s claim now: what maintenance may reclaim in for a live table.
+def claimed_by(database: Database, directory: RecordedBase, uuid: str) -> bool:
+    """Whether the table ``uuid`` holds ``directory`` now: what maintenance may reclaim in, and what ending the table
+    deletes. Blocking: asked from a thread, as a pass and an ending run.
 
     Raises:
-        ValueError: The stored claim is not a claim.
-        StorageError: The store refused the read, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    held = location_claims.holder(claims, directory.path)
-    return held is not None and held.uuid == uuid
+    return database.read_blocking(partial(table_rows.directory_holder, directory=directory.path)) == uuid
 
 
-def last_claimed_by(claims: location_claims.ClaimStore, directory: RecordedBase, uuid: str) -> bool:
-    """Whether ``directory``'s claim records the table ``uuid``, held or released by it: what ending that table may delete.
-
-    A path that forgot the table's base record part-way has released the record's directory claims already
-    (:func:`forget_base_record` releases them first), so the attempt that finishes it finds them released.
-
-    Raises:
-        ValueError: The stored claim is not a claim.
-        StorageError: The store refused the read, or did not answer it.
-    """
-    found = location_claims.read(claims, directory.path)
-    return found is not None and found.claim.uuid == uuid
-
-
-def directories_to_end(registry: BaseRegistry, location: str, *, uuid: str) -> list[RecordedBase]:
+def directories_to_end(registry: BaseRegistry, database: Database, location: str, *, uuid: str) -> list[RecordedBase]:
     """The data directories ending the table ``uuid`` at ``location`` deletes; the record's others are left, logged.
 
     Raises:
         UnreadableBaseRecordError: The record exists and cannot be read.
-        ValueError: A stored claim is not a claim.
         StorageError: The store refused a read, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    claims = location_claims.ClaimStore(control_root=registry.control_root, storage_options=registry.storage_options)
     directories = recorded_directories(read_base_record(registry, location))
-    owned = [directory for directory in directories if last_claimed_by(claims, directory, uuid)]
+    owned = [directory for directory in directories if claimed_by(database, directory, uuid)]
     if left := [directory.path for directory in directories if directory not in owned]:
-        log.warning("data_directory_left_to_its_claim", extra={"location": location, "uuid": uuid, "directories": left})
+        log.warning("data_directory_left_to_its_holder", extra={"location": location, "uuid": uuid, "directories": left})
     return owned
 
 
@@ -119,7 +104,7 @@ def delete_directories(directories: list[RecordedBase], storage_options: Storage
     return Deleted(files=files, bytes=size)
 
 
-def delete_table_directories(registry: BaseRegistry, location: str, *, uuid: str, storage_options: StorageOptions) -> Deleted:
+def delete_table_directories(registry: BaseRegistry, database: Database, location: str, *, uuid: str, storage_options: StorageOptions) -> Deleted:
     """Delete the data directories the table ``uuid`` at ``location`` holds, leaving the record that names them.
 
     For a path whose commit point comes after the delete, so a failure leaves the table, and its record, to the retry.
@@ -128,5 +113,6 @@ def delete_table_directories(registry: BaseRegistry, location: str, *, uuid: str
         UnreadableBaseRecordError: The record exists and cannot be read.
         OSError: The store refused a delete.
         StorageError: The store refused a read, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    return delete_directories(directories_to_end(registry, location, uuid=uuid), storage_options)
+    return delete_directories(directories_to_end(registry, database, location, uuid=uuid), storage_options)

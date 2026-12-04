@@ -28,7 +28,7 @@ The passes run first and the scan over what they left, as a table's orphan check
 maintained.
 A pass compacts nothing (ADR 0155): it expires versions and writes a due record for a table its `__manifest` names and
 Lance's planner has work for, so each passed table is registered in a real `dir` namespace on its bucket, its location
-claimed as a catalog door claims one, and the plain table's record is read back from object storage.
+held by its row as a catalog door holds one, and the plain table's record is read back from object storage.
 
 **Self-contained and destructive-by-nature.** A pass reclaims versions of the table it names and writes records on the
 control root, so this suite never points at an existing bucket: it creates four uuid-suffixed buckets of its own,
@@ -66,7 +66,6 @@ from catalog.services.warehouses import ensure_catalog_row
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
 from lakehouse.storage.options import s3_filesystem
 from maintenance.core.config import DATABASE_APPLICATION_NAME, MaintenanceSettings
 from maintenance.services import orphans
@@ -97,7 +96,7 @@ class Estate(BaseModel):
     extra_uri: str
     reg_uri: str
     deact_uri: str
-    #: The table's uuid each passed table's claim records, by its location.
+    #: The table's uuid each passed table's row records, by its location.
     uuids: dict[str, str] = Field(default_factory=dict)
 
 
@@ -177,7 +176,7 @@ def estate(s3: Any, rustfs_store: ThrowawayStore, module_database: PostgresDatab
     # THREE separate appends, so Lance's compaction planner has real work to list on object storage; a single-fragment
     # dataset would make the due evaluation a no-op and every assertion below vacuous. The namespace and the table carry
     # the uuids a catalog door mints (ADR 0173), registered below: the namespace's in its `__manifest` row, the table's in
-    # its location's claim, since maintenance refuses a table whose policy owners it cannot identify ([[LH-523]]).
+    # its row in the catalog's database, since maintenance refuses a table whose policy owners it cannot identify ([[LH-523]]).
     lance.write_dataset(_rows(), built.plain_uri, storage_options=options.in_clear())
     lance.write_dataset(_rows(offset=10), built.plain_uri, mode="append", storage_options=options.in_clear())
     lance.write_dataset(_rows(offset=20), built.plain_uri, mode="append", storage_options=options.in_clear())
@@ -205,10 +204,9 @@ def estate(s3: Any, rustfs_store: ThrowawayStore, module_database: PostgresDatab
         lance.write_dataset(_rows(), uri, storage_options=options.in_clear())
 
     # Each table a pass is given is one the catalog names: a row in its own bucket's `__manifest`, under a namespace carrying
-    # its uuid, and its location's claim on the control root recording the table's. Every name begins with its warehouse
+    # its uuid, and the table's row in the catalog's database holding its location. Every name begins with its warehouse
     # ([[LH-593]]): the control bucket's are the estate's own warehouse's, and each registered bucket's are its warehouse's,
     # each root holding its warehouse's row as the catalog gives it one.
-    claims = location_claims.ClaimStore(control_root=f"s3://{built.ctl}", storage_options=options)
     placed = ((built.ctl, built.plain_uri, pinned.estate_warehouse), (built.reg, built.reg_uri, "wh-reg"), (built.deact, built.deact_uri, "wh-deact"))
     for bucket, uri, warehouse in placed:
         name = uri.rsplit("/", 1)[-1]
@@ -217,9 +215,7 @@ def estate(s3: Any, rustfs_store: ThrowawayStore, module_database: PostgresDatab
         namespace.create_namespace(CreateNamespaceRequest(id=[warehouse, "e2e"], properties={UUID_PROPERTY: str(uuid.uuid4())}))
         namespace.register_table(RegisterTableRequest(id=[warehouse, "e2e", name], location=name))
         built.uuids[uri] = str(uuid.uuid4())
-        location_claims.take(
-            claims, normalise(uri), f"{warehouse}$e2e${name}", segments=[warehouse, "e2e", name], is_gone=lambda _claim: False, uuid=built.uuids[uri]
-        )
+        seeding.put_table(module_database.url, built.uuids[uri], name=f"{warehouse}$e2e${name}", location=normalise(uri), laid_out=False)
 
     # The warehouse REGISTRY, as the catalog's rows hold it, which a pass reads by a table's first segment
     # (`warehouse_records.get_warehouse`). `reg` is active, `deact` quarantined.

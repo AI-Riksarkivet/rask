@@ -22,6 +22,7 @@ from pydantic import SecretStr
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.governed_catalog import GovernedCatalog, governed_catalog_app
 from tests.postgres_server import PostgresDatabase
 
@@ -116,17 +117,13 @@ def client(fake_ns: MagicMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
 
 @pytest.fixture
-def claim_described(client: TestClient, fake_ns: MagicMock) -> Callable[[str], str]:
-    """Take, for a table, the claim the door that made it took on the location ``client``'s double describes, and
-    return the uuid it records (ADR 0173 §2): a door keeping a record for a table, or acting on it, reads it there."""
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-    from lakehouse.records import location_claims
+def claim_described(client: TestClient, fake_ns: MagicMock, catalog_database: PostgresDatabase) -> Callable[[str], str]:
+    """Hold, for a table, the row the door that made it left on the location ``client``'s double describes, and return
+    the uuid it records (ADR 0173 §2): a door keeping a record for a table, or acting on it, reads it there."""
 
     def _claim(table: str) -> str:
         minted = str(uuid4())
-        location = fake_ns.describe_table.return_value.location
-        location_claims.take(table_claims.claim_store(get_settings()), location, table, segments=table.split("$"), is_gone=lambda _claim: False, uuid=minted)
+        seeding.put_table(catalog_database.url, minted, name=table, location=fake_ns.describe_table.return_value.location)
         return minted
 
     return _claim

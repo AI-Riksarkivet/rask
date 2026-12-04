@@ -27,7 +27,7 @@ from typing import Any, cast
 import pytest
 
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import record_judge
 from tests.lineage_emitter_double import LineageEmitterDouble
@@ -67,7 +67,7 @@ def test_the_measured_write_trailer_stamps_the_uri_it_read_back() -> None:
                 cast(Any, recorder),
                 ["db", "t"],
                 location="s3://bucket/abc12345_db$t",
-                judge=record_judge(ClaimStore(control_root="/nonexistent/control")),
+                judge=record_judge(ControlRoot(control_root="/nonexistent/control")),
                 so=StorageOptions(),
                 token=None,
                 operation="insert",
@@ -100,7 +100,7 @@ def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path
             cast(Any, recorder),
             ["db", "t"],
             location=str(tmp_path / "abc12345_db$t"),
-            judge=record_judge(ClaimStore(control_root=str(tmp_path / "control"))),
+            judge=record_judge(ControlRoot(control_root=str(tmp_path / "control"))),
             so=StorageOptions(),
             token=None,
             operation="insert",

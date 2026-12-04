@@ -185,7 +185,7 @@ async def _purge_hidden_branches(
         ConcurrentModificationError: Other work holds the table's history.
     """
     purged = await run_in_threadpool(
-        partial(hidden_branches.purge_all, table_claims.claim_store(settings), so, database, table_uuid=table_uuid, telling=telling)
+        partial(hidden_branches.purge_all, table_claims.control_root(settings), so, database, table_uuid=table_uuid, telling=telling)
     )
     for branch in purged:
         audit(AuditAction.ERASURE_HIDDEN_BRANCH_PURGED, AuditOutcome.SUCCESS, subject=subject, resource=fga_ids.table_object(table_uuid), branch=branch)
@@ -293,6 +293,7 @@ async def verify_erasure(
 async def list_erasure_obligations(
     *,
     context: AuthzContextDep,
+    database: DatabaseDep,
     clock: ClockDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     page_token: Annotated[str | None, Query(description="Continue after this obligation (the previous page's `page_token`).")] = None,
@@ -306,7 +307,7 @@ async def list_erasure_obligations(
     # obligations it serves or passes over.
     listed, next_token = await visible_pages.named_record_page(
         decisions.authorization(context),
-        table_claims.claim_store(context.settings),
+        database,
         relation="can_maintain",
         candidates=sorted(
             ((f"{obligation.deadline.isoformat()}|{obligation.obligation_id}", obligation) for obligation in obligations), key=lambda candidate: candidate[0]

@@ -8,7 +8,6 @@ or a grant.
 import logging
 from contextlib import suppress
 from functools import partial
-from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -31,8 +30,7 @@ from catalog.services.governed_object import GovernedObject
 from catalog.services.tables import destroy
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records import base_registry, clone_sources, data_directories
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord
 
@@ -85,29 +83,32 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
     DETACH, NOT DROP: the warehouse's delete takes bytes only on ``?purge_bucket=true``, and that holds for the tables in its
     namespaces as much as for the bucket. A detached table's bytes stay where a later ``register_table`` can attach
     them again; a purge takes them with the bucket, and then their base record goes with them ([[LH-279]]), or it
-    would sanction its bases for the next table registered at the location. The location's claim goes either way,
+    would sanction its bases for the next table registered at the location. The table's row goes either way,
     as at the deregister door ([[LH-204]]).
 
     A purge deletes the table's data directories BEFORE the deregister ([[LH-286]]): they are on approved bases, which
     the bucket purge does not reach, and the deregister is the step a re-issued call can no longer see past, so a delete
     that fails leaves the table registered for the re-issue to detach again.
 
-    ``table_uuid`` is the uuid the cascade listed the table by. Its name is resolved again as its turn comes and its
-    claim fenced, as the deregister door fences its table's (:func:`table_claims.fence_listed`, [[LH-586]]): a rename
+    ``table_uuid`` is the uuid the cascade listed the table by. Its name is resolved again as its turn comes and the
+    deregister owed on its row as that resolution read it, as the deregister door owes its own ([[LH-586]]): a rename
     landing while the row goes answers 409 rather than carrying the table out of a cascade that then ends its grants,
     and a table that left since the listing, by a drop of its own or by a rename, is neither detached nor ended here.
-    The fence is lifted when the detach fails with the row in place, and goes with the claim's release when the row went.
+    A detach that fails with the row in place puts the mark back.
 
     Raises:
         ConcurrentModificationError: The table changed, or another request is acting on it; nothing of it changed here.
     """
     canonical = fga_ids.canonical_object_id(segments)
     registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=settings.storage_options())
-    claims = table_claims.judged_claims(settings, database)
-    resolved = await run_in_threadpool(table_claims.resolve, ns, claims, segments)
-    fenced = await run_in_threadpool(partial(table_claims.fence_listed, ns, claims, resolved, listed_uuid=table_uuid, verb="deregister", token=uuid4().hex))
-    if fenced is None:
+    claims = table_claims.claims_of(settings, database)
+    resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
+    if not table_claims.still_listed(resolved, listed_uuid=table_uuid):
         return False
+    marked = await run_in_threadpool(partial(table_claims.mark, database, resolved, step="deregister", verb="deregister"))
+    # The location the name resolved to and the mark holds, spelled as the store opens it: the records kept there are
+    # keyed by the path it decodes to.
+    location = str(resolved.location)
     try:
         # A clone's ending is filed before anything changes (ADR 0198 §1), so a filing that fails refuses with every byte
         # and the row in place, and a tag release failing below is finished by maintenance's audit, where a re-issued
@@ -117,37 +118,34 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
                 clone_endings.file_ending,
                 registry,
                 claims,
-                fenced.location,
+                location,
                 table=canonical,
                 forget_record=purge,
                 door="warehouse_cascade",
-                filing=fenced.token,
+                filing=marked.by,
             )
         )
         if purge:
-            await _delete_table_directories(registry, claims, fenced, table_uuid=table_uuid, ending=ending, settings=settings)
+            await _delete_table_directories(registry, claims, location, table_uuid=table_uuid, ending=ending, settings=settings)
         await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except TableNotFoundError:
-        # Only the deregister answers this: the row went by a hand the fence does not bind, and this ending's finish
-        # releases what the clone held. The fence is lifted, as the deregister door lifts its own.
-        await run_in_threadpool(table_claims.lift_fence, claims, fenced)
+        # Only the deregister answers this: the ``__manifest`` row went by another hand, which the catalog settles from
+        # the step owed, and this ending's finish releases what the clone held.
+        await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
         return False
     except Exception:
         # A failed native call leaves the ending: a describe cannot tell whether the row it followed is still the
-        # clone's, and the finish judges it on its own reads once the claim's lease has passed. The fence is lifted,
+        # clone's, and the finish judges it on its own reads once a request's lease has passed. The mark is put back,
         # for the re-issue that finishes the cascade.
-        await run_in_threadpool(table_claims.lift_fence, claims, fenced)
+        await run_in_threadpool(table_claims.put_back, ns, database, marked)
         raise
-    # What the catalog promised a clone among the bytes ends before the location's claim does, as at the deregister
-    # door: a tag that cannot be deleted leaves the location held, and no clone registered there can hold its name.
+    # What the catalog promised a clone among the bytes ends before the table's row does, as at the deregister door: a
+    # tag that cannot be deleted leaves the location held, and no clone registered there can hold its name.
     if purge:
-        await run_in_threadpool(partial(base_registry.forget_base_record, registry, fenced.location, uuid=table_uuid))
+        await run_in_threadpool(partial(base_registry.forget_base_record, registry, database, location, uuid=table_uuid))
     else:
-        await run_in_threadpool(partial(base_registry.release_clone_sources, registry, fenced.location, uuid=table_uuid))
-    # Released under the uuid the cascade listed the table by, as well as under its fence: a purge's directory delete
-    # can take longer than a fence stands, and the same name registered at the location once the fence has lapsed holds
-    # the claim under a uuid of its own.
-    await run_in_threadpool(partial(location_claims.release, claims, fenced.location, canonical, uuid=table_uuid))
+        await run_in_threadpool(partial(base_registry.release_clone_sources, registry, database, location, uuid=table_uuid))
+    await run_in_threadpool(table_claims.end, database, marked)
     if ending is not None:
         await run_in_threadpool(clone_endings.clear_ending, claims, ending)
     return True
@@ -155,21 +153,21 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
 
 async def _delete_table_directories(
     registry: base_registry.BaseRegistry,
-    claims: ClaimStore,
-    fenced: table_claims.DoorFence,
+    claims: table_claims.TableClaims,
+    location: str,
     *,
     table_uuid: str,
     ending: CloneEnding | None,
     settings: CatalogStore,
 ) -> None:
-    """Delete the data directories of the table ``fenced`` holds for a purge."""
+    """Delete the data directories of the table at ``location`` for a purge."""
     try:
         await run_in_threadpool(
-            partial(data_directories.delete_table_directories, registry, fenced.location, uuid=table_uuid, storage_options=settings.storage_options())
+            partial(data_directories.delete_table_directories, registry, claims.database, location, uuid=table_uuid, storage_options=settings.storage_options())
         )
     except Exception:
         # A delete that fails releases the clone's ending before the failure is answered: this request has not touched
-        # the row, so the clone's holds are its own still.
+        # the ``__manifest`` row, so the clone's holds are its own still.
         if ending is not None:
             await run_in_threadpool(clone_endings.clear_ending, claims, ending)
         raise
@@ -215,7 +213,7 @@ async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[Namesp
 
 async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
     """End what one trashed object kept for an undrop besides its grants, as the trash's own ending does
-    (:func:`catalog.services.object_endings.end_what_it_keeps`): its records, a table's claim and base record, then its row.
+    (:func:`catalog.services.object_endings.end_what_it_keeps`): its records, a table's base record, then its row.
 
     A purge deletes a trashed table's data directories before its base record ([[LH-286]]): they are on approved bases,
     which the bucket purge does not reach, and nothing names them once the record is gone. Without one the bytes stay,
@@ -225,7 +223,7 @@ async def forget_trashed(settings: CatalogStore, database: Database, entry: Tras
     so = settings.storage_options()
     if purge and (location := entry.location):
         registry = base_registry.BaseRegistry(control_root=settings.registry_root, storage_options=so)
-        await run_in_threadpool(partial(data_directories.delete_table_directories, registry, location, uuid=uuid, storage_options=so))
+        await run_in_threadpool(partial(data_directories.delete_table_directories, registry, database, location, uuid=uuid, storage_options=so))
     await object_endings.end_trashed(settings, database, entry, kind=entry.kind, uuid=uuid)
 
 

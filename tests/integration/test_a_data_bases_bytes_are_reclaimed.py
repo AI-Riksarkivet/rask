@@ -42,7 +42,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, data_directories, location_claims
+from lakehouse.records import base_registry, data_directories
 from lakehouse.records.base_registry import BaseOrigin, BaseRole, RecordedBase
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
@@ -53,7 +53,7 @@ from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
 from maintenance.services.due import TableIds
 from maintenance.services.expiry import DatasetResult
-from maintenance.services.naming import claim_store, policy_owners
+from maintenance.services.naming import policy_owners
 from maintenance.services.plan import PlanContext
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
@@ -150,7 +150,7 @@ class _Estate:
             table_ids=ids,
             context=PlanContext(policies=[], now=now, older_than=timedelta(0)),
             table=table,
-            owners=policy_owners(ids, table, claims=claim_store(settings)),
+            owners=policy_owners(ids, table, database=self.database),
             database=self.database,
         )
         with maintain_tier_door(described_by(self.client)):
@@ -234,30 +234,18 @@ def _expired(database_url: str, table: str) -> str:
     return dropped
 
 
-@pytest.mark.parametrize(
-    "claim",
-    [
-        pytest.param("held", id="its-claim-held"),
-        # A forget interrupted after it released the claims and before it deleted the record leaves the table's own claim
-        # released for the tick that finishes the purge.
-        pytest.param("released", id="its-claim-released-by-an-earlier-tick"),
-    ],
-)
 def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
-    estate: _Estate, maintenance_database: Database, catalog_database: PostgresDatabase, claim: str, caplog: pytest.LogCaptureFixture
+    estate: _Estate, maintenance_database: Database, catalog_database: PostgresDatabase, caplog: pytest.LogCaptureFixture
 ) -> None:
     table = f"lance_catalog$db$p{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
     estate.create(table, _ids(3, 6), mode="overwrite")
     directory = estate.directory(location)
-    claims = location_claims.ClaimStore(control_root=estate.root, storage_options=estate.key)
     root_prefix = f"{location.removeprefix(f'{estate.root}/')}/"
     estate.door(table, "drop")
     held = {**estate.keys(estate.bucket, root_prefix), **estate.files(directory)}
     assert len(estate.files(directory)) == 2, "precondition: the create and the overwrite each left a file on the base"
-    dropped = _expired(catalog_database.url, table)
-    if claim == "released":
-        location_claims.release_directory(claims, directory, uuid=dropped)
+    _expired(catalog_database.url, table)
     markers = {key for key in estate.keys(estate.bucket, "") if key.endswith("/")}
     removed = sorted(
         [*(f"{estate.bucket}/{key}" for key in estate.keys(estate.bucket, root_prefix)), *(f"{directory}/{name}" for name in estate.files(directory))]
@@ -283,20 +271,19 @@ def test_the_purge_deletes_a_trashed_tables_data_directory_with_its_root(
     # session's grant as AWS does refuses the marker a record delete would write, and the purge writes none ([[LH-535]]).
     assert {key for key in estate.keys(estate.bucket, "") if key.endswith("/")} <= markers, "the purge wrote a directory marker"
     assert base_registry.read_base_record(estate.registry, location) is None, "the base record outlived the bytes it named"
-    assert location_claims.holder(claims, directory) is None
+    assert seeding.data_directory_holder(catalog_database.url, directory) is None
 
 
-def test_the_purge_leaves_a_directory_no_claim_names_its_table_on_and_still_purges_the_table(
+def test_the_purge_leaves_a_directory_no_row_holds_for_its_table_and_still_purges_the_table(
     estate: _Estate, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
     table = f"lance_catalog$db$q{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ids(0, 3))
     root_prefix = f"{location.removeprefix(f'{estate.root}/')}/"
-    # The record as a create wrote it before [[LH-252]]: the approved base itself, which no claim gives the table.
-    claims = location_claims.ClaimStore(control_root=estate.root, storage_options=estate.key)
-    held = location_claims.holder(claims, location)
-    assert held is not None, "precondition: the create claimed the table's location"
-    base_registry.forget_base_record(estate.registry, location, uuid=held.uuid)
+    # The record as a create wrote it before [[LH-252]]: the approved base itself, which no row holds for the table.
+    held = seeding.table_at(catalog_database.url, location)
+    assert held is not None, "precondition: the create's row holds the table's location"
+    base_registry.forget_base_record(estate.registry, maintenance_database, location, uuid=held.uuid)
     base_registry.claim_bases(estate.registry, location, [RecordedBase(path=estate.data_base, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
     estate.door(table, "drop")
     on_the_base = estate.keys(estate.second, "data/")

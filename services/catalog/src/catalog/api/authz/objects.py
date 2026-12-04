@@ -16,7 +16,6 @@ from lance_namespace import LanceNamespace, NamespaceNotFoundError
 from catalog.api.authz.rungs import TRASH_DOORS
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
-from catalog.core.config import CatalogStore
 from catalog.services import object_uuids, table_claims
 from catalog.services.governed_object import GovernedObject
 from lakehouse.database import Database
@@ -145,7 +144,7 @@ async def identify_namespace(resolver: Resolver, ns: LanceNamespace, segments: l
     return GovernedObject(kind="namespace", segments=segments, uuid=uuid)
 
 
-async def standing(ns: LanceNamespace, settings: CatalogStore, kind: Literal["table", "namespace"], *, segments: list[str]) -> GovernedObject:
+async def standing(ns: LanceNamespace, database: Database, kind: Literal["table", "namespace"], *, segments: list[str]) -> GovernedObject:
     """The object ``segments`` names now, read afresh: for a walker enumerating what lies under the container its
     request was authorized on, and for a door confirming after it acted that the name still holds its object. A door
     acting on the object its request names reads it as the request resolved it: :func:`identify_namespace`, or
@@ -157,19 +156,19 @@ async def standing(ns: LanceNamespace, settings: CatalogStore, kind: Literal["ta
         UnidentifiedObjectError: The object carries no uuid, which no door leaves.
     """
     if kind == "table":
-        resolved = await run_in_threadpool(table_claims.resolve, ns, table_claims.claim_store(settings), segments)
+        resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
         return GovernedObject(kind=kind, segments=segments, uuid=resolved.require_uuid(), location=resolved.location or "")
     return GovernedObject(kind=kind, segments=segments, uuid=await run_in_threadpool(object_uuids.require_namespace_uuid, ns, segments))
 
 
-async def identify_descendants(ns: LanceNamespace, settings: CatalogStore, descendants: list[tuple[str, list[str]]]) -> list[GovernedObject]:
+async def identify_descendants(ns: LanceNamespace, database: Database, descendants: list[tuple[str, list[str]]]) -> list[GovernedObject]:
     """Every descendant a cascade is about to remove, with its uuid, read while it still stands.
 
     CONCURRENT (catalog-api-11): one independent read per descendant on the pre-flight of a cascade, so its latency
     does not grow with the subtree. Enumeration order is kept, so a refusal names the FIRST protected descendant.
     """
     return list(
-        await asyncio.gather(*(standing(ns, settings, "table" if resource == "table" else "namespace", segments=child) for resource, child in descendants))
+        await asyncio.gather(*(standing(ns, database, "table" if resource == "table" else "namespace", segments=child) for resource, child in descendants))
     )
 
 

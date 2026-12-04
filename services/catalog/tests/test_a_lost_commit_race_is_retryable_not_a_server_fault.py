@@ -41,7 +41,7 @@ from catalog.services.tables.writes import delete_from_table, insert_into_table,
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.records import base_registry, commit_records, file_identities
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged_at
 
@@ -83,7 +83,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
     """The table as a door acts on it, resolved on ``ns``."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
+    return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing(table: DoorTable, tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ APPENDED_TO = ["db", "appended"]
 
 def _resolved(ns, tmp_path: Path, database: Database) -> DoorTable:  # noqa: ANN001
     """``APPENDED_TO`` as a door acts on it, resolved now."""
-    return door_table(ns, ClaimStore(control_root=str(tmp_path / "control")), APPENDED_TO, database=database)
+    return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), APPENDED_TO, database=database)
 
 
 def _row(row: int) -> pa.Table:

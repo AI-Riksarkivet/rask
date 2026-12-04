@@ -153,9 +153,11 @@ def _rows(*ids: int) -> pa.Table:
     return pa.table({"id": pa.array(list(ids), pa.int64())})
 
 
-def test_a_stock_client_opens_and_reads_a_table_and_its_commit_lands_nothing_while_the_database_is_stopped(
+def test_a_stock_client_reads_the_table_it_opened_and_every_door_of_the_table_answers_unavailable_while_the_database_is_stopped(
     stoppable_catalog_database: PostgresServer, vending_catalog: tuple[str, VendingStore], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Every table door resolves the name to the row holding its location, so through an outage a stock client keeps only
+    what it already holds: the table it opened, read on the credential vended to it."""
     url, store = vending_catalog
     namespace = f"lance_catalog$db{uuid.uuid4().hex[:8]}"
     table = [*namespace.split("$"), "t"]
@@ -166,20 +168,23 @@ def test_a_stock_client_opens_and_reads_a_table_and_its_commit_lands_nothing_whi
     lance.write_dataset(
         _rows(1, 2), namespace_client=stock, table_id=table, mode="create", data_storage_version="2.2", enable_stable_row_ids=True, storage_options=own
     )
+    opened = lance.dataset(namespace_client=stock, table_id=table, storage_options=own)
 
     stoppable_catalog_database.stop()
 
     with caplog.at_level(logging.WARNING, logger="catalog.main"):
-        read = lance.dataset(namespace_client=stock, table_id=table, storage_options=own).to_table().column("id").to_pylist()
-        with pytest.raises(OSError, match="Commit result for version 2"):
+        read = opened.to_table().column("id").to_pylist()
+        with pytest.raises(lance_namespace.ServiceUnavailableError):
+            lance.dataset(namespace_client=stock, table_id=table, storage_options=own)
+        with pytest.raises(lance_namespace.ServiceUnavailableError):
             lance.write_dataset(_rows(3), namespace_client=stock, table_id=table, mode="append", storage_options=own)
-        kept = lance.dataset(namespace_client=stock, table_id=table, storage_options=own).to_table().column("id").to_pylist()
     answered = {(level, method, path) for level, _event, method, path, _cause, _traceback in _outage_records(caplog)}
     # The catalog's own word that its database was down while the client worked: its readiness names it unavailable.
     with httpx.Client(base_url=url, timeout=60) as catalog:
         during = _once_the_database_reads(lambda: _readiness(catalog.get("/readyz")), "unavailable")
-    assert (sorted(read), sorted(kept), during[1]["components"].get("database")) == ([1, 2], [1, 2], "unavailable")
-    assert answered == {("WARNING", "POST", f"/v1/table/{'$'.join(table)}/version/create")}, "a door that commits nothing read the database"
+    assert (sorted(read), during[1]["components"].get("database")) == ([1, 2], "unavailable")
+    # The fresh open and the append each resolve the name first, and the describe is what answered the outage.
+    assert answered == {("WARNING", "POST", f"/v1/table/{'$'.join(table)}/describe")}
 
 
 def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the_pool_is_exported(

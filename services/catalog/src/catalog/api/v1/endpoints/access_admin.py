@@ -214,7 +214,7 @@ async def _named(resolver: Resolver, settings: CatalogStore, obj: str, *, databa
     if not is_spelled_as_a_uuid(obj_id):
         return held, fga_ids.canonical_object_id(parse_identifier(obj_id))
     roots = await object_names.index_roots(database, settings)
-    names = await run_in_threadpool(partial(object_names.current_names, settings, [held], roots=roots))
+    names = await run_in_threadpool(partial(object_names.current_names, settings, database, [held], roots=roots))
     return held, names.get(held)
 
 
@@ -348,7 +348,7 @@ async def read_access_tuples(
     # allow, exactly like access_review on the per-object surface.
     audit(AuditAction.ACCESS_TUPLES_READ, AuditOutcome.SUCCESS, subject=subject, resource=resource, delivered=len(tuples))
     roots = await object_names.index_roots(database, settings)
-    names = await run_in_threadpool(partial(object_names.current_names, settings, [t.object for t in tuples], roots=roots))
+    names = await run_in_threadpool(partial(object_names.current_names, settings, database, [t.object for t in tuples], roots=roots))
     return AccessTuplesPage(
         tuples=[_as_access_tuple(t, name=names.get(t.object)) for t in tuples],
         continuation=next_token,
@@ -574,7 +574,7 @@ async def list_access_objects(
         truncated=listing.truncated,
     )
     roots = await object_names.index_roots(database, settings)
-    names = await run_in_threadpool(partial(object_names.current_names, settings, listing.objects, roots=roots))
+    names = await run_in_threadpool(partial(object_names.current_names, settings, database, listing.objects, roots=roots))
     return AccessListObjectsResponse(objects=listing.objects, user=user, relation=relation, type=body.type, truncated=listing.truncated, names=names)
 
 

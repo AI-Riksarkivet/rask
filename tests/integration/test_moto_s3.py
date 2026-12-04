@@ -236,9 +236,10 @@ def test_undrop_restores_the_table_under_its_uuid_and_grants_the_undropper_nothi
 
 
 def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retry(moto_client_recoverable: TestClient) -> None:
-    """An undrop that ends between its registration and its row's deletion leaves a live table whose row still says
-    dropped, which maintenance leaves alone as a table the trash keeps. The retry answers 200 and deletes the row,
-    where the name it restores is already taken by the table itself."""
+    """An undrop that ends between its registration and its row's return to a live table's leaves the name in
+    ``__manifest`` on a row still dropped: a read through the doors is refused as of a table that changed, and maintenance
+    leaves it alone as a table the trash keeps. The retry answers 200 and returns the row, where the name it restores is
+    already taken by the table itself."""
     from catalog.services import trashing
 
     rows = pa.table({"id": pa.array([1], pa.int64())})
@@ -255,8 +256,8 @@ def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retr
         with pytest.raises(OSError, match="ended before the row was deleted"):
             moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
 
-    assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={}).text) == 1
-    assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() != []
+    unfinished = moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={})
+    assert (unfinished.status_code, unfinished.json()["title"]) == (409, "TableChangedError"), unfinished.text
 
     retried = moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
     assert retried.status_code == 200, retried.text
@@ -489,27 +490,10 @@ def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task
     assert moto_client.post(f"/v1/table/{namespace}$t/describe", json={}).status_code == 404
 
 
-def _age_the_claim(moto_endpoint: str, location: str) -> None:
-    """Move the claim on ``location`` and its fence back past the lease, as the claim store's own clock would after it."""
-    import json
-    from datetime import UTC, datetime
-
-    from lakehouse.records.location_claims import LEASE, claim_key
-
-    s3 = boto3.client("s3", endpoint_url=moto_endpoint, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-    key = claim_key(location)
-    claim = json.loads(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
-    lapsed = (datetime.now(UTC) - LEASE * 2).isoformat()
-    claim["claimed_at"] = lapsed
-    if claim.get("fence"):
-        claim["fence"]["at"] = lapsed
-    s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(claim).encode())
-
-
 def test_a_destructive_drop_keeps_the_bytes_held_until_the_purge(moto_client: TestClient, moto_endpoint: str, catalog_database: PostgresDatabase) -> None:
     """[[LH-532]] A destructive drop files a residue trash record before the row goes and leaves the bytes to the purge.
-    Until the purge ends it the record stands and keeps the location's claim, once the drop's fence lapses too: no
-    register adopts the bytes, and no undrop restores them."""
+    Until the purge ends it the record stands and its row keeps the location: no register adopts the bytes, and no
+    undrop restores them."""
     prefix = uuid.uuid4().hex[:8]
     namespace = f"lance_catalog$lh532r{prefix}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
@@ -530,11 +514,8 @@ def test_a_destructive_drop_keeps_the_bytes_held_until_the_purge(moto_client: Te
     record = seeding.read_trash(catalog_database.url, table_uuid)
     assert record is not None and record["residue"] and decoded_path(record["location"]) == decoded_path(location), record
     held = "equals, contains or sits under another table's location"
-    fenced = moto_client.post(f"/v1/table/{namespace}$adopter/register", json={"location": relative})
-    assert fenced.status_code == 400 and held in fenced.json()["detail"], f"a register adopted the bytes under the fence: {fenced.text}"
-    _age_the_claim(moto_endpoint, location)
-    lapsed = moto_client.post(f"/v1/table/{namespace}$adopter/register", json={"location": relative})
-    assert lapsed.status_code == 400 and held in lapsed.json()["detail"], f"a register adopted the bytes once the fence lapsed: {lapsed.text}"
+    adopted = moto_client.post(f"/v1/table/{namespace}$adopter/register", json={"location": relative})
+    assert adopted.status_code == 400 and held in adopted.json()["detail"], f"a register adopted the residue's bytes: {adopted.text}"
     undropped = moto_client.post(f"/management/v1/table/{namespace}$t/undrop", json={})
     assert undropped.status_code == 409, undropped.text
     assert "a destructive drop left its bytes for the purge" in undropped.json()["detail"], undropped.text

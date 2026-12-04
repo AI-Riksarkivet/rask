@@ -47,7 +47,7 @@ could destroy live data:
   non-deactivated warehouse) or it is refused. A deactivated warehouse is outside that set on purpose:
   quarantine means nobody touches those bytes, least of all a reclaimer.
 * **a store root or a control prefix.** ``s3://bkt`` as a location would ``delete_dir`` a whole bucket;
-  a path through ``_trash``/``_locations``/``_bases``/``__manifest`` would delete the estate's own registries.
+  a path through ``_trash``/``_policies``/``_bases``/``__manifest`` would delete the estate's own registries.
 
 And one gate stands in front of the whole pass: :func:`report_is_clean`. The purge consumes the drift
 report from the SAME tick, and reclaims nothing unless that report found no drift, could check every
@@ -67,7 +67,7 @@ from typing import Any, Final
 
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
@@ -474,7 +474,7 @@ def check(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str
     remainder = (decoded_segments(location) or [])[len(decoded_segments(root) or []) :]
     if not remainder:
         return f"location {location!r} IS a store root — refusing to delete a whole bucket"
-    # Every segment, not only the last: ``s3://bkt/_locations/x`` names a file inside the claim registry.
+    # Every segment, not only the last: ``s3://bkt/_bases/x`` names a file inside the base records.
     if crossed := sorted(CONTROL_PREFIXES.intersection(remainder)):
         return f"location {location!r} crosses the control prefix(es) {crossed} — refusing to delete the estate's own registries"
     # After the path checks, which name a malformed record more exactly; a store root holds every live table.
@@ -522,21 +522,22 @@ def objects_held(location: str, storage_options: StorageOptions) -> int:
     return len(objects_at(location, storage_options))
 
 
-def held_by(finding: OrphanedTrash, *, storage_options: StorageOptions, registry: BaseRegistry) -> int:
+def held_by(finding: OrphanedTrash, *, storage_options: StorageOptions, registry: BaseRegistry, database: Database) -> int:
     """How many objects the trashed table ``finding`` names still holds: the tombstone sweep's proof that its record's
     bytes are gone ([[LH-061]]).
 
     Counted where the catalog's end door counts them, so a record the tombstone sweep plans is one the door ends: the location in
-    both spellings, and each data directory its claim names on the table (:func:`lakehouse.records.data_directories
+    both spellings, and each data directory the table's row holds (:func:`lakehouse.records.data_directories
     .directories_to_end`, [[LH-286]]). A table whose fragments sit on a data base keeps them there once its root is
     empty, and a sweep judging the root alone planned the record the door then refused.
 
     Raises:
         OSError: The store refused, or could not be reached for, a listing.
         UnreadableBaseRecordError: The table's base record exists and cannot be read.
-        StorageError: The store refused a read of the base record or a claim, or did not answer it.
+        StorageError: The store refused a read of the base record, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    directories = directories_to_end(registry, finding.location, uuid=finding.uuid)
+    directories = directories_to_end(registry, database, finding.location, uuid=finding.uuid)
     held = objects_held(finding.location, storage_options)
     return held + sum(len(list_under(directory_uri(directory), storage_options)) for directory in directories)
 
@@ -665,12 +666,15 @@ def refusal_log_entry(record: RefusedRecord) -> dict[str, object]:
 
 class _Reclaim(BaseModel):
     """What one record's delete is signed and judged with: the session the catalog vends for it, maintenance's own session
-    that reads the base record and the claims, and the uuid the record keeps, by which its directories are judged."""
+    that reads the base record, the catalog's database that says which directories the table's row holds, and the uuid
+    the record keeps, by which its directories are judged."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     session: StorageOptions
     own: StorageOptions
+    # A pool is no pydantic type; what the run was handed is what the rows are read through.
+    database: SkipValidation[Database]
     uuid: str
 
 
@@ -684,14 +688,14 @@ async def _delete_bytes_or_refuse(
     itself is wrong: ``NotADatasetRootError`` means this record points at something that is not a dataset; an
     ``OSError``, or a base record that could not be read, is transient and the next run simply retries.
 
-    The base record and the claims that say which data directories are the table's are READ with maintenance's own
-    session (``reclaim.own``, read once for the run), which reads the control records and no table's bytes; only the deletes are the reclaim
+    The base record is READ with maintenance's own session (``reclaim.own``, read once for the run), which reads the
+    control records and no table's bytes, and which of its data directories are the table's from the table's row; only the deletes are the reclaim
     session's (``reclaim.session``), which reaches the bytes and nothing else. Any other failure is the record's refusal too, made by :func:`_purge_or_refuse`.
     """
     location, obj_id = record.location, record.id
     registry = BaseRegistry(control_root=control_root, storage_options=reclaim.own)
     try:
-        return await run_in_threadpool(partial(_delete_guarded, location, reclaim.session, registry=registry, uuid=reclaim.uuid))
+        return await run_in_threadpool(partial(_delete_guarded, location, reclaim.session, registry=registry, database=reclaim.database, uuid=reclaim.uuid))
     except NotADatasetRootError as exc:
         await _refuse(out, record, reason=str(exc), settings=settings)
         log.warning("trash_purge_refused_not_a_dataset", extra={"kind": record.kind, "id": obj_id, "location": location})
@@ -793,6 +797,7 @@ class _PurgeRun(BaseModel):
     #: The run's liveness snapshot: ``None`` when a manifest could not be read, which refuses every record.
     live: Liveness | None
     control: ControlEmitter
+    database: SkipValidation[Database]
 
 
 async def _purge_or_refuse(record: TrashRecord, out: TrashPurgeReport, *, run: _PurgeRun) -> None:
@@ -839,7 +844,7 @@ async def _purge_one(
     if kind == "table" and location:
         if (session := await _asked_of_the_catalog(record, out, partial(reclaim_options_for, kind, uuid, settings), asked="reclaim session")) is None:
             return
-        reclaim = _Reclaim(session=session, own=run.own, uuid=uuid)
+        reclaim = _Reclaim(session=session, own=run.own, database=run.database, uuid=uuid)
         reclaimed = await _delete_bytes_or_refuse(out, record, reclaim, settings=settings, control_root=run.control_root)
         if reclaimed is None:
             return
@@ -938,7 +943,7 @@ async def purge_expired_trash(
     out.due = max(due_in_all, len(due))
     out.capped = out.due - len(due)
 
-    run = _PurgeRun(settings=settings, own=storage_options, control_root=resolved_control_root, roots=roots, live=live, control=control)
+    run = _PurgeRun(settings=settings, own=storage_options, control_root=resolved_control_root, roots=roots, live=live, control=control, database=database)
     for record in due:
         if dry_run:
             await _preview_one(record, out, roots=roots, live=live)
@@ -988,7 +993,9 @@ async def purge_record(record: TrashRecord, settings: MaintenanceSettings, *, da
         return out
     out.ran = True
     out.due = 1
-    run = _PurgeRun(settings=settings, own=own, control_root=settings.resolved_control_root, roots=roots, read=read, live=live, control=control)
+    run = _PurgeRun(
+        settings=settings, own=own, control_root=settings.resolved_control_root, roots=roots, read=read, live=live, control=control, database=database
+    )
     await _purge_or_refuse(record, out, run=run)
     _record_metrics(out)
     return out
@@ -1014,28 +1021,29 @@ def _record_metrics(out: TrashPurgeReport) -> None:
     )
 
 
-def _judged_data_directories(location: str, *, registry: BaseRegistry, uuid: str) -> list[RecordedBase]:
+def _judged_data_directories(location: str, *, registry: BaseRegistry, database: Database, uuid: str) -> list[RecordedBase]:
     """The data directories ending the table ``uuid`` at ``location`` deletes, each judged before any byte goes ([[LH-286]]).
 
-    :func:`lakehouse.records.data_directories.directories_to_end` decides which are the table's (its claim records the uuid the
-    trash record keeps, held or released by it, and every other one is left, a table registered under the trashed
-    table's name since included, [[LH-575]]).
+    :func:`lakehouse.records.data_directories.directories_to_end` decides which are the table's (the row the trash record
+    is holds them, and every other one is left, a table registered under the trashed table's name since included,
+    [[LH-575]]).
 
     Raises:
         UnreadableBaseRecordError: The record exists and cannot be read.
-        StorageError: The store refused a read of the record or a claim, or did not answer it.
+        StorageError: The store refused a read of the record, or did not answer it.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    return directories_to_end(registry, location, uuid=uuid)
+    return directories_to_end(registry, database, location, uuid=uuid)
 
 
-def _delete_guarded(location: str, storage_options: StorageOptions, *, registry: BaseRegistry, uuid: str) -> tuple[int, int]:
+def _delete_guarded(location: str, storage_options: StorageOptions, *, registry: BaseRegistry, database: Database, uuid: str) -> tuple[int, int]:
     """`delete_location`, and the table's data directories after its root; ``(bytes, files)``.
 
     Every directory is judged before the root is touched, so a refusal deletes nothing. The record names the directories,
     so it is forgotten only after them (:func:`_delete_bytes_or_refuse`): a failure here leaves the record for the next
     tick, which finds the root already empty and finishes the directories.
     """
-    directories = _judged_data_directories(location, registry=registry, uuid=uuid)
+    directories = _judged_data_directories(location, registry=registry, database=database, uuid=uuid)
     root_bytes, root_files = delete_location(location, storage_options)
     deleted = delete_directories(directories, storage_options)
     return root_bytes + deleted.bytes, root_files + deleted.files

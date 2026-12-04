@@ -26,7 +26,6 @@ from catalog.api.ticks import Tick
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from maintenance.services.purge import objects_held
 from tests import seeding
@@ -133,12 +132,10 @@ def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_
     tuples = governed.store.tuples()
     assert [t for t in tuples if t[2] == governed_objects[0]] == [], "a grant outlived the namespace it was on"
     assert {t for t in tuples if t[2] in governed_objects[1:]} == on_the_tables, "a destroyed table's grants changed before its release"
-    settings = get_settings()
     assert [table for table in tables if seeding.read_policy(catalog_database.url, "table", uuids[table]) is None] == [], (
         "a policy went before its table's bytes"
     )
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    assert {table for table, location in locations.items() if location_claims.holder(claims, location) is None} == set(), (
+    assert {table for table, location in locations.items() if seeding.table_at(catalog_database.url, location) is None} == set(), (
         "a location was freed with a destroyed table's bytes still at it"
     )
     assert {t for t in governed.store.tuples() if t[2] == trashed} == kept, "a trashed table lost the grants its undrop needs"

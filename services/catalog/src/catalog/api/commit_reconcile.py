@@ -38,9 +38,9 @@ that could not read what it judges counts ``catalog.erasure.late_derived_unwatch
 THE TICK READS THE TABLES A DOOR FILED A COMMIT FOR, and no other ([[XC-204]]). Every door files an entry before a commit
 it announces can land (`lakehouse.records.commit_records.file_pending`), so a table no entry names took no commit since
 the tick last looked and costs it nothing: one listing of the entries, then the tables they name. An entry is removed
-once it is older than a door's lease and the grace together, by a tick that read its table, or once no claim records
-the table. A version committed past
-every door files no entry, so a second timer walks every claimed table (:func:`walk`), at a period of its own: it is
+once it is older than a door's lease and the grace together, by a tick that read its table, or once no row holds the
+table. A version committed past
+every door files no entry, so a second timer walks every table's row (:func:`walk`), at a period of its own: it is
 what counts a version no door made, and what finds a lost announcement should an entry ever be lost.
 
 Both run on the catalog's own timers (`catalog.api.timers`), once a window whatever the replica count. A tick that
@@ -49,6 +49,7 @@ derived run id gives it, which a follower identifies once; a mark one writes low
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Literal
@@ -59,13 +60,13 @@ from lance_namespace import DescribeTableRequest, NamespaceNotFoundError, Permis
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
-from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, get_database, namespace_for_table
+from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, namespace_for_table
 from catalog.api.signing_gate import commit_ids_of
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
-from catalog.services import commit_reconcile, erasure_derived, table_claims
+from catalog.services import commit_reconcile, erasure_derived, request_lease, table_claims
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, owed_body, said
 from catalog.services.tables import versions
@@ -73,10 +74,10 @@ from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
-from lakehouse.lancekit.base_refs import decoded_path
+from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.process.correlation import continuing
-from lakehouse.records import commit_records, location_claims, trash
-from lakehouse.records.location_claims import ClaimStore, LocationClaim
+from lakehouse.records import commit_records, table_rows
+from lakehouse.records.table_rows import TableRow, claimed_path
 from lakehouse.storage.options import StorageOptions
 
 
@@ -95,7 +96,7 @@ _unreadable = _meter.create_counter(
     "catalog.commit_reconcile.unreadable",
     unit="{read}",
     description="Reads and re-announcements the commit reconciler could not make: a table ref's version log past a point "
-    "(the ref keeps its mark, and every lost announcement after it waits until it is read), a describe of a table it claims "
+    "(the ref keeps its mark, and every lost announcement after it waits until it is read), a describe of a table it holds a row for "
     "or its recorded commits in the catalog's database (nothing is announced for that table until they are read), or a missing version "
     "it could not open or announce (it stays missing and the next tick tries again).",
 )
@@ -109,7 +110,7 @@ _late_derived_unwatched = _meter.create_counter(
     "catalog.erasure.late_derived_unwatched",
     unit="{tick}",
     description="Ticks whose watch for late derived tables could not read the obligations, the provenance rows "
-    "or a claim (ADR 0183): until it can, no late derived table is found.",
+    "or a table's row (ADR 0183): until it can, no late derived table is found.",
 )
 _refused = _meter.create_counter(
     "catalog.commit_reconcile.refused",
@@ -147,7 +148,7 @@ class CommitReconcileTick(BaseModel):
 
 
 class _LiveTable(BaseModel):
-    """A table a held location claim names, as its name still describes it."""
+    """A table a row names, as its name still describes it."""
 
     segments: list[str]
     location: str
@@ -155,32 +156,30 @@ class _LiveTable(BaseModel):
 
 
 class _LiveTables(BaseModel):
-    """The tables a tick reads, and how many claims named one it could not describe."""
+    """The tables a tick reads, and the rows naming one it could not describe."""
 
     tables: list[_LiveTable] = Field(default_factory=list)
-    #: Claims whose table the store did not describe: their versions are not read this tick, so nothing is announced for them.
-    unreadable: list[LocationClaim] = Field(default_factory=list)
+    #: Rows whose table the store did not describe: their versions are not read this tick, so nothing is announced for them.
+    unreadable: list[TableRow] = Field(default_factory=list)
 
 
-async def _live_tables(request: Request, settings: Settings, claims: list[LocationClaim]) -> _LiveTables:
-    """The tables ``claims`` name, each whose name still describes to the claimed location.
+async def _live_tables(request: Request, settings: Settings, rows: list[TableRow]) -> _LiveTables:
+    """The tables ``rows`` name, each whose name still describes to the row's location.
 
-    The claims, not a walk of the names: every table the catalog makes or registers takes one (ADR 0173 §6), across
-    every warehouse, and it records the table's uuid. A claim kept for a trashed table, or one whose holder no longer
-    describes to it (a rename or a drop in flight), names no live table this tick. A describe that failed otherwise is
-    no answer about the name, so it is logged with its cause and counted, as an unreadable ref is.
+    The rows, not a walk of the names: every table the catalog makes or registers holds one (ADR 0173 §6), across every
+    warehouse, and it records the table's uuid. A row in the trash, or one whose name no longer describes to it (a rename
+    or a drop in flight), names no live table this tick. A describe that failed otherwise is no answer about the name, so
+    it is logged with its cause and counted, as an unreadable ref is.
     """
-    async with (await get_database(request)).reading() as session:
-        in_trash = await trash.kept_among(session, [claim.uuid for claim in claims if claim.uuid is not None])
     live = _LiveTables()
     # One reading of each namespace for the tick, as a request keeps one for itself.
     uuids = ObjectUuids(request, settings, resolver=Resolver(request, settings))
-    for claim in claims:
-        if claim.uuid is None or not claim.segments or claim.uuid in in_trash:
+    for row in rows:
+        if row.dropped:
             continue
         try:
-            ns = await namespace_for_table(request, settings, claim.segments)
-            described = await run_in_threadpool(native.call, ns, "describe_table", DescribeTableRequest(id=claim.segments))
+            ns = await namespace_for_table(request, settings, row.segments)
+            described = await run_in_threadpool(native.call, ns, "describe_table", DescribeTableRequest(id=row.segments))
         except TableNotFoundError, NamespaceNotFoundError:
             continue
         except PermissionDeniedError:
@@ -188,45 +187,55 @@ async def _live_tables(request: Request, settings: Settings, claims: list[Locati
             # until it is active again, when its marks are read from where they stand.
             continue
         except Exception as exc:  # noqa: BLE001 — a table this tick cannot reach is reached by the next; the others go on
-            log.error("commit_reconcile_table_unreadable", extra={"table": claim.table, "error": str(exc)[:300]})
+            log.error("commit_reconcile_table_unreadable", extra={"table": row.name, "error": str(exc)[:300]})
             _unreadable.add(1)
-            live.unreadable.append(claim)
+            live.unreadable.append(row)
             continue
         location = str(described.location or "")
-        if decoded_path(location) != claim.location:
+        if decoded_path(location) != row.path:
             continue
-        namespace_uuid = await uuids.namespace(claim.segments[:-1]) if len(claim.segments) > 1 else None
+        namespace_uuid = await uuids.namespace(row.segments[:-1]) if len(row.segments) > 1 else None
         live.tables.append(
             _LiveTable(
-                segments=claim.segments,
+                segments=row.segments,
                 location=location,
-                uuids=DatasetUuids(table_uuid=claim.uuid, namespace_uuid=namespace_uuid.object_uuid if namespace_uuid is not None else None),
+                uuids=DatasetUuids(table_uuid=row.uuid, namespace_uuid=namespace_uuid.object_uuid if namespace_uuid is not None else None),
             )
         )
     return live
 
 
 class _Filed(BaseModel):
-    """One table entries are filed for, beside what the claim on the location they name says of it now."""
+    """One table entries are filed for, beside what the row holding the location they name says of it now."""
 
     model_config = ConfigDict(frozen=True)
 
     pending: commit_records.PendingTable
-    #: The claim that still records the table at that location; ``None`` when no entry reads, or no claim records it.
-    claim: LocationClaim | None
-    #: Whether the location is read and no claim there records the table: it is dropped for good or was never made, so
+    #: The row that still holds the location for the table; ``None`` when no entry reads, or no row holds it for the table.
+    row: TableRow | None
+    #: Whether the location is read and no row there holds it for the table: it is dropped for good or was never made, so
     #: no pass will read it and its entries only wait to lapse.
     gone: bool
 
 
-def _filed(store: ClaimStore, pending: commit_records.PendingTable) -> _Filed:
-    """``pending`` beside the claim on the location its entries name."""
-    if pending.location is None:
-        return _Filed(pending=pending, claim=None, gone=False)
-    read = location_claims.read(store, pending.location)
-    if read is None or read.claim.uuid != pending.table_uuid:
-        return _Filed(pending=pending, claim=None, gone=True)
-    return _Filed(pending=pending, claim=read.claim, gone=False)
+async def _filed(database: Database, pending: Sequence[commit_records.PendingTable]) -> list[_Filed]:
+    """Each of ``pending`` beside the row holding the location its entries name, read in one statement.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    located = {table.table_uuid: claimed_path(table.location) for table in pending if table.location is not None}
+    async with database.reading() as session:
+        holding = await table_rows.at_keys(session, set(located.values()))
+    filed: list[_Filed] = []
+    for table in pending:
+        if table.table_uuid not in located:
+            filed.append(_Filed(pending=table, row=None, gone=False))
+            continue
+        held = holding.get(located[table.table_uuid])
+        gone = held is None or held.uuid != table.table_uuid
+        filed.append(_Filed(pending=table, row=None if gone else held, gone=gone))
+    return filed
 
 
 async def _announce(
@@ -281,15 +290,16 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
     """Announce every committed version past the grace the catalog has no record of announcing, on each table a door filed
     a commit for.
 
-    A table's lapsed entries are removed only by a pass that read every ref of it, or once no claim records the table: one
+    A table's lapsed entries are removed only by a pass that read every ref of it, or once no row holds the table: one
     this pass did not read (its store did not answer, its warehouse is deactivated, it is in the trash, a rename is in
     flight) keeps them, so the tick after it is readable again looks for what it holds.
     """
-    store = table_claims.claim_store(ctx.settings)
+    store = table_claims.control_root(ctx.settings)
     lapse = _lapse(ctx.settings)
     pending = await run_in_threadpool(partial(commit_records.pending_tables, store.control_root, store.storage_options, lapse=lapse))
-    filed = [await run_in_threadpool(_filed, store, table) for table in pending]
-    done = await _reconcile(ctx, [table.claim for table in filed if table.claim is not None], event="commit_reconcile_tick")
+    database = app_wire(ctx.request, "database", Database)
+    filed = await _filed(database, pending)
+    done = await _reconcile(ctx, [table.row for table in filed if table.row is not None], event="commit_reconcile_tick")
     settled = [table for table in filed if table.gone or table.pending.table_uuid in done.read]
     lapsed = [path for table in settled for path in table.pending.lapsed]
     await run_in_threadpool(commit_records.settle_pending, store.control_root, store.storage_options, lapsed)
@@ -298,52 +308,58 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
 
 def _lapse(settings: Settings) -> timedelta:
     """How long a pending entry stands before a pass that read its table removes it: a door's lease and the grace."""
-    return location_claims.LEASE + timedelta(seconds=settings.commit_reconcile_grace_seconds)
+    return request_lease.LEASE + timedelta(seconds=settings.commit_reconcile_grace_seconds)
 
 
 async def walk(ctx: Tick) -> CommitReconcileTick:
     """Announce every committed version past the grace the catalog has no record of announcing, on every table the catalog
-    claims, and
+    holds a row for, and
     count each version no door made.
 
     A table the walk could not read is filed (:func:`commit_records.file_pending`), so the tick reads it again within its
     own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try.
     """
-    store = table_claims.claim_store(ctx.settings)
-    done = await _reconcile(ctx, await run_in_threadpool(location_claims.held_claims, store), event="commit_walk")
-    for claim in done.unread:
+    store = table_claims.control_root(ctx.settings)
+    async with app_wire(ctx.request, "database", Database).reading() as session:
+        rows = await table_rows.every_table(session)
+    done = await _reconcile(ctx, rows, event="commit_walk")
+    for row in done.unread:
         # Only where the tick runs to read the entry and remove it.
-        if claim.uuid is not None and ctx.settings.commit_reconcile_period_seconds:
-            await run_in_threadpool(partial(commit_records.file_pending, store.control_root, store.storage_options, claim.uuid, location=claim.location))
+        if ctx.settings.commit_reconcile_period_seconds:
+            await run_in_threadpool(
+                partial(
+                    commit_records.file_pending, store.control_root, store.storage_options, row.uuid, location=key_uri(store_of(ctx.settings.root), row.path)
+                )
+            )
     return done.tick
 
 
 class _Done(BaseModel):
-    """What one pass did: the uuids of the tables it read every ref of, and the claims of those it could not read."""
+    """What one pass did: the uuids of the tables it read every ref of, and the rows of those it could not read."""
 
     model_config = ConfigDict(frozen=True)
 
     tick: CommitReconcileTick
     read: frozenset[str] = frozenset()
-    unread: list[LocationClaim] = Field(default_factory=list)
+    unread: list[TableRow] = Field(default_factory=list)
 
 
-async def _reconcile(ctx: Tick, claims: list[LocationClaim], *, event: str) -> _Done:
-    """Announce every committed version past the grace the catalog has no record of announcing, on the tables ``claims``
-    names, and log
+async def _reconcile(ctx: Tick, rows: list[TableRow], *, event: str) -> _Done:
+    """Announce every committed version past the grace the catalog has no record of announcing, on the tables ``rows``
+    hold rows for, and log
     what the pass did as ``event``."""
     request, settings, so, clock = ctx.request, ctx.settings, ctx.storage_options, ctx.clock
     if not commit_ids_of(request).ready:
         return _Done(tick=CommitReconcileTick(skipped=True))
     emitter = app_wire(request, "lineage_emitter", LineageEmitter)
     late_derived = await _watch_released(request, settings, so)
-    live = await _live_tables(request, settings, claims)
+    live = await _live_tables(request, settings, rows)
     tables = live.tables
     now = clock().astimezone(UTC)
     database = app_wire(request, "database", Database)
     tick_pass = _Pass(emitter=emitter, request=request, settings=settings, so=so, database=database, now=now)
     total = _Reconciled(unreadable=len(live.unreadable))
-    by_uuid = {claim.uuid: claim for claim in claims}
+    by_uuid = {row.uuid: row for row in rows}
     read: set[str] = set()
     unread = list(live.unreadable)
     for table in tables:

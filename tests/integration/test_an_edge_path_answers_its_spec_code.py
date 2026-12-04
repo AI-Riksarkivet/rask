@@ -26,8 +26,15 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
+from catalog.api import owed_steps
+from catalog.api.ticks import Tick
+from catalog.core.config import get_settings
+from catalog.services.request_lease import LEASE
 from catalog.services.tables import creation
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from tests import seeding
+from tests.app_state import app_of
+from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
@@ -192,7 +199,7 @@ def test_an_existok_create_that_loses_the_race_keeps_the_winners_table(client: T
     """Both creates find no table at the probe; the winner lands between the loser's probe and its declaration."""
     declare = creation.declare_table
 
-    def declared_after_the_winner(*args: Any, **kwargs: Any) -> str:  # noqa: ANN401 — passed through to declare_table
+    def declared_after_the_winner(*args: Any, **kwargs: Any) -> creation.Declared:  # noqa: ANN401 — passed through to declare_table
         monkeypatch.setattr(creation, "declare_table", declare)
         assert client.post("/v1/table/lance_catalog$g$race/create?mode=ExistOk", content=_rows(2), headers=ARROW).status_code == 200
         return declare(*args, **kwargs)
@@ -221,3 +228,27 @@ def test_a_panic_in_the_first_write_answers_500_and_leaves_the_name_free(client:
 
     assert (panicked.status_code, panicked.json()["code"]) == (500, 18), panicked.text
     assert client.post("/v1/table/lance_catalog$g$p/create", content=_rows(), headers=ARROW).status_code == 200, "the panicked create left its name declared"
+
+
+def test_a_first_write_that_fails_once_the_catalog_settled_its_create_keeps_the_declared_table(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
+    """A first write whose create the catalog settled meanwhile, its lease passed while the declared name resolved, leaves
+    the name to the declared table the row now governs: dropping it would leave a governed row with no table, under a
+    name every retry is refused."""
+    write = creation._write_blob
+
+    def settled_then_refused(*_args: Any, **_kwargs: Any) -> object:  # noqa: ANN401 — the write's own signature
+        for owed in seeding.owed_tables(catalog_database.url):
+            seeding.age_table_step(catalog_database.url, owed, by=2 * LEASE)
+        assert client.portal is not None
+        assert client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings())).settled == 1
+        raise OSError("the store refused the write")
+
+    monkeypatch.setattr(creation, "_write_blob", settled_then_refused)
+    failed = TestClient(client.app, raise_server_exceptions=False).post("/v1/table/lance_catalog$g$s/create", content=_rows(), headers=ARROW)
+    monkeypatch.setattr(creation, "_write_blob", write)
+
+    described = client.post("/v1/table/lance_catalog$g$s/describe", json={})
+    held = [row.owed_step for row in seeding.tables(catalog_database.url) if row.name == "lance_catalog$g$s"]
+    assert (failed.status_code, described.status_code, held) == (500, 200, [None]), described.text

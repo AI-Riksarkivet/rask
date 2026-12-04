@@ -464,6 +464,10 @@ def test_a_tables_lifecycle_door_that_stopped_after_its_change_is_announced_by_t
 
     status = estate.stopped(method, path, body)
     filed = estate.standing()
+    # A step the stopped door still owes on the table's row is the catalog's to settle first, as its timer does.
+    for table_uuid in seeding.owed_tables(estate.database.url):
+        _age_the_step_of(estate, table_uuid)
+    estate.settle_owed_steps()
 
     sent = 2 - unlanded
     assert (status, estate.judged()) == (500, (1, sent, unlanded, 0))
@@ -473,6 +477,32 @@ def test_a_tables_lifecycle_door_that_stopped_after_its_change_is_announced_by_t
     assert len(tables) == (1 if told is not None else 0) and all(row[:2] == (told, named) for row in tables)
     assert {event_id for _, event_id, _ in estate.told()} <= set(filed), "the relay sent a control event under an id its door never filed"
     assert estate.filed() == []
+
+
+def test_a_registration_stopped_before_its_admission_was_recorded_is_announced_by_nobody(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registration whose process ended once it had filed its announcements and before its row recorded the dataset
+    admitted is the catalog's to undo, though its name resolves: the relay leaves its filings while the step is owed, the
+    timer detaches it, and nothing announces a table that was never governed."""
+    from catalog.services.tables import registering
+
+    _written_outside(estate.catalog)
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        during.setattr(registering, "record_the_admission", _ended)
+        status = estate.catalog.client.post(
+            "/v1/table/lance_catalog$db$t/register", json={"location": "outside/t"}, headers=estate.catalog.bearer(ADMIN)
+        ).status_code
+    estate.age()
+    (owed,) = seeding.owed_tables(estate.database.url)
+    _age_the_step_of(estate, owed)
+
+    waited = estate.relay()
+    settled = estate.settle_owed_steps()
+    judged = estate.relay()
+
+    assert (status, waited.left, settled.settled, judged.sent, estate.told(), estate.markers(), estate.filed()) == (500, 1, 1, 0, [], [], [])
+    described = estate.catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=estate.catalog.bearer(ADMIN))
+    assert described.status_code == 404, described.text
 
 
 @pytest.mark.parametrize(
@@ -583,7 +613,7 @@ def test_a_deregister_of_a_table_an_unfinished_undrop_restored_keeps_its_bytes_o
         during.setattr(native, "call", detached_then_stopped)
         status = catalog.client.post("/v1/table/lance_catalog$db$t/deregister", json={}, headers=catalog.bearer(ADMIN)).status_code
     events, markers = _ids_filed(estate)
-    _lapse_the_fence_on(location)
+    _age_the_step_of(estate, uuid)
     seeding.age_trash(estate.database.url, uuid, by=timedelta(hours=1))
     estate.age()
 
@@ -642,18 +672,12 @@ def kept_by_the_trash(monkeypatch: pytest.MonkeyPatch) -> None:
     get_settings.cache_clear()
 
 
-def _lapse_the_fence_on(location: str) -> None:
-    """Stamp the fence on ``location``'s claim twice the lease earlier, as a fence whose request ended that long ago."""
-    from catalog.services import table_claims
-    from lakehouse.records import location_claims
-    from lakehouse.storage import conditional_records
+def _age_the_step_of(estate: _Estate, table_uuid: str) -> None:
+    """Move the step a stopped door left owed on ``table_uuid``'s row twice the lease earlier, as one whose request
+    ended that long ago, for the catalog's timer to settle."""
+    from catalog.services.request_lease import LEASE
 
-    settings = get_settings()
-    found = location_claims.read(table_claims.claim_store(settings), location)
-    assert found is not None and found.claim.fence is not None, "the drop fenced the claim before it ended"
-    fence = found.claim.fence.model_copy(update={"at": found.claim.fence.at - 2 * location_claims.LEASE})
-    lapsed = found.claim.model_copy(update={"fence": fence}).model_dump(mode="json")
-    conditional_records.replace_json(settings.registry_root, settings.storage_options(), location_claims.claim_key(location), record=lapsed, etag=found.etag)
+    seeding.age_table_step(estate.database.url, table_uuid, by=2 * LEASE)
 
 
 class _CutDrop(BaseModel):
@@ -703,7 +727,6 @@ def test_a_drop_cut_before_its_mark_commits_leaves_nothing(kept_by_the_trash: No
     dropped nothing: no row keeps the table, nobody is told, and the table lives on, renamed since."""
     catalog = estate.catalog
     cut = _cut_drop(estate, monkeypatch, before_its_mark=True, purge=False)
-    _lapse_the_fence_on(cut.location)
 
     settled, report = estate.settle_owed_steps(), estate.relay()
 
@@ -739,7 +762,7 @@ def test_a_drop_cut_after_its_mark_commits_is_completed_by_the_catalog(
     assert estate.relay().judged == 0
 
 
-async def _refused_as_not_empty(*_: object) -> bool:
+async def _refused_as_not_empty(_request: object, _settings: object, _record: object, *, database: object) -> bool:  # noqa: ARG001 — _take_the_step's own signature
     """The backend's refusal of a namespace's drop, as the tick meets it while the namespace still held a table."""
     raise NamespaceNotEmptyError("the namespace holds a table")
 
@@ -826,7 +849,8 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
 def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
     """A detach is a write the backend takes by name, and past the lease the catalog settles the drop and the name may
     name another object. A drop that has run its lease out by the time it reaches its detach therefore detaches
-    nothing: it answers 409, its table still stands under the mark, and the catalog completes the drop."""
+    nothing: it answers 409, its table stays registered under the mark (every door answers it 409 where a detached name
+    answers 404), and the catalog completes the drop."""
     from catalog.services.tables import retirement
 
     catalog = estate.catalog
@@ -842,7 +866,7 @@ def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_tra
 
     marked = seeding.read_trash(estate.database.url, uuid)
     stands = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=headers).status_code
-    assert (dropped.status_code, dropped.json()["code"], stands) == (409, 14, 200), dropped.text
+    assert (dropped.status_code, dropped.json()["code"], stands) == (409, 14, 409), dropped.text
     assert marked is not None and marked["owed_step"] == "drop"
     settled = estate.settle_owed_steps()
     gone = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=headers).status_code
@@ -853,17 +877,13 @@ def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_tra
 def test_the_relay_judges_every_filing_behind_one_it_cannot_judge_and_measures_it(  # noqa: PLR0913 — the fixtures and the case
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, limit: int, ticks: int
 ) -> None:
-    """A filing whose judgement raises (here a deregister whose location's claim is no claim) is left intended, said
-    once, and counted left; the filing behind it is judged in the same tick, or in the next, which resumes past the
-    filing the tick before looked at. What is left past its lease is measured as the age of the oldest event standing
-    intended."""
+    """A filing whose judgement raises (here the first of two deregisters, each stopped after its detach and settled
+    by the catalog's timer) is left intended, said once, and counted left; the filing behind it is judged in the same
+    tick, or in the next, which resumes past the filing the tick before looked at. What is left past its lease is
+    measured as the age of the oldest event standing intended."""
     from catalog.core import native
-    from catalog.services import table_claims
-    from lakehouse.records import location_claims
-    from lakehouse.storage.objectfs import fs_and_base
 
     catalog = estate.catalog
-    settings = get_settings()
     detach = native.call
 
     def detached_then_stopped(ns: Any, op: str, request: object) -> object:  # noqa: ANN401 — a LanceNamespace
@@ -872,7 +892,7 @@ def test_the_relay_judges_every_filing_behind_one_it_cannot_judge_and_measures_i
             raise _Stopped
         return answer
 
-    locations = []
+    uuids = []
     first: set[str] = set()
     for name in ("t", "u"):
         made = catalog.client.post(
@@ -880,18 +900,23 @@ def test_the_relay_judges_every_filing_behind_one_it_cannot_judge_and_measures_i
         )
         assert made.status_code == 200, made.text
         described = catalog.client.post(f"/v1/table/lance_catalog$db${name}/describe", json={}, headers=catalog.bearer(ADMIN)).json()
-        locations.append(described["location"])
+        uuids.append(described["properties"][UUID_PROPERTY])
         with monkeypatch.context() as during:
             during.setattr(native, "call", detached_then_stopped)
             catalog.client.post(f"/v1/table/lance_catalog$db${name}/deregister", json={}, headers=catalog.bearer(ADMIN))
-        _lapse_the_fence_on(described["location"])
+        _age_the_step_of(estate, uuids[-1])
         if name == "t":
             first = set(estate.standing())
     newest = [event_id for event_id, topic, _ in estate.filed() if topic == "control" and event_id not in first]
-    claims = table_claims.claim_store(settings)
-    fs, base = fs_and_base(claims.control_root, claims.storage_options)
-    with fs.open_output_stream(f"{base}/{location_claims.claim_key(locations[0])}") as planted:
-        planted.write(b"not a claim")
+    assert estate.settle_owed_steps().settled == 2
+    landed = announcing.Announcer.landed
+
+    async def unjudgeable_first(self: Any, evidence: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — Announcer.landed's own
+        if getattr(evidence, "uuid", None) == uuids[0]:
+            raise ValueError("the evidence of the first deregister cannot be judged")
+        return await landed(self, evidence, **kwargs)
+
+    monkeypatch.setattr(announcing.Announcer, "landed", unjudgeable_first)
     estate.age()
     estate.bus.sent.clear()
     monkeypatch.setattr(announcing, "FILINGS_PER_PASS", limit)

@@ -36,7 +36,7 @@ from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.maintenance_doors import TrashEndResponse, TrashRefusalRequest, TrashRefusalResponse, TrashReleaseResponse
-from lakehouse.records.location_claims import LocationClaim
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashKind, TrashRecord
 
 
@@ -91,8 +91,9 @@ async def _release(kind: TrashKind, uuid: str, *, resolver: Resolver, context: A
     # A wait for the relay, not a judgement of the record, so nothing is noted on it.
     if (waiting := await _unannounced_refusal(announcer, kind=kind, uuid=uuid)) is not None:
         raise InvalidTableStateError(waiting)
-    claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
-    if (reason := trash_reclaim.release_refusal(record) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
+    async with database.reading() as session:
+        holder = await trash_reclaim.place_holder(session, record)
+    if (reason := trash_reclaim.release_refusal(record) or await _standing_refusal(resolver, record, holder, kind=kind, uuid=uuid)) is not None:
         raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
     # A row released already keeps its stamp: its grants are revoked again, which finds what a failed release left.
     if record.is_released:
@@ -157,20 +158,20 @@ async def vend_reclaim_credentials(
     """Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in
     its own data directories, and nothing on the control root.
 
-    Vended for a table record past its deadline, at a place whose claim records the record's uuid, crossing no control
+    Vended for a table record past its deadline, at a place the record's own row holds, crossing no control
     prefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at
     ``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.
     """
     async with database.reading() as session:
         record = await trash_reclaim.read_record(session, kind, uuid)
-    claim = await run_in_threadpool(trash_reclaim.location_claim, settings, record)
+        holder = await trash_reclaim.place_holder(session, record)
     if (
-        reason := trash_reclaim.vend_refusal(record, claim, kind=kind, uuid=uuid)
-        or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)
+        reason := trash_reclaim.vend_refusal(record, holder, kind=kind, uuid=uuid)
+        or await _standing_refusal(resolver, record, holder, kind=kind, uuid=uuid)
         or await run_in_threadpool(trash_reclaim.clone_refusal, settings, record)
     ) is not None:
         raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
-    scope = await run_in_threadpool(partial(trash_reclaim.scope_of, settings, record, uuid=uuid))
+    scope = await run_in_threadpool(partial(trash_reclaim.scope_of, settings, database, record, uuid=uuid))
     vended = await run_in_threadpool(partial(reclaim_or_refuse, vendor, scope, session_name=role_session_name(subject)))
     if vended is None:
         return CredentialResponse(mode="server_mediated")
@@ -189,19 +190,19 @@ async def vend_reclaim_credentials(
 @management_router.delete("/{kind}/{uuid}")
 async def end_trash(*, kind: TrashKind, uuid: str, resolver: ResolverDep, context: AuthzContextDep, database: DatabaseDep) -> TrashEndResponse:
     """End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under
-    its uuid, a table's claim and base record, and the record last.
+    its uuid, a table's base record, and the record last.
 
-    Refused 409 (code 19) while its place, or a data directory its claim names, holds an object (the purge deletes them
-    first), while a record naming no bytes is short of its deadline, at a place whose claim records another table or
-    none, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):
+    Refused 409 (code 19) while its place, or a data directory its row holds, holds an object (the purge deletes them
+    first), while a record naming no bytes is short of its deadline, at a place another table's row holds or none
+    holds, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):
     it revokes grants and ends records on the catalog's own session, for whoever asked.
     """
     try:
         async with database.reading() as session:
             record = await trash_reclaim.read_record(session, kind, uuid)
-        claim = await run_in_threadpool(trash_reclaim.location_claim, context.settings, record)
-        judged = partial(trash_reclaim.end_refusal, context.settings, record, claim, kind=kind, uuid=uuid)
-        if (reason := await run_in_threadpool(judged) or await _standing_refusal(resolver, record, claim, kind=kind, uuid=uuid)) is not None:
+            holder = await trash_reclaim.place_holder(session, record)
+        judged = partial(trash_reclaim.end_refusal, context.settings, database, record, holder=holder, kind=kind, uuid=uuid)
+        if (reason := await run_in_threadpool(judged) or await _standing_refusal(resolver, record, holder, kind=kind, uuid=uuid)) is not None:
             raise await _noted(database, kind=kind, uuid=uuid, reason=reason)
         revoked = await object_grants.revoke_removed_object(context, fga_ids.object_of(kind, uuid))
         await object_endings.end_trashed(context.settings, database, record, kind=kind, uuid=uuid)
@@ -251,16 +252,16 @@ async def _unannounced_refusal(announcer: Announcer, *, kind: TrashKind, uuid: s
     return None
 
 
-async def _standing_refusal(resolver: Resolver, record: TrashRecord, claim: LocationClaim | None, *, kind: TrashKind, uuid: str) -> str | None:
+async def _standing_refusal(resolver: Resolver, record: TrashRecord, holder: TableRow | None, *, kind: TrashKind, uuid: str) -> str | None:
     """Why the trashed object stands again, or ``None``.
 
-    A table with a place stands where its claim is held by a name that still resolves to the place: a crashed undrop
-    leaves its record beside the table it restored, which a rename since carries along. An object with no place stands
-    where its name resolves to an object holding the record's uuid. A drop kept in the trash holds its claim under a
-    name that resolves nowhere, or elsewhere.
+    A table with a place stands where the name its row holds still resolves to the place: a crashed undrop leaves its
+    record beside the table it restored, which a rename since carries along. An object with no place stands where its
+    name resolves to an object holding the record's uuid. A drop kept in the trash holds its row under a name that
+    resolves nowhere, or elsewhere.
     """
-    if claim is not None:
-        return await _place_held(resolver, claim)
+    if holder is not None:
+        return await _place_held(resolver, holder)
     segments = parse_identifier(record.id)
     if not segments:
         return None
@@ -273,17 +274,15 @@ async def _standing_refusal(resolver: Resolver, record: TrashRecord, claim: Loca
     return f"the live {kind} {fga_ids.canonical_object_id(segments)!r} holds the record's uuid again, so the record is not the trash's"
 
 
-async def _place_held(resolver: Resolver, claim: LocationClaim) -> str | None:
-    """Why a live table holds the place ``claim`` is on, or ``None``."""
-    if claim.released_at is not None:
-        return None
+async def _place_held(resolver: Resolver, holder: TableRow) -> str | None:
+    """Why a live table holds the place ``holder`` is the row of, or ``None``."""
     try:
-        resolved = await resolver.table(claim.segments)
+        resolved = await resolver.table(holder.segments)
     except TableNotFoundError, NamespaceNotFoundError:
         return None
-    if resolved.location is None or decoded_path(resolved.location) != decoded_path(claim.location):
+    if resolved.location is None or decoded_path(resolved.location) != holder.path:
         return None
-    return f"the live table {fga_ids.canonical_object_id(claim.segments)!r} holds the record's place, so its bytes are not the trash's"
+    return f"the live table {holder.name!r} holds the record's place, so its bytes are not the trash's"
 
 
 def _revoked(t: fga_writes.ClientTuple, record: TrashRecord, *, uuid: str, actor: str | None) -> Announcement:

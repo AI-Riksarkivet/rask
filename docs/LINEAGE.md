@@ -35,7 +35,7 @@ reconcile pass deletes one. The tables and their writes are in
 [`lh628-design.md`](research/postgres-move/lh628-design.md).
 
 A table is recorded under the uuid the catalog minted for it, so a rename does not split its lineage, and its current
-name is read from its location's claim at each answer; a table that no longer stands is answered under the name it was
+name is read from the table's row at each answer; a table that no longer stands is answered under the name it was
 last recorded with, as `standing: false`. A link is recorded only when a commit declared its input: a source outside
 the catalog's tables is not a table and is not linked.
 

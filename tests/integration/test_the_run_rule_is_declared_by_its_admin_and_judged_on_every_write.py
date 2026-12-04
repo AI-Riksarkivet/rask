@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from catalog.core.config import get_settings
-from catalog.services import object_uuids, table_claims
+from catalog.services import object_uuids
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AUDIT_LOGGER
@@ -58,16 +58,11 @@ def grants(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> Gov
     return catalog
 
 
-def _object(warehouse: WarehouseRecord, kind: str, name: str) -> str:
-    """The FGA object the catalog governs the table or namespace ``name`` as: ``<kind>:<uuid>`` (ADR 0173 §8), read where
-    the catalog keeps it, since a grant is written before the caller may describe it."""
+def _namespace_object(warehouse: WarehouseRecord, name: str) -> str:
+    """The FGA object the catalog governs the namespace ``name`` as: ``namespace:<uuid>`` (ADR 0173 §8), read where the
+    catalog keeps it, since a grant is written before the caller may describe it."""
     ns = served_warehouses.catalog_of(get_settings(), warehouse)
-    segments = name.split("$")
-    if kind == "namespace":
-        return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, segments))
-    table_uuid = object_uuids.table_uuid(ns, table_claims.claim_store(get_settings()), segments)
-    assert table_uuid is not None, f"table {name} carries no uuid"
-    return fga_ids.table_object(table_uuid)
+    return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, name.split("$")))
 
 
 def _top_level(client: TestClient, name: str, properties: dict[str, str] | None = None) -> int:
@@ -105,7 +100,7 @@ def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: Governed
 
     grants.act_as("alice")
     assert _top_level(client, LEDGER, RULE) == 200
-    ledger = _object(warehouse, "namespace", LEDGER)
+    ledger = _namespace_object(warehouse, LEDGER)
     assert _rule(client, LEDGER) == "true"
 
     grants.act_as("bob")
@@ -195,7 +190,7 @@ def test_a_recoverable_drop_and_its_undrop_keep_the_run_rule_and_the_uuid(grants
     grants.act_as("alice")
     assert _top_level(client, LEDGER, RULE) == 200
     grants.act_as("bob")
-    ledger = _object(warehouse, "namespace", LEDGER)
+    ledger = _namespace_object(warehouse, LEDGER)
     grants.store.write((grants.person("bob"), "owner", ledger))
     minted = _properties(client, LEDGER)[UUID_PROPERTY]
 

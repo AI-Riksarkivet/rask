@@ -22,7 +22,6 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
-from uuid import uuid4 as _uuid4
 
 import boto3
 import httpx2
@@ -34,19 +33,23 @@ from lance_namespace import ConcurrentModificationError, LanceNamespace, TableNo
 from openfga_sdk import OpenFgaClient
 from openfga_sdk.client.models import ClientWriteRequest
 
+from catalog.api import owed_steps
+from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services import clone_ending_records
+from catalog.services import clone_ending_records, request_lease, table_claims
 from catalog.services.owed_lineage import BusEmitter, LineageWiring
 from catalog.services.owed_publisher import OwedPublisher
+from catalog.services.request_lease import LEASE
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims, object_records
+from lakehouse.records import base_registry, clone_sources, data_directories, object_records
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
+from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
 from tests.postgres_server import PostgresDatabase
@@ -68,6 +71,11 @@ class _Outage:
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 — every other call is the real client's
         return getattr(self._client, name)
+
+    @property
+    def real(self) -> OpenFgaClient:
+        """The client every call this outage spares reaches."""
+        return self._client
 
     @property
     def tuples(self) -> set[tuple[str, str, str]]:
@@ -307,10 +315,8 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
     answer = tenant.delete_warehouse()
 
     assert answer.status_code == 200, answer.text
-    settings = get_settings()
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    assert {table: location_claims.holder(claims, location) for table, location in detached.items()} == dict.fromkeys(detached), (
-        "a detached table's location stayed claimed"
+    assert {table: seeding.table_at(tenant.database.url, location) for table, location in detached.items()} == dict.fromkeys(detached), (
+        "a detached table's location stayed held"
     )
     body = answer.json()
     assert (body["namespaces_dropped"], body["bucket_purged"]) == (["acme-wh$raw$inner", "acme-wh$raw"], True)
@@ -402,17 +408,12 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
 
 
 def test_a_cascade_refused_before_anything_landed_answers_its_refusal(tenant: _Tenant) -> None:
-    """A cascade refused at its first table, whose claim a drop in flight holds fenced, has removed nothing: the refusal is
-    its answer, never a partial delete that counts nothing and asks for a re-issue ([[LH-572]])."""
+    """A cascade refused at its first table, on whose row a rename in flight owes its step, has removed nothing: the
+    refusal is its answer, never a partial delete that counts nothing and asks for a re-issue ([[LH-572]])."""
     tenant.create_namespace("acme-wh$raw")
     tenant.create_table("acme-wh$raw$a")
-    settings = get_settings()
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    location = tenant.client.post("/v1/table/acme-wh$raw$a/describe", json={}).json()["location"]
-    in_flight = location_claims.read(claims, location)
-    location_claims.fence(
-        claims, location, in_flight, table="acme-wh$raw$a", segments=[WAREHOUSE, "raw", "a"], token="a-drop-in-flight", is_gone=lambda _claim: False
-    )
+    table_uuid = tenant.client.post("/v1/table/acme-wh$raw$a/describe", json={}).json()["properties"][UUID_PROPERTY]
+    seeding.owe_table_step(tenant.database.url, table_uuid, step="rename", by="a-rename-in-flight")
 
     refused = tenant.delete_warehouse()
 
@@ -441,10 +442,11 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
     tenant: _Tenant, moto_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A cascade keeping its bucket ends what the catalog promised a clone before it frees the clone's location, as the
-    deregister door does (ADR 0198 §1): a tag the store will not delete leaves the location held, so no clone registered
-    there next takes it while the old tag stands. The cascade filed the clone's ending first, so the catalog's finish door,
-    as maintenance's audit asks it, releases the tag and the location, records on the audit trail which clone it ended
-    and which sources it released, and the warehouse is then purged with its source."""
+    deregister door does (ADR 0198 §1): a tag the store will not delete leaves the clone's row holding the location, its
+    deregister owed, so no clone registered there next takes it while the old tag stands. Once the lease a request runs
+    for is out, the catalog's timer settles the deregister: it releases the tag and ends the row. The ending the cascade
+    filed first is then finished by the catalog's finish door, as maintenance's audit asks it, which finds the holds
+    released and records on the audit trail which clone it ended, and the warehouse is then purged with its source."""
     source, clone, key = _registered_clone(tenant, moto_url)
     clone_uuid = str(tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).json()["properties"][UUID_PROPERTY])
     settings = get_settings()
@@ -455,23 +457,30 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
 
     ended = tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={"cascade": "true"})
 
-    settings = get_settings()
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    held = location_claims.holder(claims, clone)
+    held = seeding.table_at(tenant.database.url, clone)
     detached = tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).status_code
     assert (ended.status_code, ended.json().get("code"), detached) == (503, 17, 404), ended.text
-    assert held is not None and held.table == "acme-wh$raw$cleaned", "the clone's location was freed with its tag still standing"
+    assert held is not None and (held.name, held.owed_step) == ("acme-wh$raw$cleaned", "deregister"), (
+        "the clone's location was freed with its tag still standing"
+    )
     tenant.monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
-    tenant.monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
+    seeding.age_table_step(tenant.database.url, clone_uuid, by=2 * LEASE)
+    assert tenant.client.portal is not None
+    app = app_of(tenant.client)
+    # The catalog's timer is handed the OpenFGA client the app wired, which the outage stands in front of for the doors.
+    tenant.monkeypatch.setattr(app.state, "fga", tenant.store.real)
+    settled = tenant.client.portal.call(owed_steps.tick, Tick(app, get_settings()))
+    released = [tag for tag in lance.dataset(source.uri, storage_options=key).tags.list() if tag.startswith(clone_sources.TAG_PREFIX)]
+    assert (settled.settled, released, seeding.table_at(tenant.database.url, clone)) == (1, [], None), settled
+    # The ending was filed a moment ago; a finish acts on it only once the door that filed it can no longer be at work.
+    tenant.monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
     (listed,) = tenant.client.get("/management/v1/clone-endings").json()["endings"]
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     finished = tenant.client.post(f"/management/v1/clone-endings/{listed['digest']}/{listed['filing']}/finish")
-    assert (finished.status_code, finished.json()) == (200, {"tags_released": 1, "kept": False}), finished.text
+    assert (finished.status_code, finished.json()) == (200, {"tags_released": 0, "kept": False}), finished.text
     (record,) = [r.__dict__ for r in caplog.records if r.__dict__.get("audit.action") == AuditAction.CLONE_ENDING_FINISH]
-    named = (record["audit.outcome"], record["audit.resource"], record["audit.table"], record["audit.sources_released"])
-    assert named == (AuditOutcome.SUCCESS, f"table:{clone_uuid}", "acme-wh$raw$cleaned", ",".join(sources))
-    assert [tag for tag in lance.dataset(source.uri, storage_options=key).tags.list() if tag.startswith(clone_sources.TAG_PREFIX)] == []
-    assert location_claims.holder(claims, clone) is None, "the finish left the clone's location held"
+    assert (record["audit.outcome"], record["audit.resource"], record["audit.table"]) == (AuditOutcome.SUCCESS, f"table:{clone_uuid}", "acme-wh$raw$cleaned")
+    assert sources, "precondition: the clone's base record names the source its tag is on"
     assert tenant.delete_warehouse().status_code == 200
 
 
@@ -547,20 +556,18 @@ def test_a_purging_cascade_that_fails_on_a_clone_removes_its_ending_only_if_it_n
     deregister that was attempted leaves the ending, whatever it answered (a failure with the row in place, or
     TableNotFound once another request removed it): no read tells the cascade whether the row it then finds is still the
     clone's, and the finish judges it. Once the warehouse is gone its grants are too, so alice sees nothing above the
-    clone's name and a describe of it is refused 403 rather than answered 404. A table the cascade did not detach keeps its location's claim, with the fence the
-    cascade held it by lifted."""
+    clone's name and a describe of it is refused 403 rather than answered 404, and the clone's row is gone with it. A
+    cascade that failed keeps the clone's row, the step it owed put back or left to the catalog's timer."""
     _, clone, _ = _registered_clone(tenant, moto_url)
     failing(tenant)
 
     ended = tenant.delete_warehouse()
 
-    settings = get_settings()
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
     described = tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).status_code
     assert (ended.status_code, ended.json().get("code"), described) == answered, ended.text
-    assert bool(clone_ending_records.standing(claims)) is ending_stands
-    held = location_claims.holder(claims, clone)
-    assert held is not None and (held.table, held.fence) == ("acme-wh$raw$cleaned", None), f"the clone's location is left as {held}"
+    assert bool(clone_ending_records.standing(table_claims.control_root(get_settings()))) is ending_stands
+    held = seeding.table_at(tenant.database.url, clone)
+    assert (held.name if held is not None else None) == ("acme-wh$raw$cleaned" if ended.status_code == 503 else None), f"the clone's location is left as {held}"
 
 
 def test_a_cascade_holds_the_table_it_is_detaching_and_ends_none_renamed_out_before_its_turn(tenant: _Tenant) -> None:
@@ -603,32 +610,3 @@ def test_a_cascade_holds_the_table_it_is_detaching_and_ends_none_renamed_out_bef
         tenant.store.naming([tables[moved]]),
         tenant.store.naming([tables[taken]]),
     ) == ((503, 17), [f"table:acme-wh$served${moved}"], {tables[moved]: whole_in_served}, {}), ended.text
-
-
-def test_a_cascade_releases_only_the_claim_of_the_table_it_identified(tenant: _Tenant) -> None:
-    """A warehouse cascade's fence on a table's claim can lapse before the claim is released, and the same name can then
-    take the location's claim, under a uuid of its own: the cascade releases the claim only under the uuid it listed the
-    table by, and the new holder keeps it."""
-    tenant.create_namespace("acme-wh$raw")
-    tenant.create_table("acme-wh$raw$t")
-    location = str(tenant.client.post("/v1/table/acme-wh$raw$t/describe", json={}).json()["location"])
-    settings = get_settings()
-    claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    real_release = base_registry.release_clone_sources
-    taken: list[str] = []
-
-    def _release_then_the_same_name_takes_the_location(registry: base_registry.BaseRegistry, at: str, *, uuid: str | None) -> list[str]:
-        released = real_release(registry, at, uuid=uuid)
-        taken.append(str(_uuid4()))
-        location_claims.take(claims, at, "acme-wh$raw$t", segments=[WAREHOUSE, "raw", "t"], is_gone=lambda _claim: True, uuid=taken[0])
-        return released
-
-    tenant.monkeypatch.setattr(base_registry, "release_clone_sources", _release_then_the_same_name_takes_the_location)
-    # No fence outlives the read that finds it: the cascade's has lapsed by the time the table's row is gone.
-    tenant.monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
-
-    ended = tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={"cascade": "true"})
-
-    held = location_claims.holder(claims, location)
-    assert ended.status_code == 200, ended.text
-    assert (len(taken), held.uuid if held is not None else None) == (1, taken[0] if taken else None)

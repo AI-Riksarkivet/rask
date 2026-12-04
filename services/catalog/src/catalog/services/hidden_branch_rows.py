@@ -37,7 +37,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import branch_refs
 from catalog.core.rows import HiddenBranchRow, HiddenStep
-from lakehouse.records.governed_objects import GovernedObjectRow
 from lakehouse.storage.options import StorageOptions
 
 
@@ -135,10 +134,7 @@ _SETTLED: Final = frozendict(owed_step=None, owed_by=None, owed_since=None)
 async def owe_hide(session: AsyncSession, hidden: HiddenBranch, *, by: str) -> bool:
     """Write ``hidden``'s row owing the hide ``by``, before its tag is written and its reference file taken away; whether
     it is written. A row a hide that died left is taken over; one that owes another step, or none, is left as it is, and
-    the hide does not go ahead. The table's own row is written first where none stands, as its first protection does."""
-    await session.exec(
-        insert(GovernedObjectRow).values(object_uuid=uuid.UUID(hidden.table_uuid), kind="table").on_conflict_do_nothing(index_elements=["object_uuid"])
-    )
+    the hide does not go ahead."""
     values = hidden.model_dump(exclude={"table_uuid", "owed_step"}) | {"table_uuid": uuid.UUID(hidden.table_uuid)} | _owed("hide", by)
     written = insert(Row).values(**values)
     replaced = {name: written.excluded[name] for name in values if name not in ("table_uuid", "name")}

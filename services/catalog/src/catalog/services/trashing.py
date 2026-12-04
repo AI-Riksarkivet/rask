@@ -18,8 +18,8 @@ from typing import Any, Final
 
 from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ColumnElement, Uuid, and_, any_, func, literal
-from sqlalchemy.dialects.postgresql import ARRAY, insert
+from sqlalchemy import BigInteger, Boolean, ColumnElement, Text, Uuid, and_, any_, column, func, literal, or_
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -72,7 +72,12 @@ _LIVE: Final = frozendict(
     refusals=0,
     refused_at=None,
     refusal=None,
+    # A table that leaves the trash is another state of the row a door resolved it at, which an open then refuses.
+    revision=col(Row.revision) + 1,
 )
+#: The steps of the trash. A change of a live table's name is owed on the same row and settled by
+#: `catalog.services.table_rows`, never here.
+_TRASH_STEPS: Final = ("drop", "undrop", "release")
 #: An owed step's start once its request handed it over: before any lease the catalog waits out.
 _LEASE_PASSED: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -93,6 +98,9 @@ class Dropped(BaseModel):
     properties: dict[str, str] | None = None
     #: Bytes to delete, never to restore: a destroying drop's.
     residue: bool = False
+    #: A table's row as the door that drops it read it, so a drop lands only on the table it resolved; ``None`` drops
+    #: the row at whatever revision it holds under ``dropped_as``, as a cascade that listed it does.
+    revision: int | None = None
 
 
 def _key(uuid: str) -> uuids.UUID:
@@ -167,18 +175,93 @@ async def mark_dropped(session: AsyncSession, objects: Sequence[Dropped], *, dro
 
     One statement judges each object, and its condition is the drop's whole judgement: the object is not in the trash
     already, and is unprotected unless ``force`` overrides its protection. So a protection armed before the statement
-    refuses the drop and one armed after finds the object dropped; the mark ends a protection it overrode. A caller
-    that needs all or nothing compares the answer with what it asked and raises inside its transaction. A cascade's
-    objects go :data:`_MARKED_AT_ONCE` to a statement, under the parameters one statement may carry.
+    refuses the drop and one armed after finds the object dropped; the mark ends a protection it overrode. A table's
+    row stands from the door that made it, and its mark lands only where the row still holds the name the drop read, owes
+    no change of it, and holds the revision the door read where it names one, so a rename landed since refuses the drop.
+    A caller that needs all or nothing compares the answer with what it asked and raises inside its transaction. A
+    cascade's objects go :data:`_MARKED_AT_ONCE` to a statement, under the parameters one statement may carry.
     """
     marked: set[str] = set()
+    tables = [each for each in objects if each.kind == "table"]
+    namespaces = [each for each in objects if each.kind != "table"]
     allowed = col(Row.dropped_at).is_(None) if force else and_(col(Row.dropped_at).is_(None), col(Row.protected).is_(False))
-    for batch in batched(objects, _MARKED_AT_ONCE, strict=False):
+    for batch in batched(namespaces, _MARKED_AT_ONCE, strict=False):
         statement = insert(Row).values([_values(dropped, drop=drop, grace_days=grace_days) for dropped in batch])
         kept = {column.name: column for column in statement.excluded if column.name in _MARKED_COLUMNS}
         done = await session.exec(statement.on_conflict_do_update(index_elements=["object_uuid"], set_=kept, where=allowed).returning(col(Row.object_uuid)))
         marked.update(str(each) for each in done.scalars().all())
+    for batch in batched(tables, _MARKED_AT_ONCE, strict=False):
+        marked |= await _mark_tables(session, batch, drop=drop, grace_days=grace_days, allowed=allowed)
     return marked
+
+
+async def _mark_tables(session: AsyncSession, batch: Sequence[Dropped], *, drop: str, grace_days: float, allowed: ColumnElement[bool]) -> set[str]:
+    # One statement for the batch: the tables' own values ride as one JSON parameter, read back as a relation.
+    now = func.now()
+    asked = (
+        func.jsonb_to_recordset(literal([_asked(dropped) for dropped in batch], JSONB))
+        .table_valued(
+            column("object_uuid", Uuid),
+            column("dropped_as", Text),
+            column("dropped_by", Text),
+            column("location", Text),
+            column("namespace_uuid", Uuid),
+            column("cascade", Uuid),
+            column("residue", Boolean),
+            column("revision", BigInteger),
+        )
+        .render_derived(name="asked", with_types=True)
+    )
+    same_table = and_(
+        col(Row.object_uuid) == asked.c.object_uuid,
+        col(Row.kind) == "table",
+        col(Row.name) == asked.c.dropped_as,
+        col(Row.owed_step).is_(None),
+        or_(asked.c.revision.is_(None), col(Row.revision) == asked.c.revision),
+        allowed,
+    )
+    marking = (
+        update(Row)
+        .where(same_table)
+        .values(
+            protected=False,
+            protected_by=None,
+            dropped_at=now,
+            deadline=now + timedelta(days=grace_days),
+            dropped_by=asked.c.dropped_by,
+            dropped_as=asked.c.dropped_as,
+            location=asked.c.location,
+            namespace_uuid=asked.c.namespace_uuid,
+            cascade=asked.c.cascade,
+            properties=None,
+            residue=asked.c.residue,
+            drop_id=drop,
+            owed_step="drop",
+            owed_by=drop,
+            owed_since=now,
+            released_at=None,
+            refusals=0,
+            refused_at=None,
+            refusal=None,
+            revision=col(Row.revision) + 1,
+        )
+        .returning(col(Row.object_uuid))
+    )
+    done = await session.exec(marking)
+    return {str(each) for each in done.scalars().all()}
+
+
+def _asked(dropped: Dropped) -> dict[str, Any]:
+    return {
+        "object_uuid": dropped.uuid,
+        "dropped_as": dropped.dropped_as,
+        "dropped_by": dropped.dropped_by,
+        "location": dropped.location.rstrip("/") or None,
+        "namespace_uuid": dropped.namespace_uuid,
+        "cascade": dropped.cascade,
+        "residue": dropped.residue,
+        "revision": dropped.revision,
+    }
 
 
 async def refused_as(session: AsyncSession, object_uuids: Collection[str]) -> tuple[set[str], set[str]]:
@@ -298,7 +381,7 @@ async def left_owed(session: AsyncSession, *, older_than: timedelta, limit: int)
     """At most ``limit`` objects owed a step for longer than ``older_than``, the longest owed first: past it the request
     that claimed the step has stopped, and the step is the catalog's to settle."""
     # The statement's own start, which the planner reads once: the index on the owed rows then bounds the scan.
-    stale = and_(col(Row.owed_step).is_not(None), col(Row.owed_since) < func.statement_timestamp() - older_than)
+    stale = and_(col(Row.owed_step).in_(_TRASH_STEPS), col(Row.owed_since) < func.statement_timestamp() - older_than)
     oldest_first = (col(Row.owed_since), col(Row.object_uuid))
     rows = await session.exec(select(Row, func.clock_timestamp()).where(stale).order_by(*oldest_first).limit(limit))
     return [trash.record(row, read_at=read_at) for row, read_at in rows.all()]

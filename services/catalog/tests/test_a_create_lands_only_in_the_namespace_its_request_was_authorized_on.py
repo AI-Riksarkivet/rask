@@ -28,9 +28,9 @@ from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import FgaClientDep, ResolverDep, SettingsDep
 from catalog.api.security import CurrentToken
 from catalog.core import native
-from catalog.services import table_claims
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
-from lakehouse.records import location_claims
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 _TABLE = pa.table({"id": pa.array([1, 2], pa.int64())})
@@ -103,17 +103,15 @@ def test_a_create_raced_by_its_namespaces_drop_and_re_create_lands_nowhere(
     tmp_path: Path,
     path: str,
     sent: dict[str, Any],
+    catalog_database: PostgresDatabase,
 ) -> None:
-    from catalog.core.config import get_settings
-
     raced = _send_raced(governed_catalog, tmp_path, path, sent)
 
     answered = raced.answered
     assert answered.status_code == 409, f"the door created in the namespace made under the name after it was authorized: {answered.status_code} {answered.text}"
     assert answered.json().get("code") == ConcurrentModificationError.code, answered.json()
     assert governed_catalog.store.tuples() == raced.as_alice_made_it, "the refused create left a grant behind"
-    held = [claim for claim in location_claims.every_claim(table_claims.claim_store(get_settings())) if claim.released_at is None]
-    assert held == [], "the refused create left a location held"
+    assert seeding.tables(catalog_database.url) == [], "the refused create left a location held"
     # A read answers an object nobody holds a grant on as absent, so what proves nothing stands is the name being free.
     retried = governed_catalog.client.post(path, headers={**governed_catalog.bearer("alice"), **sent.get("headers", {})}, **_keywords(sent))
     assert retried.status_code == 200, f"an object stands under the name bob sent: {retried.status_code} {retried.text}"
@@ -124,7 +122,7 @@ def test_a_create_raced_by_its_namespaces_drop_and_re_create_lands_nowhere(
     [
         pytest.param("/v1/table/lance_catalog$db$t/declare", {"json": {}}, "deregister_table", "/v1/table/lance_catalog$db$t", 200, id="declare"),
         pytest.param(
-            "/v1/table/lance_catalog$db$t/register", {"json": {"location": _OUTSIDE}}, "deregister_table", "/v1/table/lance_catalog$db$t", 500, id="register"
+            "/v1/table/lance_catalog$db$t/register", {"json": {"location": _OUTSIDE}}, "deregister_table", "/v1/table/lance_catalog$db$t", 200, id="register"
         ),
         pytest.param(f"{_NAMESPACE}$sub/create", {"json": {}}, "drop_namespace", f"{_NAMESPACE}$sub", 200, id="namespace-create"),
     ],
@@ -141,9 +139,8 @@ def test_a_raced_create_whose_undo_fails_says_what_stands_and_keeps_its_grants(
 ) -> None:
     """The store refuses the door's undo, so what it recorded stands where nobody confirmed it belongs. The answer is
     503 naming the remedy, never the 409 a retry would follow into ``AlreadyExists``, and the object keeps the grants
-    it was written with, so its creator reads it and can remove it. A registration is refused before its location is
-    claimed, so the row left is a table no uuid identifies (code 18), which the estate admin's deregister reaches
-    ([[LH-534]])."""
+    it was written with, so its creator reads it and can remove it: a registration holds its row before the backend call,
+    so what it leaves is a table its uuid identifies, whose owed step the catalog settles."""
     call = native.call
 
     def _no_undo(ns: Any, method: str, request: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the backend's own request and answer

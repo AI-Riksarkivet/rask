@@ -375,12 +375,12 @@ export interface paths {
         /**
          * Finish Clone Ending
          * @description Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes
-         *     went, its location's claim, fenced while the finish acts), and remove the ending last.
+         *     went, its row where a destroying drop left it), and remove the ending last.
          *
-         *     Refused 409 (code 19) while the ending is younger than a location claim's lease, while another finish acts on it,
-         *     while another table holds the location, and while the clone itself stands there, until a day after the filing, when
-         *     the ending is removed with nothing released; 409 (code 14) when the ending or the claim changed under the finish. No
-         *     such ending answers 404.
+         *     Refused 409 (code 19) while the ending is younger than a request's lease, while another finish acts on it, while
+         *     another table holds the location, and while the clone itself stands there, until a day after the filing, when the
+         *     ending is removed with nothing released; 409 (code 14) when the ending changed under the finish. No such ending
+         *     answers 404.
          */
         post: operations["finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post"];
         delete?: never;
@@ -610,9 +610,9 @@ export interface paths {
          * Revoke Ghost Grants
          * @description Revoke every grant on each object no registry names, as a drift report found them.
          *
-         *     Each object is judged again on the catalog's own reads (a project or warehouse record, a held location claim, a trash
-         *     record) and one any of them names is refused, not revoked: a trashed table keeps its grants for its undrop, and a
-         *     table a held claim records keeps them while its door may be writing it or while it stands ([[LH-588]]).
+         *     Each object is judged again on the catalog's own reads (a project or warehouse row, a table's row) and one any of them
+         *     names is refused, not revoked: a table's row keeps its grants from the door that brings it into being until the table
+         *     ends, its time in the trash included ([[LH-588]]).
          */
         post: operations["revoke_ghost_grants_management_v1_grants_ghosts_revoke_post"];
         delete?: never;
@@ -2539,11 +2539,11 @@ export interface paths {
         /**
          * End Trash
          * @description End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under
-         *     its uuid, a table's claim and base record, and the record last.
+         *     its uuid, a table's base record, and the record last.
          *
-         *     Refused 409 (code 19) while its place, or a data directory its claim names, holds an object (the purge deletes them
-         *     first), while a record naming no bytes is short of its deadline, at a place whose claim records another table or
-         *     none, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):
+         *     Refused 409 (code 19) while its place, or a data directory its row holds, holds an object (the purge deletes them
+         *     first), while a record naming no bytes is short of its deadline, at a place another table's row holds or none
+         *     holds, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):
          *     it revokes grants and ends records on the catalog's own session, for whoever asked.
          */
         delete: operations["end_trash_management_v1_trash__kind___uuid__delete"];
@@ -2566,7 +2566,7 @@ export interface paths {
          * @description Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in
          *     its own data directories, and nothing on the control root.
          *
-         *     Vended for a table record past its deadline, at a place whose claim records the record's uuid, crossing no control
+         *     Vended for a table record past its deadline, at a place the record's own row holds, crossing no control
          *     prefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at
          *     ``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.
          */
@@ -4030,16 +4030,15 @@ export interface paths {
          *     flag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a
          *     REGISTER_TABLE marker (who attached it + where).
          *
-         *     The table's grants are written under the uuid this request mints before the backend records it ([[LH-588]]), and
-         *     taken back by every refusal. A registration killed after its grants and before the backend call leaves the grants
-         *     alone, which the drift repair revokes. One killed between the backend call and the location's claim leaves a table
-         *     no claim identifies (``object_uuids.UnidentifiedObjectError``, [[LH-534]]), reached only by the estate admin's
-         *     deregister, whose grants no claim records and the drift repair revokes too: the claim is keyed by the location as
-         *     the backend resolved it, which only the registration makes known.
+         *     The table's row claims the location the backend will hold it at before its first ``__manifest`` call, owing the
+         *     registration (ADR 0230 §2), and its grants are written under the uuid this request mints once the row records it and
+         *     before the backend records the name ([[LH-588]]); every refusal takes both back. A registration killed anywhere
+         *     after its claim leaves the step owed, which the catalog completes where the dataset was admitted and the name
+         *     resolves to the location, and otherwise undoes (:mod:`catalog.api.name_steps`).
          *
-         *     What the registration announces is filed once the dataset is admitted, the first moment its location as the backend
-         *     resolved it is known, so a door failing after that still announces it, and a store refusing the filing detaches the
-         *     registration ([[LH-576]]).
+         *     What the registration announces is filed before its dataset is admitted, so a door failing after that still
+         *     announces it once the catalog has settled the step, and a store refusing the filing detaches the registration
+         *     ([[LH-576]]).
          */
         post: operations["register_table_v1_table__id__register_post"];
         delete?: never;

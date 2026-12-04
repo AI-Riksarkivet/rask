@@ -11,16 +11,17 @@ A door or a walk that acts on a namespace by name is held to the uuid it identif
 """
 
 import logging
+from functools import partial
 from typing import Literal
 
 from lance_namespace import ConcurrentModificationError, DescribeNamespaceRequest, DescribeTableRequest, InternalError, LanceNamespace, NamespaceNotFoundError
 
 from catalog.core import native
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import uuid_of
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import location_claims
-from lakehouse.records.location_claims import ClaimStore
+from lakehouse.records import table_rows
 
 
 log = logging.getLogger(__name__)
@@ -85,22 +86,19 @@ def require_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str:
     return uuid
 
 
-def table_uuid(ns: LanceNamespace, store: ClaimStore, segments: list[str], *, location: str | None = None) -> str | None:
-    """The uuid of the table at ``location``, else of the table ``segments`` names now; ``None`` when neither reads.
-
-    A released claim still names the table that last held the location, which is the table a drop that destroyed it
-    was about.
-    """
+def table_uuid(ns: LanceNamespace, database: Database, segments: list[str], *, location: str | None = None) -> str | None:
+    """The uuid of the table whose row holds ``location``, else the location ``segments`` names now; ``None`` when
+    neither reads. Blocking. A door that ends a table names its uuid itself, which no row holds after the ending."""
     try:
         if location is None:
             location = native.call(ns, "describe_table", DescribeTableRequest(id=segments, check_declared=True)).location or None
-        claim = location_claims.read(store, location) if location else None
+        held = database.read_blocking(partial(table_rows.at_path, location=location)) if location else None
     except BaseException as exc:  # noqa: BLE001 — an event is announced without what it cannot read, a native panic too
         if not is_fault(exc):
             raise
         log.info("event_table_uuid_unread", extra={"table": segments, "error": str(exc)[:300]})
         return None
-    return claim.claim.uuid if claim is not None else None
+    return held.uuid if held is not None else None
 
 
 def require_standing_as_identified(segments: list[str], *, identified: str, standing: str | None) -> None:

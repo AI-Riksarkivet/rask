@@ -39,7 +39,6 @@ from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.supervision import Supervisor
-from lakehouse.records import location_claims
 from lakehouse.records.maintenance_due import DueRecord, write_due
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -103,10 +102,9 @@ def estate(store_url: str, postgres_database: PostgresDatabase) -> Iterator[Stor
     namespace.create_namespace(CreateNamespaceRequest(id=[WAREHOUSE], properties={UUID_PROPERTY: WAREHOUSE_UUID}))
     namespace.create_namespace(CreateNamespaceRequest(id=[WAREHOUSE, "db"], properties={UUID_PROPERTY: NAMESPACE_UUID}))
     namespace.register_table(RegisterTableRequest(id=[WAREHOUSE, "db", "t"], location=LOCATION))
-    claims = location_claims.ClaimStore(control_root=ROOT, storage_options=options)
-    location_claims.take(claims, URI, TABLE, segments=[WAREHOUSE, "db", "t"], is_gone=lambda _claim: False, uuid=LOCATION)
+    seeding.put_table(postgres_database.url, LOCATION, name=TABLE, location=URI, laid_out=False)
     namespace.register_table(RegisterTableRequest(id=[WAREHOUSE, "db", "b"], location=BRANCHED_UUID))
-    location_claims.take(claims, BRANCHED, f"{WAREHOUSE}$db$b", segments=[WAREHOUSE, "db", "b"], is_gone=lambda _claim: False, uuid=BRANCHED_UUID)
+    seeding.put_table(postgres_database.url, BRANCHED_UUID, name=f"{WAREHOUSE}$db$b", location=BRANCHED, laid_out=False)
     policy = {"kind": "table", "id": TABLE, "uuid": LOCATION, "compact_enabled": True, "retain_versions": 2, "target_rows_per_fragment": 1000}
     seeding.put_policy(postgres_database.url, policy)
     seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [BUCKET], "retain_versions": 1})
@@ -241,12 +239,14 @@ def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maint
     ]
 
 
-def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
-    """A declaration takes its location's claim before any data lands there, so the pass finds no dataset: it reads
-    nothing more and asks for no credential, and waits for the recheck, since the first commit's event queues its pass."""
+def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(
+    estate: StorageOptions, maintenance: TestClient, maintenance_database: Database, postgres_database: PostgresDatabase
+) -> None:
+    """A declaration holds its location in the table's row before any data lands there, so the pass finds no dataset: it
+    reads nothing more and asks for no credential, and waits for the recheck, since the first commit's event queues its
+    pass."""
     declared = f"{ROOT}/{DECLARED_UUID}"
-    claims = location_claims.ClaimStore(control_root=ROOT, storage_options=estate)
-    location_claims.take(claims, declared, f"{WAREHOUSE}$db$declared", segments=[WAREHOUSE, "db", "declared"], is_gone=lambda _claim: False, uuid=DECLARED_UUID)
+    seeding.put_table(postgres_database.url, DECLARED_UUID, name=f"{WAREHOUSE}$db$declared", location=declared)
     asked: list[str] = []
     before = datetime.now(UTC)
 
@@ -258,9 +258,7 @@ def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(estate: St
     assert outcome.next_due is not None and before + recheck <= outcome.next_due <= datetime.now(UTC) + recheck
 
 
-def test_a_table_its_claim_no_longer_names_gets_no_pass_and_its_due_record_goes(
-    estate: StorageOptions, maintenance: TestClient, maintenance_database: Database
-) -> None:
+def test_a_table_no_row_holds_gets_no_pass_and_its_due_record_goes(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
     write_due(ROOT, estate, _due(f"{WAREHOUSE}$db$dropped", DROPPED_UUID))
 
     outcome = run_table_pass(TableTask(uuid=DROPPED_UUID, location=f"{ROOT}/{DROPPED_UUID}"), get_settings(), database=maintenance_database)

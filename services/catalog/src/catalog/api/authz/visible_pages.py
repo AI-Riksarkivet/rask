@@ -14,9 +14,9 @@ from catalog.api.authz.rungs import LISTING_BATCH
 from catalog.api.dependencies import Resolver
 from catalog.core.pagination import paginate
 from catalog.services import table_claims
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
-from lakehouse.records.location_claims import ClaimStore
 
 
 __all__ = [
@@ -178,7 +178,7 @@ def _audited(authz: Authorization | None, *, relation: str, judged: int, served:
 
 async def named_record_page[R](
     authz: Authorization | None,
-    store: ClaimStore,
+    database: Database,
     *,
     relation: str,
     candidates: Sequence[tuple[str, R]],
@@ -190,14 +190,14 @@ async def named_record_page[R](
 
     Each candidate is its listing key (sorted, unique) and its record, and ``kept_by`` reads the location and uuid the
     record keeps. A record's table is named (:func:`table_claims.names_now`) and judged on its uuid only as the page
-    fills (:func:`judged_page`), so a page costs a claim read and a check for about the records it serves or passes
+    fills (:func:`judged_page`), so a page costs a read of the rows and a check for about the records it serves or passes
     over, never one for every record held. A record whose table is gone names no table and is listed to nobody.
     """
     names: dict[str, str] = {}
 
     async def judged_on(batch: Sequence[tuple[str, R]]) -> list[str | None]:
         kept = [kept_by(record) for _, record in batch]
-        now = await run_in_threadpool(table_claims.names_now, store, kept)
+        now = await run_in_threadpool(table_claims.names_now, database, kept)
         names.update((key, name) for (key, _), name in zip(batch, now, strict=True) if name is not None)
         return [fga_ids.table_object(record.uuid) if name is not None else None for record, name in zip(kept, now, strict=True)]
 

@@ -97,7 +97,7 @@ def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -
     (bounded by ``max_depth``). Nothing inside a dataset is walked, its branches included: a branch is part of its
     table, whose pass lists its branches through Lance's own ``branches.list()`` and maintains each
     (``table_pass._datasets_of``), and the drift report judges a table by its root. Skips ``__`` bookkeeping dirs (the
-    catalog's ``__manifest``) and the control-plane registries (``_policies``, ``_trash``, ``_locations`` …) — no dataset
+    catalog's ``__manifest``) and the control-plane registries (``_policies``, ``_trash``, ``_bases`` …) — no dataset
     ever lives under them, and probing them is wasted S3 round-trips on the hot discovery path.
 
     The catalog lays top-level tables out as ``<uuid>_<table_id>/``, but a registered table's dataset

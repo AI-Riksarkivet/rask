@@ -18,14 +18,11 @@ import logging
 from datetime import timedelta
 from typing import Final
 
-from fastapi.concurrency import run_in_threadpool
-
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
-from lakehouse.records import location_claims, trash
+from lakehouse.records import table_rows, trash
 from lakehouse.records.trash import TrashRecord
-from maintenance.core.config import MaintenanceSettings, MaintenanceStore
-from maintenance.services.naming import claim_store
+from maintenance.core.config import MaintenanceSettings
 from maintenance.services.purge import purge_record
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
@@ -54,7 +51,7 @@ async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: Ta
     async with database.reading() as session:
         record = await trash.get(session, task.uuid, kind=task.trashed)
     if record is None:
-        await _pass_a_restored_table(task, settings=settings, queue=queue)
+        await _pass_a_restored_table(task, queue=queue, database=database)
         return
     if record.is_released:
         if record.is_residue:
@@ -99,12 +96,12 @@ async def _reclaim_residue(
         await queue.schedule_at(task, record.read_at + wait)
 
 
-async def _pass_a_restored_table(task: Task, *, settings: MaintenanceStore, queue: TaskQueue) -> None:
-    """Queue a pass for the table ``task`` names when its location's claim is held under its uuid again: an undrop."""
+async def _pass_a_restored_table(task: Task, *, queue: TaskQueue, database: Database) -> None:
+    """Queue a pass for the table ``task`` names when its row stands live at its location again: an undrop."""
     if task.trashed != "table" or not task.location:
         return
-    claims = claim_store(settings)
-    held = await run_in_threadpool(location_claims.holder, claims, task.location)
-    if held is not None and held.uuid == task.uuid:
-        log.info("maintenance_restored_table_queued", extra={"uuid": task.uuid, "table": held.table})
+    async with database.reading() as session:
+        held = await table_rows.at_path(session, task.location)
+    if held is not None and held.uuid == task.uuid and not held.dropped:
+        log.info("maintenance_restored_table_queued", extra={"uuid": task.uuid, "table": held.name})
         await queue.enqueue(Task(kind="table", uuid=task.uuid, location=task.location))

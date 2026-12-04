@@ -19,7 +19,7 @@ keys each table's fragments occupy. Whether RustFS's STS enforces it is the live
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import boto3
@@ -32,7 +32,6 @@ from pydantic import SecretStr
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.lancekit.features import manifest_base_path_refs
-from lakehouse.records import location_claims
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.store_session import IssuedSession
 from tests.app_state import app_of
@@ -105,11 +104,9 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
     owner, owner_location = _create(two_store_catalog, plain_base, _ids(1, 2))
     thief = f"lance_catalog$mb$thief{uuid.uuid4().hex[:8]}"
     if second_table == "registered-over-a-renamed-tables-directory":
-        # A holder no longer named is taken over once its lease has run, so the rename must keep the directory's claim
-        # its table's ([[LH-215]]). The lease is spent at once here.
+        # A rename keeps the table's row, and the directories it holds, under the table's uuid ([[LH-215]]).
         renamed = two_store_catalog.post(f"/v1/table/{owner}/rename", json={"new_table_name": f"{owner.rpartition('$')[2]}r"})
         assert renamed.status_code == 200, renamed.text
-        monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
     if second_table == "registered-under-a-dropped-tables-name-over-its-directory":
         # A recoverable drop frees the name and keeps the directory for the undrop: a table registered under the name is
         # another table, whose pass would reclaim the dropped one's bytes and whose purge would delete its own ([[LH-575]]).

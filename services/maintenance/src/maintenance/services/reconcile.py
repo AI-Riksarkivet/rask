@@ -49,7 +49,7 @@ from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import control_prefixes, location_claims, trash
+from lakehouse.records import control_prefixes, table_rows, trash
 from lakehouse.records.project_records import ProjectRecord, standing_projects
 from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, standing_warehouses
@@ -768,28 +768,28 @@ async def load_sources(
         sources.tables, unreadable_table_roots, sources.table_locations = scanned_tables
         sources.incomplete.extend(IncompleteScan(source=f"catalog:tables:{root}", reason=reason) for root, reason in unreadable_table_roots)
     if sources.table_locations is not None and sources.trash is not None:
-        claims = location_claims.ClaimStore(control_root=control_root, storage_options=storage_options)
-        read, sources.uuids_error = await _read_blocking("claims:uuids", _uuids_of, sources.table_locations, sources.trash, claims)
-        if read is not None:
-            sources.table_uuids, sources.trashed_uuids = read
+        rows, sources.uuids_error = await _registry_rows("rows:uuids", database, table_rows.every_table)
+        if rows is not None:
+            sources.table_uuids, sources.trashed_uuids = _uuids_of(sources.table_locations, sources.trash, rows)
     return sources
 
 
 def _uuids_of(
-    registered: dict[str, tuple[str, str | None]], trash_records: list[TrashRecord], claims: location_claims.ClaimStore
+    registered: dict[str, tuple[str, str | None]], trash_records: list[TrashRecord], rows: list[table_rows.TableRow]
 ) -> tuple[dict[str, str], set[str]]:
-    """Each live table's uuid, read off its location's claim, and every trashed object's uuid ([[LH-524]]).
+    """Each live table's uuid, read off the row holding its location, and every trashed object's uuid ([[LH-524]]).
 
     The objects OpenFGA holds a table's grants on are keyed by these, so they are what the store's objects are compared
-    with: a table the manifest names is its claim's uuid, and a trashed one is the uuid its record keeps.
+    with: a table the manifest names is the uuid of the row holding its location, and a trashed one is the uuid its record
+    keeps.
     """
+    # By the location, whichever name the row holds: a rename landing mid-scan hands the row to the table's new name, and
+    # the table is still the uuid's, so reading it as gone would have drift repair revoke a live table's grants.
+    by_path = {row.path: row.uuid for row in rows}
     live: dict[str, str] = {}
     for table, (root, location) in registered.items():
-        # The claim's uuid, whichever name holds it: a rename landing mid-scan hands the claim to the table's new name,
-        # and the table is still the uuid's, so reading it as gone would have drift repair revoke a live table's grants.
-        found = location_claims.read(claims, _resolved(root, location)) if location else None
-        if found is not None and found.claim.uuid is not None and found.claim.released_at is None:
-            live[table] = found.claim.uuid
+        if location and (uuid := by_path.get(table_rows.claimed_path(_resolved(root, location)))) is not None:
+            live[table] = uuid
     trashed = {uuid for record in trash_records if (uuid := record.uuid) is not None}
     return live, trashed
 

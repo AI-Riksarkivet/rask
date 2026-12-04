@@ -35,7 +35,6 @@ each other. The assertions name the exception CLASS rather than a message, becau
 
 from collections.abc import Callable
 from pathlib import Path
-from uuid import uuid4
 
 import pyarrow as pa
 import pytest
@@ -58,15 +57,15 @@ from lance_namespace import (
 )
 from tables_by_name import open_by_name
 
-from catalog.services import table_claims
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.refs import create_branch, create_tag, delete_branch, delete_tag, get_tag_version, list_branches, list_tags, update_tag
 from lakehouse.database import Database
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import HistoryWork, TableHistory
-from lakehouse.records.location_claims import ClaimStore
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import door_table, judged
+from tests.door_tables import door_table, held_and_resolved
+from tests.postgres_server import PostgresDatabase
 
 
 lance = pytest.importorskip("lance")
@@ -109,12 +108,12 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 
 @pytest.fixture
-def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``, holding its location under a uuid as every table does (ADR 0173 §6)."""
-    claims = judged(ClaimStore(control_root=str(tmp_path / "control")), catalog_pool)
-    location = door_table(ns, claims, TABLE_ID, database=catalog_pool).location
-    table_claims.claim_new_table(ns, claims, location, table="db$rows", segments=TABLE_ID, table_uuid=str(uuid4()))
-    return door_table(ns, claims, TABLE_ID, database=catalog_pool)
+def table(ns, tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> DoorTable:  # noqa: ANN001
+    """The table as a door acts on it, resolved on ``ns``, its row holding its location under a uuid as every table's
+    does (ADR 0173 §6)."""
+    control = ControlRoot(control_root=str(tmp_path / "control"))
+    held_and_resolved(ns, catalog_pool, postgres_database.url, TABLE_ID)
+    return door_table(ns, control, TABLE_ID, database=catalog_pool)
 
 
 @pytest.mark.parametrize("tag", [pytest.param(ABSENT, id="absent"), pytest.param(TOO_LONG_FOR_A_KEY_SEGMENT, id="no-ref-file-can-name-it")])

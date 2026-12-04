@@ -590,7 +590,7 @@ async def _identify_the_drop(
         # retrying. Narrow on purpose: this covers the NAMED namespace being absent, never a descendant
         # vanishing mid-destroy, which is a real error and must not read as a skip.
         try:
-            descendants = await objects.identify_descendants(ns, settings, await run_in_threadpool(namespace_subtrees.collect_descendants, ns, target.segments))
+            descendants = await objects.identify_descendants(ns, database, await run_in_threadpool(namespace_subtrees.collect_descendants, ns, target.segments))
         except NamespaceNotFoundError:
             if target.drop_mode is not DropMode.SKIP:
                 raise
@@ -985,11 +985,9 @@ class _Undrop:
             # undrop ([[LH-517]]).
             t_segments = parse_identifier(t_rec.id)
             body = RegisterTableRequest(id=t_segments, location=table_objects.relative_location(t_rec.location, root=root))
-            # The cascade kept each location's claim for its trashed id; another holder means another table now
-            # resolves to these bytes, as at the table door ([[LH-204]]).
-            await registering.take_the_location_back(
-                self._ns, self._settings, self._database, location=t_rec.location, segments=t_segments, canonical=t_rec.id, record_uuid=t_rec.uuid
-            )
+            # The cascade kept each table's row; another row at the location means another table now resolves to these
+            # bytes, as at the table door ([[LH-204]]).
+            await registering.take_the_location_back(self._database, location=t_rec.location, canonical=t_rec.id, record_uuid=t_rec.uuid)
             self._registering = t_rec.uuid
             try:
                 await run_in_threadpool(native.call, self._ns, "register_table", body)

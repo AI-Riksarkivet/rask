@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Final, Literal, NoReturn
 
+from lance_namespace import ServiceUnavailableError
 from nats.aio.msg import Msg
 from nats.errors import Error as NatsError
 from opentelemetry import propagate, trace
@@ -617,8 +618,8 @@ class Worker:
 
         A hint makes a table's pass due sooner and the table's recheck backs it up, so one that cannot be handled is
         ended, never kept. The handling raises ``ValueError`` for a body that is no hint of the lane's, which is ended at
-        once, and ``OSError`` or :class:`QueueUnavailableError` for one whose handling the store or the bus refused,
-        which is delivered again after a delay that grows with each delivery, and ended on its ``max_deliver``-th. The
+        once, and ``OSError``, :class:`QueueUnavailableError` or ``ServiceUnavailableError`` for one whose handling the
+        store, the bus or the catalog's database refused, which is delivered again after a delay that grows with each delivery, and ended on its ``max_deliver``-th. The
         consumer allows one delivery more, on which a hint whose handling outlived its worker every time is ended
         without handling. Any other error is a fault of the handling's own: it ends the loop, and the loop's end the
         process, and the hint is delivered again after the consumer's ack wait.
@@ -642,13 +643,15 @@ class Worker:
             await msg.term()
             lane.settled("unreadable")
             return
-        except (OSError, QueueUnavailableError) as exc:
+        except (OSError, QueueUnavailableError, ServiceUnavailableError) as exc:
             await self._retry_or_end_hint(msg, lane, exc, delivered=delivered)
             return
         await msg.ack()
         lane.settled(outcome)
 
-    async def _retry_or_end_hint[OutcomeT](self, msg: Msg, lane: _HintLane[OutcomeT], exc: OSError | QueueUnavailableError, *, delivered: int) -> None:
+    async def _retry_or_end_hint[OutcomeT](
+        self, msg: Msg, lane: _HintLane[OutcomeT], exc: OSError | QueueUnavailableError | ServiceUnavailableError, *, delivered: int
+    ) -> None:
         error = f"{type(exc).__name__}: {exc}"[:300]
         if delivered >= self._max_deliver:
             log.error(lane.said.ended, extra={"subject": msg.subject, "deliveries": delivered, "error": error})

@@ -27,18 +27,20 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from lance_namespace import ServiceUnavailableError
+from tests.postgres_server import PostgresDatabase
 from tests.secret_store_double import SecretStoreDouble
-from tests.store_answers import answered
 
+from lakehouse.database import Database
 from lakehouse.events.cloud_events import lineage_envelope
 from lakehouse.events.lineage_events import DatasetUuids, with_dataset_uuids
 from lakehouse.governed.secrets import SecretStore
-from lakehouse.records import location_claims
-from lakehouse.storage.errors import store_call
 from maintenance.core.config import MaintenanceSettings
+from maintenance.services import arrival
 from maintenance.services.arrival import Arrivals, LaneTask, lane_task
 from maintenance.services.queue import QueueUnavailableError, TaskQueue
 from maintenance.services.queue_wire import Task
+from tests import seeding
 
 
 URI = "s3://bucket/abc12345_db$t"
@@ -125,14 +127,14 @@ def test_an_event_the_lane_cannot_act_on_is_acknowledged_untouched(event: object
 
 
 @pytest.mark.asyncio
-async def test_each_commit_holds_its_tables_pass_a_delay_out() -> None:
+async def test_each_commit_holds_its_tables_pass_a_delay_out(maintenance_database: Database) -> None:
     """Two writes and a registration each ask for the table's pass, ``MAINTENANCE_COMMIT_PASS_DELAY_SECONDS`` out, and
     queue nothing: the bus keeps the first follow-up and refuses the others, which that pass covers, so one pass reads
     the table after them all. A registration waits as a write does, which an undrop needs, since it announces its table
     before it clears the trash record."""
     queue = _RecordingQueue()
     settings = MaintenanceSettings.model_validate({"s3_bucket": "b"})
-    arrivals = Arrivals(settings, _queue(queue), secrets=None)
+    arrivals = Arrivals(settings, _queue(queue), secrets=None, database=maintenance_database)
     delay = timedelta(seconds=settings.commit_pass_delay_seconds)
     before = datetime.now(UTC)
 
@@ -145,10 +147,10 @@ async def test_each_commit_holds_its_tables_pass_a_delay_out() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_drop_queues_the_release_of_the_uuid_it_names() -> None:
+async def test_a_drop_queues_the_release_of_the_uuid_it_names(maintenance_database: Database) -> None:
     queue = _RecordingQueue()
 
-    answer = await Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(queue), secrets=None).hold_task(
+    answer = await Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(queue), secrets=None, database=maintenance_database).hold_task(
         _body(_event("drop_table", uri=None))
     )
 
@@ -163,16 +165,17 @@ async def test_a_drop_queues_the_release_of_the_uuid_it_names() -> None:
         pytest.param("s3://bucket/held-by-no-claim", "ignored", False, id="a-location-none-holds"),
     ],
 )
-async def test_a_write_naming_no_uuid_is_passed_as_its_locations_claim_names_it(tmp_path: Path, uri: str, answer: str, passed: bool) -> None:
+async def test_a_write_naming_no_uuid_is_passed_as_its_locations_claim_names_it(
+    tmp_path: Path, uri: str, answer: str, passed: bool, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> None:
     """A producer outside the catalog may name no uuid: the claim at the location names the table, and a location no
     claim holds names no table to pass, which no redelivery changes."""
     queue = _RecordingQueue()
     settings = MaintenanceSettings.model_validate({"s3_bucket": "b"}).model_copy(update={"control_root": str(tmp_path / "control")})
-    claims = location_claims.ClaimStore(control_root=settings.resolved_control_root, storage_options=settings.storage_options())
     claimed = str(uuid4())
-    location_claims.take(claims, URI, "db$t", segments=["db", "t"], is_gone=lambda _claim: False, uuid=claimed)
+    seeding.put_table(catalog_database.url, claimed, name="db$t", location=URI)
 
-    answered = await Arrivals(settings, _queue(queue), secrets=None).hold_task(_body(_event("insert", uri=uri, uuid=None)))
+    answered = await Arrivals(settings, _queue(queue), secrets=None, database=maintenance_database).hold_task(_body(_event("insert", uri=uri, uuid=None)))
 
     expected = [Task(kind="table", uuid=claimed, location=URI)][: int(passed)]
     assert (answered, [task for task, _ in queue.followed]) == (answer, expected)
@@ -187,30 +190,31 @@ async def test_a_write_naming_no_uuid_is_passed_as_its_locations_claim_names_it(
     ],
 )
 async def test_an_announcement_the_lane_cannot_settle_raises_what_the_worker_settles_it_by(
-    body: bytes, down: bool, raised: type[Exception], match: str
+    body: bytes, down: bool, raised: type[Exception], match: str, maintenance_database: Database
 ) -> None:
     """A bus that did not take the task is a failure a redelivery can fix, so the worker hands the delivery back; a body
     that is no envelope reads the same on every delivery, so the worker ends it at once."""
     queue = _RecordingQueue(down=down)
 
     with pytest.raises(raised, match=match):
-        await Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(queue), secrets=None).hold_task(body)
+        await Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(queue), secrets=None, database=maintenance_database).hold_task(body)
 
 
 @pytest.mark.asyncio
-async def test_a_claim_the_store_does_not_answer_for_is_a_failure_a_redelivery_can_fix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A store that refuses the claim's read, or cannot be reached for it, says nothing about the claim. The lane raises
-    the error its worker hands a delivery back on; the store client's own error is none the worker settles, so it would
-    end the worker's process on every delivery of the announcement."""
+async def test_a_row_the_database_does_not_answer_for_is_a_failure_a_redelivery_can_fix(
+    monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
+) -> None:
+    """A catalog database that does not answer the read of the row holding a location says nothing about which table
+    holds it. The lane raises the error its worker hands a delivery back on, so one outage is not a process ended on
+    every delivery of the announcement."""
 
-    def refused(_claims: object, location: str) -> None:
-        with store_call(f"reading the claim on {location}"):
-            raise answered(503, "SlowDown", operation="GetObject")
+    def unanswered(_database: object, _location: str) -> None:
+        raise ServiceUnavailableError("the catalog's database did not answer")
 
-    monkeypatch.setattr(location_claims, "holder", refused)
-    arrivals = Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(_RecordingQueue()), secrets=None)
+    monkeypatch.setattr(arrival, "row_at", unanswered)
+    arrivals = Arrivals(MaintenanceSettings.model_validate({"s3_bucket": "b"}), _queue(_RecordingQueue()), secrets=None, database=maintenance_database)
 
-    with pytest.raises(OSError, match="the store answered 503 SlowDown"):
+    with pytest.raises(ServiceUnavailableError, match="did not answer"):
         await arrivals.hold_task(_body(_event("insert", uuid=None)))
 
 
@@ -276,7 +280,9 @@ def signature_counts(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], C
 
 
 @pytest.fixture
-def commit_lane(monkeypatch: pytest.MonkeyPatch, signature_counts: Callable[[], Counts], secret_session: SecretStore) -> Iterator[Lane]:
+def commit_lane(
+    monkeypatch: pytest.MonkeyPatch, signature_counts: Callable[[], Counts], secret_session: SecretStore, maintenance_database: Database
+) -> Iterator[Lane]:
     """`commit_lane(mode)`: the worker's handling of the commit lane, configured through the environment as the chart
     configures it, and the queue it puts tasks on, its signers' keys read under the process's session with its store.
 
@@ -294,7 +300,7 @@ def commit_lane(monkeypatch: pytest.MonkeyPatch, signature_counts: Callable[[], 
         }.items():
             monkeypatch.setenv(key, value)
         get_settings.cache_clear()
-        return Arrivals(get_settings(), _queue(queue), secrets=secret_session), queue
+        return Arrivals(get_settings(), _queue(queue), secrets=secret_session, database=maintenance_database), queue
 
     yield _lane
     get_settings.cache_clear()

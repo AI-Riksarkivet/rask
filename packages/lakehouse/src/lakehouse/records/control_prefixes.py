@@ -33,7 +33,6 @@ __all__ = [
     "LABELS",
     "LABEL_DEFINITIONS",
     "LEASE_PREFIXES",
-    "LOCATIONS",
     "MAINTENANCE_DUE",
     "MAINTENANCE_FILES",
     "NAMESPACE_INDEX",
@@ -47,7 +46,6 @@ __all__ = [
 # The records: one object each, the estate's governance and bookkeeping.
 POLICIES: Final = "_policies"
 BASES: Final = "_bases"
-LOCATIONS: Final = "_locations"
 MAINTENANCE_DUE: Final = "_maintenance_due"
 COMMIT_AUTHORS: Final = "_commit_authors"
 COMMIT_MARKS: Final = "_commit_marks"
@@ -82,7 +80,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
     {
         POLICIES,
         BASES,
-        LOCATIONS,
         MAINTENANCE_DUE,
         COMMIT_AUTHORS,
         COMMIT_MARKS,

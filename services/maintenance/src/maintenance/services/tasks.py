@@ -182,8 +182,8 @@ async def _worker_on(
         max_pass_seconds=settings.max_pass_seconds,
         max_seconds_by_kind=settings.max_seconds_by_kind,
         retry_ended_seconds=settings.recheck_hours * 3600,
-        store_events=StoreEvents(settings, queue).hold_passes,
-        arrivals=Arrivals(settings, queue, secrets=secrets).hold_task if settings.arrival_enabled else None,
+        store_events=StoreEvents(settings, queue, database=database).hold_passes,
+        arrivals=Arrivals(settings, queue, secrets=secrets, database=database).hold_task if settings.arrival_enabled else None,
         end=end,
     )
     sampled = (*SAMPLED_CONSUMERS, ARRIVALS_SAMPLED) if settings.arrival_enabled else SAMPLED_CONSUMERS

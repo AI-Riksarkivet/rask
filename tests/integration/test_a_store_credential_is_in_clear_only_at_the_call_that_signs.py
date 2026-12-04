@@ -114,8 +114,8 @@ def rig(catalog: Settings, maintenance: MaintenanceSettings, respx_mock: respx.M
     return _Rig(catalog=catalog, maintenance=maintenance, door=respx_mock)
 
 
-def _claim_store(rig: _Rig) -> BaseModel:
-    return table_claims.claim_store(rig.catalog)
+def _control_root(rig: _Rig) -> BaseModel:
+    return table_claims.control_root(rig.catalog)
 
 
 def _base_registry(rig: _Rig) -> BaseModel:
@@ -143,7 +143,7 @@ def _expiry_target(rig: _Rig) -> BaseModel:
 @pytest.mark.parametrize(
     "holder",
     [
-        pytest.param(_claim_store, id="catalog claim store"),
+        pytest.param(_control_root, id="catalog control root"),
         pytest.param(_base_registry, id="catalog base registry"),
         pytest.param(_keyed_door, id="catalog keyed door"),
         pytest.param(_expiry_target, id="maintenance expiry target"),

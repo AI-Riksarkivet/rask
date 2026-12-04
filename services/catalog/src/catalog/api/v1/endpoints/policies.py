@@ -38,7 +38,6 @@ from catalog.api.authz import door_gates, hierarchy, objects
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep
 from catalog.api.security import Caller, CurrentToken, actor_of
-from catalog.core.config import CatalogStore
 from catalog.core.identifiers import parse_identifier
 from catalog.schemas import PolicyDeleteResponse, PolicyKind, PolicyRequest, PolicyResponse, PolicyUnset, ProjectPoliciesResponse
 from catalog.services import maintenance_policies as kept_policies
@@ -49,7 +48,6 @@ from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
-from lakehouse.records.location_claims import ClaimStore
 from lakehouse.records.maintenance_policies import PolicyRecord
 
 
@@ -359,20 +357,19 @@ async def delete_project_policy(*, id: str, context: AuthzContextDep, database: 
     return await _delete(database, control, context.token, kind="project", key=project, canonical=project)
 
 
-def _named_now(settings: CatalogStore, records: list[PolicyRecord]) -> list[PolicyRecord]:
+def _named_now(database: Database, records: list[PolicyRecord]) -> list[PolicyRecord]:
     """Each record, a table's named as its table is named now, which a rename since the policy was set changed; a
-    table's whose table is gone governs nothing and is left out (``table_claims.names_now``)."""
-    store = table_claims.claim_store(settings)
-    named = (_with_current_name(store, record) for record in records)
+    table's whose table is gone governs nothing and is left out (``table_claims.names_now``). One read of the database
+    for every table's record. Blocking."""
+    tables = [record for record in records if record.kind == "table" and record.location]
+    names = table_claims.names_now(database, [table_claims.TableRecord(location=record.location or "", uuid=str(record.uuid)) for record in tables])
+    renamed = {id(record): name for record, name in zip(tables, names, strict=True)}
+    named = (record if record.kind != "table" else _with_name(record, renamed.get(id(record))) for record in records)
     return [record for record in named if record is not None]
 
 
-def _with_current_name(store: ClaimStore, record: PolicyRecord) -> PolicyRecord | None:
-    """A table record with ``id`` its table's name now (:func:`table_claims.current_name`), ``None`` when that table is
-    gone; any other record as kept. A namespace is never renamed, and a project's id is its own."""
-    if record.kind != "table":
-        return record
-    name = table_claims.current_name(store, record.location, str(record.uuid)) if record.location else None
+def _with_name(record: PolicyRecord, name: str | None) -> PolicyRecord | None:
+    """A table's record with ``id`` the name its table holds now, ``None`` when that table is gone."""
     return None if name is None else record.model_copy(update={"id": name})
 
 
@@ -413,7 +410,7 @@ async def list_project_policies(*, id: str, context: AuthzContextDep, database: 
     warehouse_ids = sorted({r.id for r in mine})
     async with database.reading() as session:
         records = await kept_policies.list_every_policy(session)
-    named = await run_in_threadpool(_named_now, context.settings, records)
+    named = await run_in_threadpool(_named_now, database, records)
     scoped = [r for r in named if _scoped_to_project(r, warehouse_ids=frozenset(warehouse_ids), project=project)]
     scoped.sort(key=lambda r: (r.kind, r.id))
     log.info("maintenance_policies_listed", extra={"project": project, "policies": len(scoped), "buckets": len(buckets), "warehouses": len(warehouse_ids)})

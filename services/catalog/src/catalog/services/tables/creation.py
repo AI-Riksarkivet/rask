@@ -6,6 +6,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
+from functools import partial
 
 import lance
 import pyarrow as pa
@@ -17,6 +18,7 @@ from lance_namespace import (
     DropTableRequest,
     InternalError,
     InvalidInputError,
+    InvalidTableStateError,
     LanceNamespace,
     NamespaceExistsRequest,
     NamespaceNotFoundError,
@@ -24,7 +26,7 @@ from lance_namespace import (
     TableAlreadyExistsError,
     TableNotFoundError,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import encoding, native, primary_keys, provenance_guard
 from catalog.core.config import shared_lance_session
@@ -33,13 +35,17 @@ from catalog.core.modes import CreateMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.provenance_stamp import declare_dataset_id
 from catalog.core.table_objects import RESERVED_MARKER, dataset_fs, delete_table_object, holds_a_version
-from catalog.services import commit_authors, committed_files, contracts, table_bases, table_claims
+from catalog.services import commit_authors, committed_files, contracts, table_bases, table_claims, table_rows
+from catalog.services.object_uuids import UnidentifiedObjectError
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.features import CREATE_FILE_VERSION, CREATE_FORMAT, manifest_base_path_refs
 from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, commit_records, file_identities, location_claims
+from lakehouse.records import base_registry, commit_records, file_identities
+from lakehouse.records import table_rows as lakehouse_rows
 from lakehouse.storage.errors import store_call
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import s3_object
@@ -218,18 +224,19 @@ def declare_table(
     table_uuid: str | None = None,
     before_register: Callable[[str, str], None] | None = None,
     after_register: Callable[[], None] | None = None,
-) -> str:
-    """Declare ``segments`` at ``<root>/<table uuid>``, where a table the catalog makes lives, and answer that location ([[LH-520]]).
+) -> Declared:
+    """Declare ``segments`` at ``<root>/<table uuid>``, where a table the catalog makes lives, and answer that location and
+    the step its row owes this request ([[LH-520]]).
 
     The `dir` catalog's own DeclareTable steps (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md:132-149`)
     with the catalog choosing the location, as the spec leaves it to (`lance_docs/ns_catalog/spec.yaml:3831-3835`). The
     backend's DeclareTable puts the name in the path (`<hash>_<object_id>`) and refuses any other location (measured on
     pylance 13.0.0), so ADR 0173 §5 takes the steps here, in this order:
 
-    1. the table's uuid is minted (``table_uuid``, when the caller minted it) and its location's claim taken under it,
-       before any backend call, so the location is this table's before anything resolves to it;
+    1. the table's uuid is minted (``table_uuid``, when the caller minted it) and its row claims the location, owing the
+       create to this request, before any backend call, so the location is this table's before anything resolves to it;
     2. ``before_register`` is handed the uuid and the location: a governed door writes the table's grants there, so they stand before the
-       table does ([[LH-588]]) and the claim already records the uuid they are held by, which keeps the drift repair
+       table does ([[LH-588]]) and its row already records the uuid they are held by, which keeps the drift repair
        from revoking them while the table is being written;
     3. the `.lance-reserved` marker is written at the location;
     4. the ``__manifest`` row is recorded through RegisterTable's relative location. Measured on pylance 13.0.0, such a
@@ -239,8 +246,12 @@ def declare_table(
        reading made once the row stands is one no drop and re-create of the namespace can follow: a namespace holding a
        row is not dropped without it.
 
-    A failure after the claim removes the row when it was recorded, removes the marker and releases the claim; what
-    ``before_register`` wrote is its caller's to take back. ``claims`` is ``None`` for a caller outside governance (a test building a fixture), which takes no claim.
+    The create stays owed on the row until the caller settles it (:func:`catalog.services.table_claims.settle`), once
+    what it does with the declaration is done; a request that stops before then leaves it to the catalog, which clears
+    it while the name resolves to the location and otherwise takes the declaration back. A failure here removes the
+    ``__manifest`` row when it was recorded, removes the marker and ends the table's row; what ``before_register`` wrote
+    is its caller's to take back. ``claims`` is ``None`` for a caller outside governance (a test building a fixture),
+    which claims nothing.
 
     Raises:
         InvalidInputError: ``segments`` names a table outside every namespace: the `dir` backend resolves a root-level
@@ -253,10 +264,11 @@ def declare_table(
         raise InvalidInputError(f"table {segments!r} names no namespace; a table the catalog makes lives in one")
     minted = table_uuid or str(uuid.uuid4())
     location = f"{root.rstrip('/')}/{minted}"
+    owed: table_claims.Marked | None = None
     if claims is not None:
         try:
-            table_claims.claim_new_table(ns, claims, location, table=holder, segments=segments, table_uuid=minted)
-        except location_claims.LocationHeldError:
+            owed = table_claims.claim(claims.database, location, table_uuid=minted, table=holder, laid_out=True, step="create")
+        except table_rows.LocationHeldError:
             raise ConcurrentModificationError(f"the location minted for table {holder} is held by another table; retry to be given another") from None
     recorded = False
     try:
@@ -269,14 +281,15 @@ def declare_table(
             after_register()
     except Exception as exc:
         if recorded and not _row_removed(ns, segments):
-            # The row stands, so its marker and claim stay with it: a table never stands at a location no claim holds.
+            # The ``__manifest`` row stands, so its marker and the table's row stay with it: a table never stands at a
+            # location no row holds. The create stays owed, for the catalog to settle on what ``__manifest`` shows.
             # A retry would meet it as already there, so the answer names it and its remedy.
             name = "$".join(segments)
             raise PartiallyAppliedError(
                 f"the table {name} was recorded, its declaration was then refused ({exc}), and its row could not be removed",
                 extensions={"table": name, "recorded": True, "remedy": "drop it before retrying"},
             ) from exc
-        _unreserve(location, so, claims=claims, holder=holder)
+        _unreserve(location, so, claims=claims, owed=owed, holder=holder)
         # The `dir` backend keeps namespaces and tables in one object-id space and arbitrates the add by
         # put-if-not-exists, so a namespace at the id surfaces as the add's conflict: a TableAlreadyExists on a local
         # root, a ConcurrentModification (14) on the e2e-stack lane's store (run 39029359505). Neither a retry nor a
@@ -284,7 +297,7 @@ def declare_table(
         if isinstance(exc, TableAlreadyExistsError | ConcurrentModificationError) and _namespace_holds(ns, segments):
             raise TableAlreadyExistsError(f"a namespace already holds the id {'$'.join(segments)}; a table cannot be created there") from exc
         raise
-    return _described_location(ns, segments, fallback=location)
+    return Declared(location=_described_location(ns, segments, fallback=location), owed=owed)
 
 
 def _row_removed(ns: LanceNamespace, segments: list[str]) -> bool:
@@ -301,9 +314,9 @@ def stands_at(ns: LanceNamespace, segments: list[str], location: str) -> bool:
     """Whether a table stands under ``segments`` at ``location``: the backend describes the name there, declared or
     written. A describe that fails otherwise than with the name or its namespace absent answers that one may stand.
 
-    For a door judging its own failed write, where :func:`table_claims.holder_stands` judges a claim: the write's
-    rollback has released the claim, so there is no claim to judge, no trash keeps a table that was never written, and an
-    unreadable answer is read on the side that keeps the table's grants.
+    For a door judging its own failed write: the write's rollback has ended the table's row, so there is no row to judge,
+    no trash keeps a table that was never written, and an unreadable answer is read on the side that keeps the table's
+    grants.
     """
     try:
         found = existing_location(ns, segments)
@@ -345,12 +358,13 @@ def _reserve(location: str, so: StorageOptions) -> None:
         pass
 
 
-def _unreserve(location: str, so: StorageOptions, *, claims: location_claims.ClaimStore | None, holder: str) -> None:
-    """Undo a declaration that failed after its claim: the marker goes, then the claim. Logged, never raised over the failure."""
+def _unreserve(location: str, so: StorageOptions, *, claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, holder: str) -> None:
+    """Undo a declaration that failed after its claim: the marker goes, then the table's row. Logged, never raised over
+    the failure; a row left standing owes its create, which the catalog then ends."""
     try:
         delete_table_object(location, so, RESERVED_MARKER)
-        if claims is not None:
-            location_claims.release(claims, location, holder)
+        if claims is not None and owed is not None:
+            table_claims.end(claims.database, owed)
     except Exception as exc:  # noqa: BLE001 — the declaration's own failure is what the caller is told
         log.error("declared_location_not_released", extra={"table": holder, "location": location, "error": str(exc)[:300]})
 
@@ -365,6 +379,16 @@ def _described_location(ns: LanceNamespace, segments: list[str], *, fallback: st
         log.warning("declared_location_unresolved", extra={"table": segments, "error": str(exc)[:300]})
         return fallback
     return str(described.location or fallback)
+
+
+class Declared(BaseModel):
+    """A declaration: where the table lives, and the create its row owes the declaring request (``None`` for a caller
+    outside governance, which claims nothing)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    location: str
+    owed: table_claims.Marked | None = None
 
 
 class CreatedTable(BaseModel):
@@ -435,10 +459,11 @@ def create_table(
     catalog's word on which foreign bases the table may declare, written BEFORE the manifest and removed
     again when the write fails. Required and never defaulted — the governed door passes the control root;
     ``None`` is an explicit choice for a caller outside governance (a test building a fixture), which
-    leaves the table with no record at all. The table's location claim, which carries its uuid ([[LH-519]],
-    ADR 0173 §6), lives beside the record: a table this call declares is given the uuid its location is named
-    after, and one an earlier request declared keeps the uuid its declaration's claim records. ``holder`` is the
-    table's canonical id, required whenever ``registry`` is given.
+    leaves the table with no record at all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is
+    read from ``claims``: a table this call declares is given the uuid its location is named after, and one an earlier
+    request declared keeps the uuid its row records. The create stays owed on the row through the first write and is
+    settled once it lands; a failed first write ends the row with the name it drops. ``holder`` is the table's canonical
+    id, required whenever ``registry`` is given.
 
     ``transaction_properties`` ride the commit that writes the data (the run a governed create names).
     ``recorded_author`` is the caller the door authorized the write for, recorded as its author once it lands (ADR 0187);
@@ -447,7 +472,7 @@ def create_table(
     ``overwriting`` is the table an ``Overwrite`` asked ``can_drop`` on, as its door resolved it ([[LH-530]]): the write
     lands at that location once the name still resolves there.
 
-    ``before_commit`` is handed the uuid and location of the table about to be written, once its location's claim holds it and before
+    ``before_commit`` is handed the uuid and location of the table about to be written, once its row holds the location and before
     the data's commit: a governed create records there what the commit declares it read ([[LH-541]]). A failure in it
     fails the create as a failed write does.
 
@@ -460,6 +485,8 @@ def create_table(
     """
     if registry is not None and not holder:
         raise ValueError("a governed create names the table that holds its location and data directories")
+    if registry is not None and claims is None:
+        raise ValueError("a governed create reads the table's row")
     external_blob_bases = external_blob_bases or []
     normalized = CreateMode.parse(mode)
     existing = overwriting.location if overwriting is not None else existing_location(ns, segments)
@@ -467,36 +494,25 @@ def create_table(
 
     if existing is not None and not only_declared:  # a written, readable table already lives here
         if normalized is CreateMode.OVERWRITE:
-            # A new version of the same table, so the table's provenance rides onto it ([[LH-242]]).
-            # Disarmed first ([[LH-245]]): an overwrite carries the table's config forward, keys included.
-            if overwriting is not None:
-                # Lance commits the disarm and the overwrite itself, so both wait out another commit's turn here ([[LH-259]]).
-                overwriting.wait_for_turn(None)
-            opened = (
-                overwriting.open_unchecked(so)
-                if overwriting is not None
-                else open_dataset(existing, storage_options=so.in_clear(), session=shared_lance_session())
-            )
-            current = disarm_commit_path_cleanup(opened, segments)
-            # The table's key, not the payload's: a key is fixed once set (`lance_docs/lance/format/table/index.md:87`).
-            primary_keys.refuse_repeats_within(table, primary_keys.key_columns(current.lance_schema), door="create")
-            kept = provenance_guard.keep_provenance(current.schema, table)
-            if overwriting is not None:
-                # An Overwrite is a new version of the same table, so it keeps what the table's contract names (ADR 0212).
-                contracts.require_kept(overwriting.contract(), current.schema, kept.schema, door="create")
-            _before_commit(before_commit, existing, registry, file_commit=file_commit)
-            dataset = _write_blob(
-                kept,
+            return _overwrite(
+                table,
                 existing,
-                so,
-                mode="overwrite",
-                external_blob_bases=external_blob_bases,
-                data_bases=registered_data_bases(data_bases, current) if data_bases else None,
-                properties=properties,
-                transaction_properties=transaction_properties,
+                so=so,
+                segments=segments,
+                writing=_Overwriting(
+                    claims=claims,
+                    overwriting=overwriting,
+                    holder=holder,
+                    registry=registry,
+                    external_blob_bases=external_blob_bases,
+                    data_bases=data_bases,
+                    properties=properties,
+                    transaction_properties=transaction_properties,
+                    recorded_author=recorded_author,
+                    before_commit=before_commit,
+                    file_commit=file_commit,
+                ),
             )
-            _record_written(registry, existing, so, written=dataset, author=recorded_author)
-            return CreatedTable(response=CreateTableResponse(location=existing, version=dataset.version), committed=True)
         if normalized is CreateMode.EXIST_OK:  # keep it untouched, just report its current version
             return CreatedTable(response=_kept_at(existing, so), committed=False)
         # A written table under `Create` is the create's conflict, whatever the payload holds: the spec's 409 comes
@@ -508,12 +524,11 @@ def create_table(
     if existing is not None and only_declared:  # declared, no data yet → write into it (all modes)
         if overwriting is not None:
             overwriting.require_held()
-        if claims is not None:
-            table_claims.take(ns, claims, existing, table=holder, segments=segments)
+        owed = table_claims.take_declared(claims.database, existing, table=holder) if claims is not None else None
         return CreatedTable(
             response=_write_blob_into(
                 ns,
-                _named_by_its_uuid(table, existing, registry),
+                _named_by_its_uuid(table, owed),
                 location=existing,
                 so=so,
                 segments=segments,
@@ -521,7 +536,8 @@ def create_table(
                 external_blob_bases=external_blob_bases,
                 data_bases=data_bases,
                 registry=registry,
-                holder=holder,
+                claims=claims,
+                owed=owed,
                 transaction_properties=transaction_properties,
                 recorded_author=recorded_author,
                 before_commit=before_commit,
@@ -530,7 +546,7 @@ def create_table(
             committed=True,
         )
 
-    location = declare_table(
+    declared = declare_table(
         ns,
         so,
         segments,
@@ -543,15 +559,16 @@ def create_table(
     return CreatedTable(
         response=_write_blob_into(
             ns,
-            _named_by_its_uuid(table, location, registry),
-            location=location,
+            _named_by_its_uuid(table, declared.owed),
+            location=declared.location,
             so=so,
             segments=segments,
             properties=properties,
             external_blob_bases=external_blob_bases,
             data_bases=data_bases,
             registry=registry,
-            holder=holder,
+            claims=claims,
+            owed=declared.owed,
             transaction_properties=transaction_properties,
             recorded_author=recorded_author,
             before_commit=before_commit,
@@ -561,19 +578,84 @@ def create_table(
     )
 
 
-def _before_commit(
-    hook: Callable[[str, str], None] | None, location: str, registry: base_registry.BaseRegistry | None, *, file_commit: table_claims.CommitFiler | None
-) -> None:
-    """Hand ``hook`` the uuid the claim at ``location`` records and the location, then file, through ``file_commit`` when
-    the create was given one, that a commit is about to be made there (:func:`table_claims.commit_filer`, [[XC-204]]);
-    nothing for a caller outside governance, whose table holds no claim.
+class _Overwriting(BaseModel):
+    """What an Overwrite of a written table writes with, as :func:`create_table` was handed it."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    claims: SkipValidation[table_claims.TableClaims | None]
+    overwriting: SkipValidation[table_claims.DoorTable | None]
+    holder: str
+    registry: SkipValidation[base_registry.BaseRegistry | None]
+    external_blob_bases: list[str]
+    data_bases: list[str] | None
+    properties: dict[str, str] | None
+    transaction_properties: dict[str, str] | None
+    recorded_author: str | None
+    before_commit: SkipValidation[Callable[[str, str], None] | None]
+    file_commit: SkipValidation[table_claims.CommitFiler | None]
+
+
+def _overwrite(table: pa.Table, existing: str, *, so: StorageOptions, segments: list[str], writing: _Overwriting) -> CreatedTable:
+    """Write ``table`` as a new version of the written table at ``existing``, keeping its provenance ([[LH-242]])."""
+    overwriting = writing.overwriting
+    # Disarmed first ([[LH-245]]): an overwrite carries the table's config forward, keys included.
+    if overwriting is not None:
+        # Lance commits the disarm and the overwrite itself, so both wait out another commit's turn here ([[LH-259]]).
+        overwriting.wait_for_turn(None)
+    opened = (
+        overwriting.open_unchecked(so) if overwriting is not None else open_dataset(existing, storage_options=so.in_clear(), session=shared_lance_session())
+    )
+    current = disarm_commit_path_cleanup(opened, segments)
+    # The table's key, not the payload's: a key is fixed once set (`lance_docs/lance/format/table/index.md:87`).
+    primary_keys.refuse_repeats_within(table, primary_keys.key_columns(current.lance_schema), door="create")
+    kept = provenance_guard.keep_provenance(current.schema, table)
+    if overwriting is not None:
+        # An Overwrite is a new version of the same table, so it keeps what the table's contract names (ADR 0212).
+        contracts.require_kept(overwriting.contract(), current.schema, kept.schema, door="create")
+    table_uuid = _uuid_held_at(writing.claims, existing, overwriting=overwriting, table=writing.holder)
+    _before_commit(writing.before_commit, existing, table_uuid, file_commit=writing.file_commit)
+    dataset = _write_blob(
+        kept,
+        existing,
+        so,
+        mode="overwrite",
+        external_blob_bases=writing.external_blob_bases,
+        data_bases=registered_data_bases(writing.data_bases, current) if writing.data_bases else None,
+        properties=writing.properties,
+        transaction_properties=writing.transaction_properties,
+    )
+    _record_written(writing.registry, existing, so, written=dataset, author=writing.recorded_author, table_uuid=table_uuid)
+    return CreatedTable(response=CreateTableResponse(location=existing, version=dataset.version), committed=True)
+
+
+def _uuid_held_at(claims: table_claims.TableClaims | None, location: str, *, overwriting: table_claims.DoorTable | None, table: str) -> str | None:
+    """The uuid of the written table an Overwrite writes at ``location``: the one its door resolved, else the one its
+    row records; ``None`` for a caller outside governance.
+
+    Raises:
+        UnidentifiedObjectError: No row holds the location, which no door leaves.
+    """
+    if overwriting is not None:
+        return overwriting.resolved.require_uuid()
+    if claims is None:
+        return None
+    held = claims.database.read_blocking(partial(lakehouse_rows.at_path, location=location))
+    if held is None:
+        raise UnidentifiedObjectError("table", table.split(CATALOG_DELIMITER), location=location)
+    return held.uuid
+
+
+def _before_commit(hook: Callable[[str, str], None] | None, location: str, table_uuid: str | None, *, file_commit: table_claims.CommitFiler | None) -> None:
+    """Hand ``hook`` the uuid ``table_uuid`` and the location, then file, through ``file_commit`` when the create was given
+    one, that a commit is about to be made there (:func:`table_claims.commit_filer`, [[XC-204]]); nothing for a caller
+    outside governance, whose table has no row.
 
     Raises:
         ServiceUnavailableError: The store refused the entry, so the write is not made.
     """
-    if registry is None or (hook is None and file_commit is None):
+    if table_uuid is None:
         return
-    table_uuid = _claimed_uuid(registry, location)
     # The hook first: what it declares is at least as old as the entry filed after it.
     if hook is not None:
         hook(table_uuid, location)
@@ -581,43 +663,24 @@ def _before_commit(
         file_commit(table_uuid, location=location)
 
 
-def _claimed_uuid(registry: base_registry.BaseRegistry, location: str) -> str:
-    """The uuid the claim at ``location`` records: the table a governed create is about to write there.
-
-    Raises:
-        InternalError: The location holds no claim recording a uuid, which a governed create always takes first.
-    """
-    claim = location_claims.read(_claim_store(registry), location)
-    if claim is None or claim.claim.uuid is None:
-        raise InternalError(f"the table about to be written at {location} holds no claim recording its uuid")
-    return claim.claim.uuid
-
-
-def _record_written(registry: base_registry.BaseRegistry | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None) -> None:
-    """Record what the create door's write added ([[LH-419]]) and the author it was made for (ADR 0187), under the uuid the
-    location's claim records; nothing for a caller outside governance. ``write_dataset`` writes and commits in one call, so
-    both are recorded once it lands (:func:`committed_files.record_landed`, :func:`commit_authors.record_landed`)."""
-    if registry is None:
+def _record_written(
+    registry: base_registry.BaseRegistry | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None, table_uuid: str | None
+) -> None:
+    """Record what the create door's write added ([[LH-419]]) and the author it was made for (ADR 0187), under the table's
+    uuid; nothing for a caller outside governance. ``write_dataset`` writes and commits in one call, so both are recorded
+    once it lands (:func:`committed_files.record_landed`, :func:`commit_authors.record_landed`)."""
+    if registry is None or table_uuid is None:
         return
-    uuids: list[str] = []
-
-    def table_uuid() -> str:
-        if not uuids:
-            claim = location_claims.read(_claim_store(registry), location)
-            if claim is None or claim.claim.uuid is None:
-                raise InternalError(f"the table written at {location} holds no claim recording its uuid")
-            uuids.append(claim.claim.uuid)
-        return uuids[0]
 
     def record_files(committed: file_identities.CommittedFiles) -> None:
-        file_identities.record(registry.control_root, registry.storage_options, table_uuid(), committed=committed)
+        file_identities.record(registry.control_root, registry.storage_options, table_uuid, committed=committed)
 
     def record_author(transaction_uuid: str, version: int) -> None:
         if author is not None:
             commit_records.record_author(
                 registry.control_root,
                 registry.storage_options,
-                table_uuid(),
+                table_uuid,
                 transaction_uuid=transaction_uuid,
                 version=version,
                 ref="",
@@ -630,23 +693,16 @@ def _record_written(registry: base_registry.BaseRegistry | None, location: str, 
         commit_authors.record_landed(record_author, transaction, version=int(written.version), table_location=location)
 
 
-def _named_by_its_uuid(table: pa.Table, location: str, registry: base_registry.BaseRegistry | None) -> pa.Table:
-    """``table`` with ``lineage.dataset_id`` naming the uuid its location's claim records (ADR 0173 §10), for a table this
-    create brings into being; an Overwrite keeps the table's own (:func:`provenance_guard.keep_provenance`).
+def _named_by_its_uuid(table: pa.Table, owed: table_claims.Marked | None) -> pa.Table:
+    """``table`` with ``lineage.dataset_id`` naming the uuid of the row ``owed`` is the create step on (ADR 0173 §10), for
+    a table this create brings into being; an Overwrite keeps the table's own (:func:`provenance_guard.keep_provenance`).
 
     The uuid, not the name: a name can be given up and taken by another table, so a file stamped with one names whichever
-    table holds it today. A governed create claims the location before writing, so the claim is there to read; ``None``
-    for ``registry``, a caller outside governance, stamps nothing.
+    table holds it today. ``None``, a caller outside governance, stamps nothing.
     """
-    if registry is None:
+    if owed is None:
         return table
-    claim = location_claims.read(_claim_store(registry), location)
-    return declare_dataset_id(table, claim.claim.uuid if claim is not None else None)
-
-
-def _claim_store(registry: base_registry.BaseRegistry) -> location_claims.ClaimStore:
-    """The location claims beside ``registry``'s base records, on the same control root and credential."""
-    return location_claims.ClaimStore(control_root=registry.control_root, storage_options=registry.storage_options)
+    return declare_dataset_id(table, owed.row.uuid)
 
 
 def _write_blob_into(
@@ -660,7 +716,8 @@ def _write_blob_into(
     external_blob_bases: list[str],
     data_bases: list[str] | None = None,
     registry: base_registry.BaseRegistry | None,
-    holder: str = "",
+    claims: table_claims.TableClaims | None,
+    owed: table_claims.Marked | None,
     transaction_properties: dict[str, str] | None = None,
     recorded_author: str | None = None,
     before_commit: Callable[[str, str], None] | None = None,
@@ -675,32 +732,30 @@ def _write_blob_into(
     declaring a base its record lacks. A failed write releases exactly what it claimed; a record that
     outlived its write would vouch for a base no manifest names.
 
-    EACH DATA DIRECTORY IS CLAIMED FOR THE TABLE FIRST OF ALL ([[LH-252]]), put-if-not-exists, under the uuid its
-    location's claim records ([[LH-575]]), so no other table — a registration declaring the same directory, under this
-    name or any other — can be admitted to it while this one exists.
+    EACH DATA DIRECTORY IS CLAIMED FOR THE TABLE FIRST OF ALL ([[LH-252]]), as a row of its own under the table's uuid
+    ([[LH-575]]), so no other table — a registration declaring the same directory, under this name or any other — can be
+    admitted to it while this one exists.
 
-    The location's own claim is :func:`create_table`'s, taken before this write ([[LH-519]]); a failed write
-    releases it with the table it drops.
+    The table's row is :func:`create_table`'s, owing this write ``owed`` ([[LH-519]]): a write that lands settles it, and
+    a failed write ends it with the name it drops.
 
     A WRITE THAT LOSES THE TABLE TO ANOTHER WRITE OF IT UNDOES NOTHING THAT WRITE MADE. Every create of a declared table
     writes into its one location (a client's retry of a create whose first try is still running meets the declaration
     and writes into it), and Lance's create commit lets one of them land. The loser finds the location holding a
-    version under the claim both hold, so the name, the claim and the base record are the written table's, and the
-    caller's grants with them; only the data directories this write minted are released, and the answer is the
-    spec's 409 for a table that exists, which an ExistOk caller answers as the table kept.
+    version under the row both write for, so the name, the row and the base record are the written table's, and the
+    caller's grants with them; only the data directories this write minted are released, the create is settled, and
+    the answer is the spec's 409 for a table that exists, which an ExistOk caller answers as the table kept.
     """
     claim: base_registry.BaseClaim | None = None
     directories: list[str] = []
-    claimed_uuid: str | None = None
+    table_uuid = owed.row.uuid if owed is not None else None
     try:
         # ONE DIRECTORY PER TABLE under each approved base ([[LH-252]]), minted here because the record
         # below and the manifest must name the same path.
         own_bases = table_data_bases(data_bases or [], uuid.uuid4().hex)
         if registry is not None:
             entries = table_bases.create_entries(external_blob_bases, [(base.path, base.name) for base in own_bases])
-            claimed_uuid = _claimed_uuid(registry, location)
-            claimant = location_claims.DirectoryClaimant(uuid=claimed_uuid, root=location, table=holder, segments=segments)
-            directories = base_registry.claim_data_directories(registry, entries, claimant)
+            directories = _claim_directories(claims, owed, entries)
             claim = base_registry.claim_bases(registry, location, entries)
         # STAMPED ON THE TABLE, not only on the manifest row and the reply. The spec's "properties at create" was true of
         # `declare_table` and of the response echo and false of the Lance file, so a client that created with
@@ -710,7 +765,7 @@ def _write_blob_into(
         # winning, as `update_schema_metadata` merges.
         if properties:
             table = table.replace_schema_metadata({**(table.schema.metadata or {}), **{key.encode(): value.encode() for key, value in properties.items()}})
-        _before_commit(before_commit, location, registry, file_commit=file_commit)
+        _before_commit(before_commit, location, table_uuid, file_commit=file_commit)
         dataset = _write_blob(
             table,
             location,
@@ -724,22 +779,38 @@ def _write_blob_into(
     except BaseException as exc:
         if isinstance(exc, TableAlreadyExistsError) and holds_a_version(location, so):
             if registry is not None:
-                _release_what_only_this_write_took(registry, location=location, claim=claim, directories=directories, claimed_uuid=claimed_uuid)
+                _release_what_only_this_write_took(registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
+            if claims is not None:
+                settle_the_create(claims.database, owed)
             raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}") from exc
         # A Rust PANIC is a pyo3 `PanicException`, which derives from BaseException, so `except Exception` would skip
         # the rollback and leave the name declared with no dataset behind it ([[LH-302]]).
-        # A failed drop leaves the name declared with no dataset behind it: logged as the release below is, while the write
-        # error stays what the caller is told. A name nothing is declared under has nothing to roll back.
-        _drop_the_declared_name(ns, segments, location=location)
-        if registry is not None:
-            _release_what_the_write_took(registry, location=location, claim=claim, directories=directories, claimed_uuid=claimed_uuid, holder=holder)
+        _roll_back_the_write(ns, segments, registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
         if isinstance(exc, Exception | KeyboardInterrupt | SystemExit | GeneratorExit):
             if isinstance(exc, OSError) and _UNSUPPORTED_TYPE_MARKER in str(exc):
                 raise InvalidInputError(f"the table's schema holds a type Lance does not store: {clean_lance_message(str(exc))}") from exc
             raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
-    _record_written(registry, location, so, written=dataset, author=recorded_author)
+    _record_written(registry, location, so, written=dataset, author=recorded_author, table_uuid=table_uuid)
+    if claims is not None:
+        settle_the_create(claims.database, owed)
     return CreateTableResponse(location=location, version=dataset.version)
+
+
+def _claim_directories(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, entries: list[base_registry.RecordedBase]) -> list[str]:
+    """Claim the data directories among ``entries`` for the table ``owed`` is the create of; the directories claimed.
+
+    Raises:
+        InvalidTableStateError: Another table's location contains one, or lies beneath one.
+    """
+    if claims is None or owed is None:
+        return []
+    minted = [entry.path for entry in entries if entry.role is base_registry.BaseRole.DATA]
+    try:
+        table_claims.add_directories(claims.database, owed, minted)
+    except table_rows.LocationHeldError as held:
+        raise InvalidTableStateError(f"a data directory minted for table {owed.row.name} overlaps the location of table {held.holder}") from None
+    return minted
 
 
 def _drop_the_declared_name(ns: LanceNamespace, segments: list[str], *, location: str) -> None:
@@ -751,22 +822,67 @@ def _drop_the_declared_name(ns: LanceNamespace, segments: list[str], *, location
         log.error("create_rollback_drop_failed", extra={"table": "$".join(segments), "location": location, "error": str(drop_exc)[:300]})
 
 
-def _release_what_the_write_took(
-    registry: base_registry.BaseRegistry,
+def settle_the_create(database: Database, owed: table_claims.Marked | None) -> None:
+    """Clear the create ``owed`` on a table's row once its door is done with it; nothing for a caller outside governance.
+    Logged, never raised: the table is declared or written, and the catalog clears a create left owed while the name
+    resolves to its location."""
+    if owed is None:
+        return
+    try:
+        settled = table_claims.settle(database, owed)
+    except Exception as exc:  # noqa: BLE001 — what the door did stands, and its answer is what the caller is told
+        log.warning("create_left_owed", extra={"table": owed.row.name, "error": str(exc)[:300]})
+        return
+    if not settled:
+        log.warning("create_settled_by_the_catalog", extra={"table": owed.row.name})
+
+
+def _roll_back_the_write(  # noqa: PLR0913 — what the failed write took, each released on its own
+    ns: LanceNamespace,
+    segments: list[str],
+    registry: base_registry.BaseRegistry | None,
     *,
     location: str,
     claim: base_registry.BaseClaim | None,
     directories: list[str],
-    claimed_uuid: str | None,
-    holder: str,
+    claims: table_claims.TableClaims | None,
+    owed: table_claims.Marked | None,
 ) -> None:
-    """Release the base record, data directories and location claim a failed first write took, logging a release that fails."""
+    """Undo a failed first write: its row ended first, then the name it declared dropped and its base record released. A
+    row the catalog settled meanwhile is the declared table's, which keeps its name, and only what this write minted is
+    released. A failed drop leaves the name declared with no dataset behind it: logged as each release is, while the
+    write error stays what the caller is told."""
+    if _end_the_row(claims, owed, location=location):
+        _drop_the_declared_name(ns, segments, location=location)
+        if registry is not None:
+            _release_the_base_record(registry, location=location, claim=claim)
+    elif registry is not None:
+        _release_what_only_this_write_took(registry, location=location, claim=claim, directories=directories, claims=claims, owed=owed)
+
+
+def _end_the_row(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, *, location: str) -> bool:
+    """End the row a failed first write owes its create on, its data directories with it; whether the name is this write's
+    to drop. It is not where the catalog settled the create meanwhile: the row is then the declared table's. Where the
+    database does not answer it is, and a row left standing owes a create whose name no longer resolves, which the
+    catalog ends."""
+    if claims is None or owed is None:
+        return True
     try:
-        if claim is not None:
-            base_registry.release_claim(registry, claim)
-        if claimed_uuid is not None:
-            base_registry.release_data_directories(registry, directories, uuid=claimed_uuid)
-        location_claims.release(_claim_store(registry), location, holder, uuid=claimed_uuid)
+        ended = table_claims.end(claims.database, owed)
+    except Exception as exc:  # noqa: BLE001 — the write error is what the caller is told
+        log.error("create_row_end_failed", extra={"location": location, "error": str(exc)[:300]})
+        return True
+    if not ended:
+        log.error("create_settled_by_the_catalog", extra={"table": owed.row.name, "location": location})
+    return ended
+
+
+def _release_the_base_record(registry: base_registry.BaseRegistry, *, location: str, claim: base_registry.BaseClaim | None) -> None:
+    """Release the base record a failed first write took, logging a release that fails."""
+    if claim is None:
+        return
+    try:
+        base_registry.release_claim(registry, claim)
     except Exception as release_exc:  # noqa: BLE001 — the write error is what the caller is told
         log.error("create_base_record_release_failed", extra={"location": location, "error": str(release_exc)[:300]})
 
@@ -777,17 +893,18 @@ def _release_what_only_this_write_took(
     location: str,
     claim: base_registry.BaseClaim | None,
     directories: list[str],
-    claimed_uuid: str | None,
+    claims: table_claims.TableClaims | None,
+    owed: table_claims.Marked | None,
 ) -> None:
-    """Release the data directories a first write minted and lost to another write of the table, with their entries in
-    the location's base record; the record and the location's claim are the written table's. Logged, never raised over
-    the conflict the caller is told."""
+    """Release the data directories a first write minted for a table it did not write, with their entries in the
+    location's base record: the record and the row are the table's, written by another write or settled declared by the
+    catalog. Logged, never raised over the error the caller is told."""
     try:
         if claim is not None:
             minted = [entry for entry in claim.added if entry.role is base_registry.BaseRole.DATA and entry.path in directories]
             base_registry.release_claim(registry, base_registry.BaseClaim(location=claim.location, created=False, added=minted))
-        if claimed_uuid is not None:
-            base_registry.release_data_directories(registry, directories, uuid=claimed_uuid)
+        if claims is not None and owed is not None:
+            table_claims.remove_directories(claims.database, owed, directories)
     except Exception as release_exc:  # noqa: BLE001 — the conflict is what the caller is told
         log.error("create_lost_write_release_failed", extra={"location": location, "error": str(release_exc)[:300]})
 

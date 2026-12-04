@@ -54,7 +54,7 @@ _RESOLVER: Any = object()
 def unnamed(monkeypatch: pytest.MonkeyPatch) -> None:
     """No object holds a name: the names are read off the catalog's own index, pinned against a real catalog by
     ``services/catalog/tests/test_the_estate_admins_access_doors_take_an_object_by_name.py``."""
-    monkeypatch.setattr(ep.object_names, "current_names", lambda _settings, _objects, **_roots: {})
+    monkeypatch.setattr(ep.object_names, "current_names", lambda _settings, _database, _objects, **_roots: {})
 
 
 def _door[R](door: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:

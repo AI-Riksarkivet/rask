@@ -21,10 +21,11 @@ from lance_namespace import (
 
 from catalog.core import native
 from catalog.core.table_objects import RESERVED_MARKER, dataset_fs
+from catalog.services import table_claims
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_in_store, normalise, store_of
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, clone_sources, data_directories, location_claims
+from lakehouse.records import base_registry, clone_sources, data_directories
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
@@ -63,7 +64,7 @@ def destroy_table(
     location: str,
     estate_roots: Sequence[str],
     table_uuid: str,
-    control: location_claims.ClaimStore,
+    claims: table_claims.TableClaims,
     before_removal: Callable[[bool], None] | None = None,
 ) -> DropTableResponse:
     """Destroy the table ``segments`` names, whose location its door resolved to ``location`` ([[LH-532]]).
@@ -88,8 +89,8 @@ def destroy_table(
     2. ``before_removal``, when given, runs once every judgement has passed, right before the row goes, and is told
        whether the location holds a ``_versions/`` tree: a door marks the table dropped there, in the statement that
        judges its protection, and files what the row's removal leaves it owing (a clone's ending). If it raises, the
-       error is raised and nothing here changed. A table marked dropped keeps its location's claim
-       (``table_claims.kept_in_trash``) until its row ends, so no register adopts bytes the purge has yet to delete.
+       error is raised and nothing here changed. A table marked dropped keeps its row, and the location with it,
+       until the purge ends it, so no register adopts bytes the purge has yet to delete.
     3. The row goes: the commit point. A deregister that answers TableNotFound found no row, and that answer is
        raised unchanged. Any other failure is judged by whether the table is still described: if it is, nothing was
        removed and the failure is raised; if it is not, the row went and its answer was lost, so the drop goes on.
@@ -103,8 +104,8 @@ def destroy_table(
     Raises:
         InvalidTableStateError: The location is not one a drop may delete, or a registered clone reads through it
             (:func:`require_no_clone_reading`); nothing changed.
-        ServiceUnavailableError: The table's base record, a data directory's claim or its tags could not be read; nothing
-            changed.
+        ServiceUnavailableError: The table's base record, the data directories its row holds or its tags could not be
+            read; nothing changed.
         TableNotFoundError: The backend holds no such table; nothing changed.
         TableBytesLeftError: The row is gone and a location holding no dataset could not be emptied, or the row removed
             named another location, whose bytes are left alone.
@@ -113,7 +114,7 @@ def destroy_table(
     holds_a_dataset = _require_destroyable(location, so, stored, spelled=spelled, estate_roots=estate_roots)
     table = CATALOG_DELIMITER.join(segments)
     require_no_clone_reading(location, so, table=table)
-    directories = _data_directories_of(control, location, table, uuid=table_uuid)
+    directories = _data_directories_of(claims, location, table, uuid=table_uuid)
     if before_removal is not None:
         before_removal(holds_a_dataset)
     removed = _deregister_row(ns, segments, table=table, location=location)
@@ -143,16 +144,16 @@ def _deregister_row(ns: LanceNamespace, segments: list[str], *, table: str, loca
         return None
 
 
-def _data_directories_of(control: location_claims.ClaimStore, location: str, table: str, *, uuid: str) -> list[base_registry.RecordedBase]:
+def _data_directories_of(claims: table_claims.TableClaims, location: str, table: str, *, uuid: str) -> list[base_registry.RecordedBase]:
     """The data directories a drop of ``table`` (the table ``uuid``) at ``location`` deletes with its root, read before
     anything changes.
 
     Raises:
-        ServiceUnavailableError: The base record or a directory's claim could not be read.
+        ServiceUnavailableError: The base record could not be read, or the catalog's database did not answer.
     """
-    registry = base_registry.BaseRegistry(control_root=control.control_root, storage_options=control.storage_options)
+    registry = base_registry.BaseRegistry(control_root=claims.control_root, storage_options=claims.storage_options)
     try:
-        return data_directories.directories_to_end(registry, location, uuid=uuid)
+        return data_directories.directories_to_end(registry, claims.database, location, uuid=uuid)
     except (base_registry.UnreadableBaseRecordError, OSError, ValueError) as exc:
         log.error("drop_data_directories_unread", extra={"table": table, "location": location, "error": str(exc)[:300]})
         raise ServiceUnavailableError(f"the data directories of {table} could not be read, so nothing was dropped") from exc
