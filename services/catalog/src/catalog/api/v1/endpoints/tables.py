@@ -846,8 +846,8 @@ async def drop_table(
     force: RaskFlag = False,
     purge: RaskFlag = False,
 ) -> DropTableResponse:
-    """Drop the table at ``id`` via ``drop_table``, then revoke its FGA tuples and
-    emit a best-effort ``drop_table`` lineage event.
+    """Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves
+    nothing behind, and at its release where the trash keeps it or its bytes wait for the purge.
 
     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
@@ -869,7 +869,7 @@ async def drop_table(
     # pointer; the bytes stay exactly where they are) and files a trash record naming the location and
     # the deadline. This is what makes a fat-fingered drop survivable: time-travel cannot help here,
     # because `restore_table` rewinds a LIVE table and a real drop leaves no version to rewind to.
-    # `purge=true` is the explicit opt-out — a caller who means "destroy the bytes now" says so. The grace period is the
+    # `purge=true` is the explicit opt-out — a caller who means "destroy the bytes, no undrop" says so. The grace period is the
     # table's warehouse's delete profile, else the estate's (ADR 0146).
     grace = 0.0 if purge else await trash_doors.drop_grace_days(database, context.settings, segments)
     trashed = grace > 0
@@ -909,12 +909,12 @@ async def drop_table(
         # `drop_table` run). Sent BEFORE the revoke, so a revoke that fails ends the request with the marker already
         # published. Lineage admits a drop this catalog signed on that signature, never on the grants the revoke takes.
         await filing.send(dropped)
-        # Revoke the table's FGA tuples so a later table reusing this id can't inherit stale grants — but
-        # ONLY on a destructive drop. A RECOVERABLE drop (#75) leaves an object that still exists and whose
-        # owner is the one person who needs to undrop it; revoking here made undrop unreachable for exactly
-        # that caller (found by driving the deployed catalog, not by a unit test — the unit tests run FGA
-        # off). The grants die with the bytes instead: at purge, or when the sweep's expiry reclaims it.
-        if not trashed:
+        # The table's grants go here only where the drop left nothing behind. A RECOVERABLE drop (#75) leaves an
+        # object whose owner is the one person who needs to undrop it; revoking here made undrop unreachable for
+        # exactly that caller (found by driving the deployed catalog, not by a unit test — the unit tests run FGA
+        # off). A destroying drop whose bytes wait for the purge answers a transaction its caller describes on the
+        # table's own grants. Both lose them at the release, which tells each person who loses access.
+        if not trashed and response.transaction_id is None:
             await object_grants.revoke_ownership(context, obj=fga_ids.table_object(table_uuid), origin="lifecycle_delete")
         await filing.sent(owed)
     await converge.remember(200, response)

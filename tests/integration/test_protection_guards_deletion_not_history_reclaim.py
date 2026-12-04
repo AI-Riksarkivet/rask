@@ -129,7 +129,8 @@ def test_a_protected_object_refuses_each_door_that_ends_it_or_retires_its_name(
 def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
     estate: TestClient, catalog_database: PostgresDatabase, armed: tuple[str, str], door: str, body: dict[str, Any]
 ) -> None:
-    """Nothing is kept under a uuid no object will hold again (ADR 0230 §1)."""
+    """Nothing is kept under a uuid no object will hold again (ADR 0230 §1): a namespace's row goes with it, and a
+    destroyed table's is held, unprotected, only as what names its bytes to the purge, which ends it."""
     kind, name = armed
     _arm(estate, kind, name)
 
@@ -138,8 +139,8 @@ def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
     assert answer.status_code == 200, answer.text
     assert _standing(estate, kind, name) is None, f"{door} left the {kind} standing"
     with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
-        left = superuser.execute("SELECT object_uuid, protected FROM rask.governed_objects").fetchall()
-    assert left == [], "the ending left the object's row"
+        left = superuser.execute("SELECT protected, residue FROM rask.governed_objects").fetchall()
+    assert left == ([(False, True)] if kind == "table" else []), "the ending left the object's row, or its protection"
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,5 @@
-"""A destructive drop: the table's bytes deleted at the location its door resolved, refused while a registered clone
-reads them or while the location is not one table's bytes."""
+"""A destructive drop: the table's row removed and its bytes left for maintenance to delete at the location its door
+resolved, refused while a registered clone reads them or while the location is not one table's bytes."""
 
 import logging
 from collections.abc import Callable, Iterable, Sequence
@@ -75,7 +75,9 @@ def destroy_table(
     ``outside/held`` or ``räksmörgås`` it removes the row and deletes nothing (on a local root it raises after the row
     is gone; ``rust/lance-namespace-impls/src/dir/manifest.rs:3180-3211`` at lance v13.0.0). So the catalog keeps the
     backend's order, the row first and then the data: it judges the bytes, removes the row with DeregisterTable, which
-    deletes nothing, and deletes the bytes itself with ``so``, its own session:
+    deletes nothing, and leaves a dataset's bytes to the purge, which deletes them under a session vended for that table
+    alone: no request deletes a table's bytes, whose count nothing bounds. Only a location holding no dataset (the
+    reservation marker of a declared table, or nothing) is emptied here, with ``so``:
 
     1. Judged before anything changes: the location must name one place below a store root, outside every control
        prefix, and neither be nor contain an ``estate_roots`` entry; at its key it must hold nothing, a ``_versions/``
@@ -87,14 +89,14 @@ def destroy_table(
        whether the location holds a ``_versions/`` tree: a door marks the table dropped there, in the statement that
        judges its protection, and files what the row's removal leaves it owing (a clone's ending). If it raises, the
        error is raised and nothing here changed. A table marked dropped keeps its location's claim
-       (``table_claims.kept_in_trash``) until its row ends, so no register adopts bytes a failed delete leaves.
+       (``table_claims.kept_in_trash``) until its row ends, so no register adopts bytes the purge has yet to delete.
     3. The row goes: the commit point. A deregister that answers TableNotFound found no row, and that answer is
        raised unchanged. Any other failure is judged by whether the table is still described: if it is, nothing was
        removed and the failure is raised; if it is not, the row went and its answer was lost, so the drop goes on.
-    4. Every object under both paths is deleted, absent counting as deleted, until a listing finds none, with
-       ``_versions/`` last, so a delete that stops part-way leaves the marker the purge recognises a dataset by. On S3
-       the delete is DeleteObjects on the listed keys, which writes no directory marker (pyarrow's delete PUTs one,
-       :func:`delete_table_object`). Then every object in the table's data directories, by key; the caller forgets the
+    4. A location that holds a dataset keeps every object, its data directories' included: the row marked in step 2
+       names them for the purge. One that holds none has its marker deleted, absent counting as deleted (on S3
+       DeleteObjects on the listed keys, which writes no directory marker; pyarrow's delete PUTs one,
+       :func:`delete_table_object`), then every object in the table's data directories, by key; the caller forgets the
        base record that names them once this answers.
     5. The drop answers the row it removed, or the judged location when the deregister's answer was lost.
 
@@ -104,8 +106,8 @@ def destroy_table(
         ServiceUnavailableError: The table's base record, a data directory's claim or its tags could not be read; nothing
             changed.
         TableNotFoundError: The backend holds no such table; nothing changed.
-        TableBytesLeftError: The row is gone and objects remain at the location or in a data directory, or the row
-            removed named another location, whose bytes are left alone.
+        TableBytesLeftError: The row is gone and a location holding no dataset could not be emptied, or the row removed
+            named another location, whose bytes are left alone.
     """
     stored, spelled = _table_paths(location)
     holds_a_dataset = _require_destroyable(location, so, stored, spelled=spelled, estate_roots=estate_roots)
@@ -118,8 +120,9 @@ def destroy_table(
     try:
         if removed is not None and decoded_path(str(removed.location or "")) != decoded_path(location):
             raise InternalError(f"the row removed for {table} named {removed.location!r}, not the location judged")
-        _delete_everything_under(location, so, stored, spelled=spelled)
-        data_directories.delete_directories(directories, so)
+        if not holds_a_dataset:
+            _delete_everything_under(location, so, stored, spelled=spelled)
+            data_directories.delete_directories(directories, so)
     except Exception as exc:
         raise _bytes_left(table, location, exc, held=holds_a_dataset) from exc
     if removed is None:

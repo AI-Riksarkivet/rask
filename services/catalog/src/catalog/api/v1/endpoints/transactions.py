@@ -25,7 +25,8 @@ async def describe_transaction(
 
     A recoverable drop's transaction (``<table id>$<the dropped table's uuid>``, ADR 0146) is answered from its trash
     record: ``Queued`` while the drop can be undone, ``Running`` past its deadline, when its grants are released and its
-    bytes wait for the purge. Once the purge or an undrop clears the record, the id names nothing.
+    bytes wait for the purge. A destroying drop's transaction, the id its answer carries, is that record's too: ``Running``
+    from the drop on, since nothing undoes it. Once the purge or an undrop clears the record, the id names nothing.
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     if await resolver.trashed_as_transaction(segments):

@@ -19,7 +19,8 @@ A derived table is:
 * ``failed`` while a location claim is held for it, live or recoverably dropped, and no obligation follows this one on
   it, which keeps the obligation open;
 * ``held`` once deregistered with its bytes still at its location: the claim is released, so no obligation can be
-  recorded on it, and the bytes may hold the subject, so the obligation stays open until they are deleted;
+  recorded on it, and the bytes may hold the subject, so the obligation stays open until they are deleted; and while
+  a destroying drop's bytes wait for the purge, which no request deletes and no undrop restores;
 * ``gone`` once no obligation can be recorded on it and nothing of it stands: its claim released and no dataset at its
   location, or no claim recording it any more, its location taken by another table since.
 
@@ -40,7 +41,7 @@ Every function is BLOCKING IO, run on a worker thread: the provenance rows are r
 read-only transaction (:meth:`lakehouse.database.Database.read_blocking`).
 """
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from functools import cache, partial
 from typing import Final
@@ -55,7 +56,7 @@ from catalog.services.erasure import OPEN_OUTCOMES, SurfaceResult, derived_key, 
 from catalog.services.erasure_obligations import ErasureObligation
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import key_uri, store_of
-from lakehouse.records import location_claims
+from lakehouse.records import location_claims, trash
 from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions
 
@@ -63,6 +64,10 @@ from lakehouse.storage.options import StorageOptions
 _FOLLOWED: Final = "an erasure obligation recorded on it follows this one, and judges it with a predicate of its own"
 _DEREGISTERED: Final = (
     "deregistered, its bytes left at its location outside the catalog, where they may hold the subject: the obligation is held until they are deleted"
+)
+_AWAITING_PURGE: Final = (
+    "dropped with its bytes, which wait at its location for the purge to delete and may hold the subject until then: the obligation is held until "
+    "they are deleted"
 )
 _DROPPED: Final = "it was dropped with its bytes, so nothing of it can hold the subject or an obligation"
 _RELOCATED: Final = "no claim records it any more: another table took its location since, and may hold its bytes under a uuid no link names"
@@ -168,10 +173,25 @@ def _judged_walk(
     held, released = claimed() if unfollowed else (frozenset(), {})
     store = store_of(settings.root)
     kept = frozenset(key for key in unfollowed if key not in held and key in released and objectfs.is_lance_dataset_root(key_uri(store, released[key]), so))
-    return [
-        _judged(key, derivation.names.get(key, key), followed=followed, held=held, released=released.keys(), kept=kept, obligation_id=obligation.obligation_id)
-        for key in ordered
-    ]
+    standing = _Standing(followed=frozenset(followed), awaiting_purge=derivation.awaiting_purge, held=held, kept=kept, released=frozenset(released))
+    return [_judged(key, derivation.names.get(key, key), standing, obligation_id=obligation.obligation_id) for key in ordered]
+
+
+class _Standing(BaseModel):
+    """Where the derived tables of one walk stand, each set the uuids of the tables it names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: Those an obligation following the source's is recorded on.
+    followed: frozenset[str]
+    #: Those a destroying drop removed whose bytes the purge has not deleted yet.
+    awaiting_purge: frozenset[str]
+    #: Those a location claim is held for.
+    held: frozenset[str]
+    #: Those deregistered with a dataset still at their released claim's location.
+    kept: frozenset[str]
+    #: Those a released claim records.
+    released: frozenset[str]
 
 
 class _Derivation(BaseModel):
@@ -185,6 +205,8 @@ class _Derivation(BaseModel):
     names: dict[str, str]
     #: When each derived table was first declared written from the source or a table the walk reached.
     first_declared: dict[str, datetime]
+    #: The derived tables a destroying drop removed whose bytes the purge has not deleted yet.
+    awaiting_purge: frozenset[str]
 
     @classmethod
     async def read(cls, session: AsyncSession, *, source: UUID) -> _Derivation:
@@ -197,12 +219,13 @@ class _Derivation(BaseModel):
             depths={str(table.uuid): table.depth for table in walked},
             names={str(uuid): table.name for uuid, table in seen.items()},
             first_declared={str(uuid): at for uuid, at in first.items()},
+            awaiting_purge=frozenset(await trash.awaiting_purge_among(session, [str(table) for table in tables])),
         )
 
 
 def _claimed(settings: CatalogStore) -> tuple[frozenset[str], Mapping[str, str]]:
-    """The uuid of every table a location claim is held for (a live table's, and a recoverably dropped one's whose undrop it
-    keeps), and the store key of every other table a released claim still records."""
+    """The uuid of every table a location claim is held for (a live table's, and a dropped one's the trash keeps: for its
+    undrop, or until the purge deletes its bytes), and the store key of every other table a released claim still records."""
     held: set[str] = set()
     released: dict[str, str] = {}
     for claim in location_claims.every_claim(table_claims.claim_store(settings)):
@@ -215,20 +238,21 @@ def _claimed(settings: CatalogStore) -> tuple[frozenset[str], Mapping[str, str]]
     return frozenset(held), {table_uuid: location for table_uuid, location in released.items() if table_uuid not in held}
 
 
-def _judged(
-    key: str, name: str, *, followed: Collection[str], held: Collection[str], released: Collection[str], kept: Collection[str], obligation_id: str
-) -> SurfaceResult:
+def _judged(key: str, name: str, standing: _Standing, *, obligation_id: str) -> SurfaceResult:
     """One derived table's surface; its detail names it as provenance last recorded it, which reaches only a reader who may
     see the table (:func:`catalog.services.erasure.shown`)."""
     surface = derived_surface(key)
-    if key in followed:
+    if key in standing.followed:
         return SurfaceResult(surface=surface, outcome="followed", detail=f"{name}, derived from this table: {_FOLLOWED}")
-    if key in held:
+    # Before the held claims: a destroyed table keeps its claim until the purge, and no obligation can be recorded on it.
+    if key in standing.awaiting_purge:
+        return SurfaceResult(surface=surface, outcome="held", detail=f"{name}, derived from this table: {_AWAITING_PURGE}")
+    if key in standing.held:
         owed = (
             f"{name}, derived from this table: no erasure obligation follows this one on it: whoever may erase it records one with a "
             f"predicate of its own, naming `follows`: {obligation_id} (undropping it first while it is in the trash)"
         )
         return SurfaceResult(surface=surface, outcome="failed", detail=owed)
-    if key in kept:
+    if key in standing.kept:
         return SurfaceResult(surface=surface, outcome="held", detail=f"{name}, derived from this table: {_DEREGISTERED}")
-    return SurfaceResult(surface=surface, outcome="gone", detail=f"{name}, derived from this table: {_DROPPED if key in released else _RELOCATED}")
+    return SurfaceResult(surface=surface, outcome="gone", detail=f"{name}, derived from this table: {_DROPPED if key in standing.released else _RELOCATED}")

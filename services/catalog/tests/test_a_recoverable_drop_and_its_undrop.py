@@ -339,19 +339,20 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     }
 
 
-def test_cascade_purge_true_destroys_and_files_nothing(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """The explicit opt-out, same word as the table door: purge means destroy the bytes now, with no trash record.
+def test_a_purging_cascade_removes_bottom_up_and_a_table_holding_no_data_leaves_no_trash_record(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
+    """The explicit opt-out, same word as the table door: purge means destroy with no undrop. These tables hold no
+    dataset, so nothing waits for the purge and no trash record is left.
 
     It destroys BOTTOM-UP rather than forwarding `behavior=Cascade`: the `dir` backend the chart runs
-    does not implement the native cascade at all (#117). Which bytes a destroy deletes is pinned over moto
-    (`tests/integration/test_moto_s3.py::test_a_destructive_drop_leaves_no_byte_of_the_table_at_its_location`).
+    does not implement the native cascade at all (#117). What a destroy leaves to its trash task is pinned over moto
+    (`tests/integration/test_moto_s3.py::test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task_leaves_no_byte`).
     """
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns, purge=True)
     assert "drop_namespace:bronze:restrict" in ns.calls  # the root, once every child is gone
     assert not any(c.endswith(":cascade") for c in ns.calls)
-    # Each table's row goes by deregister, and a residue record lives only while its bytes are deleted ([[LH-532]]).
+    # Each table's row goes by deregister, and a residue record lives only while bytes wait for the purge ([[LH-532]]).
     assert seeding.trashed(catalog_database.url) == [], "a destructive cascade left a trash record behind it"
 
 

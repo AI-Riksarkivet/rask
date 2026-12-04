@@ -419,7 +419,7 @@
                     "minimum": 1
                 },
                 "trashGraceDays": {
-                    "description": "Days, a fraction allowed, a dropped table or namespace stays undroppable, where its warehouse names no delete profile (LANCE_TRASH_GRACE_DAYS). 0 destroys immediately.",
+                    "description": "Days, a fraction allowed, a dropped table or namespace stays undroppable, where its warehouse names no delete profile (LANCE_TRASH_GRACE_DAYS). 0 makes every drop final at once: no undrop, and maintenance deletes the bytes.",
                     "type": "number",
                     "maximum": 365,
                     "minimum": 0

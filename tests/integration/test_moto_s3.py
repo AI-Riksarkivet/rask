@@ -7,7 +7,7 @@ Lance data. This is the deterministic, infra-free counterpart to the Docker e2e.
 
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
@@ -19,11 +19,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from tests import seeding
+from tests.integration import residue_task
 from tests.postgres_server import PostgresDatabase
 
 
@@ -438,14 +440,23 @@ def _destroy_by_namespace_cascade(client: TestClient, namespace: str, _table: st
     "destroy", [pytest.param(_destroy_by_table_door, id="table-drop"), pytest.param(_destroy_by_namespace_cascade, id="namespace-cascade")]
 )
 @pytest.mark.parametrize("shape", ["nested", "non-ascii", "declared"])
-def test_a_destructive_drop_leaves_no_byte_of_the_table_at_its_location(
-    moto_client: TestClient, moto_endpoint: str, destroy: Callable[[TestClient, str, str], Any], shape: str
+def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task_leaves_no_byte(  # noqa: PLR0913 — the case and what it reads
+    moto_client: TestClient,
+    moto_endpoint: str,
+    destroy: Callable[[TestClient, str, str], Any],
+    shape: str,
+    maintenance_database: Database,
+    catalog_database: PostgresDatabase,
 ) -> None:
     """[[LH-532]] DropTable deletes the table's data (``lance_docs/ns_catalog/spec.yaml:498``), at the key its location
     decodes to, which is where Lance keeps it. A table registered at a nested location or under a non-ASCII name keeps
     its bytes where the ``dir`` backend's own drop does not look (``Path::join`` percent-encodes the location); a
-    declared table holds only its reservation marker. Each drop answers 200 and leaves nothing under the location, as
-    stored or as spelled."""
+    declared table holds only its reservation marker.
+
+    No request deletes a table's bytes ([[LH-618]]): the drop answers 200 with every object of a dataset still in place
+    and, at the table's own door, the id its deletion is tracked by (``spec.yaml`` DropTableRequest), and the table's
+    trash task then leaves nothing under the location, as stored or as spelled, and no row of the table. A declared
+    table holds no data, so its marker goes with the drop."""
     prefix = uuid.uuid4().hex[:8]
     namespace = f"lance_catalog$lh532{prefix}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
@@ -462,11 +473,18 @@ def test_a_destructive_drop_leaves_no_byte_of_the_table_at_its_location(
     assert described.status_code == 200, described.text
     location = str(described.json()["location"])
     stored, spelled = decoded_path(location).partition("/")[2], normalise(location).partition("/")[2]
-    assert _objects_under(moto_endpoint, stored), f"nothing was written at {stored}, so the drop would prove nothing"
+    held = _objects_under(moto_endpoint, stored)
+    assert held, f"nothing was written at {stored}, so the drop would prove nothing"
+    table_uuid = _uuid(moto_client, f"{namespace}$t")
 
     dropped = destroy(moto_client, namespace, "t")
 
     assert dropped.status_code == 200, dropped.text
+    # The table's own door answers the id its deletion is tracked by; a declared table's marker went with the request.
+    tracked = f"{namespace}$t${table_uuid}" if shape != "declared" and destroy is _destroy_by_table_door else None
+    assert (_objects_under(moto_endpoint, stored), dropped.json().get("transaction_id")) == ([] if shape == "declared" else held, tracked)
+    if shape != "declared":
+        residue_task.reclaim(moto_client, maintenance_database, catalog_database.url, table_uuid, residue_task.settings_on(moto_endpoint, BUCKET))
     assert {path: _objects_under(moto_endpoint, path) for path in {stored, spelled}} == {path: [] for path in {stored, spelled}}, "the drop left bytes"
     assert moto_client.post(f"/v1/table/{namespace}$t/describe", json={}).status_code == 404
 
@@ -488,15 +506,10 @@ def _age_the_claim(moto_endpoint: str, location: str) -> None:
     s3.put_object(Bucket=BUCKET, Key=key, Body=json.dumps(claim).encode())
 
 
-def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(
-    moto_client: TestClient, moto_endpoint: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
-) -> None:
-    """[[LH-532]] A destructive drop files a residue trash record before the row goes and deletes ``_versions/`` last.
-    When the store refuses the table's own deletes after its row is gone, the door answers 503 naming the table and
-    its location, the residue record stands, and it keeps the location's claim once the drop's fence lapses: no
+def test_a_destructive_drop_keeps_the_bytes_held_until_the_purge(moto_client: TestClient, moto_endpoint: str, catalog_database: PostgresDatabase) -> None:
+    """[[LH-532]] A destructive drop files a residue trash record before the row goes and leaves the bytes to the purge.
+    Until the purge ends it the record stands and keeps the location's claim, once the drop's fence lapses too: no
     register adopts the bytes, and no undrop restores them."""
-    from lakehouse.storage import stored_objects
-
     prefix = uuid.uuid4().hex[:8]
     namespace = f"lance_catalog$lh532r{prefix}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
@@ -509,22 +522,11 @@ def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(
     table_uuid = _uuid(moto_client, f"{namespace}$t")
     location = str(moto_client.post(f"/v1/table/{namespace}$t/describe", json={}).json()["location"])
     stored = decoded_path(location).partition("/")[2]
-    real_delete = stored_objects.delete_objects
-
-    def _refuse_the_versions(uri: str, so: Any, objects: list[str]) -> None:
-        if any(obj.startswith(f"{BUCKET}/{stored}/_versions/") for obj in objects):
-            raise OSError("the store refused the delete")
-        real_delete(uri, so, objects)
-
-    monkeypatch.setattr(stored_objects, "delete_objects", _refuse_the_versions)
 
     dropped = moto_client.post(f"/v1/table/{namespace}$t/drop?purge=true", json={})
 
-    assert dropped.status_code == 503, dropped.text
-    assert (dropped.json()["table"], dropped.json()["location"]) == (f"{namespace}$t", location)
-    left = _objects_under(moto_endpoint, stored)
-    assert left, "the injected refusal deleted nothing less, so the residue would prove nothing"
-    assert all(key.startswith(f"{stored}/_versions/") for key in left), f"an object was left beside _versions/: {left}"
+    assert dropped.status_code == 200, dropped.text
+    assert _objects_under(moto_endpoint, stored), "the request deleted the bytes, so the residue would prove nothing"
     record = seeding.read_trash(catalog_database.url, table_uuid)
     assert record is not None and record["residue"] and decoded_path(record["location"]) == decoded_path(location), record
     held = "equals, contains or sits under another table's location"
@@ -535,7 +537,31 @@ def test_a_drop_whose_delete_fails_keeps_the_bytes_held_for_the_purge(
     assert lapsed.status_code == 400 and held in lapsed.json()["detail"], f"a register adopted the bytes once the fence lapsed: {lapsed.text}"
     undropped = moto_client.post(f"/management/v1/table/{namespace}$t/undrop", json={})
     assert undropped.status_code == 409, undropped.text
-    assert "left by a destructive drop that failed" in undropped.json()["detail"], undropped.text
+    assert "a destructive drop left its bytes for the purge" in undropped.json()["detail"], undropped.text
+
+
+def test_a_trash_task_the_purge_refuses_holds_itself_for_a_wait_that_doubles(
+    moto_client: TestClient, moto_endpoint: str, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> None:
+    """What a destroying drop left is deleted only by its task, so a task the purge refuses must come back: it holds
+    itself for the retry wait, doubled for each refusal counted on the row, and the bytes and the row stay. Refused
+    here by maintenance reading another bucket than the table's, a location outside what it maintains."""
+    namespace = f"lance_catalog$lh618w{uuid.uuid4().hex[:8]}"
+    assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
+    created = moto_client.post(f"/v1/table/{namespace}$t/create", content=encode_arrow_stream(pa.table({"id": pa.array([1, 2], pa.int64())})), headers=ARROW)
+    assert created.status_code == 200, created.text
+    table_uuid = _uuid(moto_client, f"{namespace}$t")
+    assert moto_client.post(f"/v1/table/{namespace}$t/drop?purge=true", json={}).status_code == 200
+    elsewhere = residue_task.settings_on(moto_endpoint, f"elsewhere-{uuid.uuid4().hex[:8]}", control_root=f"s3://{BUCKET}")
+    waits = []
+
+    for _ in range(2):
+        asked = datetime.now(UTC)
+        held = residue_task.run_once(moto_client, maintenance_database, table_uuid, elsewhere).held
+        waits.append([round((at - asked).total_seconds() / elsewhere.retry_seconds) for _, at in held])
+
+    record = seeding.read_trash(catalog_database.url, table_uuid)
+    assert (waits, record is not None and record["residue"]) == ([[1], [2]], True), (waits, record)
 
 
 class _BaseReadsFail:

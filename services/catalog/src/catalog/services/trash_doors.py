@@ -84,7 +84,7 @@ def require_its_own_parent(record: TrashRecord, *, standing: str | None, name: s
 def require_restorable(record: TrashRecord, *, name: str) -> None:
     """Refuse restoring a record whose drop is final: a residue record, or one past its deadline.
 
-    A residue record names bytes a destructive drop that failed part-way left: its table was destroyed, not trashed,
+    A residue record names bytes a destructive drop left for the purge to delete: its table was destroyed, not trashed,
     its row is gone and some of its objects may be too, so nothing an undrop re-attaches there is the table that was
     dropped ([[LH-532]]). Past ``expires_at`` the drop is DropTable's, its data deleted asynchronously by the purge, so
     no undrop restores it even while its bytes stand (ADR 0146).
@@ -93,9 +93,7 @@ def require_restorable(record: TrashRecord, *, name: str) -> None:
         InvalidTableStateError: ``record`` is a residue record, or its grace period has ended.
     """
     if record.is_residue:
-        raise InvalidTableStateError(
-            f"cannot undrop {name!r}: its bytes were left by a destructive drop that failed part-way, not kept for an undrop; the trash purge reclaims them"
-        )
+        raise InvalidTableStateError(f"cannot undrop {name!r}: a destructive drop left its bytes for the purge to delete, not for an undrop")
     if record.past_deadline() or record.is_released:
         raise InvalidTableStateError(
             f"cannot undrop {name!r}: its grace period ended at {record.expires_at}, so the drop is final and the trash purge reclaims its bytes"

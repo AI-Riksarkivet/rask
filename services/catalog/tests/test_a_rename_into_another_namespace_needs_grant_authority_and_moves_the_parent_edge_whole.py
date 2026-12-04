@@ -658,11 +658,13 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
     standing = {name: _object(estate, "table", name) for name in names if _post(estate, f"/v1/table/{name}/describe", "alice", json={}).status_code == 200}
     tasks = {name: estate.client.get(f"/management/v1/table/lance_catalog$open${name}/tasks", headers=estate.bearer("alice")) for name in listed}
     tracked = [name for name, answer in tasks.items() if answer.status_code == 200 and answer.json()]
-    # A table the cascade was removing went with it: its row and bytes when it destroys, and its grants once the cascade
-    # has finished; into the trash with its bytes and grants when it is recoverable. One the other request reached
-    # first stands where that request left it, linked to that namespace and to no other and owned by alice, with no trash
-    # record against it and no deletion tracked for it: the table the cascade listed when it was renamed out, and
-    # another, which the cascade removes nothing of, when it was made again.
+    # A table the cascade was removing went with it, into the trash with its grants, which its release revokes: kept for
+    # an undrop when the cascade is recoverable, and for the purge to delete when it destroys, where a finished cascade
+    # took the namespace's own edge to it with the namespace. No request deletes a table's bytes, so every location still
+    # holds its objects. Its deletion is tracked either way. One the other request reached first stands where that
+    # request left it, linked to that namespace and to no other and owned by alice, with no trash record against it:
+    # the table the cascade listed when it was renamed out, and another, which the cascade removes nothing of, when it
+    # was made again, the listed one then tracked as the other request's own drop left it.
     entered = _object(estate, "namespace", rival.leaves_it_in)
     now = {name: str(standing.get(f"{rival.leaves_it_in}${name}")) for name in left}
     cascade_finished_destroying = cascade_answer == _DONE and not recoverable
@@ -680,9 +682,9 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
         [f"{rival.leaves_it_in}${name}" for name in left],
         {name: {*_edges(obj, entered), ("user:dex~alice", "owner", obj)} for name, obj in now.items()},
         dict.fromkeys(left, rival.the_listed_table),
-        {name: set() if cascade_finished_destroying else held[name] for name in taken},
-        {name: (name in left and rival.the_listed_table) or (name in taken and recoverable) for name in listed},
-        taken if recoverable else [],
+        {name: {edge for edge in held[name] if not (cascade_finished_destroying and edge[1] == "child")} for name in taken},
+        dict.fromkeys(listed, True),
+        [name for name in listed if name in taken or not rival.the_listed_table],
         # A recoverable cascade that finished names each table it trashed, to track its deletion by.
         [f"lance_catalog$open${name}${listed[name].removeprefix('table:')}" for name in taken] if recoverable and cascade_answer == _DONE and taken else None,
     ), dropped.text

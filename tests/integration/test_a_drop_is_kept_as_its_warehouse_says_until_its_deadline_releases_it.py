@@ -40,6 +40,7 @@ from tests import seeding
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, StoreTuples
+from tests.integration import residue_task
 from tests.integration.catalog_and_maintenance import TwoServices, audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
@@ -115,7 +116,7 @@ def estate(
         yield _Estate(both, captured, catalog_database.url)
 
 
-def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Estate) -> None:
+def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Estate, maintenance_database: Database) -> None:
     suffix = uuid.uuid4().hex[:6]
     hot = estate.warehouse(f"hard-{suffix}", "hot", {"mode": "hard"})
     warm = estate.warehouse(f"soft-{suffix}", "warm", {"mode": "soft", "grace_days": 2})
@@ -123,12 +124,19 @@ def test_a_drop_under_a_warehouse_is_kept_as_its_delete_profile_says(estate: _Es
     kept = estate.create_table(f"{warm}$t")
     destroyed_at = estate.location(f"{hot}$t")
 
-    estate.post(f"/v1/table/{hot}$t/drop")
+    hard = estate.post(f"/v1/table/{hot}$t/drop")
+    left = (hard.get("transaction_id"), (estate.record(destroyed) or {}).get("residue"), bool(estate.objects_at(destroyed_at)))
+    tracked = estate.post(f"/v1/transaction/{hard.get('transaction_id')}/describe")["status"]
+    granted = bool(estate.store.naming([f"table:{destroyed}"]))
+    residue_task.reclaim(estate.catalog, maintenance_database, estate.database_url, destroyed, maintenance_settings())
     trashed = estate.post(f"/v1/table/{warm}$t/drop")
     reposted = estate.post("/management/v1/warehouses", {"id": f"soft-{suffix}", "project": PROJECT})
     cleared = estate.post("/management/v1/warehouses", {"id": f"soft-{suffix}", "project": PROJECT, "delete_profile": {"mode": "estate"}})
 
+    assert left == (f"{hot}$t${destroyed}", True, True), "a hard warehouse's drop answers with its bytes left for the purge alone"
+    assert (tracked, granted) == ("Running", True), "whoever dropped the table could not follow its deletion on the table's own grants"
     assert estate.record(destroyed) is None and estate.objects_at(destroyed_at) == [], "a hard warehouse's drop kept the table"
+    assert estate.store.naming([f"table:{destroyed}"]) == {}, "a destroyed table's grants outlived its release"
     record = estate.record(kept)
     assert record is not None and trashed.get("transaction_id") == f"{warm}$t${kept}", trashed
     grace = record["deadline"] - record["dropped_at"]
@@ -242,19 +250,77 @@ def test_a_release_or_end_asked_at_the_catalog_is_on_the_audit_trail_as_it_lands
     assert trail == {(action.value, outcome.value, resource)}, sorted(trail)
 
 
-class _RecordingQueue:
-    """The publishes a trash task makes, with `TaskQueue`'s signatures, recorded."""
+def test_a_warehouse_keeping_its_bucket_is_not_deleted_while_a_destroyed_tables_bytes_await_the_purge(estate: _Estate, maintenance_database: Database) -> None:
+    """A delete that keeps the bucket ends every record of the warehouse, and maintenance reads no deleted warehouse's
+    bucket: bytes a destroying drop left there would stay for good, named by nothing. So the delete is refused, naming
+    the table, until the table's trash task has deleted them."""
+    suffix = uuid.uuid4().hex[:6]
+    hot = estate.warehouse(f"hard-{suffix}", "hot", {"mode": "hard"})
+    destroyed = estate.create_table(f"{hot}$t")
+    destroyed_at = estate.location(f"{hot}$t")
+    estate.post(f"/v1/table/{hot}$t/drop")
+    estate.post(f"/v1/namespace/{hot}/drop")
 
-    def __init__(self) -> None:
-        self.held: list[tuple[Task, datetime]] = []
-        self.queued: list[Task] = []
+    refused = estate.catalog.delete(f"/management/v1/warehouses/hard-{suffix}")
 
-    async def schedule_at(self, task: Task, at: datetime) -> None:
-        self.held.append((task, at))
+    assert (refused.status_code, refused.json().get("holds")) == (409, [f"{hot}$t"]), refused.text
+    assert ((estate.record(destroyed) or {}).get("residue"), bool(estate.objects_at(destroyed_at))) == (True, True)
+    residue_task.reclaim(estate.catalog, maintenance_database, estate.database_url, destroyed, maintenance_settings())
+    deleted = estate.catalog.delete(f"/management/v1/warehouses/hard-{suffix}")
+    assert (deleted.status_code, estate.objects_at(destroyed_at)) == (200, []), deleted.text
 
-    async def enqueue(self, task: Task) -> bool:
-        self.queued.append(task)
-        return True
+
+def test_a_destroying_drop_landed_inside_a_warehouses_delete_keeps_the_warehouse_until_its_bytes_are_purged(
+    two_connections: None, estate: _Estate, catalog_database: PostgresDatabase, maintenance_database: Database
+) -> None:
+    """The delete read no destroyed table, then a destroying drop lands while the delete waits for the warehouse's row:
+    the delete judges again in the transaction that ends the row, so the warehouse stands until the table's task has
+    deleted its bytes. Both requests are real, the drop sent once the database reports the delete waiting."""
+    suffix = uuid.uuid4().hex[:6]
+    hot = estate.warehouse(f"hard-{suffix}", "hot", {"mode": "hard"})
+    destroyed = estate.create_table(f"{hot}$t")
+    destroyed_at = estate.location(f"{hot}$t")
+    with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT id FROM rask.warehouses WHERE id = %s FOR UPDATE", (f"hard-{suffix}",))
+        delete = pool.submit(estate.catalog.delete, f"/management/v1/warehouses/hard-{suffix}?cascade=true")
+        until_waiting_on_a_lock(catalog_database, 1, unless=delete.done)
+        estate.post(f"/v1/table/{hot}$t/drop")
+        holder.commit()
+        stopped = delete.result(timeout=60)
+
+    standing = estate.catalog.get(f"/management/v1/warehouses/hard-{suffix}").status_code
+    assert (stopped.status_code != 200, standing, (estate.record(destroyed) or {}).get("residue"), bool(estate.objects_at(destroyed_at))) == (
+        True,
+        200,
+        True,
+        True,
+    ), stopped.text
+    residue_task.reclaim(estate.catalog, maintenance_database, estate.database_url, destroyed, maintenance_settings())
+    deleted = estate.catalog.delete(f"/management/v1/warehouses/hard-{suffix}?cascade=true")
+    assert (deleted.status_code, estate.objects_at(destroyed_at)) == (200, []), deleted.text
+
+
+def test_a_recoverable_drop_landed_inside_a_warehouses_delete_is_ended_by_the_deletes_reissue(
+    two_connections: None, estate: _Estate, catalog_database: PostgresDatabase
+) -> None:
+    """The delete read the warehouse's trash, then a recoverable drop lands while the delete waits for the warehouse's
+    row. Its record is none the delete ended, and maintenance refuses a deleted warehouse's records, so the delete stops
+    with the warehouse standing and its re-issue ends the record with the rest."""
+    suffix = uuid.uuid4().hex[:6]
+    raw = estate.warehouse(f"wh-{suffix}", "raw")
+    dropped = estate.create_table(f"{raw}$t")
+    with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT id FROM rask.warehouses WHERE id = %s FOR UPDATE", (f"wh-{suffix}",))
+        delete = pool.submit(estate.catalog.delete, f"/management/v1/warehouses/wh-{suffix}?cascade=true")
+        until_waiting_on_a_lock(catalog_database, 1, unless=delete.done)
+        estate.post(f"/v1/table/{raw}$t/drop")
+        holder.commit()
+        stopped = delete.result(timeout=60)
+
+    standing = estate.catalog.get(f"/management/v1/warehouses/wh-{suffix}").status_code
+    assert (stopped.status_code != 200, standing, estate.record(dropped) is not None) == (True, 200, True), stopped.text
+    deleted = estate.catalog.delete(f"/management/v1/warehouses/wh-{suffix}?cascade=true")
+    assert (deleted.status_code, estate.record(dropped)) == (200, None), deleted.text
 
 
 def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_record_alone(
@@ -273,9 +339,11 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     estate.post(f"/v1/table/{raw}$dropped/drop")
     estate.post(f"/v1/table/{raw}$other/drop")
     task = Task(kind="trash", uuid=dropped)
-    queue = _RecordingQueue()
+    queue = residue_task.RecordingQueue()
 
-    asyncio.run(run_trash_task(task, settings=maintenance_settings(), queue=cast(TaskQueue, queue), database=maintenance_database))
+    asyncio.run(
+        run_trash_task(task, settings=maintenance_settings(), queue=cast(TaskQueue, queue), control=ControlEmitterDouble(), database=maintenance_database)
+    )
 
     filed = estate.record(dropped)
     assert filed is not None and queue.held == [(task.model_copy(update={"location": location}), filed["deadline"])], queue.held
@@ -286,7 +354,11 @@ def test_a_drops_trash_task_holds_itself_until_its_release_then_releases_its_rec
     with counted(moto_url) as store, catalog_doors(estate.catalog):
         asyncio.run(
             run_trash_task(
-                task, settings=maintenance_settings().model_copy(update={"s3_endpoint": store.url}), queue=cast(TaskQueue, queue), database=maintenance_database
+                task,
+                settings=maintenance_settings().model_copy(update={"s3_endpoint": store.url}),
+                queue=cast(TaskQueue, queue),
+                control=ControlEmitterDouble(),
+                database=maintenance_database,
             )
         )
         asked = store.taken()

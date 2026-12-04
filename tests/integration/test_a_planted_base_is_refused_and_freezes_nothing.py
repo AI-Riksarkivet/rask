@@ -79,6 +79,7 @@ from maintenance.services.plan import PlanContext
 from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_database_lifespan import opened_catalog_database
+from tests.integration import residue_task
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
@@ -635,11 +636,12 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
     """A door ending a clone files the clone's ending before its row goes (ADR 0198 §1, owner 2026-11-10 "Intent
     record"): a tag the store will not delete at that door is left standing with the ending and the clone's location
     held, so no clone registered there next takes a tag of its name, the door answering as it did; maintenance's audit
-    then has the catalog release it, and forget the base record where the door destroyed the bytes, after which the
-    source can be destroyed. The fourth
+    then has the catalog release it, after which the source can be destroyed. The clone's base record stays with its
+    bytes: a deregister keeps both, and a destroying door leaves both to the clone's trash task. The fourth
     door, the warehouse cascade, is `test_a_warehouse_cascade_revokes_a_grant_only_once_its_object_is_gone.py`'s."""
     assert estate.client.post("/v1/namespace/lance_catalog$clones/create", json={}).status_code == 200
     raw, clone = _registered_clone(estate, table)
+    clone_uuid = estate.table_uuid(table)
     claims = location_claims.ClaimStore(control_root=estate.root, storage_options=estate.key)
     real_delete = clone_sources.delete_tag
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
@@ -654,7 +656,10 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
 
     assert ([ending.split("/")[0] for ending in finished.finished], finished.refused) == ([clone_ending_records.digest_of(clone)], {}), finished
     recorded = base_registry.read_base_record(estate.registry, clone) is not None
-    assert (clone_ending_records.stands_at(claims, clone), _clone_tags(estate, raw), recorded) == (False, [], path.endswith("/deregister"))
+    assert (clone_ending_records.stands_at(claims, clone), _clone_tags(estate, raw), recorded) == (False, [], True)
+    if not path.endswith("/deregister"):
+        residue_task.reclaim(estate.client, estate.maintenance_database, estate.database_url, clone_uuid, estate.maintenance(catalog_url=CATALOG_URL))
+        assert base_registry.read_base_record(estate.registry, clone) is None, "the clone's base record outlived its bytes"
     destroyed = estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", params={"purge": "true"}, json={})
     assert destroyed.status_code == 200, destroyed.text
 
@@ -875,12 +880,13 @@ def test_a_registration_refused_by_another_requests_fence_releases_nothing(estat
 
 
 def test_a_destroying_cascade_releases_only_the_claim_of_the_table_it_identified(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A table's bytes can take longer to go than the fence a destroying namespace cascade holds its claim by stands. Once
-    that fence has lapsed the same name can take the location's claim, under a uuid of its own: the cascade releases the
-    claim only under the uuid it listed the table by, and the new holder keeps it."""
+    """A table's bytes go after the fence a destroying namespace cascade holds its claim by has lapsed. Where the same
+    name has taken the location's claim by then, under a uuid of its own, the table's ending releases the claim only
+    under the uuid the cascade listed the table by, and the new holder keeps it."""
     assert estate.client.post("/v1/namespace/lance_catalog$scratch/create", json={}).status_code == 200
     location = estate.create("lance_catalog$scratch$t")
-    real_forget = base_registry.forget_base_record
+    listed = estate.table_uuid("lance_catalog$scratch$t")
+    real_forget = object_endings.forget_base_record
     taken: list[str] = []
 
     def _forget_then_the_same_name_takes_the_location(registry: base_registry.BaseRegistry, at: str, *, uuid: str | None) -> bool:
@@ -891,14 +897,15 @@ def test_a_destroying_cascade_releases_only_the_claim_of_the_table_it_identified
         )
         return forgotten
 
-    monkeypatch.setattr(base_registry, "forget_base_record", _forget_then_the_same_name_takes_the_location)
+    monkeypatch.setattr(object_endings, "forget_base_record", _forget_then_the_same_name_takes_the_location)
     # No fence outlives the read that finds it: the cascade's has lapsed by the time its bytes are gone.
     monkeypatch.setattr(location_claims, "LEASE", timedelta(0))
-
     dropped = estate.client.post("/v1/namespace/lance_catalog$scratch/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
+    assert dropped.status_code == 200, dropped.text
+
+    residue_task.reclaim(estate.client, estate.maintenance_database, estate.database_url, listed, estate.maintenance(catalog_url=CATALOG_URL))
 
     held = location_claims.holder(_claims(estate), location)
-    assert dropped.status_code == 200, dropped.text
     assert (len(taken), held.uuid if held is not None else None) == (1, taken[0] if taken else None)
 
 
@@ -1466,11 +1473,16 @@ def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Da
         assert vend.status_code == 200, f"{named!r} at {location!r}: {vend.status_code} {vend.text}"
         assert base_registry.read_base_record(estate.registry, location) is not None, f"{named!r}: the register door wrote no record for {location!r}"
 
+    maintenance = estate.maintenance(catalog_url=CATALOG_URL)
     dropped = _registered(estate, "lance_catalog$db$dropped", "dropped")
+    dropped_uuid = estate.table_uuid("lance_catalog$db$dropped")
     assert estate.client.post("/v1/table/lance_catalog$db$dropped/drop", params={"purge": "true"}).status_code == 200
     assert estate.client.post("/v1/namespace/lance_catalog$gone/create", json={}).status_code == 200
     cascaded = _registered(estate, "lance_catalog$gone$cascaded", "cascaded")
+    cascaded_uuid = estate.table_uuid("lance_catalog$gone$cascaded")
     assert estate.client.post("/v1/namespace/lance_catalog$gone/drop", params={"purge": "true"}, json={"behavior": "Cascade"}).status_code == 200
+    for left in (dropped_uuid, cascaded_uuid):
+        residue_task.reclaim(estate.client, maintenance_database, estate.database_url, left, maintenance)
     purged = _registered(estate, "lance_catalog$db$purged", "purged")
     assert estate.client.post("/v1/table/lance_catalog$db$purged/drop").status_code == 200, "a recoverable drop, which keeps the record for an undrop"
     assert base_registry.read_base_record(estate.registry, purged) is not None, "precondition: the recoverable drop kept the record"

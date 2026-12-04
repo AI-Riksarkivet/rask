@@ -2841,7 +2841,11 @@ export interface paths {
          *        everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
          *        its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
          *        ``force=true``, and that refusal changes nothing.
-         *     5. The warehouse's own trash is ended first (``warehouses.trash_owned_by``): each trashed object's kept grants,
+         *     5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+         *        (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+         *        that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+         *        The warehouse's own trash is ended first
+         *        (``warehouses.trash_owned_by``): each trashed object's kept grants,
          *        policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
          *        warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
          *        namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
@@ -3748,8 +3752,8 @@ export interface paths {
         put?: never;
         /**
          * Drop Table
-         * @description Drop the table at ``id`` via ``drop_table``, then revoke its FGA tuples and
-         *     emit a best-effort ``drop_table`` lineage event.
+         * @description Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves
+         *     nothing behind, and at its release where the trash keeps it or its bytes wait for the purge.
          *
          *     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
          *     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
@@ -4486,7 +4490,8 @@ export interface paths {
          *
          *     A recoverable drop's transaction (``<table id>$<the dropped table's uuid>``, ADR 0146) is answered from its trash
          *     record: ``Queued`` while the drop can be undone, ``Running`` past its deadline, when its grants are released and its
-         *     bytes wait for the purge. Once the purge or an undrop clears the record, the id names nothing.
+         *     bytes wait for the purge. A destroying drop's transaction, the id its answer carries, is that record's too: ``Running``
+         *     from the drop on, since nothing undoes it. Once the purge or an undrop clears the record, the id names nothing.
          */
         post: operations["describe_transaction_v1_transaction__id__describe_post"];
         delete?: never;

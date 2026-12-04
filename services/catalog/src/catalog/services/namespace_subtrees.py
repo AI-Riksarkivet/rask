@@ -362,20 +362,20 @@ async def destroy_subtree(
 
     `drop_namespace(behavior=Cascade)` is not implemented by the `dir` backend the chart runs — it
     answers `NamespaceNotEmpty` for EVERY casing (probed directly against the library). Left to the backend, a
-    non-empty namespace cannot be dropped at all, forced or not, and `purge=true`, the destroy-now opt-out, does
+    non-empty namespace cannot be dropped at all, forced or not, and `purge=true`, the no-undrop opt-out, does
     nothing; so the destroying cascade is walked here.
 
-    The walk is the same shape as `trash_subtree`'s, minus the trash records: tables first (each one's bytes are
-    deleted at the location it is described at, by `tables.destroy.destroy_table`, [[LH-532]] — this is the destructive
-    path by definition), then namespaces
+    The walk is the same shape as `trash_subtree`'s, minus the trash records: tables first (each one's row is
+    removed and its bytes left at the location it is described at for maintenance's task to delete,
+    `tables.destroy.destroy_table`, [[LH-532]], [[LH-618]]), then namespaces
     deepest-first so each is empty when its own drop runs, then the cascaded root. Not atomic, and
     deliberately so: a mid-loop failure leaves a SMALLER subtree that the same call can finish on a
     retry, which is strictly better than the all-or-nothing native call it replaces (that one simply
     refused). An already-absent child is tolerated: drift, not an error.
 
-    Each destroyed table's base record goes with its bytes ([[LH-279]]): left behind, it would sanction its bases for
-    the next table registered there. Its location claim goes too ([[LH-204]]), or the location stays held for the
-    claim's lease.
+    Each destroyed table's base record and location claim stay until the purge has deleted its bytes and ends its row
+    ([[LH-279]], [[LH-204]]): the record names the data directories the purge deletes, and the claim keeps a register
+    from adopting bytes on their way out. A table that held no dataset has both ended in the request.
 
     Each table is yielded once this cascade has removed it, so the caller announces it before the next one goes
     ([[LH-495]]): the retry lists only what still stands, so a table the first attempt destroyed is announced then or
@@ -392,7 +392,7 @@ async def destroy_subtree(
     tables = [item for item in descendants if item.kind == "table"]
     child_namespaces = sorted((item.segments for item in descendants if item.kind == "namespace"), key=len, reverse=True)
     # SEQUENTIAL, DELIBERATELY (catalog-api-11 asked about this loop and the answer is no). Every call
-    # here DESTROYS bytes, and the ordered partial progress is the property the docstring above trades
+    # here removes a table for good, and the ordered partial progress is the property the docstring above trades
     # for: a mid-loop failure must leave a strictly SMALLER subtree that the same call finishes on a
     # retry, and the namespace drops must run deepest-first so each is empty when its own drop lands.
     # Concurrency buys latency on a path nobody is waiting on and costs both of those.
@@ -448,12 +448,12 @@ async def _destroy_listed_table(
     goes answers 409 rather than carrying it out of a cascade that then ends its grants. ``False`` for a table that
     left the namespace since the listing: it is neither destroyed, announced nor ended here. From the fence on it is
     destroyed as the table door destroys one (`retirement.destroy_fenced`): marked dropped as residue in the statement
-    that judges its protection, a clone's ending filed, its row and bytes removed, what it kept ended.
+    that judges its protection, a clone's ending filed, its row removed, and its bytes and what it kept left to the purge.
 
     Raises:
         ConcurrentModificationError: The table changed, or another request is acting on it; nothing of it changed here.
         ProtectedTableError: It was protected since the door's check and the cascade does not override it.
-        TableBytesLeftError: Its row is gone and bytes remain, so its claim stays held, as at the drop door.
+        TableBytesLeftError: Its row is gone and a location holding no dataset could not be emptied, as at the drop door.
     """
     claims = table_claims.judged_claims(settings, database)
     resolved = await run_in_threadpool(table_claims.resolve, ns, claims, item.segments)

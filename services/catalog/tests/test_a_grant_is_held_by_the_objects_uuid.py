@@ -39,7 +39,8 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's Gov
 
 def test_a_reader_keeps_a_renamed_table_and_holds_nothing_on_one_created_again_under_its_name(estate: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401
     """The refusal is recorded twice: who was refused on the audit trail, and what was refused on the catalog's own log,
-    which names no subject. The drop's revokes are recorded as a deletion's, never as a create taking its grants back."""
+    which names no subject. The destroyed table keeps bob's grant until its release, so the name he was granted answers
+    him as an absent one, and no tuple of his names the table created there."""
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     caplog.set_level(logging.INFO, logger=_GATE_LOGGER)
     held = estate.store.tuples()
@@ -51,12 +52,12 @@ def test_a_reader_keeps_a_renamed_table_and_holds_nothing_on_one_created_again_u
     estate.ok("/v1/table/lance_catalog$db$u/drop", "alice", json={})
     estate.create_table("alice", "lance_catalog$db$u")
     refused = estate.client.post("/v1/table/lance_catalog$db$u/describe", json={}, headers=estate.bearer("bob"))
-    assert refused.status_code == 403, f"bob reads a table created under the name he was granted: {refused.text}"
+    assert refused.status_code == 404, f"bob reads a table created under the name he was granted: {refused.text}"
+    created = f"table:{estate.uuid('table', 'lance_catalog$db$u', 'alice')}"
+    assert [held for held in estate.store.tuples() if held[0] == estate.person("bob") and held[2] == created] == [], "the new table inherited a grant"
     denied = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__["audit.outcome"] == "deny"]
     said = [r.__dict__ for r in caplog.records if r.name == _GATE_LOGGER and r.getMessage() == "access_denied"]
     assert ({r["audit.subject"] for r in denied}, len(said) >= 1, [r for r in said if "dex~bob" in repr(r)]) == ({"dex~bob"}, True, [])
-    revoked = {r.__dict__["audit.origin"] for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__["audit.action"] == "access_tuple_delete"}
-    assert revoked == {"lifecycle_delete"}
 
 
 def test_every_tuple_a_create_writes_names_the_objects_uuid(estate: Any) -> None:  # noqa: ANN401

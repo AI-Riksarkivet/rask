@@ -81,8 +81,8 @@ class Unregistered(_Evidence):
     Evidence about the table, never about a name alone: a rename hands the location's claim to the table's new name, so
     a table renamed since a door that never reached it is registered still, and nothing is announced of it. A table a
     recoverable drop keeps was retired by that drop, whose own evidence is its mark (``TrashedUnder``), so a door that
-    retires a table out of governance is not judged to have done it; a residue row a destroying drop leaves on bytes it
-    could not delete keeps no table.
+    retires a table out of governance is not judged to have done it; a residue row a destroying drop leaves on bytes the
+    purge has yet to delete keeps no table.
 
     ITS LIMIT. The store cannot tell which actor retired a table: once this door died, another actor's deregister or
     destroying drop satisfies the evidence too, and this door's event is sent as well, under its own ids (a dead

@@ -36,6 +36,7 @@ from lakehouse.records.governed_objects import GovernedObjectRow, OwedStep
 __all__ = [
     "TrashKind",
     "TrashRecord",
+    "awaiting_purge_among",
     "count_due_for_purge",
     "count_due_for_release",
     "due_for_purge",
@@ -166,12 +167,21 @@ async def keeps(session: AsyncSession, uuid: str) -> bool:
 
 async def kept_among(session: AsyncSession, object_uuids: Collection[str]) -> set[str]:
     """Which of ``object_uuids`` a drop keeps, read in one query however many there are."""
+    return await _trashed_among(session, object_uuids)
+
+
+async def awaiting_purge_among(session: AsyncSession, object_uuids: Collection[str]) -> set[str]:
+    """Which of ``object_uuids`` a destroying drop left for the purge, their bytes not yet deleted; one query."""
+    return await _trashed_among(session, object_uuids, col(GovernedObjectRow.residue).is_(True))
+
+
+async def _trashed_among(session: AsyncSession, object_uuids: Collection[str], *also: ColumnElement[bool]) -> set[str]:
     keys = {uuids.UUID(each): each for each in object_uuids}
     if not keys:
         return set()
     # One array, since a list bound one parameter per object stops at the 65,535 parameters a statement may carry.
     kept = await session.exec(
-        select(GovernedObjectRow.object_uuid).where(_trashed(), col(GovernedObjectRow.object_uuid) == any_(literal(list(keys), ARRAY(Uuid))))
+        select(GovernedObjectRow.object_uuid).where(_trashed(), *also, col(GovernedObjectRow.object_uuid) == any_(literal(list(keys), ARRAY(Uuid))))
     )
     return {keys[key] for key in kept.all()}
 

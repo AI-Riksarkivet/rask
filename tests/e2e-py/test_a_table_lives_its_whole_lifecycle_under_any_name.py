@@ -12,8 +12,9 @@ the whole lifecycle through the doors:
 - the table's own policy, set under the old name to keep one version, expires the versions written under it: the
   estate's default keeps every version for 7 days (`MAINTENANCE_OLDER_THAN_DAYS`), so nothing else expires one this
   young;
-- a drop is recoverable, the undrop restores its rows, and a purge leaves no table and nothing to undrop: the undrop is
-  refused, restores nothing, writes no grant and names no record of the purged table ([[LH-255]]).
+- a drop is recoverable, the undrop restores its rows, and a purge leaves no table and nothing to undrop: once
+  maintenance's task has released it, the undrop is refused, restores nothing, writes no grant and names no record of
+  the purged table ([[LH-255]]).
 
 Driven as the estate's admin in a scratch tenant of its own, removed at the end. Run with
 `bash scripts/e2e_live.sh tests/e2e-py/test_a_table_lives_its_whole_lifecycle_under_any_name.py`.
@@ -30,6 +31,7 @@ import pyarrow as pa
 import pytest
 import requests
 from byo_scenario import CATALOG, DEX, Identity, ok
+from chaos import until
 from commit_feed import follow, head, lance_facet, lineage_event
 from fga_store import tuples_on
 from lance_namespace import ErrorCode
@@ -167,11 +169,13 @@ def test_a_table_lives_its_whole_lifecycle_under_any_name(tenant: Tenant, name: 
     assert uuid_of(ok(_described(admin, renamed))["properties"]) == table_uuid
     assert _ids(client, renamed) == list(range(1, LAST_VERSION + 1))
 
-    # A purge destroys it: no table answers to the name, and nothing is left to undrop, so the undrop that restored it
-    # above is refused as on any name that holds nothing (only a read door answers an absent name 404, ADR 0173 §8).
+    # A purge destroys it: no table answers to the name, and once maintenance's task has released it, its grants gone,
+    # nothing is left to undrop, so the undrop that restored it above is refused as on any name that holds nothing (only
+    # a read door answers an absent name 404, ADR 0173 §8).
     ok(admin.http.post(f"{CATALOG}/v1/table/{_path(renamed)}/drop", params={"purge": "true"}, json={}))
     tenant.tables.remove(CATALOG_DELIMITER.join(renamed))
     assert _described(admin, renamed).status_code == 404
+    until(lambda: not tuples_on(fga_ids.table_object(table_uuid)), "the purged table kept its grants", within=scenario.COMMIT_PASS_SECONDS)
     assert_refused(
         lambda: admin.http.post(f"{CATALOG}/management/v1/table/{_path(renamed)}/undrop", json={}),
         status=403,

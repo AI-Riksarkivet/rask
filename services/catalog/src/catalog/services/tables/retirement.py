@@ -214,7 +214,7 @@ class _BeforeRemoval[T]:
 
     def __call__(self, holds_a_dataset: bool) -> None:
         # [[LH-532]] MARKED BEFORE THE ROW GOES: the table's row is marked dropped as residue, bytes to delete and never
-        # to restore, in the statement that judges its protection, so bytes a failed delete leaves keep their claim and
+        # to restore, in the statement that judges its protection, so the bytes keep their claim until
         # the purge reclaims them. A clone's ending is filed first, once every judgement has passed (ADR 0198 §1), and
         # cleared where the mark refuses, so a refusal leaves none: its tags are released after the row is gone, by this
         # door or, when that fails, by maintenance's audit.
@@ -235,14 +235,17 @@ class _BeforeRemoval[T]:
 
 
 async def destroy_fenced[T](held: FencedDrop, *, so: StorageOptions, owe: Callable[[AsyncSession], Awaitable[T]]) -> tuple[DropTableResponse, T]:
-    """Destroy the table ``held`` fences: its row, its bytes, its base record, its location's claim and its records. What
-    the drop answers, and what ``owe`` answered in the transaction that marked the table dropped.
+    """Destroy the table ``held`` fences: its row goes, and its bytes are maintenance's to delete under the row the drop
+    marked, which keeps the location's claim, the base record and the table's records until the purge ends them. A
+    location holding no dataset has nothing the purge takes, so what the table kept ends here. What the drop answers,
+    and what ``owe`` answered in the transaction that marked the table dropped.
 
     Raises:
         ProtectedTableError: A protection guards the table and the drop does not override it; nothing changed.
         TableNotFoundError: The row went by a hand the fence does not bind, after the mark: the catalog settles the
             mark, and the purge reclaims the bytes.
-        TableBytesLeftError: The row is gone and bytes remain, which the purge reclaims.
+        TableBytesLeftError: The row is gone and a location holding no dataset could not be emptied, or the row removed
+            named another location.
     """
     dropping = held.dropping
     registry = base_registry.BaseRegistry(control_root=held.settings.registry_root, storage_options=held.settings.storage_options())
@@ -280,8 +283,27 @@ async def destroy_fenced[T](held: FencedDrop, *, so: StorageOptions, owe: Callab
         else:
             await run_in_threadpool(table_claims.lift_fence, held.claims, held.fenced)
         raise
+    if before.holds_a_dataset:
+        return await _leave_for_the_purge(held, before.ending, response), before.marked[0]
     await _end_destroyed(held, registry, before.ending)
     return response, before.marked[0]
+
+
+async def _leave_for_the_purge(held: FencedDrop, ending: CloneEnding | None, response: DropTableResponse) -> DropTableResponse:
+    """Leave the destroyed table ``held`` fences to the purge, and answer ``response`` with the id its deletion is tracked by.
+
+    The bytes wait under the marked row: the claim and the base record that names the data directories stay, and the
+    task the drop's announcement queues releases and reclaims them. A clone's tags on its sources go here, since nothing
+    reads the clone again and a source is not destroyed while one stands; a release that fails leaves ``ending`` for
+    maintenance's finish. The data is not deleted yet, so the answer carries a transaction id
+    (``lance_docs/ns_catalog/spec.yaml``, DropTableRequest), which DescribeTransaction answers from the row until the
+    purge ends it.
+    """
+    await held.confirm()
+    if ending is not None:
+        await run_in_threadpool(clone_endings.release_the_tags, held.settings, held.claims, ending)
+    tracked = fga_ids.canonical_object_id([*held.dropping.segments, held.dropping.table_uuid])
+    return response.model_copy(update={"transaction_id": tracked})
 
 
 async def _end_destroyed(held: FencedDrop, registry: base_registry.BaseRegistry, ending: CloneEnding | None) -> None:

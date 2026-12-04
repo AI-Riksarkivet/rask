@@ -675,8 +675,14 @@ async def end_removed_subtree(
     AN OBJECT IN THE TRASH KEEPS ITS RECORDS AND GRANTS. A recoverable drop keeps them for its undrop (#75), and a
     trashed table is undropped into its namespace once that namespace is created again, so they go only when its
     trash record does: at the trash purge, or with its warehouse (``catalog.services.warehouses.trash_owned_by``).
+
+    So does a table a destroying drop removed, ``removed`` or found by its edge: its bytes are the purge's to delete, its
+    row is what names them, with the base record that names its data directories, and its grants are what let whoever
+    dropped it follow that deletion. They go at its release, which tells each person who loses access, and its records
+    at its end.
     """
-    seen: set[str] = set()
+    listed = [item.fga_object() for item in removed]
+    seen: set[str] = await trashed_among(database, listed) if listed else set()
     roots = [fga_ids.namespace_object(root_uuid)] if root_uuid is not None else []
 
     async def end_children(obj: str) -> AsyncIterator[int]:

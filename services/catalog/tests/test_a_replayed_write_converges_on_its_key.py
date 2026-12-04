@@ -196,7 +196,7 @@ def _seen(answer: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401 — an htt
         pytest.param("no-record", "drop", {}, None, id="5-a-caller-holding-no-record"),
         pytest.param("another-caller", "drop", {}, None, id="6-another-caller-presenting-the-key"),
         pytest.param("revoked", "drop", {}, None, id="7-the-caller-after-their-grants-went"),
-        pytest.param("grants-gone", "drop", {"purge": "true"}, None, id="8-a-destroying-drop"),
+        pytest.param("answered", "drop", {"purge": "true"}, None, id="8-a-destroying-drop-answered"),
         pytest.param("retired-by-another", "drop", {}, None, id="9-another-request-dropped-it-first"),
         pytest.param("died-before-the-change", "create", {}, None, id="10-a-create-lost-before-it-changed-anything"),
         pytest.param("lost", "restore", {}, {"version": 1}, id="11-a-restore-whose-answer-was-lost"),

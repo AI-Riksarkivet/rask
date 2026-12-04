@@ -237,12 +237,13 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
     """The backstop for every lost announcement: a table whose claim no schedule or task holds gets a pass, a trashed
     object none holds gets its task, namespaces included, and a trashed table gets no pass, since its trash task decides.
     A table holding no orphan check gets one, held within a day at the floor's interval, and a trashed table none. An
-    object already released gets no task: its task would end holding nothing, and be queued again by every audit."""
+    object already released gets no task: its task would end holding nothing, and be queued again by every audit. What a
+    destroying drop left, released or not, gets one: only its task deletes its bytes."""
 
     _Reconciler().stand_in(monkeypatch)
     settings = _settings().model_copy(update={"control_root": str(tmp_path)})
     claims = location_claims.ClaimStore(control_root=str(tmp_path), storage_options=StorageOptions())
-    names = ("scheduled", "queued", "lost", "trashed", "released")
+    names = ("scheduled", "queued", "lost", "trashed", "released", "destroyed")
     tables = {name: (str(uuid4()), f"{tmp_path}/{name}") for name in names}
     for name, (table_uuid, location) in tables.items():
         location_claims.take(claims, location, f"db${name}", segments=["db", name], is_gone=lambda _claim: False, uuid=table_uuid)
@@ -250,6 +251,8 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
     namespace_uuid = str(uuid4())
     seeding.put_trash(catalog_database.url, tables["released"][0], name="db$released", location=tables["released"][1], released_at=datetime.now(UTC))
     seeding.put_trash(catalog_database.url, trashed_uuid, name="db$trashed", location=trashed_at)
+    destroyed_uuid, destroyed_at = tables["destroyed"]
+    seeding.put_trash(catalog_database.url, destroyed_uuid, name="db$destroyed", location=destroyed_at, released_at=datetime.now(UTC), residue=True)
     seeding.put_trash(catalog_database.url, namespace_uuid, name="gone", kind="namespace")
     queue = _HoldingQueue(
         {
@@ -265,13 +268,14 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
 
     lost_uuid, lost_at = tables["lost"]
     queued_uuid, queued_at = tables["queued"]
-    assert out["unscheduled"] == {"tables": 1, "trash": 2, "checks": 1}
+    assert out["unscheduled"] == {"tables": 1, "trash": 3, "checks": 1}
     ((check, at),) = queue.scheduled
     assert (check, before <= at < before + timedelta(days=1, minutes=1)) == (Task(kind="orphans", uuid=queued_uuid, location=queued_at), True)
     assert sorted(queue.queued, key=lambda task: (task.kind, task.uuid)) == sorted(
         [
             Task(kind="table", uuid=lost_uuid, location=lost_at),
             Task(kind="trash", uuid=trashed_uuid, location=trashed_at, trashed="table"),
+            Task(kind="trash", uuid=destroyed_uuid, location=destroyed_at, trashed="table"),
             Task(kind="trash", uuid=namespace_uuid, trashed="namespace"),
         ],
         key=lambda task: (task.kind, task.uuid),

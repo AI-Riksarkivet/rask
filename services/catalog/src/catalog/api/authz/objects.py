@@ -213,8 +213,9 @@ async def namespace_parent(resolver: Resolver, settings: FgaSettings, segments: 
 
 
 async def trashed_among(database: Database, objects: Collection[str]) -> set[str]:
-    """Which of the FGA objects ``objects`` name a table or namespace a drop keeps, whose grants and records stay for its
-    undrop.
+    """Which of the FGA objects ``objects`` name a table or namespace the trash holds, whose grants and records stay: for
+    its undrop where a drop keeps it, and until its release and its end where a destroying drop left its bytes for the
+    purge.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.

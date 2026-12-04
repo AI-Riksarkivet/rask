@@ -310,13 +310,14 @@ def test_a_batch_body_too_malformed_to_judge_is_refused_whatever_its_caller_hold
 @pytest.mark.parametrize(
     ("door", "destroyed"),
     [
-        pytest.param(f"/v1/table/{TABLE}/drop", TABLE, id="a-drop"),
         pytest.param(f"/v1/table/{TABLE}/deregister", TABLE, id="a-deregister"),
         pytest.param(f"/v1/namespace/{SUB}/drop", SUB, id="a-restrict-namespace-drop"),
     ],
 )
 def test_a_destructive_door_ends_the_grants_of_what_it_destroyed_and_of_nothing_else(estate: Estate, door: str, destroyed: str) -> None:
-    """The object's own tuples go, and every other object keeps its own: a Restrict drop ends no child's or sibling's."""
+    """The object's own tuples go, and every other object keeps its own: a Restrict drop ends no child's or sibling's. A
+    table's drop is no such door: its grants go at its release
+    (``test_a_drop_is_kept_as_its_warehouse_says_until_its_deadline_releases_it.py``)."""
     obj = estate.objects[destroyed]
     before = estate.catalog.store.tuples()
     assert any(obj in (t[0], t[2]) for t in before), "the object held no tuple, so its revoke would pass vacuously"

@@ -391,9 +391,10 @@ async def _queued(
             if await queue.schedule_first(Task(kind="orphans", uuid=uuid, location=location), now + jitter):
                 yield "checks"
     for uuid, record in trashed.items():
-        # A released object's task ends holding nothing (:mod:`maintenance.services.trash_task`), so queueing one would
-        # queue it again every hour. The daily scan's purge reaches a released object without a task.
-        if record.is_released:
+        # A released recoverable drop's task ends holding nothing (:mod:`maintenance.services.trash_task`), so queueing
+        # one would queue it again every hour, and the daily scan's purge reaches it without a task. What a destroying
+        # drop left is its task's to reclaim, so one no task holds gets a task.
+        if record.is_released and not record.is_residue:
             continue
         task = Task(kind="trash", uuid=uuid, location=record.location, trashed=record.kind)
         if uuid not in covered_trash and await queue.enqueue(task):

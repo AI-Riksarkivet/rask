@@ -360,7 +360,10 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
         default=DEFAULT_DATASET_NAMESPACE, alias="MAINTENANCE_LINEAGE_DATASET_NAMESPACE"
     )
 
-    # --- #79 expired-trash purge (RECLAMATION — the only mutation this service makes outside a dataset).
+    # --- #79 expired-trash purge (RECLAMATION of drops past their deadline).
+    #
+    # It gates the daily scan's purge alone: a destroying drop's bytes are deleted by that table's own trash task whatever
+    # this says, since their caller asked for them to go ([[LH-618]]).
     #
     # OFF by default, and report-only stays the SHIPPED default. The estate's rule is that a reclaimer
     # earns its delete permission by first proving its report runs clean, and turning this on is what

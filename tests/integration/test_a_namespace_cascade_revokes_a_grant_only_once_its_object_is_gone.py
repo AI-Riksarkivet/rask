@@ -78,14 +78,14 @@ def _uuid(client: TestClient, kind: str, name: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("row_goes", "residue"),
+    "row_goes",
     [
-        pytest.param(False, ["lance_catalog$db$b"], id="a-reissue-finishes-a-cascade-a-failed-deregister-stopped"),
-        pytest.param(True, [], id="a-lost-answer-is-finished-in-place"),
+        pytest.param(False, id="a-reissue-finishes-a-cascade-a-failed-deregister-stopped"),
+        pytest.param(True, id="a-lost-answer-is-finished-in-place"),
     ],
 )
-def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroyed(
-    governed: GovernedCatalog, catalog_database: PostgresDatabase, row_goes: bool, residue: list[str]
+def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_its_bytes_to_the_purge(
+    governed: GovernedCatalog, catalog_database: PostgresDatabase, row_goes: bool
 ) -> None:
     real_ns_client = governed.client
     _ok(real_ns_client, "/v1/namespace/lance_catalog$db/create", json={})
@@ -102,6 +102,7 @@ def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroy
     governed_objects = [f"namespace:{_uuid(real_ns_client, 'namespace', 'lance_catalog$db')}", *(f"table:{uuids[table]}" for table in tables)]
     assert len(governed.naming(governed_objects)) == len(governed_objects), "an object was seeded no tuple, so the revoke below would pass vacuously"
     kept = {t for t in governed.store.tuples() if t[2] == trashed}
+    on_the_tables = {t for t in governed.store.tuples() if t[2] in governed_objects[1:]}
     assert kept, "the trashed table kept no grant, so the claim that it keeps them would pass vacuously"
     # The estate's own connection, as the lifespan keeps it for every door, wrapped so its second deregister fails.
     app = app_of(real_ns_client)
@@ -122,21 +123,22 @@ def test_a_finished_cascade_leaves_no_byte_grant_or_policy_of_a_table_it_destroy
 
     assert finished.status_code == 200, finished.text
     assert failing.deregisters == 3, "the failure was never injected where the case puts it, so the case would pass vacuously"
-    # A table the catalog detached for the stopped attempt is the purge's: its row keeps its bytes, grants, policy and
-    # claim as residue, where a table the cascade destroyed leaves none of them.
-    destroyed = [table for table in tables if table not in residue]
-    kept_for_the_purge = {table for table in tables if (row := seeding.read_trash(catalog_database.url, uuids[table])) is not None and row["residue"]}
-    assert kept_for_the_purge == set(residue)
-    assert {table: objects_held(locations[table], StorageOptions()) for table in destroyed} == dict.fromkeys(destroyed, 0), "a destroyed table left bytes"
-    waiting = {f"table:{uuids[table]}" for table in residue}
-    standing = kept | {t for t in governed.store.tuples() if t[2] in waiting}
-    ended = [obj for obj in governed_objects if obj not in waiting]
-    assert {obj: held - standing for obj, held in governed.naming(ended).items() if held - standing} == {}, "a grant outlived the object it was on"
+    # No request deletes a table's bytes: each destroyed table's row stands as residue with its bytes, policy and claim,
+    # which the purge ends together, and with its owner's grant, which its release revokes and tells them of: that of a
+    # table the catalog detached for the stopped attempt too, which no cascade listed again and the re-issue found by
+    # its namespace's edge. The namespace is gone, and every grant on it with it.
+    rows = {table: seeding.read_trash(catalog_database.url, uuids[table]) for table in tables}
+    assert {table for table, row in rows.items() if row is not None and row["residue"]} == set(tables)
+    assert [table for table in tables if not objects_held(locations[table], StorageOptions())] == [], "a request deleted a table's bytes"
+    tuples = governed.store.tuples()
+    assert [t for t in tuples if t[2] == governed_objects[0]] == [], "a grant outlived the namespace it was on"
+    assert {t for t in tuples if t[2] in governed_objects[1:]} == on_the_tables, "a destroyed table's grants changed before its release"
     settings = get_settings()
-    left = [table for table in tables if seeding.read_policy(catalog_database.url, "table", uuids[table]) is not None]
-    assert left == residue, "a policy outlived the table it was on"
+    assert [table for table in tables if seeding.read_policy(catalog_database.url, "table", uuids[table]) is None] == [], (
+        "a policy went before its table's bytes"
+    )
     claims = location_claims.ClaimStore(control_root=settings.registry_root, storage_options=settings.storage_options())
-    assert {table for table, location in locations.items() if location_claims.holder(claims, location) is not None} == set(residue), (
-        "a destroyed table's location stayed claimed"
+    assert {table for table, location in locations.items() if location_claims.holder(claims, location) is None} == set(), (
+        "a location was freed with a destroyed table's bytes still at it"
     )
     assert {t for t in governed.store.tuples() if t[2] == trashed} == kept, "a trashed table lost the grants its undrop needs"

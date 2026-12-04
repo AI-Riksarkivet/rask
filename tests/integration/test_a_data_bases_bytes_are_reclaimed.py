@@ -58,6 +58,7 @@ from maintenance.services.plan import PlanContext
 from maintenance.services.purge import purge_expired_trash
 from maintenance.services.reconcile import CATEGORIES, ReconcileReport
 from tests import seeding
+from tests.integration import residue_task
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors, described_by, maintain_tier_door
 from tests.postgres_server import PostgresDatabase
 
@@ -381,11 +382,12 @@ def warehoused(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_datab
         pytest.param("warehouse", True, False, id="a-warehouse-cascade-keeping-its-bucket-over-a-trashed-table"),
     ],
 )
-def test_every_door_that_ends_a_tables_bytes_ends_its_data_directory_with_them(
-    warehoused: _Warehoused, door: str, trashed: bool, purge: bool, caplog: pytest.LogCaptureFixture
+def test_every_door_that_ends_a_tables_bytes_ends_its_data_directory_with_them(  # noqa: PLR0913 — the case and what it reads
+    warehoused: _Warehoused, door: str, trashed: bool, purge: bool, caplog: pytest.LogCaptureFixture, catalog_database: PostgresDatabase
 ) -> None:
     table = f"{warehoused.namespace}$t"
     location = warehoused.create(table, _ids(0, 3))
+    table_uuid = str(warehoused.client.post(f"/v1/table/{quote(table, safe='$')}/describe", json={}).json()["properties"][UUID_PROPERTY])
     directory = warehoused.directory(location)
     created = warehoused.files(directory)
     assert created, "precondition: the create put the table's fragments in its data directory"
@@ -406,9 +408,15 @@ def test_every_door_that_ends_a_tables_bytes_ends_its_data_directory_with_them(
             )
 
     assert answer.status_code == 200, answer.text
+    if door in {"table", "namespace"}:
+        # A destructive drop and a destroying cascade leave the bytes to the table's trash task, which deletes the data
+        # directory with them and records each object it removes.
+        assert warehoused.files(directory) == created, "the request deleted the table's data directory"
+        residue_task.reclaim(
+            warehoused.client, warehoused.database, catalog_database.url, table_uuid, residue_task.settings_on(warehoused.url, warehoused.bucket)
+        )
     assert warehoused.files(directory) == ({} if purge else created)
     if door in {"table", "namespace"}:
-        # A destructive drop and a destroying cascade delete through `destroy_table`, which records each object it removes.
         assert sorted(path for path in _deleted(caplog) if path in removed) == removed, "a file the drop removed has no delete line of its own"
     # [[LH-279]] Only a detach that keeps the bytes keeps the record vouching for their bases; a trashed table's goes with its trash.
     assert (base_registry.read_base_record(warehoused.registry, location) is not None) == (not purge and not trashed)

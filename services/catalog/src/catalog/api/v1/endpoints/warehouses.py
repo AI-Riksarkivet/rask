@@ -848,7 +848,11 @@ async def delete_warehouse(
        everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
        its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
        ``force=true``, and that refusal changes nothing.
-    5. The warehouse's own trash is ended first (``warehouses.trash_owned_by``): each trashed object's kept grants,
+    5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+       (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+       that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+       The warehouse's own trash is ended first
+       (``warehouses.trash_owned_by``): each trashed object's kept grants,
        policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
        warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
        namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
@@ -1131,7 +1135,28 @@ async def _plan_the_delete(
         trashed = await warehouses.trash_owned_by(session, warehouse_id)
     if asked.purge_bucket:
         await warehouse_removal.require_no_outside_clones(ns_conn, settings, subtrees=subtrees, trashed=trashed)
+    else:
+        _require_no_bytes_awaiting_the_purge(warehouse_id, trashed)
     return _DeletePlan(ns_conn=ns_conn, subtrees=subtrees, trashed=trashed)
+
+
+def _require_no_bytes_awaiting_the_purge(warehouse_id: str, trashed: Sequence[TrashRecord]) -> None:
+    """Refuse a delete that keeps its bucket while a destroyed table's bytes wait there for the purge.
+
+    The delete ends every record of the warehouse, and maintenance reads no deleted warehouse's bucket, so those bytes
+    would stay for good, named by nothing, where a later register could attach them. A delete that purges its bucket
+    takes them with it.
+
+    Raises:
+        ContainerHoldsError: Such tables stand, named in ``holds``; nothing changed.
+    """
+    waiting = sorted(entry.id for entry in trashed if entry.is_residue)
+    if waiting:
+        raise hierarchy.ContainerHoldsError(
+            f"warehouse '{warehouse_id}' still holds the bytes of {len(waiting)} destroyed table(s), which maintenance has yet to delete: "
+            f"{', '.join(waiting)}. Retry once they are gone, or pass ?purge_bucket=true to delete them with the bucket.",
+            holds=waiting,
+        )
 
 
 async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Announcer, token: Caller | None, uuids: ObjectUuids) -> _DeleteAnnouncements:
@@ -1191,6 +1216,7 @@ async def _cascade_the_delete(
         async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
             # A row no delete marks is no longer this one's: another delete ended it, and a create may stand there since.
             if await warehouses.hold_for_ending(session, delete.warehouse_id):
+                await _require_nothing_dropped_since_the_plan(session, delete)
                 revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
                 await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id)
                 owed = await owe(session, so_far)
@@ -1200,6 +1226,24 @@ async def _cascade_the_delete(
             yield _Step(landed=_Landed(revoked=revoked))
         raise
     yield _Step(landed=_Landed(revoked=revoked), owed=owed)
+
+
+async def _require_nothing_dropped_since_the_plan(session: AsyncSession, delete: _WarehouseDelete) -> None:
+    """Refuse to end the warehouse's row while the trash holds an object of it, judged in the transaction holding the row.
+
+    The delete ended every record its plan read, so one standing here was dropped since. A drop marks its object before
+    it removes the name, so whichever of the two the cascade met, the mark is read here. Ended with the row, a destroyed
+    table's bytes would stay for good, and a recoverable drop's record would be one maintenance refuses.
+
+    Raises:
+        ContainerHoldsError: A destroyed table's bytes wait for the purge and the delete keeps its bucket.
+        ConcurrentModificationError: An object was dropped while the warehouse was deleted; the re-issue ends its record.
+    """
+    dropped = await warehouses.trash_owned_by(session, delete.warehouse_id)
+    if not delete.purge_bucket:
+        _require_no_bytes_awaiting_the_purge(delete.warehouse_id, dropped)
+    if dropped:
+        raise ConcurrentModificationError(f"{len(dropped)} object(s) of warehouse {delete.warehouse_id!r} were dropped while it was deleted; retry")
 
 
 async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:

@@ -787,6 +787,9 @@ class _PurgeRun(BaseModel):
     own: StorageOptions
     control_root: str
     roots: set[str]
+    #: The roots whose manifests tell whether a record's object stands again, where they are fewer than ``roots``: one
+    #: record's own root, for a purge of that record alone.
+    read: set[str] | None = None
     #: The run's liveness snapshot: ``None`` when a manifest could not be read, which refuses every record.
     live: Liveness | None
     control: ControlEmitter
@@ -829,7 +832,8 @@ async def _purge_one(
         await _refuse(out, record, reason=reason, settings=settings)
         log.warning("trash_purge_refused", extra={"kind": kind, "id": obj_id, "reason": reason})
         return
-    if await _recovered_since_the_snapshot(record, out, roots=run.roots, recheck_live=partial(liveness_across, run.roots, run.own), settings=settings):
+    read = run.roots if run.read is None else run.read
+    if await _recovered_since_the_snapshot(record, out, roots=run.roots, recheck_live=partial(liveness_across, read, run.own), settings=settings):
         return
     deleted = (0, 0)
     if kind == "table" and location:
@@ -955,6 +959,38 @@ async def purge_expired_trash(
             "skipped_categories": out.skipped_categories,
         },
     )
+    return out
+
+
+async def purge_record(record: TrashRecord, settings: MaintenanceSettings, *, database: Database, control: ControlEmitter) -> TrashPurgeReport:
+    """Reclaim the one released record ``record``: what a destroying drop left for its task to delete. Never raises.
+
+    It asks for neither of the scan's opt-ins. ``MAINTENANCE_TRASH_PURGE_ENABLED`` is the permission to make an expired
+    recoverable drop permanent, and the drift report guards records that have sat in the trash; here the caller asked for
+    the bytes to go, and the catalog judged the location as one table's own in the request that marked it. Every
+    refusal of :func:`check` still applies, and the catalog judges the record again before it vends a session or ends it.
+
+    What it reads is the record's, never the estate's (ADR 0198 §2): whether its table stands again is asked of the
+    ``__manifest`` of the maintained root its location is under, as a task's release asks
+    (:func:`maintenance.services.trash_release.release_record`). A location under no maintained root is refused by
+    :func:`check` with no manifest read.
+    """
+    out = TrashPurgeReport(enabled=True)
+    try:
+        own = settings.storage_options()
+        roots = await run_in_threadpool(maintained_roots, settings, database)
+        root = _root_of(record.location or "", roots)
+        read = {root} if root is not None else set()
+        live = await run_in_threadpool(liveness_across, read, own)
+    except Exception as exc:  # noqa: BLE001 — an unreadable session or registry stops the purge with its reason, it does not fail the task
+        out.reason = f"the maintained estate could not be read ({type(exc).__name__}: {exc}) — refusing to purge on a partial map"
+        log.exception("trash_purge_blocked", extra={"reason": out.reason, "uuid": record.uuid})
+        return out
+    out.ran = True
+    out.due = 1
+    run = _PurgeRun(settings=settings, own=own, control_root=settings.resolved_control_root, roots=roots, read=read, live=live, control=control)
+    await _purge_or_refuse(record, out, run=run)
+    _record_metrics(out)
     return out
 
 

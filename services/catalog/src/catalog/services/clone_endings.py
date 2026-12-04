@@ -230,7 +230,7 @@ def _finished(
         # before it ended what the clone held, which this finish ends.
         if table_claims.marked_destroyed(claims, claim) and not table_claims.holder_resolves(ns, claim):
             if _bytes_stand(ending.location, settings.storage_options()):
-                return _release_the_tags(settings, claims, ending)
+                return release_the_tags(settings, claims, ending)
             destroyed = True
         elif table_claims.holder_stands(ns, claims, claim):
             if ending.door == clone_ending_records.REGISTRATION:
@@ -268,7 +268,7 @@ def _release_its_holds(
     return released
 
 
-def _release_the_tags(settings: CatalogStore, claims: location_claims.ClaimStore, ending: CloneEnding) -> FinishOutcome:
+def release_the_tags(settings: CatalogStore, claims: location_claims.ClaimStore, ending: CloneEnding) -> FinishOutcome:
     """Release the tag ``ending``'s clone holds on each source and remove the ending, leaving the clone's location, base
     record and row as they are.
 
@@ -301,7 +301,7 @@ def _settle_a_registration(settings: CatalogStore, claims: location_claims.Claim
     if {location_claims.claim_digest(source) for source in ending.sources} <= recorded:
         clone_ending_records.remove(claims, ending)
         return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)
-    return _release_the_tags(settings, claims, ending)
+    return release_the_tags(settings, claims, ending)
 
 
 def _bytes_stand(location: str, so: StorageOptions) -> bool:

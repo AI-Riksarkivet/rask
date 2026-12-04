@@ -19,6 +19,7 @@ table, judged by the catalog's own rows alone.
 """
 
 import json
+import shutil
 import threading
 import uuid
 from collections.abc import Callable, Generator, Iterator, Mapping
@@ -26,6 +27,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import httpx
 import lance
@@ -134,8 +136,20 @@ def _served_follows_cleaned(catalog: httpx.Client, cleaned: str) -> None:
 
 
 def _served_is_dropped(catalog: httpx.Client, cleaned: str) -> None:
-    """Served is dropped with its bytes, so nothing of it is left to hold the subject or an obligation."""
+    """Served is dropped with its bytes, which no request deletes: they wait for the purge, and may hold the subject."""
     assert catalog.post(f"/v1/table/{_ACME_SERVED}/drop", json={}).status_code == 200
+
+
+def _served_is_dropped_and_purged(catalog: httpx.Client, cleaned: str) -> None:
+    """Served is dropped and its record released and ended at the catalog's own doors, its bytes deleted between the two:
+    where the table's trash task leaves it (``test_moto_s3.py`` runs that task; this catalog's store is a directory, which
+    vends it no session). Nothing of it is left to hold the subject or an obligation."""
+    described = catalog.post(f"/v1/table/{_ACME_SERVED}/describe", json={}).json()
+    _served_is_dropped(catalog, cleaned)
+    door = f"/management/v1/trash/table/{described['properties'][UUID_PROPERTY]}"
+    assert catalog.post(f"{door}/release").status_code == 200
+    shutil.rmtree(urlsplit(str(described["location"])).path)
+    assert catalog.delete(door).status_code == 200
 
 
 def _served_is_deregistered(catalog: httpx.Client, cleaned: str) -> None:
@@ -148,7 +162,8 @@ def _served_is_deregistered(catalog: httpx.Client, cleaned: str) -> None:
     [
         pytest.param(_served_holds_none, "failed", "open", id="a-derived-table-no-obligation-follows"),
         pytest.param(_served_follows_cleaned, "followed", "released", id="an-obligation-following-through-a-chain"),
-        pytest.param(_served_is_dropped, "gone", "released", id="a-derived-table-dropped-with-its-bytes"),
+        pytest.param(_served_is_dropped, "held", "open", id="a-derived-table-dropped-whose-bytes-await-the-purge"),
+        pytest.param(_served_is_dropped_and_purged, "gone", "released", id="a-derived-table-dropped-and-purged"),
         pytest.param(_served_is_deregistered, "held", "open", id="a-derived-table-deregistered-with-its-bytes"),
     ],
 )

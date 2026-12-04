@@ -154,9 +154,8 @@ on `dropped_at IS NULL`, so of an arming and a drop racing, the one the database
 
 A destroying drop (`purge=true`, or a grace of 0) marks its table's row as residue (`residue = true`, grace 0) in the
 statement that judges its protection, right before its `__manifest` row goes (`destroy_table`'s `before_removal`). The
-residue's claim stays held (`table_claims.kept_in_trash`), no undrop restores it, and bytes a failed delete leaves wait
-for the purge; once the bytes are gone the door ends the row with the rest the table kept
-(`object_endings.end_what_it_keeps`). A clone a destroying drop marked and did not end is finished by maintenance's
+residue's claim stays held (`table_claims.kept_in_trash`), no undrop restores it, and its bytes wait for the purge
+(change 3). A clone a destroying drop marked and did not end is finished by maintenance's
 clone-ending finish (`catalog.services.clone_endings`): with a dataset still at the location it releases the tags and
 leaves the bytes, record and claim to the purge; with none it ends the table's row too
 (`object_endings.end_a_destroyed_table`).
@@ -196,12 +195,32 @@ doors and for maintenance's own. The end deletes the row last (`object_endings.e
 
 ## Change 3: a table's bytes are deleted by a task (AC5)
 
-A destroying drop (`purge=true`, or a grace of 0) and the destroying cascade stop deleting bytes in the request: each
-removes the name and files a row with `residue = true`, deadline and `released_at` now (its grants go in the request,
-after the name, as today), and maintenance's purge deletes the bytes and ends the row. The doors answer what they
-answer today. Bound to settle before the change is built: the warehouse delete's `?purge_bucket=true` empties a bucket
-in the request and answers `objects_purged`, which ADR 0230 §1 as amended for LH-617 describes; moving it would change
-that answer, which the row forbids.
+A destroying drop (`purge=true`, or a grace of 0) and the destroying cascade delete no bytes in the request. Each marks
+the row residue with a deadline of now, removes the name, confirms its step and leaves the bytes, the claim, the base
+record, the policy and the table's grants. Maintenance's trash task of the table (queued by the drop's announcement; the
+hourly audit queues one for each residue no task holds, which is how a cascade's tables get theirs) asks the release
+door, which revokes the grants and sends each grantee `grant_revoked`, deletes the bytes and data directories under a
+reclaim session, and asks the end door; it runs whatever `trashPurge` says, and a refusal reschedules it with a
+doubling wait up to a day.
+
+Decided by the owner, 2026-12-04:
+
+- The table door answers `id`, `location` and, added, `transaction_id` (`<table id>$<uuid>`), the spec's answer for a
+  drop whose data is not deleted at once (`lance_docs/ns_catalog/spec.yaml`, DropTableRequest); DescribeTransaction
+  answers it `Running`.
+- The grants go at the release, not in the request: DescribeTransaction is asked on the table's own grants, so a
+  dropper whose grants the request revoked could not follow the deletion. Cost: the grants stand on an unreachable
+  table until the task runs, and each grantee is sent a `grant_revoked` event.
+- The warehouse delete's `?purge_bucket=true` keeps emptying the bucket in the request and answering `objects_purged`:
+  the one in-request delete left. AC5 is read as the table drop doors.
+- A warehouse delete that keeps its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the
+  purge: it ends every record of the warehouse and maintenance reads no deleted warehouse's bucket, so the bytes would
+  stay for good (measured: 200, the row ended, 4 objects left).
+
+A location that holds no dataset (a declared table's marker) is emptied in the request and its row ended there: the
+purge refuses a location that is no dataset, and a marker is no table's bytes. A clone's tags on its sources are
+released in the request, so a source is not held for the task's wait. An erasure reads a derived table that is residue
+as `held` until its bytes are purged.
 
 ## Tests, one per acceptance clause, each replacing the test of its seam
 

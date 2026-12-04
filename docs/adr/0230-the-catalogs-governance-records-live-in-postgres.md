@@ -99,6 +99,11 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    failure; a tuple that removes access on a move is written before the commit; tuples of a dropped object go after
    it; bytes are deleted by a task, never in the request. A commit whose outcome is unknown is an error of its own, and
    nothing is cleaned up after one.
+   *Amended 2026-12-04 ([[LH-618]], owner):* a destroying drop's table keeps its tuples until maintenance's task
+   releases it, since DescribeTransaction is asked on them and the drop answers a `transaction_id`; the release revokes
+   them and tells each grantee. The warehouse delete's `?purge_bucket=true` empties its bucket in the request and
+   answers `objects_purged`: the one delete left in a request. A warehouse delete that keeps its bucket is refused 409
+   while a destroyed table's bytes wait there for the purge, since maintenance reads no deleted warehouse's bucket.
    *Amended 2026-11-29 ([[LH-617]]):* a project's or a warehouse's create takes its id's advisory lock first, so creates
    of one id are ordered (`catalog.services.granted_creates`). A grant that fails is taken back while the transaction
    still holds the id, before a create waiting on it has written anything; a commit the database refuses is taken back

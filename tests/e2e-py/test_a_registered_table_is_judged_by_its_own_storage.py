@@ -5,13 +5,14 @@ there, which object_store encodes as one segment, so a table registered over dat
 to it as only declared, and a drop deletes none of its bytes (lance-format/lance#10281). The catalog judges and destroys
 each table's storage itself (``table_objects.holds_a_version``, ``tables.destroy.destroy_table``), so on the deployed estate a
 stock client finds such a table among the tables that hold storage, every door that asks keeps it, and a destructive
-drop deletes it:
+drop has it deleted:
 
 - ``ListTables`` with ``include_declared=false`` lists it;
 - ``DescribeTable`` with ``check_declared`` answers ``is_only_declared`` false;
 - ``CreateTable`` with ``mode=exist_ok`` keeps it, its version and its rows;
 - ``RenameTable`` moves the name and keeps the table at its location;
-- ``DropTable`` with ``purge=true`` leaves no object under its location on the estate's store.
+- ``DropTable`` with ``purge=true`` answers the id its deletion is tracked by, and maintenance's task of the table then
+  leaves no object under its location on the estate's store.
 
 Driven as the estate's admin in a scratch tenant of its own, removed at the end with its bucket. The dataset is written
 outside the catalog's doors as the suites' own store identity, as a pipeline writes one. Run with
@@ -25,7 +26,8 @@ import lance
 import lance_namespace as ln
 import pyarrow as pa
 import pytest
-from byo_scenario import CATALOG, DEX, ok
+from byo_scenario import CATALOG, COMMIT_PASS_SECONDS, DEX, ok
+from chaos import until
 from scratch_tenant import Tenant, provisioned
 
 from lakehouse.arrow_ipc import encode_arrow_stream
@@ -79,8 +81,15 @@ def test_a_table_registered_at_a_nested_location_is_judged_and_destroyed_by_its_
     assert client.describe_table(ln.DescribeTableRequest(id=moved)).location == described.location
     assert sorted(lance.dataset(namespace_client=client, table_id=moved).to_table(columns=["id"]).column("id").to_pylist()) == [1, 2]
 
-    # A destructive drop deletes every object under its location, listed as the suites' own store identity.
+    # A destructive drop has every object under its location deleted, listed as the suites' own store identity: no
+    # request deletes a table's bytes, so the drop answers the id its deletion is tracked by and maintenance's task of
+    # the table deletes them.
     assert objects_held(str(described.location), correctness.store_options()) > 0, "the table holds no object, so the drop would prove nothing"
-    ok(admin.http.post(f"{CATALOG}/v1/table/{CATALOG_DELIMITER.join(moved)}/drop", params={"purge": "true"}, json={}))
+    dropped = ok(admin.http.post(f"{CATALOG}/v1/table/{CATALOG_DELIMITER.join(moved)}/drop", params={"purge": "true"}, json={}))
     tenant.tables.remove(CATALOG_DELIMITER.join(moved))
-    assert objects_held(str(described.location), correctness.store_options()) == 0, "the destructive drop left objects under the table's location"
+    assert str(dropped["transaction_id"]).startswith(f"{CATALOG_DELIMITER.join(moved)}{CATALOG_DELIMITER}"), dropped
+    until(
+        lambda: objects_held(str(described.location), correctness.store_options()) == 0,
+        "the destructive drop's objects stayed under the table's location",
+        within=COMMIT_PASS_SECONDS,
+    )

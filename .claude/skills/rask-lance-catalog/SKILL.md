@@ -108,7 +108,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   the cascade 200 (the recoverable one 404, the warehouse's 503), and the moved table stood with every tuple revoked
   or a trash record against it.
   Create, declare, register and both undrops take a claim, a recoverable drop
-  keeps it for the trashed table's uuid, and destructive drops, deregister and the purge release it. A release replaces
+  keeps it for the trashed table's uuid, and a deregister, a destructive drop of a table holding no dataset, and the purge release it (a destructive drop of a dataset keeps it for the purge, [[LH-618]]). A release replaces
   the claim it read with the same claim stamped `released_at`, under that claim's ETag, and never deletes the
   record ([[LH-458]], ADR 0172): a hand-over landing between its read and its write survives, and `holder` and
   `take` read a released claim as a free location. A holder that no
@@ -231,7 +231,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   `object_store_path`, so `version/create` too) uses the key it decodes to once, and so does a destructive drop: the
   table door and the namespace cascade judge the bytes, remove the row with DeregisterTable and delete under the decoded
   key and the spelling themselves (`tables.destroy.destroy_table`, [[LH-532]]), since the backend's own drop deletes where
-  `Path::join` percent-encodes the location. The door marks the table's row dropped as residue (`residue`, grace 0) in the statement that judges its protection, with the drop's event owed, right before its `__manifest` row goes (`destroy_table`'s `before_removal`), and ends the row once the bytes are gone (`object_endings.end_what_it_keeps`); a delete that fails leaves it, so the claim stays held (`table_claims.kept_in_trash`), undrop refuses it and the trash purge reclaims the bytes, and a clone the drop marked and did not end is finished by maintenance's clone-ending finish (`clone_endings.finish`). `_versions/` is deleted last. The control prefixes a drop, the purge and discovery refuse are one set, `lakehouse.records.control_prefixes`. The register door refuses a location in
+  `Path::join` percent-encodes the location. The door marks the table's row dropped as residue (`residue`, grace 0) in the statement that judges its protection, with the drop's event owed, right before its `__manifest` row goes (`destroy_table`'s `before_removal`). **No table drop deletes bytes in the request** ([[LH-618]], AC5): where the location holds a dataset the door deletes nothing, confirms its step and answers `DropTableResponse.transaction_id` (`<table id>$<its uuid>`, `Running` at DescribeTransaction), leaving the row, the claim (`table_claims.kept_in_trash`), the base record, the policy and the table's grants; undrop refuses it (409). Maintenance's trash task of the table (queued by the drop's announcement, by the hourly audit for a cascade's tables) asks the release door, which revokes the grants and tells each person (`grant_revoked`), then deletes the bytes and data directories under a reclaim session and asks the end door, whatever `trashPurge` says (`maintenance.services.purge.purge_record`); a refusal reschedules it with a doubling wait. A clone's tags on its sources are released in the request (`clone_endings.release_the_tags`), else its ending stays for maintenance's clone-ending finish (`clone_endings.finish`). A location holding only a declaration's marker is emptied in the request and the row ended there (`retirement._end_destroyed`), with no `transaction_id` and its grants revoked by the door. The one delete left in a request is the warehouse door's `?purge_bucket=true`, which empties the bucket and answers `objects_purged` (owner, 2026-12-04); a warehouse delete that keeps its bucket refuses 409 (`ContainerHoldsError`, `holds` naming them) while a destroyed table's bytes wait there, since it would end their rows and maintenance reads no deleted warehouse's bucket (`warehouses._require_no_bytes_awaiting_the_purge`). The purge deletes `_versions/` last. The control prefixes a drop, the purge and discovery refuse are one set, `lakehouse.records.control_prefixes`. The register door refuses a location in
   a uuid-spelled directory directly under the namespace root (`identifiers.is_spelled_as_a_uuid`): that is the catalog's
   layout. Pinned by `tests/integration/test_warehouse_routing.py`,
   `services/catalog/tests/test_a_stock_client_opens_on_the_vended_credential.py` and
@@ -726,7 +726,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `object_grants.end_removed_subtree`: its control-root records, then its policy and contract rows, then its grants. The grants go last because the
   `child` edge each object left on its parent is what finds it again: a re-issue lists only what still stands, so the
   walk follows the edges as well as the catalog's listing, and ends what an earlier failed attempt left. It skips an
-  object the trash keeps (`objects.trashed_among`, one query), whose records and grants stay for its undrop. Of the tables it listed it ends only
+  object the trash keeps (`objects.trashed_among`, one query), whose records and grants stay: for its undrop, or, for a table a destroying drop left to the purge, until its release and end. Of the tables it listed it ends only
   those it removed itself, each under its claim's fence ([[LH-586]], "A cascade removes each table as that door does"
   above): one a rename carried out before its turn keeps its grants. The namespace door's destroyed cascade
   (`catalog.services.namespace_subtrees.destroy_subtree`, a generator) announces each table on `lineage.events.v1` as it goes and ends the subtree through the same
@@ -765,7 +765,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`.
   `POST /management/v1/table/{id}/undrop` re-registers from the row;
   `GET /management/v1/table/{id}/tasks` shows the pending deadline (§2.4 per-object task visibility). `purge=true` is the explicit
-  opt-out — a caller who means "destroy the bytes now" says so. A recoverable drop **does not revoke
+  opt-out — a caller who means "destroy the bytes, no undrop" says so, and maintenance's task deletes them. A recoverable drop **does not revoke
   the table's FGA tuples**: the owner is the one person who needs to undrop it, and revoking made
   undrop unreachable for exactly that caller (found by driving the deployed catalog — the unit tests
   run FGA off). **The deadline ends the recovery** ([[LH-228]], ADR 0146): past `expires_at` both undrops refuse
@@ -806,9 +806,9 @@ governing their data. The project-scoped surface is the console's project page, 
   uuid, never by its name, so it reclaims a trashed table while a table created since under the name stands. Pinned
   by `services/catalog/tests/test_an_undrop_restores_the_trashed_table_its_caller_names.py` and
   `tests/integration/test_maintenance_finds_a_table_under_the_spelling_the_catalog_records.py`. A table's pass never
-  touches a trashed table (`table_pass.run_table_pass` ends on `trash.keeps`, and the expiry reads it again once it holds the table's history fence, `expiry._dropped_since`; the drop door takes no fence, so a drop after that read is followed by one cleanup under the table's own policy); within maintenance only the daily scan's
-  purge deletes its bytes, opt-in (`trashPurge`, off in the chart) and gated on that scan's own drift report (`purge.report_is_clean`),
-  and `trashPurgeDryRun` reports what it would purge (`would_purge`).
+  touches a trashed table (`table_pass.run_table_pass` ends on `trash.keeps`, and the expiry reads it again once it holds the table's history fence, `expiry._dropped_since`; the drop door takes no fence, so a drop after that read is followed by one cleanup under the table's own policy); within maintenance the daily scan's
+  purge deletes the bytes of a drop past its deadline, opt-in (`trashPurge`, off in the chart) and gated on that scan's own drift report (`purge.report_is_clean`),
+  and `trashPurgeDryRun` reports what it would purge (`would_purge`); a destroying drop's bytes (a residue row) are deleted by that table's own trash task, under neither gate.
   Time-travel does not replace it: it does not survive `drop_table`.
   **The CASCADE is recoverable too (#96)**: with a grace period, `drop_namespace(cascade)` never
   issues the destructive native call — a trashed row pointing at bytes that call deleted would be
@@ -1043,8 +1043,9 @@ governing their data. The project-scoped surface is the console's project page, 
   name now names another object than the claim captured, and a judge whose read fails (a store or database that does not answer) is. A drop, a deregister and a rename keep on
   their claim the object their name resolved to (`Captured`); a resend whose name holds nothing is asked the same rung
   on that object by the router (`decisions.require_rung` → `idempotency.captured_object`), and anything else (no key,
-  no record, another caller, door, name or request) meets the refusal any missing name gets. A destroying drop and a
-  deregister revoke the grants, so their resend is refused 403 as before.
+  no record, another caller, door, name or request) meets the refusal any missing name gets. A deregister, and a destroying drop
+  that left nothing for the purge, revoke the grants, so their resend is refused 403; a destroying drop whose bytes wait
+  for the purge keeps them until its release, and its resend is answered its first response.
 
 - **`update_table_schema_metadata` MERGES — the spec text ("Replace schema metadata") is wrong about
   every backend.** Probed against a real `dir` backend: posting `{owner}` over `{owner, tier}` leaves
@@ -1413,8 +1414,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `derived:<uuid>` surface: `followed` while an obligation recorded on it names this one in `follows`, directly or through
   a chain (`erasure_obligations.followed_tables`); `failed` while a claim is held for it (live or in the trash) and none
   does, which keeps the obligation open, as an unreadable walk or claim does; `held` once deregistered with a dataset
-  still at its released claim's location (`objectfs.is_lance_dataset_root`, at `base_refs.key_uri`), open until those
-  bytes are deleted; `gone` once dropped with its bytes, or named by no claim at all (`location_claims.every_claim`, read
+  still at its released claim's location (`objectfs.is_lance_dataset_root`, at `base_refs.key_uri`), or destroyed with
+  its bytes still waiting for the purge (a residue row), open until those bytes are deleted; `gone` once dropped with its bytes, or named by no claim at all (`location_claims.every_claim`, read
   whole). The source's predicate never judges a derived table. A reader is shown a derived table (its uuid, and its
   recorded name in the detail) only while holding `can_get_metadata` on it; the rest are counted in one `derived` surface, in the
   report and the obligation views alike (`erasure.shown`). Each tag the verification drops is announced as an untargeted
@@ -1512,8 +1513,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `CompactionOptions` has no `target_bases` and a rewrite would move the rows into the root (owner, 2026-10-24). The
   trash purge deletes a dropped table's data directories after its root and before the catalog forgets its base record, and
   so does every catalog door that ends a table with its bytes (`lakehouse.records.data_directories`, one rule for
-  which directories: a `data` entry on a plain base whose claim names the table, held or released by it): a destructive
-  drop and namespace cascade (`tables.destroy.destroy_table`, after the root, the table's row marked as residue), a purging
+  which directories: a `data` entry on a plain base whose claim names the table, held or released by it): a purging
   warehouse cascade (`warehouse_removal.detach_table` before the deregister, so a failed delete leaves the table for the re-issue;
   `warehouse_removal.forget_trashed` before the row) and a create's undo. A cascade keeping its bucket keeps the directories. Pinned by
   `tests/integration/test_a_data_bases_bytes_are_reclaimed.py`.

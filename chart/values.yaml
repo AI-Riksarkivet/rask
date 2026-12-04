@@ -506,8 +506,8 @@ catalog:
   # ships `maintenance.trashPurge` and an undrop UI, and until 2026-08-05 it rendered this env var
   # NOWHERE: ~500 lines of shipped, tested recovery code (undrop, /tasks, the recoverable cascade,
   # the purge's whole input) were inert in every chart deployment while two chart comments discussed
-  # the knob as if it worked. 0 restores the old destroy-immediately behaviour.
-  # -- (float) Days, a fraction allowed, a dropped table or namespace stays undroppable, where its warehouse names no delete profile (LANCE_TRASH_GRACE_DAYS). 0 destroys immediately.
+  # the knob as if it worked. 0 makes every drop final at once, its bytes deleted by maintenance's task.
+  # -- (float) Days, a fraction allowed, a dropped table or namespace stays undroppable, where its warehouse names no delete profile (LANCE_TRASH_GRACE_DAYS). 0 makes every drop final at once: no undrop, and maintenance deletes the bytes.
   trashGraceDays: 7 # @schema type: number; minimum: 0; maximum: 365
   # #3-B Lance multi-base DATA distribution: the ALLOWLIST of bucket URIs a single table's fragments may be
   # spread across (?data_base=s3://... per create, round-robin write, fan-out read — the Uber pattern). A
@@ -736,8 +736,10 @@ maintenance:
   # OFF by default, and it should stay off until the drift report has run clean on THIS estate for a
   # while: turning it on deletes the bytes of every drop past its deadline, which the reconcile tick
   # has already made final by revoking its grants whether or not this is on (ADR 0146). It
-  # is also the only irreversible thing this service does; compaction and version GC are bounded by
-  # policy, this destroys a whole dataset.
+  # is also the only irreversible thing this service does on its own judgement; compaction and version GC are
+  # bounded by policy, this destroys a whole dataset. It does not gate a DESTROYING drop (`purge=true`, or a
+  # grace of 0): the caller asked for those bytes to go, the catalog deletes none in the request, and the
+  # table's own trash task releases, deletes and ends it whatever this says.
   # -- Delete the bytes of trash records past their grace deadline and revoke their grants, only when that scan's drift report is clean. Irreversible; off by default.
   trashPurge: false
   # SEE WHAT RECLAMATION WOULD COST, before spending the permission above. The pass runs for real —
