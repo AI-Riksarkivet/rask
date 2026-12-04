@@ -32,14 +32,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from lance_namespace import CreateNamespaceRequest, connect
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import ControlEmitterDep, NamespaceDep, SettingsDep, StorageOptionsDep
 from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints import branches as branch_door
 from catalog.api.v1.endpoints import tags as tag_door
 from catalog.core.identifiers import with_minted_uuid
+from catalog.services.events_owed import OwedEvent
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.records.base_registry import BaseRegistry
 from lakehouse.storage.options import StorageOptions
@@ -89,6 +92,30 @@ def emitted() -> list[dict[str, Any]]:
     return []
 
 
+class _RecordingControl:
+    """The control lane, recording each event a door emits or owes with its change, as the event's fields."""
+
+    def __init__(self, emitted: list[dict[str, Any]]) -> None:
+        self._emitted = emitted
+
+    async def emit(self, event: CatalogControlEvent) -> None:
+        self._emitted.append(event.model_dump())
+
+    async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
+        return event
+
+    async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
+        del session
+        self._emitted.append(event.model_dump())
+        return None
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        del owed
+
+    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
+        del event
+
+
 @pytest.fixture
 def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:  # noqa: ANN001
     application = FastAPI(lifespan=catalog_database_lifespan)
@@ -103,15 +130,8 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[NamespaceDep.__metadata__[0].dependency] = lambda: ns
     application.dependency_overrides[StorageOptionsDep.__metadata__[0].dependency] = lambda: StorageOptions()
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
-    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: None
-
-    async def _record(_emitter: Any, **kwargs: Any) -> None:
-        emitted.append(kwargs)
-
-    # `raising=False` so a RED run reports the MISSING EMIT rather than an AttributeError about the
-    # patch target — the assertion is the message worth reading.
-    for module in (branch_door, tag_door):
-        monkeypatch.setattr(module, "emit_control", _record, raising=False)
+    control = _RecordingControl(emitted)
+    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: control
     yield application
 
 

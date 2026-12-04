@@ -15,8 +15,8 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 | Artifact | What | Where | Template |
 |---|---|---|---|
 | **VolumeSnapshot** | the RustFS fixture's data PVC = the **Lance lakehouse** (every tier + registry data) | cluster CSI VolumeSnapshot | `backup-snapshot.yaml` (`backups.volumeSnapshot`) |
-| **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_trash/`, `_branch_trash/`, `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
-| **the catalog's database** | principals, roles, each table's and namespace's deletion protection, data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration, and the provenance of every announced commit (`rask.provenance`,
+| **control-root records** | the governance records still on the object store, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: `_locations/`, `_bases/`, `_file_identities/`, `_policies/` (maintenance's own state), `_maintenance_due/`, `_maintenance_files/`, `_commit_authors/`, `_commit_marks/`, `_clone_endings/`, `_erasure_obligations/`, `_erasure_releases/`, `_labels/`, `_label_definitions/` | a timestamped prefix, `_backups/control/<UTC>/` by default | `scripts/control_root_backup.py` |
+| **the catalog's database** | principals, roles, each table's and namespace's deletion protection and its trash (`rask.governed_objects`), the branches a recoverable delete hid (`rask.hidden_branches`), data contracts, maintenance policies, projects, warehouses (each holding its bucket's claim) and the tuples the catalog wrote from git's declaration, and the provenance of every announced commit (`rask.provenance`,
 `rask.provenance_links`, `rask.provenance_declared`, `rask.provenance_tables`, ADR 0231): the rows of schema `rask` (ADR 0230) | the platform's Postgres backup | the platform's |
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
@@ -46,7 +46,7 @@ feed answers a cursor beyond its head with its newest seq, and the follower re-r
 3. Restart the store; then `catalog`/`maintenance` reconnect (their `/readyz` gates hold them out until the
    object store answers).
 
-## Restore — the control root (projects, warehouses, trash)
+## Restore — the control root (the records still on the object store)
 
 The control root holds the estate's governance as small JSON objects. The Lance data can survive intact
 while every statement about **who may touch it** is gone, and that is a different failure from losing a

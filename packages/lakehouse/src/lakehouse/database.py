@@ -204,12 +204,16 @@ def _read_version(version: Path) -> DatabaseCredential:
     )
 
 
-def credential_files(directory: Path) -> CredentialSource:
-    """The credential the files ``username`` and ``password`` in ``directory`` hold, read at each call: the kubelet
-    replaces them before a lease ends, so the next connection opens on the next credential with no restart."""
+def credential_files(directory: Path, *, threads: ThreadSet) -> CredentialSource:
+    """The credential the files ``username`` and ``password`` in ``directory`` hold, read at each call on ``threads``:
+    the kubelet replaces them before a lease ends, so the next connection opens on the next credential with no restart.
+
+    Never read on the request pool: a request thread waiting on its pool (:meth:`Database.read_blocking`) holds a thread
+    of that pool while the pool opens the connection it waits for, so a read there would wait for a thread a full pool
+    never frees."""
 
     async def read() -> DatabaseCredential:
-        return await run_in_threadpool(_read_credential, directory)
+        return await threads.run(_read_credential, directory)
 
     return read
 
@@ -419,10 +423,11 @@ _INSTRUMENTS: Final = _pool_instruments(metrics.get_meter("lance.database"))
 class Database:
     """A process's pool on the catalog's database, and the one way to a transaction on it (:func:`open_database`)."""
 
-    def __init__(self, engine: AsyncEngine, measured: _MeasuredPool, loop: anyio.lowlevel.EventLoopToken) -> None:
+    def __init__(self, engine: AsyncEngine, measured: _MeasuredPool, loop: anyio.lowlevel.EventLoopToken, *, threads: ThreadSet) -> None:
         self._engine = engine
         self._measured = measured
         self._loop = loop
+        self._threads = threads
 
     @asynccontextmanager
     async def reading(self) -> AsyncGenerator[AsyncSession]:
@@ -551,10 +556,11 @@ class Database:
             await connection.execute(statement)
 
     async def dispose(self) -> None:
-        """Close every pooled connection; the pool is measured no longer."""
+        """Close every pooled connection and end the threads it read its credential on; the pool is measured no longer."""
         if self._measured in _OPEN_POOLS:
             _OPEN_POOLS.remove(self._measured)
         await self._engine.dispose()
+        await run_in_threadpool(self._threads.close)
 
 
 def connector(address: DatabaseAddress, *, credential: CredentialSource, application_name: str) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
@@ -629,9 +635,12 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
         TypeError: The engine's pool is no queue of connections, so what it holds cannot be observed.
         RuntimeError: No event loop runs on this thread.
     """
+    # The pool's own threads, so opening a connection for a request thread that waits on the pool needs none of the
+    # request pool's.
+    threads = ThreadSet("database-credentials")
     engine = create_async_engine(
         "postgresql+psycopg://",
-        async_creator=connector(settings, credential=credential_files(settings.database_credentials_dir), application_name=application_name),
+        async_creator=connector(settings, credential=credential_files(settings.database_credentials_dir, threads=threads), application_name=application_name),
         pool_size=settings.database_pool_size,
         max_overflow=0,
         pool_timeout=settings.database_acquire_timeout_seconds,
@@ -650,4 +659,4 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     # The series exists at 0 from the pool's opening, so the pool's first timeout is an increase the alert rule reads.
     _INSTRUMENTS.timeouts.add(0, measured.attributes)
     _OPEN_POOLS.append(measured)
-    return Database(engine, measured, anyio.lowlevel.current_token())
+    return Database(engine, measured, anyio.lowlevel.current_token(), threads=threads)

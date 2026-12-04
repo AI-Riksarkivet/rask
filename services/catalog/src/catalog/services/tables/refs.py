@@ -1,11 +1,13 @@
 """A table's branches and tags: list, create, update and delete, and the rules a ref's name is held to."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
+from functools import partial
 from typing import Any, Final
 
 import lance
 from lance_namespace import (
+    ConcurrentModificationError,
     CreateTableBranchRequest,
     CreateTableBranchResponse,
     CreateTableTagRequest,
@@ -15,6 +17,7 @@ from lance_namespace import (
     DeleteTableTagResponse,
     GetTableTagVersionRequest,
     GetTableTagVersionResponse,
+    InternalError,
     InvalidInputError,
     InvalidTableStateError,
     ListTableBranchesRequest,
@@ -30,15 +33,14 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict
 
-from catalog.core import branch_refs
 from catalog.core.lance_refusals import ref_errors
 from catalog.core.pagination import paginate
 from catalog.core.version_retention import MAIN_BRANCH, recorded_branch
-from catalog.services import table_claims
+from catalog.services import hidden_branch_rows, table_claims
+from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.tables import hidden_branches
 from catalog.services.tables.versions import BRANCH_IDENTIFIER_KEY, identifier_of
 from lakehouse.lancekit import branch_layout
-from lakehouse.records.branch_trash import HiddenBranch
 from lakehouse.records.history_fences import HistoryWork
 from lakehouse.storage.options import StorageOptions
 
@@ -352,7 +354,7 @@ def create_branch(table: table_claims.DoorTable, so: StorageOptions, req: Create
         kept = {hidden.name: hidden for hidden in table.hidden_branches()} if table.resolved.uuid is not None else {}
         if req.name in kept:
             raise InvalidTableStateError(
-                f"a deleted branch {req.name!r} is kept until {kept[req.name].expires_at}: restore it at branches/restore, or create the name after that"
+                f"a deleted branch {req.name!r} is kept until {kept[req.name].deadline.isoformat()}: restore it at branches/restore, or create the name after that"
             )
         refuse_a_branch_name_that_nests_with_another(req.name, [*branches, *kept])
         # THE SOURCE IS ESTABLISHED BY READING TOO, and here the message leaves no choice: pylance renders
@@ -379,6 +381,9 @@ class RemovedBranch(BaseModel):
 
     name: str
     identifier: str | None
+    #: Whether its announcement was owed with the step that removed it (a hide, :mod:`hidden_branches`), so its door
+    #: announces only a branch it destroyed.
+    announced: bool = False
 
 
 class BranchDeleteStoppedError(InvalidTableStateError):
@@ -399,6 +404,21 @@ class BranchHideStoppedError(ServiceUnavailableError):
         self.removed = list(removed)
 
 
+class BranchHideRefusedError(ConcurrentModificationError):
+    """A recoverable branch delete stopped part-way: another request still owes one of its branches a restore or a
+    purge, so that branch was left as it stands."""
+
+    def __init__(self, message: str, removed: Sequence[RemovedBranch]) -> None:
+        super().__init__(message)
+        #: What it hid before it stopped, which is hidden whatever the request answers.
+        self.removed = list(removed)
+
+
+class BranchRestoreStoppedError(ServiceUnavailableError):
+    """A restore stopped part-way: the store or the catalog's database refused a step for one of the branches it was
+    bringing back. What it restored before it stopped stands, and was announced with its row."""
+
+
 def delete_branch(
     table: table_claims.DoorTable, so: StorageOptions, req: DeleteTableBranchRequest, *, hiding: Callable[[], hidden_branches.Hiding | None] | None = None
 ) -> list[RemovedBranch]:
@@ -415,19 +435,21 @@ def delete_branch(
     branch's directory recursively, so deleting ``a/_versions`` deletes ``tree/a/_versions``, which is
     ``a``'s whole history, and ``a`` stops opening. Deleting ``a`` removes both.
 
-    WITH ``hiding``, where the table's warehouse may keep what is dropped for a while ([[LH-429]]), the delete runs inside
-    the table's branch hold, which excludes a branch create, a restore, another such delete and every reclaim, and asks
-    ``hiding`` there. Where it answers a deadline nothing is destroyed: each of those branches is hidden under the same
-    refusals (:func:`hidden_branches.hide`) and :func:`restore_branch` brings them back whole. Where it answers ``None``
-    (an erasure of the table is in flight) they are destroyed.
+    The delete runs inside the table's branch hold, which excludes a branch create, a restore, another delete and every
+    reclaim, so a destroying delete never takes the versions of a branch another delete is hiding. A table no uuid
+    identifies has no hold and hides nothing, and its delete runs unheld. WITH ``hiding``, where the table's warehouse
+    may keep what is dropped for a while ([[LH-429]]), ``hiding`` is asked inside the hold. Where it answers a deadline
+    nothing is destroyed: each of those branches is hidden under the same refusals (:func:`hidden_branches.hide`) and
+    :func:`restore_branch` brings them back whole. Where it answers ``None`` (an erasure of the table is in flight) they
+    are destroyed.
 
     Raises:
-        ConcurrentModificationError: With ``hiding``, other work holds the table's history.
+        ConcurrentModificationError: Other work holds the table's history.
     """
-    if hiding is None:
+    if table.resolved.uuid is None:
         return _delete_branch(table, so, req, hiding=None)
     with table.history_held(HistoryWork.BRANCH):
-        return _delete_branch(table, so, req, hiding=hiding())
+        return _delete_branch(table, so, req, hiding=None if hiding is None else hiding())
 
 
 def _delete_branch(
@@ -459,7 +481,7 @@ def _delete_branch(
         # The catalog's own tag, which no caller can move: it holds the version a deleted branch was cut from.
         raise InvalidTableStateError(
             f"branch {req.name!r} cannot be deleted: the deleted branch {kept[0].name!r} was cut from it or from a branch inside it and is kept "
-            f"until {kept[0].expires_at}. Restore {kept[0].name!r} at branches/restore, or delete {req.name!r} after that. Nothing was deleted"
+            f"until {kept[0].deadline.isoformat()}. Restore {kept[0].name!r} at branches/restore, or delete {req.name!r} after that. Nothing was deleted"
         )
     if pins:
         raise InvalidTableStateError(
@@ -488,27 +510,37 @@ def _hide_each(table: table_claims.DoorTable, so: StorageOptions, *, asked: str,
     """Hide each of ``doomed`` (name to its listing, the innermost first) for the delete of ``asked``; what it hid."""
     removed: list[RemovedBranch] = []
     for name, listed in doomed.items():
+        stopped = f"deleting branch {asked!r} stopped at {name!r}"
+        hidden_before = f"Hidden before stopping: {[branch.name for branch in removed]}. Delete it again"
         try:
-            hidden_branches.hide(table, so, name=name, listed=listed, hiding=hiding)
-        except (OSError, ValueError, ServiceUnavailableError) as exc:
-            # Lance refuses a tag with a ValueError; the store, with an OSError.
+            hidden_branches.hide(table, so, name=name, listed=listed, hiding=hiding, telling=hiding.telling)
+        except ConcurrentModificationError as exc:
+            raise BranchHideRefusedError(f"{stopped}, which still stands: {exc}. {hidden_before}", removed) from exc
+        except (OSError, ValueError, ServiceUnavailableError, InternalError) as exc:
+            # Lance refuses a tag with a ValueError; the store, with an OSError; the catalog's database, with a
+            # ServiceUnavailableError or an InternalError.
             raise BranchHideStoppedError(
-                f"deleting branch {asked!r} stopped at {name!r}, which still stands: {exc}. Hidden before stopping: "
-                f"{[branch.name for branch in removed]}. Delete it again",
-                removed,
+                f"{stopped}, which the catalog finishes hiding, or leaves standing, and announces: {exc}. {hidden_before}", removed
             ) from exc
-        removed.append(RemovedBranch(name=name, identifier=identifier_of(listed)))
+        removed.append(RemovedBranch(name=name, identifier=identifier_of(listed), announced=True))
     return removed
 
 
-def restore_branch(table: table_claims.DoorTable, so: StorageOptions, name: str, *, now: datetime) -> list[RemovedBranch]:
+def restore_branch(table: table_claims.DoorTable, so: StorageOptions, name: str, *, now: datetime, telling: hidden_branches.Telling) -> list[RemovedBranch]:
     """Bring back the hidden branch ``name`` with every commit made on it, and each hidden branch whose directory lies
-    inside its own ([[LH-429]]); each branch restored, the outermost first.
+    inside its own ([[LH-429]]); each branch restored, the outermost first, each announced as ``telling`` says with the
+    delete of its row.
+
+    A branch inside it whose row another request owes a step is left to that request, and one whose versions are gone
+    has its row and tag ended; neither is in the answer.
 
     Raises:
-        TableBranchNotFoundError: No recoverable delete keeps a branch of that name.
+        TableBranchNotFoundError: No recoverable delete keeps a branch of that name, or its versions are gone.
         InvalidTableStateError: Its deadline has passed, so it is being deleted for good.
-        ConcurrentModificationError: A reclaim or another branch create holds the table's history.
+        ConcurrentModificationError: A reclaim, another branch step or the catalog's own work on a hidden branch holds the table's history, or a delete or restore
+            of the branch is still being finished.
+        BranchRestoreStoppedError: The store or the catalog's database refused a step part-way; what was restored before
+            stands, and the branch-trash timer finishes the rest.
     """
     restored: list[RemovedBranch] = []
     with table.history_held(HistoryWork.BRANCH):
@@ -516,19 +548,58 @@ def restore_branch(table: table_claims.DoorTable, so: StorageOptions, name: str,
         kept = {hidden.name: hidden for hidden in table.hidden_branches()}
         if name not in kept:
             raise TableBranchNotFoundError(f"no deleted branch {name!r} is kept for this table")
-        if kept[name].past_deadline(now) or kept[name].purging:
-            raise InvalidTableStateError(f"branch {name!r} was kept until {kept[name].expires_at} and is being deleted for good")
-        for inner in [name, *sorted(branch_layout.branches_inside(name, list(kept)), key=len)]:
-            hidden_branches.restore(table, so, kept[inner])
-            restored.append(RemovedBranch(name=inner, identifier=kept[inner].identifier))
+        asked = kept[name]
+        if asked.past_deadline(now) or asked.owed_step == "purge":
+            raise InvalidTableStateError(f"branch {name!r} was kept until {asked.deadline.isoformat()} and is being deleted for good")
+        by = hidden_branch_rows.new_request()
+        claim = partial(hidden_branch_rows.claim_restore, table_uuid=asked.table_uuid, by=by, now=now)
+        if not (outer := table.database.write_blocking(partial(claim, names=[name]))):
+            raise ConcurrentModificationError(f"a delete or restore of branch {name!r} is still being finished; restore it again once it has")
+        try:
+            for branch in _restore_each(table, so, outer=outer[0], kept=list(kept), claim=claim, by=by, telling=telling):
+                restored.append(branch)  # noqa: PERF402 — kept as each stands, so a restore that stops names those before it
+        except (OSError, ValueError, ServiceUnavailableError, InternalError) as exc:
+            # A row this request claimed and did not finish owes the restore, which the branch-trash timer completes; what
+            # this request finished was announced with its row.
+            raise BranchRestoreStoppedError(
+                f"restoring branch {name!r} stopped: {exc}. Restored before stopping: {[branch.name for branch in restored]}; the catalog finishes the rest"
+            ) from exc
     return restored
 
 
-def deleted_branches(table: table_claims.DoorTable, so: StorageOptions, *, now: datetime) -> list[HiddenBranch]:
+def _restore_each(
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    *,
+    outer: HiddenBranch,
+    kept: list[str],
+    claim: Callable[..., Any],
+    by: str,
+    telling: hidden_branches.Telling,
+) -> Iterator[RemovedBranch]:
+    """Restore ``outer``, which the restore ``by`` holds, then each hidden branch inside it, yielding each as it stands.
+
+    Raises:
+        TableBranchNotFoundError: ``outer``'s versions are gone, so nothing is restored.
+    """
+    if not hidden_branches.restore(table, so, outer, by=by, telling=telling):
+        raise TableBranchNotFoundError(f"deleted branch {outer.name!r} no longer holds its versions, so nothing is kept to restore")
+    yield RemovedBranch(name=outer.name, identifier=outer.identifier, announced=True)
+    # The branches inside it are claimed only once it stands again, so no row of one owes a restore this request might
+    # not make: one whose versions are gone, or a request stopped before it, leaves each kept until its own deadline,
+    # restorable by its own name.
+    inner_names = sorted(branch_layout.branches_inside(outer.name, kept), key=len)
+    claimed = {hidden.name: hidden for hidden in table.database.write_blocking(partial(claim, names=inner_names))} if inner_names else {}
+    for inner in (each for each in inner_names if each in claimed):
+        if hidden_branches.restore(table, so, claimed[inner], by=by, telling=telling):
+            yield RemovedBranch(name=inner, identifier=claimed[inner].identifier, announced=True)
+
+
+def deleted_branches(table: table_claims.DoorTable, *, now: datetime) -> list[HiddenBranch]:
     """The table's branches a recoverable delete keeps and :func:`restore_branch` brings back at ``now``, by name: those
-    hidden and inside their deadline, which leaves out a delete that never finished and a branch being deleted for
-    good or waiting for it ([[LH-603]])."""
-    return [hidden for hidden in table.hidden_branches() if not hidden.purging and not hidden.past_deadline(now) and branch_refs.is_hidden(hidden, so)]
+    whose row owes no step and whose deadline has not passed, which leaves out a delete or restore a request has not
+    finished and a branch being deleted for good or waiting for it ([[LH-603]])."""
+    return [hidden for hidden in table.hidden_branches() if hidden.settled and not hidden.past_deadline(now)]
 
 
 def _forked_from(name: str, forks: Sequence[str]) -> InvalidTableStateError:

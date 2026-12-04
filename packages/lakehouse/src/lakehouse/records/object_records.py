@@ -8,6 +8,10 @@ record an ending missed governs nothing, since no other object holds its uuid.
 
 Not listed, each for its own reason:
 
+- A table's history fence (:mod:`lakehouse.records.history_fences`) ends last, after the object's rows
+  (:func:`end_history_fence`): an ending that holds it keeps every branch step on the table out until those rows are
+  gone, and a branch step taking it once the record went would write its row under a table about to lose its own.
+
 - The trash record (:mod:`lakehouse.records.trash`) is the record of an object that is not live, and a drop files it
   rather than ending it.
 - Grants live in OpenFGA; the catalog's ``authz.object_grants`` revokes them.
@@ -22,22 +26,26 @@ Not listed, each for its own reason:
 Every function is BLOCKING IO; callers threadpool it.
 """
 
+import logging
 from typing import Final
 
-from lakehouse.records import branch_trash, commit_records, commit_turns, control_prefixes, file_identities, history_fences, maintenance_policies
+from lakehouse.records import commit_records, commit_turns, control_prefixes, file_identities, history_fences, maintenance_policies
 from lakehouse.records.record_store import delete_record, record_key
 from lakehouse.storage.options import StorageOptions
 
 
+log = logging.getLogger(__name__)
+
+
 __all__ = [
     "OBJECT_RECORD_PREFIXES",
+    "end_history_fence",
     "end_object_records",
 ]
 
 
 #: Every control-root registry holding one record per object under its uuid.
 OBJECT_RECORD_PREFIXES: Final = (
-    history_fences.PREFIX,
     commit_turns.PREFIX,
     commit_records.MARKS_PREFIX,
     control_prefixes.LABELS,
@@ -48,9 +56,8 @@ def end_object_records(control_root: str, storage_options: StorageOptions, kind:
     """Delete every record the object ``uuid`` names holds, and return the prefixes of the records that existed.
 
     A table also holds one record per stock commit whose author the catalog recorded (:mod:`commit_records`), one per
-    commit that added a file (:mod:`file_identities`), maintenance's stamps (:func:`maintenance_policies.end_table_state`)
-    and one per branch a recoverable delete hid (:mod:`branch_trash`), each under a directory of its uuid, which go with
-    the rest.
+    commit that added a file (:mod:`file_identities`) and maintenance's stamps (:func:`maintenance_policies.end_table_state`),
+    each under a directory of its uuid, which go with the rest.
     """
     ended: list[str] = []
     for prefix in OBJECT_RECORD_PREFIXES:
@@ -62,6 +69,14 @@ def end_object_records(control_root: str, storage_options: StorageOptions, kind:
         ended.append(file_identities.PREFIX)
     if kind == "table" and maintenance_policies.end_table_state(control_root, storage_options, uuid):
         ended.append(maintenance_policies.STATE_PREFIX)
-    if kind == "table" and branch_trash.end_table(control_root, storage_options, uuid):
-        ended.append(branch_trash.PREFIX)
     return ended
+
+
+def end_history_fence(control_root: str, storage_options: StorageOptions, *, uuid: str) -> None:
+    """Delete the history fence record of the table ``uuid``, once the rest of what it kept has ended. A hold still on
+    it ends with it: its release finds no record and returns. Never raises: the ending it closes is complete, and a
+    record the store kept governs nothing, since its holds lapse and no other table holds the uuid."""
+    try:
+        delete_record(control_root, storage_options, history_fences.fence_key(uuid))
+    except OSError as exc:
+        log.warning("history_fence_not_ended", extra={"table_uuid": uuid, "error": str(exc)[:300]})

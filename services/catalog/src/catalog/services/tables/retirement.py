@@ -322,10 +322,10 @@ async def _end_destroyed(held: FencedDrop, registry: base_registry.BaseRegistry,
 
 
 async def settle_a_restored_table(database: Database, *, table_uuid: str, canonical: str) -> None:
-    """Delete the row an unfinished undrop left on the table a deregister resolved, before its detach.
+    """Return the row an unfinished undrop left on the table a deregister resolved to a live table's, before its detach.
 
-    The name resolved to the table, so an undrop whose row still says dropped registered it and stopped: its row goes
-    first, since one left on a detached table reads as a table still in the trash, whose bytes the purge deletes at its
+    The name resolved to the table, so an undrop whose row still says dropped registered it and stopped: its row is
+    settled first, since one left on a detached table reads as a table still in the trash, whose bytes the purge deletes at its
     deadline though the deregister keeps them.
 
     Raises:

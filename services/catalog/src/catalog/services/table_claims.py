@@ -26,7 +26,6 @@ from lance_namespace import (
     CreateTableVersionRequest,
     DescribeTableRequest,
     DescribeTableResponse,
-    InternalError,
     InvalidTableStateError,
     LanceNamespace,
     NamespaceNotFoundError,
@@ -36,19 +35,20 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
-from catalog.core import branch_refs, native
+from catalog.core import native
 from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
-from catalog.services import contracts, provenance
+from catalog.services import contracts, hidden_branch_rows, provenance
+from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import branch_trash, commit_records, commit_turns, file_identities, history_fences, location_claims, trash
+from lakehouse.records import commit_records, commit_turns, file_identities, history_fences, location_claims, trash
 from lakehouse.records.location_claims import ClaimRead, ClaimStore, LocationClaim
 from lakehouse.storage.options import StorageOptions
 
@@ -422,16 +422,25 @@ class DoorTable:
 
     def open_within_a_transaction(self, so: StorageOptions, *, trashed: bool, branch: str | None = None) -> lance.LanceDataset:
         """:meth:`open_unchecked` for a door holding a transaction on the catalog's database, which read on it whether a
-        drop keeps the table (``trashed``, :meth:`require_held`).
+        drop keeps the table (``trashed``, :meth:`require_held`). ``branch`` is one the table's branch listing named, which
+        names no branch a recoverable delete hid, so whether it is hidden is not asked: that is a read of the database,
+        which would need a second connection inside the caller's transaction.
 
         Raises:
             TableNotFoundError: The name named no table.
             TableChangedError: The table changed since the request's resolution.
         """
-        return self._opened(open_resolved_dataset_unchecked, so, version=None, branch=branch, held=partial(self.require_held, trashed=trashed))
+        return _checked(
+            lambda: open_resolved_dataset_unchecked(self.location, so, self.segments, version=None, branch=branch), partial(self.require_held, trashed=trashed)
+        )
 
     def _opened(
-        self, opener: _Open, so: StorageOptions, *, version: int | None, branch: str | None, held: Callable[[], None] | None = None
+        self,
+        opener: _Open,
+        so: StorageOptions,
+        *,
+        version: int | None,
+        branch: str | None,
     ) -> lance.LanceDataset:
         # Asked after the open: a claim unchanged since the resolution means no other table took the location in
         # between, so the handle holds the manifest of the table the router authorized. Asked when the open fails too,
@@ -440,48 +449,32 @@ class DoorTable:
         # so a branch a recoverable delete hid is refused here as the missing branch it lists as.
         if branch is not None and self.is_hidden(branch, so):
             raise TableBranchNotFoundError(f"branch {branch!r} not found")
-        return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), held or self.require_held)
+        return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), self.require_held)
 
-    def hidden_branch(self, name: str) -> branch_trash.HiddenBranch | None:
-        """What a recoverable delete recorded of the branch ``name`` ([[LH-429]]), or ``None`` when it kept nothing; a
-        table no uuid identifies holds no record.
-
-        Raises:
-            ServiceUnavailableError: The store refused, or could not be reached for, the read.
-            InternalError: A record is filed for the name and does not read as one.
-        """
-        if self._resolved.uuid is None:
-            return None
-        try:
-            return branch_trash.get(self._claims.control_root, self._claims.storage_options, self._resolved.uuid, name=name)
-        except branch_trash.UnreadableHiddenBranchError as exc:
-            raise InternalError(f"what was kept of the deleted branch {name!r} cannot be read: {exc}") from exc
-        except OSError as exc:
-            raise ServiceUnavailableError(f"the object store did not answer whether branch {name!r} is hidden") from exc
+    @property
+    def database(self) -> Database:
+        """The catalog's database the door reads and writes its table's rows through."""
+        return self._database
 
     def is_hidden(self, name: str, so: StorageOptions) -> bool:
-        """Whether the branch ``name`` is hidden now (:func:`catalog.core.branch_refs.is_hidden`)."""
-        hidden = self.hidden_branch(name)
-        return hidden is not None and branch_refs.is_hidden(hidden, so)
-
-    def hidden_branches(self) -> list[branch_trash.HiddenBranch]:
-        """Everything a recoverable delete recorded of the table's branches.
+        """Whether a recoverable delete keeps the branch ``name`` hidden now ([[LH-429]],
+        :func:`catalog.services.hidden_branch_rows.hidden_now`); a table no uuid identifies hides none.
 
         Raises:
-            InternalError: A record of the table does not read as one.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        try:
-            return branch_trash.of_table(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid())
-        except branch_trash.UnreadableHiddenBranchError as exc:
-            raise InternalError(f"what was kept of this table's deleted branches cannot be read: {exc}") from exc
+        if self._resolved.uuid is None:
+            return False
+        hidden = self._database.read_blocking(partial(hidden_branch_rows.get, table_uuid=self._resolved.uuid, name=name))
+        return hidden is not None and hidden_branch_rows.hidden_now(hidden, so)
 
-    def file_hidden_branch(self, hidden: branch_trash.HiddenBranch) -> None:
-        """Record that ``hidden`` is hidden, before its reference file goes."""
-        branch_trash.file(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), hidden=hidden)
+    def hidden_branches(self) -> list[HiddenBranch]:
+        """Every branch of the table a recoverable delete keeps a row for, by name, whatever step it owes.
 
-    def end_hidden_branch(self, name: str) -> None:
-        """Forget that the branch ``name`` was hidden, once it is restored or deleted for good."""
-        branch_trash.end(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), name=name)
+        Raises:
+            ServiceUnavailableError: The catalog's database did not answer.
+        """
+        return self._database.read_blocking(partial(hidden_branch_rows.of_table, table_uuid=self._resolved.require_uuid()))
 
     @contextmanager
     def history_held(self, work: history_fences.HistoryWork) -> Generator[None]:

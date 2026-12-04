@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 
 async def end_what_it_keeps(settings: CatalogStore, database: Database, kind: Literal["table", "namespace"], *, uuid: str) -> None:
     """End what the catalog keeps for the ``kind`` object ``uuid``: its records on the control root, then its rows, in a
-    transaction of their own.
+    transaction of their own, then a table's history fence, which a caller ending the table may hold until its rows are
+    gone (:func:`lakehouse.records.object_records.end_history_fence`).
 
     Raises:
         OSError: The store refused a delete; no row was deleted.
@@ -37,11 +38,14 @@ async def end_what_it_keeps(settings: CatalogStore, database: Database, kind: Li
     """
     await run_in_threadpool(object_records.end_object_records, settings.registry_root, settings.storage_options(), kind, uuid=uuid)
     await _end_rows(database, kind, uuid=uuid)
+    if kind == "table":
+        await run_in_threadpool(partial(object_records.end_history_fence, settings.registry_root, settings.storage_options(), uuid=uuid))
 
 
 async def end_trashed(settings: CatalogStore, database: Database, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
     """End what the trashed object ``uuid`` kept for an undrop besides its grants: its data contract and maintenance
-    policy, the records it holds under its uuid, a table's base record and claim, then its own row.
+    policy, the records it holds under its uuid, a table's base record and claim, then its own row, then a table's history
+    fence.
 
     The row goes last: it is all that still names what the object holds, so a failure before it is deleted leaves it for
     the next attempt to end. Every step is idempotent. The base record is forgotten with its data directories' claims
@@ -59,6 +63,8 @@ async def end_trashed(settings: CatalogStore, database: Database, record: trash.
     await run_in_threadpool(_end_stored, settings, record, kind=kind, uuid=uuid)
     async with database.writing() as session:
         await protections.forget(session, uuid)
+    if kind == "table":
+        await run_in_threadpool(partial(object_records.end_history_fence, settings.registry_root, settings.storage_options(), uuid=uuid))
 
 
 def _end_stored(settings: CatalogStore, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
@@ -83,6 +89,7 @@ def end_a_destroyed_table(settings: CatalogStore, database: Database, *, uuid: s
     """
     object_records.end_object_records(settings.registry_root, settings.storage_options(), "table", uuid=uuid)
     database.write_blocking(partial(_end_its_rows, kind="table", uuid=uuid))
+    object_records.end_history_fence(settings.registry_root, settings.storage_options(), uuid=uuid)
 
 
 async def _end_rows(database: Database, kind: Literal["table", "namespace"], *, uuid: str) -> None:

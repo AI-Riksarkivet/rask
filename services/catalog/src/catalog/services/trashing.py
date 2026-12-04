@@ -20,7 +20,7 @@ from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import ColumnElement, Uuid, and_, any_, func, literal
 from sqlalchemy.dialects.postgresql import ARRAY, insert
-from sqlmodel import col, delete, select, update
+from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
@@ -51,6 +51,28 @@ __all__ = [
 ]
 
 Row: Final = GovernedObjectRow
+#: A row back in the state of a live object's: what an undrop, a settled undrop and a withdrawn drop leave. The row is
+#: reset, never deleted, since what an object keeps under its row (the branches a recoverable delete hid,
+#: ``rask.hidden_branches``) is deleted with it and stays the object's once it is live again.
+_LIVE: Final = frozendict(
+    dropped_at=None,
+    deadline=None,
+    dropped_by=None,
+    dropped_as=None,
+    location=None,
+    namespace_uuid=None,
+    cascade=None,
+    properties=None,
+    residue=False,
+    drop_id=None,
+    owed_step=None,
+    owed_by=None,
+    owed_since=None,
+    released_at=None,
+    refusals=0,
+    refused_at=None,
+    refusal=None,
+)
 #: An owed step's start once its request handed it over: before any lease the catalog waits out.
 _LEASE_PASSED: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -211,25 +233,25 @@ async def claim_undrop(session: AsyncSession, object_uuids: Collection[str], *, 
 
 
 async def confirm_undrop(session: AsyncSession, object_uuids: Collection[str], *, by: str) -> set[str]:
-    """Delete the row of each of ``object_uuids`` the undrop ``by`` claimed, its object being live again; the uuids it
-    deleted. A trashed object is never protected, so the row holds nothing a live object keeps."""
+    """Return the row of each of ``object_uuids`` the undrop ``by`` claimed to a live object's, its object being live
+    again; the uuids it returned. A trashed object is never protected, so the row is left unprotected."""
     if not object_uuids:
         return set()
     owed = and_(_among(object_uuids), col(Row.owed_step) == "undrop", col(Row.owed_by) == by)
-    done = await session.exec(delete(Row).where(owed).returning(col(Row.object_uuid)))
+    done = await session.exec(update(Row).where(owed).values(**_LIVE).returning(col(Row.object_uuid)))
     return {str(each) for each in done.scalars().all()}
 
 
 async def finish_undrop(session: AsyncSession, object_uuids: Collection[str], *, by: str) -> set[str]:
-    """Delete the row of each of ``object_uuids``, its object being live again: those the undrop ``by`` still holds its
+    """Return the row of each of ``object_uuids`` to a live object's, its object being live again: those the undrop ``by`` still holds its
     claim on, and those whose claim the catalog withdrew as lapsed, which stand in the trash owed no step with their
     grants unreleased. The uuids it could not finish: each still in the trash, a release having taken its grants or
-    another request its row. One the catalog settled as restored has no row and is finished."""
+    another request its row. One the catalog settled as restored holds a live object's row and is finished."""
     left = set(object_uuids) - await confirm_undrop(session, object_uuids, by=by)
     if not left:
         return set()
     lapsed = and_(_among(left), col(Row.dropped_at).is_not(None), col(Row.owed_step).is_(None), col(Row.released_at).is_(None))
-    done = await session.exec(delete(Row).where(lapsed).returning(col(Row.object_uuid)))
+    done = await session.exec(update(Row).where(lapsed).values(**_LIVE).returning(col(Row.object_uuid)))
     left -= {str(each) for each in done.scalars().all()}
     return await trash.kept_among(session, left)
 
@@ -318,11 +340,11 @@ async def owed_a_drop(session: AsyncSession, object_uuids: Collection[str]) -> s
 
 
 async def withdraw_drop(session: AsyncSession, record: TrashRecord) -> bool:
-    """Withdraw the drop ``record`` was read owed, its row deleted, where it is still owed to the same request: the
+    """Withdraw the drop ``record`` was read owed, its row returned to a live object's, where it is still owed to the same request: the
     object stands as an undrop leaves one, under no protection, the mark having ended it, and what its cascade
     detached stays in the trash under that drop, each restored by its own undrop. Whether it withdrew it."""
     owed = and_(col(Row.object_uuid) == _key(record.uuid), col(Row.owed_step) == "drop", col(Row.owed_by) == record.owed_by)
-    done = await session.exec(delete(Row).where(owed).returning(col(Row.object_uuid)))
+    done = await session.exec(update(Row).where(owed).values(**_LIVE).returning(col(Row.object_uuid)))
     return done.scalars().first() is not None
 
 
@@ -336,11 +358,11 @@ async def keep_owed(session: AsyncSession, record: TrashRecord, *, older_than: t
 
 async def settle(session: AsyncSession, record: TrashRecord, *, restored: bool) -> bool:
     """Settle the step ``record`` was read owed, where it is still owed to the same request: a drop's is confirmed, an
-    undrop's deletes the row where the object is ``restored`` and is withdrawn where it is not, and a release's is
+    undrop's returns the row to a live object's where the object is ``restored`` and is withdrawn where it is not, and a release's is
     withdrawn. Whether it settled it; a step its own request finished meanwhile is left as that request left it."""
     owed = and_(col(Row.object_uuid) == _key(record.uuid), col(Row.owed_step) == record.owed_step, col(Row.owed_by) == record.owed_by)
     if record.owed_step == "undrop" and restored:
-        done = await session.exec(delete(Row).where(owed).returning(col(Row.object_uuid)))
+        done = await session.exec(update(Row).where(owed).values(**_LIVE).returning(col(Row.object_uuid)))
     else:
         done = await session.exec(update(Row).where(owed).values(owed_step=None, owed_by=None, owed_since=None).returning(col(Row.object_uuid)))
     return done.scalars().first() is not None

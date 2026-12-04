@@ -19,7 +19,6 @@ from typing import Final
 __all__ = [
     "BACKUPS",
     "BASES",
-    "BRANCH_TRASH",
     "CLONE_ENDINGS",
     "COMMIT_AUTHORS",
     "COMMIT_MARKS",
@@ -46,8 +45,6 @@ __all__ = [
 
 
 # The records: one object each, the estate's governance and bookkeeping.
-#: The branches a recoverable delete hid, one record a branch under its table's uuid ([[LH-429]]).
-BRANCH_TRASH: Final = "_branch_trash"
 POLICIES: Final = "_policies"
 BASES: Final = "_bases"
 LOCATIONS: Final = "_locations"
@@ -83,7 +80,6 @@ BACKUPS: Final = "_backups"
 
 RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
     {
-        BRANCH_TRASH,
         POLICIES,
         BASES,
         LOCATIONS,

@@ -783,8 +783,8 @@ async def undrop_namespace(
     The unit of a cascade is the subtree, so the unit of its recovery is too. The door claims every row the cascade
     marked under (and including) ``id`` in one statement, each where it is still restorable, so an undrop and the
     trash's release of the same subtree have one winner (ADR 0230 §1). It then re-creates each namespace
-    shallowest-first and re-registers each table at its old id from its still-present bytes, and deletes the rows, the
-    objects being live again, in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps
+    shallowest-first and re-registers each table at its old id from its still-present bytes, and returns the rows to live
+    objects', in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps
     to the delete rung).
 
     Not atomic: an undrop that fails part-way finishes what it restored and gives the rest back to the trash, where

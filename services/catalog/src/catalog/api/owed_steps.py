@@ -11,7 +11,7 @@ object. Past the lease a request can run for, this tick settles it on what the s
   holding none. A namespace still standing under the uuid is dropped. One still holding only objects whose own drops
   are owed waits for them; one holding anything else (a table created in it while its cascade ran) cannot be dropped
   by anyone, so its drop is withdrawn and announced as an undrop, its tables staying in the trash for theirs;
-- an **undrop** is finished where the object resolves to its uuid again, its row deleted, and withdrawn where it does
+- an **undrop** is finished where the object resolves to its uuid again, its row a live object's, and withdrawn where it does
   not, the object staying in the trash as it was;
 - a **release** is withdrawn: the grants it revoked stay revoked, and the next release revokes the rest and stamps it.
 

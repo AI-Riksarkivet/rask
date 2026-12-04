@@ -1070,8 +1070,8 @@ export interface paths {
          *     The unit of a cascade is the subtree, so the unit of its recovery is too. The door claims every row the cascade
          *     marked under (and including) ``id`` in one statement, each where it is still restorable, so an undrop and the
          *     trash's release of the same subtree have one winner (ADR 0230 §1). It then re-creates each namespace
-         *     shallowest-first and re-registers each table at its old id from its still-present bytes, and deletes the rows, the
-         *     objects being live again, in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps
+         *     shallowest-first and re-registers each table at its old id from its still-present bytes, and returns the rows to live
+         *     objects', in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps
          *     to the delete rung).
          *
          *     Not atomic: an undrop that fails part-way finishes what it restored and gives the rest back to the trash, where
@@ -1845,6 +1845,8 @@ export interface paths {
          *
          *     Asks what the delete asks (``can_drop``). Refused 404 (code 22) when no deleted branch of that name is kept, and 409
          *     once its deadline has passed or while an erasure of the table is in flight. Each branch brought back is announced as created, naming the incarnation it still is.
+         *     A restore the store or the catalog's database stops part-way answers 503 and announces what it brought back before;
+         *     the catalog finishes the rest and announces each branch it brings back.
          */
         post: operations["restore_table_branch_management_v1_table__id__branches_restore_post"];
         delete?: never;
@@ -3468,7 +3470,9 @@ export interface paths {
          *     The disappearance is the half worth announcing: a console holding a branch list has no other way
          *     to learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the
          *     delete removes is announced, each with the incarnation it was ([[LH-413]]): the branches nested inside the
-         *     named one go with it, and a delete that stops part-way still announces those it removed before stopping.
+         *     named one go with it, and a delete that stops part-way still announces those it removed before stopping. A branch it
+         *     hides is announced with the step that hid it, in that step's own transaction, so the announcement outlives a request
+         *     that stops or dies after it.
          *
          *     Authorization alone governs it (``can_drop``): a branch holds the files it references against cleanup, so
          *     deleting one makes them reclaimable, which is history reclaim, and deletion protection guards dropping the
@@ -3685,6 +3689,9 @@ export interface paths {
          *     a table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names
          *     no uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a
          *     door failing after it still announces it ([[LH-576]]).
+         *
+         *     A table's hidden branches are deleted for good before the detach, under the table's history fence, so a deregister
+         *     while maintenance reclaims the table or a branch step holds its history answers 409 and detaches nothing.
          */
         post: operations["deregister_table_v1_table__id__deregister_post"];
         delete?: never;

@@ -39,6 +39,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from catalog.core.version_retention import recorded_branch
+from catalog.services import erasure_obligations
 from catalog.services.erasure import Pin
 from lakehouse.records import control_prefixes
 from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
@@ -175,6 +176,13 @@ def stands_on(control_root: str, storage_options: StorageOptions, table_uuid: st
     except ValueError:
         return True
     return any(raw.get("table_uuid", table_uuid) == table_uuid for raw in releases)
+
+
+def erasure_in_flight(control_root: str, storage_options: StorageOptions, table_uuid: str) -> bool:
+    """Whether an erasure of the table ``table_uuid`` is recorded and not finished: an obligation no verification has
+    settled, or a release of its pins still scheduled. No deleted branch of it is restored meanwhile: its bytes may hold
+    what the erasure removes, and no ref the erasure judges names them. BLOCKING IO."""
+    return bool(erasure_obligations.open_on(control_root, storage_options, table_uuid)) or stands_on(control_root, storage_options, table_uuid)
 
 
 def completion_bound(due_at: datetime, cleanup_window_days: int) -> str:

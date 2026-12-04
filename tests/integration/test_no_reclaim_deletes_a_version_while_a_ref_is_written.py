@@ -130,11 +130,19 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database:
     get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("reclaim", ["maintenance/run", "version/delete", "the-sweep"])
-def test_no_reclaim_deletes_a_version_while_a_ref_write_holds_the_tables_history(estate: _Estate, reclaim: str) -> None:
+@pytest.mark.parametrize(
+    ("reclaim", "held_by"),
+    [
+        pytest.param("maintenance/run", HistoryWork.REFS, id="maintenance/run-under-a-ref-write"),
+        pytest.param("version/delete", HistoryWork.REFS, id="version/delete-under-a-ref-write"),
+        pytest.param("the-sweep", HistoryWork.REFS, id="the-sweep-under-a-ref-write"),
+        pytest.param("version/delete", HistoryWork.HIDDEN, id="version/delete-under-hidden-branch-work"),
+    ],
+)
+def test_no_reclaim_deletes_a_version_while_a_ref_write_holds_the_tables_history(estate: _Estate, reclaim: str, held_by: HistoryWork) -> None:
     versions = estate.versions()
     assert versions == [1, 2, 3], "precondition: a create and two overwrites"
-    TableHistory(control_root=estate.root, storage_options=estate.key, table_uuid=estate.table_uuid).take(HistoryWork.REFS)
+    TableHistory(control_root=estate.root, storage_options=estate.key, table_uuid=estate.table_uuid).take(held_by)
 
     match reclaim:
         case "maintenance/run":

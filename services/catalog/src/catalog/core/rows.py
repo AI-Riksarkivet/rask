@@ -19,6 +19,8 @@ __all__ = [
     "EventOwedRow",
     "EventState",
     "EventTopic",
+    "HiddenBranchRow",
+    "HiddenStep",
     "PrincipalRow",
     "ProvenanceLinkRow",
     "ProvenanceRow",
@@ -173,3 +175,32 @@ class ProvenanceTableRow(SQLModel, table=True):
     location: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     name: str = Field(sa_column=Column(Text, nullable=False))
     seen_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+
+
+#: The step a request owes a hidden branch's row: written before the store is touched, cleared or the row deleted after.
+type HiddenStep = Literal["hide", "restore", "purge"]
+
+
+class HiddenBranchRow(SQLModel, table=True):
+    """A branch a recoverable delete keeps hidden until its deadline, a child of its table's row in
+    ``rask.governed_objects`` ([[LH-619]]): the table's ending deletes it with that row."""
+
+    __tablename__ = "hidden_branches"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    name: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: The table's own location, which the deadline's delete opens: a rename moves a name and never a location.
+    location: str = Field(sa_column=Column(Text, nullable=False))
+    #: The reference file's own text, which a restore writes back unchanged.
+    reference: str = Field(sa_column=Column(Text, nullable=False))
+    parent_branch: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    parent_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    identifier: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    tag: str = Field(sa_column=Column(Text, nullable=False))
+    dropped_by: str = Field(sa_column=Column(Text, nullable=False))
+    dropped_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    deadline: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    owed_step: HiddenStep | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    owed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    owed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

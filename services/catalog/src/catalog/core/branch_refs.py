@@ -10,7 +10,6 @@ from pyarrow import fs as pafs
 
 from catalog.core.table_objects import dataset_fs
 from lakehouse.lancekit import branch_layout
-from lakehouse.records.branch_trash import HiddenBranch
 from lakehouse.storage.options import StorageOptions
 
 
@@ -36,14 +35,18 @@ def reference_stands(location: str, so: StorageOptions, name: str) -> bool:
     return filesystem.get_file_info(f"{base.rstrip('/')}/{reference(name)}").type != pafs.FileType.NotFound
 
 
-def write_reference(hidden: HiddenBranch, so: StorageOptions) -> None:
-    """Put back the reference file ``hidden`` kept, unchanged."""
-    filesystem, base = dataset_fs(hidden.location, so)
-    with filesystem.open_output_stream(f"{base.rstrip('/')}/{reference(hidden.name)}") as stream:
-        stream.write(hidden.reference.encode())
+def branch_stands(location: str, so: StorageOptions, name: str) -> bool:
+    """Whether the branch ``name`` of the table at ``location`` still holds a version of its own, a
+    ``tree/<name>/_versions/*.manifest`` (``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout): a
+    hide keeps them, and only Lance's own branch delete removes them."""
+    filesystem, base = dataset_fs(location, so)
+    versions = f"{branch_layout.ref_root(base, name)}/_versions"
+    listed = filesystem.get_file_info(pafs.FileSelector(versions, allow_not_found=True))
+    return any(entry.type == pafs.FileType.File and entry.base_name.endswith(".manifest") for entry in listed)
 
 
-def is_hidden(hidden: HiddenBranch, so: StorageOptions) -> bool:
-    """Whether the branch ``hidden`` records is hidden now: its reference file is gone, or is back only for the delete
-    for good. A record beside a reference file otherwise is a hide that never finished, and its branch stands."""
-    return hidden.purging or not reference_stands(hidden.location, so, hidden.name)
+def write_reference(location: str, so: StorageOptions, name: str, *, text: str) -> None:
+    """Put back the reference file of the branch ``name`` of the table at ``location`` as ``text``, the file's own text."""
+    filesystem, base = dataset_fs(location, so)
+    with filesystem.open_output_stream(f"{base.rstrip('/')}/{reference(name)}") as stream:
+        stream.write(text.encode())

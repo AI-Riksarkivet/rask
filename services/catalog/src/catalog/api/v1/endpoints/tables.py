@@ -953,7 +953,10 @@ async def deregister_table(
     location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
     a table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names
     no uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a
-    door failing after it still announces it ([[LH-576]])."""
+    door failing after it still announces it ([[LH-576]]).
+
+    A table's hidden branches are deleted for good before the detach, under the table's history fence, so a deregister
+    while maintenance reclaims the table or a branch step holds its history answers 409 and detaches nothing."""
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
     # retires the id while the bytes stay. OPTIONAL, because the spec defines no such header and a stock client must keep working.
     # A takeover runs again: a detach that landed leaves the name holding nothing, and the run refuses 404.
@@ -979,20 +982,35 @@ async def deregister_table(
     gone = Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
     detached = _marker(announcer, context.token, gone, segments=segments, operation=DEREGISTER_TABLE, uuids=known)
     detached_event = _table_event(context.token, gone, action="table_deregistered", table_uuid=table_uuid, name=canonical, extra={}, named_by=known)
-    async with announcer.announcing(door="deregister_table", target=fga_ids.table_object(table_uuid), announcements=[detached, detached_event]) as filing:
+    # The detach leaves the table's bytes, and the records end next, so a branch a recoverable delete hid is deleted for
+    # good first ([[LH-429]]): left behind, its directory and the catalog's tag would stand with nothing to end them. The
+    # purge runs before the detach, so a purge that fails refuses the deregister while the table is still registered and
+    # the caller can ask again; a row it leaves owing the purge is finished by the branch-trash timer. The other order
+    # would leave a hidden branch whose purge failed after the detach with nothing to end it. Its cost: a detach refused
+    # after the purge (a rename landing) leaves the table registered with its hidden branches deleted for good, which the
+    # deregister asked for and the audit records branch by branch.
+    store = table_claims.claim_store(context.settings)
+    telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(context.token))
+    async with (
+        hidden_branches.ending(store, context.settings.storage_options(plane="data"), database, table_uuid=table_uuid, telling=telling) as purged,
+        announcer.announcing(door="deregister_table", target=fga_ids.table_object(table_uuid), announcements=[detached, detached_event]) as filing,
+    ):
+        for branch in purged:
+            audit(
+                AuditAction.DEREGISTER_HIDDEN_BRANCH_PURGED,
+                AuditOutcome.SUCCESS,
+                subject=caller_subject(context.token),
+                resource=fga_ids.table_object(table_uuid),
+                branch=branch,
+            )
         response = await retirement.detach(ns, context.settings, database, table=table, segments=segments)
-        # The detach leaves the table's bytes, and the records end next, so a branch a recoverable delete hid is deleted
-        # for good here ([[LH-429]]): left behind, its directory and the catalog's tag would stand with nothing to end
-        # them. A purge that fails keeps its records, which the deadline's timer works from.
-        await run_in_threadpool(
-            hidden_branches.purge_all, table_claims.claim_store(context.settings), context.settings.storage_options(plane="data"), table_uuid
-        )
         # The table leaves governance, so what was kept for it under its uuid goes.
         await object_endings.end_what_it_keeps(context.settings, database, "table", uuid=table_uuid)
-        # Record the detach as lineage — asymmetric with drop (which deletes data), deregister only detaches, so without
-        # this marker the feed reads it as a still-live, never-touched table. Versionless (no data was written), sent
-        # BEFORE the revoke, so a revoke that fails ends the request with the marker already published. Lineage admits a
-        # detach this catalog signed on that signature, never on the grants the revoke takes.
+        # Record the detach as lineage — asymmetric with drop (which deletes data), deregister only detaches, so
+        # without this marker the feed reads it as a still-live, never-touched table. Versionless (no data was
+        # written), sent BEFORE the revoke, so a revoke that fails ends the request with the marker already
+        # published. Lineage admits a detach this catalog signed on that signature, never on the grants the revoke
+        # takes.
         await filing.send(detached)
         await object_grants.revoke_ownership(context, obj=fga_ids.table_object(table_uuid), origin="lifecycle_delete")
         await filing.send(detached_event)

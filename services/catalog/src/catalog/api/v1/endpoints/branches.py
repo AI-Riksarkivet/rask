@@ -30,7 +30,8 @@ from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import erasure_obligations, erasure_release, warehouses
+from catalog.services import erasure_release, warehouses
+from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import hidden_branches, refs, versions
 from lakehouse.database import Database
@@ -161,7 +162,9 @@ async def delete_table_branch(
     The disappearance is the half worth announcing: a console holding a branch list has no other way
     to learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the
     delete removes is announced, each with the incarnation it was ([[LH-413]]): the branches nested inside the
-    named one go with it, and a delete that stops part-way still announces those it removed before stopping.
+    named one go with it, and a delete that stops part-way still announces those it removed before stopping. A branch it
+    hides is announced with the step that hid it, in that step's own transaction, so the announcement outlives a request
+    that stops or dies after it.
 
     Authorization alone governs it (``can_drop``): a branch holds the files it references against cleanup, so
     deleting one makes them reclaimable, which is history reclaim, and deletion protection guards dropping the
@@ -170,10 +173,10 @@ async def delete_table_branch(
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
     # `purge=true` is the caller saying "gone now", as on a table's drop: nothing is kept ([[LH-604]]).
-    hiding = None if purge else await _hiding(settings, database, table=table, segments=segments, by=record_actor_of(token), now=clock())
+    hiding = None if purge else await _hiding(settings, database, control, table=table, segments=segments, token=token, now=clock())
     try:
         removed = await run_in_threadpool(partial(refs.delete_branch, table, so, body, hiding=hiding))
-    except (refs.BranchDeleteStoppedError, refs.BranchHideStoppedError) as stopped:
+    except (refs.BranchDeleteStoppedError, refs.BranchHideStoppedError, refs.BranchHideRefusedError) as stopped:
         await _announce_removed(control, table, segments, token=token, removed=stopped.removed)
         raise
     await _announce_removed(control, table, segments, token=token, removed=removed)
@@ -181,14 +184,17 @@ async def delete_table_branch(
 
 
 def _erasure_in_flight(settings: Settings, table_uuid: str) -> bool:
-    """Whether an erasure of the table is recorded and not finished: an obligation no verification has settled, or a
-    release of its pins still scheduled. BLOCKING IO."""
-    root, options = settings.registry_root, settings.storage_options()
-    return bool(erasure_obligations.open_on(root, options, table_uuid)) or erasure_release.stands_on(root, options, table_uuid)
+    """:func:`erasure_release.erasure_in_flight` on the catalog's control root. BLOCKING IO."""
+    return erasure_release.erasure_in_flight(settings.registry_root, settings.storage_options(), table_uuid)
+
+
+async def _telling(control: CatalogControl, segments: list[str], *, table_uuid: str, token: Caller | None) -> hidden_branches.Telling:
+    """How a branch step of this request announces each branch it hides or brings back, as its caller."""
+    return await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(token))
 
 
 async def _hiding(
-    settings: Settings, database: Database, *, table: DoorTable, segments: list[str], by: str, now: datetime
+    settings: Settings, database: Database, control: CatalogControl, *, table: DoorTable, segments: list[str], token: Caller | None, now: datetime
 ) -> Callable[[], hidden_branches.Hiding | None] | None:
     """How a recoverable delete of the table's branches decides, or ``None`` where every delete destroys: the table's
     warehouse keeps nothing, hiding is switched off (``LANCE_BRANCH_TRASH_ENABLED``), or no uuid identifies the table.
@@ -201,19 +207,22 @@ async def _hiding(
         days = await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
     if days <= 0:
         return None
+    telling = await _telling(control, segments, table_uuid=table_uuid, token=token)
+    by = record_actor_of(token)
 
     def decide() -> hidden_branches.Hiding | None:
         if _erasure_in_flight(settings, table_uuid):
             return None
-        return hidden_branches.Hiding(dropped_by=by, dropped_at=now, expires_at=now + timedelta(days=days))
+        return hidden_branches.Hiding(dropped_by=by, dropped_at=now, expires_at=now + timedelta(days=days), telling=telling)
 
     return decide
 
 
 async def _announce_removed(control: ControlEmitter, table: DoorTable, segments: list[str], *, token: Caller | None, removed: list[refs.RemovedBranch]) -> None:
-    """One ``table_branch_deleted`` per branch removed, AFTER its delete: each names the incarnation it was, which the
-    name alone does not, since it also names whatever branch is created under it next."""
-    for branch in removed:
+    """One ``table_branch_deleted`` per branch destroyed, AFTER its delete: each names the incarnation it was, which the
+    name alone does not, since it also names whatever branch is created under it next. A branch hidden was announced
+    with its hide."""
+    for branch in (each for each in removed if not each.announced):
         await emit_control(
             control,
             action="table_branch_deleted",
@@ -255,22 +264,15 @@ async def restore_table_branch(
 
     Asks what the delete asks (``can_drop``). Refused 404 (code 22) when no deleted branch of that name is kept, and 409
     once its deadline has passed or while an erasure of the table is in flight. Each branch brought back is announced as created, naming the incarnation it still is.
+    A restore the store or the catalog's database stops part-way answers 503 and announces what it brought back before;
+    the catalog finishes the rest and announces each branch it brings back.
     """
     segments = parse_identifier(id)
     if await run_in_threadpool(_erasure_in_flight, settings, table.resolved.require_uuid()):
         # Its bytes may hold what the erasure removes, and the erasure deletes every hidden branch for good.
         raise InvalidTableStateError("an erasure of this table is in flight: no deleted branch of it is restored")
-    restored = await run_in_threadpool(partial(refs.restore_branch, table, so, body.name, now=clock()))
-    for branch in restored:
-        await emit_control(
-            control,
-            action="table_branch_created",
-            object_type="table",
-            object_id=fga_ids.table_object(table.resolved.require_uuid()),
-            object_name=fga_ids.canonical_object_id(segments),
-            actor=actor_of(token),
-            extra={"branch": branch.name, "restored": True, **({versions.BRANCH_IDENTIFIER_KEY: branch.identifier} if branch.identifier is not None else {})},
-        )
+    telling = await _telling(control, segments, table_uuid=table.resolved.require_uuid(), token=token)
+    restored = await run_in_threadpool(partial(refs.restore_branch, table, so, body.name, now=clock(), telling=telling))
     return RestoreTableBranchResponse(restored=[branch.name for branch in restored])
 
 
@@ -293,7 +295,7 @@ class ListDeletedTableBranchesResponse(BaseModel):
 
 
 @management_router.post("/{id}/branches/deleted/list")
-async def list_deleted_table_branches(*, id: str, table: DoorTableDep, so: StorageOptionsDep, clock: ClockDep) -> ListDeletedTableBranchesResponse:
+async def list_deleted_table_branches(*, id: str, table: DoorTableDep, clock: ClockDep) -> ListDeletedTableBranchesResponse:
     """List the table's branches a recoverable delete keeps, each with when it is deleted for good ([[LH-603]]).
 
     A metadata read (``can_get_metadata``), as the branch listing is. One past its deadline is left out, as a restore of it
@@ -302,15 +304,15 @@ async def list_deleted_table_branches(*, id: str, table: DoorTableDep, so: Stora
     """
     if table.resolved.uuid is None:
         return ListDeletedTableBranchesResponse(branches=[])
-    kept = await run_in_threadpool(partial(refs.deleted_branches, table, so, now=clock()))
+    kept = await run_in_threadpool(partial(refs.deleted_branches, table, now=clock()))
     return ListDeletedTableBranchesResponse(
         branches=[
             DeletedTableBranch(
                 name=hidden.name,
                 parent_branch=hidden.parent_branch,
                 parent_version=hidden.parent_version,
-                deleted_at=datetime.fromisoformat(hidden.dropped_at),
-                expires_at=datetime.fromisoformat(hidden.expires_at),
+                deleted_at=hidden.dropped_at,
+                expires_at=hidden.deadline,
             )
             for hidden in kept
         ]

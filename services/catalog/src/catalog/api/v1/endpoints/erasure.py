@@ -46,6 +46,7 @@ from catalog.services import erasure, erasure_derived, erasure_obligations, eras
 from catalog.services.erasure import ErasureReport, PinRelease, SurfaceResult
 from catalog.services.erasure_obligations import ErasureObligation, ErasureObligations, ErasureObligationView, ErasureVerification
 from catalog.services.tables import hidden_branches, versions
+from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -93,8 +94,10 @@ async def erase_subject(
     body: ErasureRequest,
     table: DoorTableDep,
     settings: SettingsDep,
+    database: DatabaseDep,
     so: StorageOptionsDep,
     clock: ClockDep,
+    control: ControlEmitterDep,
     token: CurrentToken = None,
     branch: Annotated[str | None, Query(description="IGNORED: an erasure covers every ref by construction, so naming one would narrow it.")] = None,
 ) -> ErasureObligationView:
@@ -163,20 +166,27 @@ async def erase_subject(
             version=head,
         )
     try:
-        await _purge_hidden_branches(settings, so, table_uuid, subject=caller_subject(token))
+        telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(token))
+        await _purge_hidden_branches(settings, database, so, table_uuid=table_uuid, subject=caller_subject(token), telling=telling)
     except Exception as exc:  # noqa: BLE001 — the obligation stands and its trail is written; the verification purges again and settles only once it has
         log.warning("erasure_hidden_branches_not_purged", extra={"obligation": obligation.obligation_id, "table_uuid": table_uuid, "error": str(exc)[:300]})
     return obligation.view(now, table=canonical, hidden=())
 
 
-async def _purge_hidden_branches(settings: Settings, so: StorageOptions, table_uuid: str, *, subject: str | None) -> None:
+async def _purge_hidden_branches(
+    settings: Settings, database: Database, so: StorageOptions, *, table_uuid: str, subject: str | None, telling: hidden_branches.Telling
+) -> None:
     """Delete for good every branch of the table a recoverable delete keeps hidden ([[LH-429]]): its bytes may hold the
-    subject, no ref names them for the job or the verification to judge, and a restore would bring them back.
+    subject, no ref names them for the job or the verification to judge, and a restore would bring them back. A hide a
+    stopped delete left owed is completed first and announced as ``telling`` says.
 
     Raises:
-        InternalError: A record of the table does not read as one, so what it keeps is unknown.
+        ServiceUnavailableError: The catalog's database did not answer.
+        ConcurrentModificationError: Other work holds the table's history.
     """
-    purged = await run_in_threadpool(hidden_branches.purge_all, table_claims.claim_store(settings), so, table_uuid)
+    purged = await run_in_threadpool(
+        partial(hidden_branches.purge_all, table_claims.claim_store(settings), so, database, table_uuid=table_uuid, telling=telling)
+    )
     for branch in purged:
         audit(AuditAction.ERASURE_HIDDEN_BRANCH_PURGED, AuditOutcome.SUCCESS, subject=subject, resource=fga_ids.table_object(table_uuid), branch=branch)
 
@@ -231,7 +241,8 @@ async def verify_erasure(
     dataset = await run_in_threadpool(table.open, so)
     erasure_obligations.require_verifiable(obligation, table_uuid=table_uuid, location=str(dataset.uri), predicate=body.predicate)
     # Only for a verification admitted above: one hidden since the record raced the record's own purge.
-    await _purge_hidden_branches(context.settings, so, table_uuid, subject=caller_subject(context.token))
+    telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(context.token))
+    await _purge_hidden_branches(context.settings, database, so, table_uuid=table_uuid, subject=caller_subject(context.token), telling=telling)
     report = await run_in_threadpool(
         erasure.verify,
         dataset,

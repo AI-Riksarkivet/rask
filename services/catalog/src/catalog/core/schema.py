@@ -41,6 +41,7 @@ from lakehouse.database import (
     open_database,
 )
 from lakehouse.governed.secrets import STORE_PATH_SEGMENT, SecretStore, SecretStoreSettings
+from lakehouse.process.own_threads import ThreadSet
 
 
 __all__ = [
@@ -342,7 +343,11 @@ async def _migrators_credential(settings: MigrateSettings) -> AsyncGenerator[Cre
     """
     source = settings.credential_source()
     if isinstance(source, Path):
-        yield credential_files(source)
+        threads = ThreadSet("database-credentials")
+        try:
+            yield credential_files(source, threads=threads)
+        finally:
+            await run_in_threadpool(threads.close)
         return
     store = SecretStore(settings.secret_store)
     try:

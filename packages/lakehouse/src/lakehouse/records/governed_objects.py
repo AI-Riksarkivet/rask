@@ -2,9 +2,11 @@
 
 One row an object that has protection or trash state, keyed by the uuid the catalog minted for it (ADR 0173 §8): a rename
 keeps the row, and the object's ending deletes it. Nothing is migrated into the table, so an object with no row is live
-and unprotected (ADR 0230 §13), and a row is written by the first change that needs one: an arm of the protection, or a
-drop. No column holds a name the object is reached by; ``dropped_as`` is the name a trashed object held when it was
-dropped, which an undrop addressed by name finds it by. The catalog writes the row and maintenance reads it.
+and unprotected (ADR 0230 §13), and a row is written by the first change that needs one: an arm of the protection, a
+drop, or a branch a recoverable delete hides (``rask.hidden_branches`` rows are its children, deleted with it). An undrop
+returns the row to a live object's rather than deleting it. No column holds a name the object is reached by;
+``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name finds it by.
+The catalog writes the row and maintenance reads it.
 """
 
 import uuid

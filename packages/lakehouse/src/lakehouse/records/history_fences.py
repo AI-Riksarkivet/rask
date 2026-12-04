@@ -8,12 +8,11 @@ or branch created on version 2 a few milliseconds into ``cleanup_old_versions(ol
 named a deleted version in 20 of 60 races, and the branch could not be read in 9 of 60.
 
 SO THE TWO NEVER OVERLAP ON ONE TABLE. Each takes the table's history fence first (:class:`TableHistory`): one record
-per table on the control root, keyed by the table's uuid (ADR 0173 §8), listing who holds it now. Holders of one kind
-share it, since what the fence closes is a ref written while a reclaim runs, never two reclaims or two ref writes; a
-holder of the other kind refuses the take (:class:`HistoryFencedError`), and the caller answers 409 or leaves its
-reclaim for the next tick. The store picks the
-winner: a take is a create-if-absent or a replace under the ETag it read (:mod:`lakehouse.storage.conditional_records`), as a
-location claim's is.
+per table on the control root, keyed by the table's uuid (ADR 0173 §8), listing who holds it now. Two reclaims
+share it, and so do two ref writes, since what the fence closes is a ref written while a reclaim runs; a holder whose
+kind excludes the take's (``_EXCLUSIVE``, and the paragraphs below) refuses it (:class:`HistoryFencedError`), and the
+caller answers 409 or leaves its work for the next tick. The store picks the winner: a take is a create-if-absent or
+a replace under the ETag it read (:mod:`lakehouse.storage.conditional_records`), as a location claim's is.
 
 A BRANCH CREATE HOLDS IT ALONE ([[LH-413]]). Lance joins a branch name onto ``tree/`` verbatim and keeps each ref in its own
 file (``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout, § Branch Metadata Path), so ``a`` and
@@ -21,6 +20,12 @@ file (``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout, 
 catalog refuses such a pair at create, judging the table's branch listing; :attr:`HistoryWork.BRANCH` is the one kind
 that excludes its own, so two creates on one table take turns and each judges a listing no other create changes
 before it commits.
+
+HIDDEN-BRANCH WORK HOLDS IT ALONE ([[LH-619]]). A branch a recoverable delete hid is deleted for good, or brought back,
+by the catalog's timer, by an erasure and by a deregister, each a step of several store writes and row updates that
+writes a branch's reference file and deletes the catalog's tag on its cut point: a reclaim listing the refs between the
+two would find the cut point pinned by neither. :attr:`HistoryWork.HIDDEN` therefore excludes every other holder, its own
+kind included, so those steps run one at a time on a table and alone.
 
 A HOLD IS KEPT FOR AS LONG AS ITS WORK RUNS ([[LH-575]]). A reclaim can run longer than one :data:`HOLD` (maintenance
 ends a pass's replica only at twice its 1,800 s bound), and a hold that ran out under it would admit a tag on a version
@@ -98,13 +103,25 @@ class HistoryWork(StrEnum):
     REFS = "refs"
     #: Creates a branch: ref work no other branch create may share, since each judges the branch names the table holds.
     BRANCH = "branch"
+    #: Deletes for good, or brings back, a branch a recoverable delete hid: it holds the fence alone.
+    HIDDEN = "hidden"
+
+
+#: Each pair of kinds that never hold the fence together; a pair of one kind is a kind that excludes its own. Every other
+#: pair shares it: two reclaims, two ref writes, and a ref write and a branch create.
+_EXCLUSIVE: Final = frozenset(
+    {
+        frozenset({HistoryWork.RECLAIM, HistoryWork.REFS}),
+        frozenset({HistoryWork.RECLAIM, HistoryWork.BRANCH}),
+        frozenset({HistoryWork.BRANCH}),
+        *(frozenset({HistoryWork.HIDDEN, work}) for work in HistoryWork),
+    }
+)
 
 
 def _excludes(held: HistoryWork, work: HistoryWork) -> bool:
-    """Whether a holder doing ``held`` refuses a take for ``work``: work of the other kind, or a second branch create."""
-    if held is work:
-        return work is HistoryWork.BRANCH
-    return HistoryWork.RECLAIM in (held, work)
+    """Whether a holder doing ``held`` refuses a take for ``work``."""
+    return frozenset({held, work}) in _EXCLUSIVE
 
 
 class Holder(BaseModel):

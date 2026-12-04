@@ -20,10 +20,11 @@ from catalog.api.dependencies import ControlEmitterDep, DoorTableDep, StorageOpt
 from catalog.api.pagination import ListLimit
 from catalog.api.security import CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
+from catalog.services import hidden_branch_rows
 from catalog.services.tables import refs, versions
 from lakehouse.events.control_emit import emit_control
 from lakehouse.governed import fga_ids
-from lakehouse.records import branch_trash, clone_sources
+from lakehouse.records import clone_sources
 
 
 spec_router = APIRouter(prefix="/v1/table", tags=["tag"])
@@ -42,9 +43,9 @@ def _refuse_a_catalog_tag(tag: str) -> None:
             f"tag {tag!r} is the catalog's own: a tag under {clone_sources.TAG_PREFIX!r} keeps the version a registered clone reads, "
             "and is released when that clone ends"
         )
-    if tag.startswith(branch_trash.TAG_PREFIX):
+    if tag.startswith(hidden_branch_rows.TAG_PREFIX):
         raise InvalidInputError(
-            f"tag {tag!r} is the catalog's own: a tag under {branch_trash.TAG_PREFIX!r} keeps the version a deleted branch was cut "
+            f"tag {tag!r} is the catalog's own: a tag under {hidden_branch_rows.TAG_PREFIX!r} keeps the version a deleted branch was cut "
             "from while that branch can still be restored"
         )
 

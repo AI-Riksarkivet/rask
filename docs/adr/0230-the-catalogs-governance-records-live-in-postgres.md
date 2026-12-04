@@ -78,6 +78,16 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    columns, the order holds whatever the database's own collation and each key's index still serves it. The suite's
    Postgres runs on ICU's en-US with punctuation ignored at its first level, as such a database orders, so an order that
    holds only under C fails offline.
+   *Amended 2026-12-04 ([[LH-619]]):* branch trash is rows (`rask.hidden_branches`, revision 0013), one a hidden branch,
+   each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE`, so the table's ending deletes them
+   in the statement that deletes its row; an undrop and a withdrawn drop therefore return that row to a live object's
+   rather than deleting it. A hide, a restore and a purge each write their step on the row (`owed_step`) before they
+   touch the store and clear it or delete the row after; the branch-trash timer completes or undoes a step a request
+   left owed past its lease, and finds the branches past their deadline by an index whose predicate is its filter. The
+   purge, the timer's settle and an erasure's or deregister's purge of every hidden branch hold the table's history
+   fence for hidden-branch work, which excludes every other holder and stays on the object store (§4), since that fence
+   is what excludes the ref writes of a branch create, delete and restore, and a reclaim's listing of the refs, which no
+   row of the database sees. A table's ending deletes that fence's record after its rows.
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The
