@@ -128,14 +128,23 @@ class _TransactionalStore:
     and the fail-closed test below pins what happens then.
     """
 
-    def __init__(self, existing: set[tuple[str, str, str]], *, honours_conflict: bool = True) -> None:
+    def __init__(self, existing: set[tuple[str, str, str]], *, honours_conflict: bool = True, raced: bool = False) -> None:
         self.tuples = set(existing)
         self.honours_conflict = honours_conflict
+        self.raced = raced
         self.write_calls: list[int] = []  # batch size per call, so the fast path stays provable
 
     async def write(self, request: ClientWriteRequest, options: dict[str, object] | None = None) -> object:
         batch = [(t.user, t.relation, t.object) for t in request.writes or []]
         self.write_calls.append(len(batch))
+        if self.raced:
+            # A SQL datastore's answer when another transaction inserts the same tuple while this Write runs: it is
+            # rolled back whole, while the other's tuple stands (measured on the dev estate's OpenFGA, 2026-12-04).
+            self.raced = False
+            self.tuples.update(batch)
+            raise ApiException(
+                status=409, reason="transactional write failed due to conflict: one or more tuples to write were inserted by another transaction"
+            )
         conflict = (options or {}).get("conflict")
         ignore_duplicates = self.honours_conflict and getattr(conflict, "on_duplicate_writes", None) is not None
         dupes = [t for t in batch if t in self.tuples]
@@ -177,6 +186,26 @@ def test_write_tuples_lands_siblings_when_one_tuple_already_exists() -> None:
     # ONE transactional call: the conflict option lands the siblings server-side (SKG-01 replaced
     # the client-side one-tuple-at-a-time fallback, which paid [3, 1, 1, 1] here).
     assert store.write_calls == [3]
+
+
+def test_a_write_another_transaction_raced_is_sent_again_and_lands() -> None:
+    """Two identical grants at once on a SQL datastore: the loser's Write is rolled back and answered 409, which committed
+    nothing, so it is sent again, where the duplicate option lands it, and the grant is answered as the tuple stands
+    (six identical warehouse grants at once on the dev estate, 2026-12-04: three Writes answered 409)."""
+    owner = ClientTuple(user="user:alice", relation="owner", object="warehouse:wh-a")
+    store = _TransactionalStore(set(), raced=True)
+
+    asyncio.run(
+        fga_writes.write_tuples(
+            cast(OpenFgaClient, store),
+            [owner],
+            actor="test",
+            origin="admin_api",
+            retry=fga_resilience.RetryPolicy(attempts=2, backoff_seconds=0.0, max_backoff_seconds=0.0),
+        )
+    )
+
+    assert (store.tuples, store.write_calls) == ({("user:alice", "owner", "warehouse:wh-a")}, [1, 1])
 
 
 def test_a_server_too_old_for_the_conflict_option_fails_closed() -> None:

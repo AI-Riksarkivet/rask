@@ -1,11 +1,12 @@
 """How every OpenFGA call retries a transient failure and fails closed, and each client's circuit over OpenFGA.
 
 Every read of ``lakehouse.governed.fga_reads`` (the checks, the listings, ``expand``) and the
-post-create grant writes go through a bounded retry with exponential backoff + jitter (tenacity). Only
-*transient* failures are retried — OpenFGA 429/5xx AND the dominant outage modes raised
+post-create grant writes go through a bounded retry with exponential backoff + jitter (tenacity). What is
+retried is the *transient* failures — OpenFGA 429/5xx AND the dominant outage modes raised
 by the aiohttp transport (connection refused / DNS / read timeout, i.e.
-``aiohttp.ClientError`` / ``TimeoutError`` / ``OSError``). A definitive ``allowed=false``
-is never retried. The per-request timeout is carried by the client itself
+``aiohttp.ClientError`` / ``TimeoutError`` / ``OSError``) — and one answer that is not transient: a Write
+OpenFGA rolled back with 409 (:func:`_is_worth_sending_again`), which never counts toward the circuit. A
+definitive ``allowed=false`` is never retried. The per-request timeout is carried by the client itself
 (``ClientConfiguration.timeout_millisec``, set in ``fga_provision.make_client``) and the SDK's own
 retry layer is disabled there so tenacity is the single authoritative one. When retries
 are exhausted (OpenFGA outage) we **fail closed** and raise ``ServiceUnavailableError``
@@ -17,6 +18,7 @@ import logging
 import time
 import weakref
 from collections.abc import Awaitable, Callable
+from http import HTTPStatus
 from typing import Final, cast
 
 import aiohttp
@@ -129,6 +131,19 @@ def _is_transient(exc: BaseException) -> bool:
     return bool(exc.is_retryable())
 
 
+def _is_worth_sending_again(exc: BaseException) -> bool:
+    """Whether a call that failed with ``exc`` is sent again: a transient failure, or a Write OpenFGA rolled back.
+
+    On a SQL datastore a Write meeting another transaction that inserts the same tuple is rolled back whole and answered
+    409 ("transactional write failed due to conflict"): it committed nothing. The two Writes sent through this retry
+    hold the same post-condition however often they land: ``fga_writes.write_tuples`` ignores duplicates, and
+    ``fga_writes.delete_tuples`` deletes one tuple per Write and reads its absence as success. Measured on the dev
+    estate's OpenFGA, 2026-12-04: of six identical grants sent at once, three were answered 409. A conflict is not an
+    outage, so it never counts toward the circuit.
+    """
+    return _is_transient(exc) or (isinstance(exc, ApiException) and exc.status == HTTPStatus.CONFLICT)
+
+
 class _Circuit:
     """One OpenFGA client's circuit, which every call :func:`guarded` makes through that client passes.
 
@@ -185,15 +200,15 @@ def _log_retry(retry_state: RetryCallState) -> None:
 
 
 def retrying[T](policy: RetryPolicy) -> Callable[[Callable[..., Awaitable[T]]], Callable[..., Awaitable[T]]]:
-    """Build a tenacity ``@retry`` decorator over transient OpenFGA failures.
+    """Build a tenacity ``@retry`` decorator over transient OpenFGA failures and rolled-back Writes.
 
-    Retries both OpenFGA ``ApiException`` 429/5xx and raw transport errors (a down
+    Retries OpenFGA ``ApiException`` 429/5xx, a Write's 409 transaction conflict and raw transport errors (a down
     server), and is bounded by BOTH an attempt count and an overall wall-clock budget
     so a flapping OpenFGA cannot pin a worker. tenacity is the single retry layer — the
     SDK's own retries are disabled in :func:`lakehouse.governed.fga_provision.make_client`.
     """
     decorator = retry(
-        retry=retry_if_exception(_is_transient),
+        retry=retry_if_exception(_is_worth_sending_again),
         stop=stop_after_attempt(policy.attempts) | stop_after_delay(policy.overall_budget_seconds),
         wait=wait_exponential_jitter(initial=policy.backoff_seconds, max=policy.max_backoff_seconds),
         before_sleep=_log_retry,
