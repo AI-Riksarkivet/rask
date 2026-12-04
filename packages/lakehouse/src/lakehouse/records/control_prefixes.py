@@ -39,7 +39,6 @@ __all__ = [
     "MAINTENANCE_FILES",
     "NAMESPACE_INDEX",
     "POLICIES",
-    "PROTECTION",
     "RECORD_PREFIXES",
     "STAGING",
     "TIMERS",
@@ -52,7 +51,6 @@ TRASH: Final = "_trash"
 #: The branches a recoverable delete hid, one record a branch under its table's uuid ([[LH-429]]).
 BRANCH_TRASH: Final = "_branch_trash"
 POLICIES: Final = "_policies"
-PROTECTION: Final = "_protection"
 BASES: Final = "_bases"
 LOCATIONS: Final = "_locations"
 MAINTENANCE_DUE: Final = "_maintenance_due"
@@ -90,7 +88,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         TRASH,
         BRANCH_TRASH,
         POLICIES,
-        PROTECTION,
         BASES,
         LOCATIONS,
         MAINTENANCE_DUE,

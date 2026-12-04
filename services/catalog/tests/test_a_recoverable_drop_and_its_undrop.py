@@ -1,22 +1,17 @@
-"""Deletion protection on the TABLE and NAMESPACE rungs.
+"""The recoverable drop and its undrop on the TABLE and NAMESPACE rungs (#75, #96).
 
-The warehouse door's Decision-5 contract extended to where the gap was sharpest: a table drop
-deletes BYTES, and until the trash-namespace undrop lands nothing stands behind it. The invariants
-under test are the contract's whole content:
+With a grace period a drop detaches its object rather than destroying it, files a trash record its undrop acts on, and
+keeps the owner's grants for that undrop; ``purge=true`` destroys at once and files none. A recoverable cascade never
+issues the destructive native call, since a record pointing at bytes that call deleted would be a lie, and its undrop
+rebuilds the subtree parents first. A trash record's reads refuse a record they cannot act on by the key it is filed
+under, and never read it as absent.
 
-- a protected object REFUSES its destructive doors 409 (drop, deregister, rename — rename deletes
-  the source's bytes);
-- ``force=true`` turns the protection lock and NOTHING else;
-- the guard runs BEFORE the native call, so a refused drop leaves the object untouched;
-- the record dies with the object — a reused id must not inherit protection nobody set on it;
-- an unprotected object's doors behave exactly as before (the flag is opt-in).
-
-Registry round-trips against a LOCAL filesystem control root (the real store primitive, no mocks);
-the native namespace is a recording stand-in so a refusal can assert the native call NEVER ran.
+Registry round-trips against a LOCAL filesystem control root (the real store primitive, no mocks); the native namespace
+is a recording stand-in, so a test asserts which native calls a door made. The deletion protection these doors consult
+is a row of the catalog's database, pinned over HTTP by `tests/integration/test_protection_guards_deletion_not_history_reclaim.py`.
 """
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -28,11 +23,8 @@ from lance_namespace import (
     DescribeNamespaceResponse,
     DescribeTableResponse,
     DropNamespaceResponse,
-    InternalError,
-    InvalidTableStateError,
     ListNamespacesResponse,
     ListTablesResponse,
-    NamespaceNotEmptyError,
     RegisterTableResponse,
     TableNotFoundError,
 )
@@ -47,7 +39,7 @@ from catalog.services.owed_control import NoControl
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import location_claims, protection
+from lakehouse.records import location_claims
 from lakehouse.storage.options import StorageOptions
 from tests.app_state import app_holding
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -105,7 +97,7 @@ def _stand(settings: Settings, *tables: str) -> None:
 
 
 class _RecordingNamespace:
-    """Counts native calls — a refused door must never reach the backend.
+    """Records the native calls a door makes.
 
     It describes a namespace with the ``rask.uuid`` property and a table at its location, as the real backend answers
     for objects the catalog's doors made.
@@ -136,66 +128,6 @@ class _RecordingNamespace:
         return ListTablesResponse(tables=tables)
 
 
-def _protect(settings: Settings, kind: str, canonical: str) -> None:
-    protection.set_protection(
-        settings.registry_root,
-        settings.storage_options(),
-        protection.ProtectionRecord.model_validate({"kind": kind, "id": canonical, "uuid": _uuid(canonical), "protected": "true", "set_by": "test"}),
-    )
-
-
-# ---------------------------------------------------------------- the store
-
-
-def test_protection_roundtrip_and_absence_means_unprotected(tmp_path: Any) -> None:
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    pages = _uuid("bronze$pages")
-    assert protection.get_protection(settings.registry_root, so, "table", uuid=pages) is None
-    _protect(settings, "table", "bronze$pages")
-    record = protection.get_protection(settings.registry_root, so, "table", uuid=pages)
-    assert record is not None and (record.protected, record.stored()["protected"]) == (True, "true")
-    assert protection.get_protection(settings.registry_root, so, "table", uuid="bronze$pages") is None, "a record is keyed by the uuid, never the name"
-    assert protection.clear_protection(settings.registry_root, so, "table", uuid=pages) is True
-    assert protection.get_protection(settings.registry_root, so, "table", uuid=pages) is None
-    assert protection.clear_protection(settings.registry_root, so, "table", uuid=pages) is False
-
-
-@pytest.mark.parametrize(("flag", "armed"), [("TRUE", True), (True, True), ("False", False)], ids=["text-in-capitals", "a-json-true", "false"])
-def test_the_flag_reads_one_way_for_the_guard_and_for_the_door_that_answers_it(tmp_path: Any, flag: object, armed: bool) -> None:
-    """One reading of a stored flag, which the protection door answers and the drop's guard acts on."""
-    from pathlib import Path
-
-    from catalog.api.v1.endpoints import tables as t_ep
-    from lakehouse.records.record_store import record_key
-
-    settings = _settings(tmp_path)
-    filed = Path(settings.registry_root.removeprefix("file://")) / record_key(protection.PREFIX, "table", _uuid("bronze$pages"))
-    filed.parent.mkdir(parents=True, exist_ok=True)
-    filed.write_text(json.dumps({"kind": "table", "id": "bronze$pages", "uuid": _uuid("bronze$pages"), "protected": flag, "set_by": 7}))
-
-    answered = asyncio.run(t_ep.get_table_protection(id="bronze$pages", table=_resolved(settings), settings=settings))
-    ns: Any = _RecordingNamespace()
-    try:
-        _drop_table(settings, ns)
-        refused = False
-    except InvalidTableStateError:
-        refused = True
-
-    assert (answered.protected, answered.set_by, refused, bool(ns.calls)) == (armed, None, armed, not armed)
-
-
-def test_kinds_do_not_collide(tmp_path: Any) -> None:
-    """A namespace and a table sharing a key are separate records."""
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    _protect(settings, "table", "bronze")
-    assert protection.get_protection(settings.registry_root, so, "namespace", uuid=_uuid("bronze")) is None
-
-
-# ---------------------------------------------------------------- the guard contract
-
-
 # ---------------------------------------------------------------- the doors (shipped handlers)
 
 
@@ -216,7 +148,7 @@ def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
     return asyncio.run(_ran())
 
 
-def _drop_table(settings: Settings, ns: Any, *, force: bool = False) -> Any:
+def _drop_table(settings: Settings, ns: Any) -> Any:
     from catalog.api.v1.endpoints import tables as t_ep
 
     async def _dropped() -> Any:  # noqa: ANN401 — the door's own answer
@@ -230,152 +162,16 @@ def _drop_table(settings: Settings, ns: Any, *, force: bool = False) -> Any:
                 table=_resolved(settings),
                 announcer=unfiled(NoControl()),
                 so=StorageOptions(),
-                force=force,
                 uuids=NO_OBJECT_UUIDS,
             )
 
     return asyncio.run(_dropped())
 
 
-def test_a_protected_table_refuses_drop_and_the_native_call_never_ran(tmp_path: Any) -> None:
-    settings = _settings(tmp_path)
-    _protect(settings, "table", "bronze$pages")
-    ns: Any = _RecordingNamespace()
-    with pytest.raises(InvalidTableStateError, match="protected against deletion"):
-        _drop_table(settings, ns)
-    assert ns.calls == [], "the guard must run BEFORE the native call — bytes were touched"
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        '["protected"]',
-        "null",
-        '{"protected": "tr',
-        '{"kind": "table", "uuid": "UUID", "protected": "maybe"}',
-        # A word a lax boolean parse would read as false, and so as unprotected.
-        '{"kind": "table", "uuid": "UUID", "protected": "no"}',
-        '{"kind": "table", "uuid": "UUID"}',
-    ],
-    ids=["a-list", "null", "cut-short", "a-flag-neither-true-nor-false", "a-word-for-false", "no-flag"],
-)
-def test_a_protection_record_that_cannot_be_read_refuses_the_drop_and_is_never_read_as_unprotected(tmp_path: Any, body: str) -> None:
-    """A record is filed for the table and is no protection record. Whether its owner armed it is unknown, so the drop
-    is refused before the native call, by the key the record is filed under."""
-    from pathlib import Path
-
-    from lakehouse.records.record_store import record_key
-
-    settings = _settings(tmp_path)
-    key = record_key(protection.PREFIX, "table", _uuid("bronze$pages"))
-    filed = Path(settings.registry_root.removeprefix("file://")) / key
-    filed.parent.mkdir(parents=True, exist_ok=True)
-    filed.write_text(body.replace("UUID", _uuid("bronze$pages")))
-    ns: Any = _RecordingNamespace()
-
-    with pytest.raises(InternalError, match=key):
-        _drop_table(settings, ns)
-
-    assert ns.calls == []
-
-
-def test_force_drops_a_protected_table_and_the_record_dies_with_it(tmp_path: Any) -> None:
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    _protect(settings, "table", "bronze$pages")
-    ns: Any = _RecordingNamespace()
-    _drop_table(settings, ns, force=True)
-    assert ns.calls == ["deregister_table"]
-    assert protection.get_protection(settings.registry_root, so, "table", uuid=_uuid("bronze$pages")) is None, "the record must die with its table"
-
-
-def test_a_protected_table_refuses_deregister_too(tmp_path: Any) -> None:
-    """Deregister keeps bytes but removes the object from GOVERNANCE — leaving it ungated would make
-    'deregister, then delete the files by hand' the unprotected path around the protected drop."""
-    from catalog.api.v1.endpoints import tables as t_ep
-
-    settings = _settings(tmp_path)
-    _protect(settings, "table", "bronze$pages")
-    ns: Any = _RecordingNamespace()
-    with pytest.raises(InvalidTableStateError, match="protected against deletion"):
-        _with_database(
-            lambda database: t_ep.deregister_table(
-                database=database,
-                context=AuthzContext(client=None, settings=settings, token=None),
-                id="bronze$pages",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-                ns=ns,
-                table=_resolved(settings),
-                control=NoControl(),
-                announcer=unfiled(NoControl()),
-                uuids=NO_OBJECT_UUIDS,
-            )
-        )
-    assert ns.calls == []
-
-
-def test_a_protected_namespace_refuses_drop(tmp_path: Any) -> None:
-    from catalog.api.v1.endpoints import namespaces as n_ep
-
-    settings = _settings(tmp_path)
-    _protect(settings, "namespace", "bronze")
-    ns: Any = _RecordingNamespace()
-    with pytest.raises(NamespaceNotEmptyError, match="protected against deletion"):
-        _with_database(
-            lambda database: n_ep.drop_namespace(
-                database=database,
-                context=AuthzContext(client=None, settings=settings, token=None),
-                id="bronze",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-                ns=ns,
-                resolver=door_resolver(settings),
-                announcer=unfiled(NoControl()),
-                body=None,
-                uuids=NO_OBJECT_UUIDS,
-            )
-        )
-    assert ns.calls == []
-
-
-# ---------------------------------------------------------------- the protection doors themselves
-
-
-def test_the_protection_door_sets_and_clears_the_record(tmp_path: Any) -> None:
-    from catalog.api.v1.endpoints import tables as t_ep
-
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    result = asyncio.run(
-        t_ep.set_table_protection(
-            id="bronze$pages",
-            body=t_ep.SetProtectionRequest(protected=True),
-            table=_resolved(settings),
-            settings=settings,
-            token=None,
-            control=NoControl(),
-        )
-    )
-    assert result.protected is True
-    armed = protection.get_protection(settings.registry_root, so, "table", uuid=_uuid("bronze$pages"))
-    assert armed is not None and armed.set_by == "anonymous"
-    result = asyncio.run(
-        t_ep.set_table_protection(
-            id="bronze$pages",
-            body=t_ep.SetProtectionRequest(protected=False),
-            table=_resolved(settings),
-            settings=settings,
-            token=None,
-            control=NoControl(),
-        )
-    )
-    assert result.protected is False
-    assert protection.get_protection(settings.registry_root, so, "table", uuid=_uuid("bronze$pages")) is None
-
-
 # ---------------------------------------------------------------- #75 trash / undrop
 
 
-def test_expired_selects_only_past_deadlines_and_never_deletes(tmp_path: Any) -> None:
+def test_expired_selects_only_past_deadlines_and_never_deletes() -> None:
     """``expired`` is a SELECTION. It is the report half of a reclaimer whose false positive costs a
     table someone was still inside their window to recover."""
     from datetime import UTC, datetime, timedelta
@@ -467,7 +263,7 @@ def test_a_record_is_read_whatever_its_bookkeeping_holds(tmp_path: Any) -> None:
     assert all(trash.read(made.model_copy(update={"detached": True}).stored(), at="a record of this test's").detached for made in filed)
 
 
-def test_an_undated_or_unparseable_record_is_not_expired(tmp_path: Any) -> None:
+def test_an_undated_or_unparseable_record_is_not_expired() -> None:
     """ "We do not know when this expires" must read as "not yet" — the same fail-toward-not-deleting
     stance the sweep takes when the policy registry is unreadable."""
     from lakehouse.records import trash
@@ -558,67 +354,6 @@ def test_a_recoverable_drop_keeps_the_owner_grants(tmp_path: Any) -> None:
     revoked.assert_not_awaited()
 
 
-def test_a_cascade_refuses_when_a_descendant_is_protected(tmp_path: Any) -> None:
-    """A cascade destroys children inside one native call, where they never reach a door, so without this guard a
-    protected table under a cascade-dropped namespace dies silently. The refusal names the protected descendant:
-    "something in here is protected" is not an answer anyone can act on.
-
-    It refuses as a table (code 19) though the door is a namespace's. The namespace here is non-empty, so
-    `NamespaceNotEmpty` would read as an instruction: a generated client would empty the container and retry, dropping
-    every unprotected sibling on the way, and still never pass the one protected table. The code names the obstruction,
-    not the door."""
-    from lance_namespace import DropNamespaceRequest
-
-    from catalog.api.v1.endpoints import namespaces as n_ep
-
-    settings = _settings(tmp_path)
-    _stand(settings, "bronze$pages")
-    _protect(settings, "table", "bronze$pages")
-    ns: Any = _RecordingNamespace()
-    with pytest.raises(InvalidTableStateError, match="bronze\\$pages"):
-        _with_database(
-            lambda database: n_ep.drop_namespace(
-                database=database,
-                context=AuthzContext(client=None, settings=settings, token=None),
-                id="bronze",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-                ns=ns,
-                resolver=door_resolver(settings),
-                announcer=unfiled(NoControl()),
-                body=DropNamespaceRequest(behavior="Cascade"),
-                uuids=NO_OBJECT_UUIDS,
-            )
-        )
-    assert ns.calls == [], "the cascade ran despite a protected descendant"
-
-
-def test_force_lets_a_cascade_through(tmp_path: Any) -> None:
-    """The negative twin — force turns the protection lock on the subtree exactly as at the named rung."""
-    from lance_namespace import DropNamespaceRequest
-
-    from catalog.api.v1.endpoints import namespaces as n_ep
-
-    settings = _settings(tmp_path)
-    _stand(settings, "bronze$pages")
-    _protect(settings, "table", "bronze$pages")
-    ns: Any = _RecordingNamespace()
-    _with_database(
-        lambda database: n_ep.drop_namespace(
-            database=database,
-            context=AuthzContext(client=None, settings=settings, token=None),
-            id="bronze",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
-            ns=ns,
-            resolver=door_resolver(settings),
-            announcer=unfiled(NoControl()),
-            body=DropNamespaceRequest(behavior="Cascade"),
-            force=True,
-            uuids=NO_OBJECT_UUIDS,
-        )
-    )
-    assert "drop_namespace" in ns.calls
-
-
 # ---------------------------------------------------------------- #96 the recoverable cascade
 
 
@@ -655,7 +390,7 @@ class _CascadableNamespace(_TrashableNamespace):
         return CreateNamespaceResponse()
 
 
-def _drop_namespace_cascade(settings: Settings, ns: Any, *, force: bool = False, purge: bool = False) -> Any:
+def _drop_namespace_cascade(settings: Settings, ns: Any, *, purge: bool = False) -> Any:
     from lance_namespace import DropNamespaceRequest
 
     from catalog.api.v1.endpoints import namespaces as n_ep
@@ -671,7 +406,6 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, *, force: bool = False,
             resolver=door_resolver(settings),
             announcer=unfiled(NoControl()),
             body=DropNamespaceRequest(behavior="Cascade"),
-            force=force,
             purge=purge,
             uuids=NO_OBJECT_UUIDS,
         )
@@ -792,8 +526,7 @@ def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: 
 
 
 def test_trash_kinds_do_not_collide(tmp_path: Any) -> None:
-    """A namespace and a table sharing a canonical id are separate trash records — same rule the
-    protection store already pins."""
+    """A namespace and a table sharing a canonical id are separate trash records."""
     from lakehouse.records import trash
 
     settings = _settings(tmp_path)
@@ -801,30 +534,3 @@ def test_trash_kinds_do_not_collide(tmp_path: Any) -> None:
     trash.put(settings.registry_root, so, trash.make_record("bronze", uuid=_uuid("bronze"), location="s3://b/t", dropped_by="u", grace_days=7))
     assert trash.get(settings.registry_root, so, _uuid("bronze"), kind="namespace") is None
     assert trash.get(settings.registry_root, so, _uuid("bronze")) is not None
-
-
-def test_the_protection_flag_is_readable_on_both_rungs(tmp_path: Any) -> None:
-    """#123. The SET door shipped with no read at all — an operator could not arm-check, disarm-check,
-    or audit protection; they discovered it by eating a 409. The GET returns the flag AND who armed it."""
-    from catalog.api.v1.endpoints import namespaces as n_ep
-    from catalog.api.v1.endpoints import tables as t_ep
-
-    settings = _settings(tmp_path)
-    so = settings.storage_options()
-    ns: Any = _RecordingNamespace()
-    _stand(settings, "db1$t", "db1$other")
-    store = table_claims.claim_store(settings)
-    protection.set_protection(
-        settings.registry_root, so, protection.ProtectionRecord(kind="table", id="db1$t", uuid=_uuid("db1$t"), protected=True, set_by="user:alice")
-    )
-
-    read = asyncio.run(t_ep.get_table_protection("db1$t", table=table_claims.resolve(ns, store, ["db1", "t"]), settings=settings))
-    assert (read.protected, read.set_by) == (True, "user:alice")
-    unarmed = asyncio.run(t_ep.get_table_protection("db1$other", table=table_claims.resolve(ns, store, ["db1", "other"]), settings=settings))
-    assert (unarmed.protected, unarmed.set_by) == (False, None)
-
-    protection.set_protection(
-        settings.registry_root, so, protection.ProtectionRecord(kind="namespace", id="bronze", uuid=_uuid("bronze"), protected=True, set_by="user:bob")
-    )
-    ns_read = asyncio.run(n_ep.get_namespace_protection(id="bronze", ns=ns, settings=settings, resolver=door_resolver(settings)))
-    assert (ns_read.protected, ns_read.set_by) == (True, "user:bob")

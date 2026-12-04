@@ -59,14 +59,14 @@ from catalog.core.namespace import warn_if_mixed_file_versions
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
 from catalog.services import namespace_subtrees, protections, table_claims, trash_doors, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, NameResolves, NamespaceResolves, Unregistered
+from catalog.services.registries import ProtectionChange
 from lakehouse.database import Database
 from lakehouse.events.control_emit import emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import base_registry, location_claims, protection, trash
-from lakehouse.records.protection import ProtectionRecord
+from lakehouse.records import base_registry, location_claims, trash
 from lakehouse.records.trash import TrashRecord
 
 
@@ -346,7 +346,7 @@ async def _create_or_replace_empty_namespace(
     canonical = fga_ids.canonical_object_id(segments)
     replaced = await objects.identify_namespace(resolver, ns, segments)
     await door_gates.require_relation(context, relation="can_delete", obj=replaced.fga_object(), label=fga_ids.addressed_object("namespace", canonical))
-    await hierarchy.require_namespace_unprotected(context.settings, replaced, force=False)
+    await hierarchy.require_namespace_unprotected(database, replaced, force=False)
     _, tables = await namespace_subtrees.drain_tables(ns, segments)
     _, children = await namespace_subtrees.drain_namespaces(ns, segments)
     if tables or children:
@@ -447,7 +447,7 @@ async def drop_namespace(
     """Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples — and, for a Cascade drop, every
     dropped child's — so a reused id can't inherit stale grants.
 
-    Deletion protection (#73): a ``protected`` control-root record refuses 409 unless ``force=true``.
+    Deletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.
     A CASCADE is checked against the whole SUBTREE before the native call — its children are destroyed
     inside that one call and never reach this door, so a protected table under a cascaded namespace
     would otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.
@@ -494,6 +494,7 @@ async def drop_namespace(
         _DropTarget(segments=segments, cascade=cascade, drop_mode=drop_mode, purge=purge, force=force),
         resolver=resolver,
         settings=context.settings,
+        database=database,
         converge=converge,
     )
     if isinstance(identified, DropNamespaceResponse):
@@ -516,7 +517,7 @@ async def drop_namespace(
             removal = _CascadeRemoval(response=restricted.response, removed_tables=frozenset())
         removed = [item for item in identified.descendants if item.kind == "namespace" or tuple(item.segments) in removal.removed_tables]
         if plan.recoverable:
-            await _settle_a_recoverable_drop(plan, removed, settings=context.settings, filing=filing)
+            await _settle_a_recoverable_drop(plan, removed, database=database, filing=filing)
         else:
             await _end_what_a_destroying_drop_removed(plan, removed, context=context, database=database)
         # Sent with the count of what this drop removed, under the id the planned event was filed with.
@@ -570,7 +571,7 @@ class _DropPlan(BaseModel):
 
 
 async def _identify_the_drop(
-    ns: LanceNamespace, target: _DropTarget, *, resolver: Resolver, settings: Settings, converge: idem.Converge
+    ns: LanceNamespace, target: _DropTarget, *, resolver: Resolver, settings: Settings, database: Database, converge: idem.Converge
 ) -> _IdentifiedDrop | DropNamespaceResponse:
     """The namespace and subtree ``target`` drops, judged unprotected; a ``Skip`` of a namespace not there is answered."""
     # The namespace the request was authorized on, with the uuid its records are kept under (ADR 0173 §8). A `Skip` of a
@@ -581,7 +582,7 @@ async def _identify_the_drop(
         if target.drop_mode is not DropMode.SKIP:
             raise
         return await _skipped(converge)
-    await hierarchy.require_namespace_unprotected(settings, dropped, force=target.force)
+    await hierarchy.require_namespace_unprotected(database, dropped, force=target.force)
     descendants: list[objects.GovernedObject] = []
     # Enumerated whenever a CASCADE is asked for — not only when FGA is on, as it used to be. A cascade
     # destroys children INSIDE the single native call, so they never re-enter this door: without this
@@ -601,7 +602,7 @@ async def _identify_the_drop(
         # Protection is a property of the SUBTREE, so it is checked against every id about to die, and
         # the refusal NAMES the protected descendant — "something in here is protected" is not an
         # answer anyone can act on. `force` turns this lock exactly as it does at the named rung.
-        await hierarchy.require_descendants_unprotected(settings, descendants, force=target.force)
+        await hierarchy.require_descendants_unprotected(database, descendants, force=target.force)
     # The backend drops by name, so the name is asked once more, as late as the drop allows, to hold that namespace.
     await hierarchy.require_namespace_as_identified(ns, dropped)
     return _IdentifiedDrop(target=target, dropped=dropped, descendants=descendants)
@@ -745,15 +746,14 @@ async def _drop_restrict(ns: LanceNamespace, req: DropNamespaceRequest, *, drop_
     return _RestrictDrop(response=response, skipped=False)
 
 
-async def _settle_a_recoverable_drop(plan: _DropPlan, removed: list[objects.GovernedObject], *, settings: Settings, filing: Filing) -> None:
+async def _settle_a_recoverable_drop(plan: _DropPlan, removed: list[objects.GovernedObject], *, database: Database, filing: Filing) -> None:
     """Clear the protection a recoverable cascade ends and send each detached table's drop marker."""
-    # The record dies with the object — a reused id must not inherit protection nobody set on it. A recoverable cascade
+    # The protection goes with the drop it guarded, so an undrop restores the subtree unprotected. A recoverable cascade
     # clears its namespace's here, and its DESCENDANTS' only under force=true (an unforced cascade already proved none
-    # exist); every other drop ends them with the rest of what each removed object holds.
-    await run_in_threadpool(protection.clear_protection, settings.registry_root, settings.storage_options(), "namespace", uuid=plan.drop.dropped.uuid)
-    if plan.drop.target.force:
-        for item in removed:
-            await run_in_threadpool(protection.clear_protection, settings.registry_root, settings.storage_options(), item.kind, uuid=item.uuid)
+    # is armed), in one statement; every other drop deletes each removed object's row with the rest of what it holds.
+    cleared = [plan.drop.dropped.uuid, *(item.uuid for item in removed if plan.drop.target.force)]
+    async with database.writing() as session:
+        await protections.clear(session, cleared)
     # RECORD THE DELETION OF EVERY TABLE THIS CASCADE DETACHED, exactly as the single-table door does (a `drop_table`
     # event per table); a destroyed subtree announced each table as it went. A follower of the feed learns a table
     # is gone only from these events ([[LH-144]]), so a table nothing records stays indistinguishable from a live
@@ -987,13 +987,13 @@ async def _reregister_tables(ns: LanceNamespace, settings: CatalogStore, table_r
 
 
 @management_router.get("/{id}/protection", response_model_exclude_none=True)
-async def get_namespace_protection(*, id: str, ns: NamespaceDep, settings: SettingsDep, resolver: ResolverDep) -> ProtectionResponse:
+async def get_namespace_protection(*, id: str, ns: NamespaceDep, database: DatabaseDep, resolver: ResolverDep) -> ProtectionResponse:
     """Read the namespace's deletion-protection flag (#123) — the table door's read, one rung up."""
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     namespace = await objects.identify_namespace(resolver, ns, segments)
-    record = await run_in_threadpool(protections.read, settings, "namespace", namespace.uuid)
-    return ProtectionResponse(id=canonical, protected=record is not None and record.protected, set_by=record.set_by if record is not None else None)
+    armer = await protections.armer(database, namespace.uuid)
+    return ProtectionResponse(id=canonical, protected=armer is not None, set_by=armer)
 
 
 @management_router.post("/{id}/protection", response_model_exclude_none=True)
@@ -1002,32 +1002,32 @@ async def set_namespace_protection(
     id: str,
     body: SetProtectionRequest,
     ns: NamespaceDep,
-    settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
     resolver: ResolverDep,
 ) -> ProtectionResponse:
     """Set or clear deletion protection on namespace ``id`` (#73). Owner-gated by the router
     (``protection`` maps to ``can_set_protection``, held by the namespace's owner, so a writer cannot arm or disarm the
-    safety on what it writes). Same control-root record contract as the table door."""
+    safety on what it writes). The table door's contract: a column of the namespace's own row, armed or cleared in one
+    transaction with its announcement."""
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     namespace = await objects.identify_namespace(resolver, ns, segments)
     await hierarchy.require_namespace_as_identified(ns, namespace)
-    so = settings.storage_options()
-    if body.protected:
-        record = ProtectionRecord(kind="namespace", id=canonical, uuid=namespace.uuid, protected=True, set_by=record_actor_of(token))
-        await run_in_threadpool(protection.set_protection, settings.registry_root, so, record)
-    else:
-        await run_in_threadpool(protection.clear_protection, settings.registry_root, so, "namespace", uuid=namespace.uuid)
-    await emit_control(
-        control,
-        action="namespace_protected" if body.protected else "namespace_unprotected",
-        object_type="namespace",
-        object_id=namespace.fga_object(),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={},
+    # Named before the transaction opens, since naming reads the store (ADR 0230 §7).
+    event = await control.named(
+        CatalogControlEvent(
+            action="namespace_protected" if body.protected else "namespace_unprotected",
+            object_type="namespace",
+            object_id=namespace.fga_object(),
+            object_name=canonical,
+            actor=actor_of(token),
+            extra={},
+        )
+    )
+    await protections.change_announced(
+        database, control, namespace.uuid, event=event, kind="namespace", change=ProtectionChange(protected=body.protected, by=record_actor_of(token))
     )
     return ProtectionResponse(id=canonical, protected=body.protected)
 

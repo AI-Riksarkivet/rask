@@ -1,27 +1,41 @@
-"""Deletion protection guards dropping a table, not reclaiming its history (ADR 0150).
+"""Deletion protection guards ending a table or a namespace, not reclaiming a table's history (ADR 0150, ADR 0230 §1).
+
+A protection is an opt-in flag on the object's own row in the catalog's database, keyed by its uuid, and no row means
+unprotected. A table's drop, deregister and rename (which retires the name every reader addresses it by), a namespace's
+drop and an Overwrite create of it, and a cascade over a protected descendant each refuse 409, naming the protected
+object (code 19 for a table, 3 for a namespace), and leave it as it stood. ``force=true`` turns that lock and nothing
+else, and the ending deletes the object's row. A recoverable drop takes the protection with it, so its undrop restores
+the object unprotected.
 
 Lance keeps a version while a tag names it and a branch's files while the branch stands, so deleting the tag or the
 branch is what makes them reclaimable (`lance_docs/lance/guide/tags_and_branches.md:100-106`, `:258-260`), and Lance's
 answer to "keep this" is a tag (`lance_docs/lance/guide/data_evolution.md:270-279`). `version/delete`, tag delete and
 branch delete are therefore history reclaim, like `maintenance/run`, and authorization alone governs them (their rung,
-`can_drop`, is `rungs.OWNER_SUFFIX_RELATION`'s): none reads the protection record a drop consults, which is what
-this test pins, with authorization off.
+`can_drop`, is `rungs.OWNER_SUFFIX_RELATION`'s): none reads the protection a drop consults.
 
-Driven through the real catalog app on a real `dir` namespace. The table is protected through the catalog's own door,
-and its history is read back through the list doors, so each door is shown to remove its target and nothing else.
+Driven through the real catalog app on a real `dir` namespace with authorization off. Each object is protected through
+the catalog's own door and read back through the catalog's doors; the rows an ending leaves are read from the catalog's
+database as its superuser.
 """
 
 from typing import Any
 
+import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
+from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.naming import UUID_PROPERTY
+from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh300$t"
+NAMESPACE = "lance_catalog$lh300"
+TABLE = f"{NAMESPACE}$t"
+#: An empty namespace beside the table, which a Restrict drop and an Overwrite create would end.
+EMPTY = f"{NAMESPACE}$kept"
 
 
 def _ipc(*ids: int) -> bytes:
@@ -29,23 +43,128 @@ def _ipc(*ids: int) -> bytes:
     return encode_arrow_stream(rows)
 
 
+def _arm(client: TestClient, kind: str, name: str) -> None:
+    armed = client.post(f"/management/v1/{kind}/{name}/protection", json={"protected": True})
+    assert (armed.status_code, armed.json().get("protected")) == (200, True), armed.text
+
+
+def _standing(client: TestClient, kind: str, name: str) -> str | None:
+    """The uuid of the table or namespace ``name`` names, as its describe door answers it, or ``None`` once it names none."""
+    described = client.post(f"/v1/{kind}/{name}/describe", json={})
+    if described.status_code == 404:
+        return None
+    assert described.status_code == 200, described.text
+    return str(described.json()["properties"][UUID_PROPERTY])
+
+
 @pytest.fixture
-def protected(real_ns_client: TestClient) -> TestClient:
-    """`lh300$t` at version 3, its version 1 tagged `release` and its head cut as the branch `staging`, then protected."""
+def estate(real_ns_client: TestClient) -> TestClient:
+    """`lh300` holding the table `t` and the empty namespace `kept`."""
     client = real_ns_client
-    assert client.post("/v1/namespace/lance_catalog$lh300/create", json={}).status_code == 200
+    for namespace in (NAMESPACE, EMPTY):
+        made = client.post(f"/v1/namespace/{namespace}/create", json={})
+        assert made.status_code == 200, made.text
     created = client.post(f"/v1/table/{TABLE}/create?mode=create", content=_ipc(1, 2), headers=ARROW)
     assert created.status_code == 200, created.text
-    for ids in ((3,), (4,)):
-        appended = client.post(f"/v1/table/{TABLE}/insert", content=_ipc(*ids), headers=ARROW)
-        assert appended.status_code == 200, appended.text
-    tagged = client.post(f"/v1/table/{TABLE}/tags/create", json={"tag": "release", "version": 1})
-    assert tagged.status_code == 200, tagged.text
-    branched = client.post(f"/v1/table/{TABLE}/branches/create", json={"name": "staging"})
-    assert branched.status_code == 200, branched.text
-    armed = client.post(f"/management/v1/table/{TABLE}/protection", json={"protected": True})
-    assert (armed.status_code, armed.json().get("protected")) == (200, True), armed.text
     return client
+
+
+@pytest.fixture
+def protected(estate: TestClient) -> TestClient:
+    """`lh300$t` at version 3, its version 1 tagged `release` and its head cut as the branch `staging`, then protected."""
+    for ids in ((3,), (4,)):
+        appended = estate.post(f"/v1/table/{TABLE}/insert", content=_ipc(*ids), headers=ARROW)
+        assert appended.status_code == 200, appended.text
+    tagged = estate.post(f"/v1/table/{TABLE}/tags/create", json={"tag": "release", "version": 1})
+    assert tagged.status_code == 200, tagged.text
+    branched = estate.post(f"/v1/table/{TABLE}/branches/create", json={"name": "staging"})
+    assert branched.status_code == 200, branched.text
+    _arm(estate, "table", TABLE)
+    return estate
+
+
+@pytest.mark.parametrize(
+    ("armed", "door", "body", "code"),
+    [
+        pytest.param(("table", TABLE), f"/v1/table/{TABLE}/drop", {}, 19, id="the-tables-drop"),
+        pytest.param(("table", TABLE), f"/v1/table/{TABLE}/deregister", {}, 19, id="the-tables-deregister"),
+        pytest.param(("table", TABLE), f"/v1/table/{TABLE}/rename", {"new_table_name": "u"}, 19, id="the-tables-rename"),
+        pytest.param(("table", TABLE), f"/v1/namespace/{NAMESPACE}/drop", {"behavior": "Cascade"}, 19, id="a-cascade-over-the-table"),
+        pytest.param(("namespace", EMPTY), f"/v1/namespace/{EMPTY}/drop", {}, 3, id="the-namespaces-drop"),
+        pytest.param(("namespace", EMPTY), f"/v1/namespace/{EMPTY}/create", {"mode": "Overwrite"}, 3, id="the-namespaces-overwrite"),
+    ],
+)
+def test_a_protected_object_refuses_each_door_that_ends_it_or_retires_its_name(
+    estate: TestClient, armed: tuple[str, str], door: str, body: dict[str, Any], code: int
+) -> None:
+    """Refused before the backend is called, so the object still stands under the uuid it had, which an Overwrite would
+    have replaced. A cascade refuses as the protected descendant does: on a namespace that is not empty, the namespace's
+    own code would read as "empty it and retry", which drops every unprotected sibling and still never passes it."""
+    kind, name = armed
+    _arm(estate, kind, name)
+    before = _standing(estate, kind, name)
+
+    answer = estate.post(door, json=body)
+
+    problem = answer.json()
+    assert (answer.status_code, answer.headers["content-type"], problem["code"]) == (409, "application/problem+json", code), answer.text
+    assert problem["detail"] == (
+        f"{kind} '{name}' is protected against deletion. Pass force=true to override "
+        "(protection only — the same authorization is still required), or clear the flag first."
+    )
+    assert _standing(estate, kind, name) == before, f"{door} ended or replaced the protected {kind}"
+
+
+@pytest.mark.parametrize(
+    ("armed", "door", "body"),
+    [
+        pytest.param(("table", TABLE), f"/v1/table/{TABLE}/drop", {}, id="the-tables-drop"),
+        pytest.param(("table", TABLE), f"/v1/namespace/{NAMESPACE}/drop", {"behavior": "Cascade"}, id="a-cascade-over-the-table"),
+        pytest.param(("namespace", EMPTY), f"/v1/namespace/{EMPTY}/drop", {}, id="the-namespaces-drop"),
+    ],
+)
+def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
+    estate: TestClient, catalog_database: PostgresDatabase, armed: tuple[str, str], door: str, body: dict[str, Any]
+) -> None:
+    """Nothing is kept under a uuid no object will hold again (ADR 0230 §1)."""
+    kind, name = armed
+    _arm(estate, kind, name)
+
+    answer = estate.post(door, params={"force": "true"}, json=body)
+
+    assert answer.status_code == 200, answer.text
+    assert _standing(estate, kind, name) is None, f"{door} left the {kind} standing"
+    with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+        left = superuser.execute("SELECT object_uuid, protected FROM rask.governed_objects").fetchall()
+    assert left == [], "the ending left the object's row"
+
+
+@pytest.mark.parametrize(
+    ("armed", "dropped", "body"),
+    [
+        pytest.param(("table", TABLE), ("table", TABLE), {}, id="the-tables-drop"),
+        pytest.param(("namespace", NAMESPACE), ("namespace", NAMESPACE), {"behavior": "Cascade"}, id="the-namespaces-cascade"),
+        pytest.param(("table", TABLE), ("namespace", NAMESPACE), {"behavior": "Cascade"}, id="a-cascade-over-the-table"),
+    ],
+)
+def test_a_recoverable_drop_takes_the_protection_with_it_so_its_undrop_restores_the_object_unprotected(
+    estate: TestClient, monkeypatch: pytest.MonkeyPatch, armed: tuple[str, str], dropped: tuple[str, str], body: dict[str, Any]
+) -> None:
+    """The drop the protection guarded has happened, so its object comes back as a new decision of its owner's to
+    protect; under a cascade, a descendant's protection goes too, which only ``force=true`` lets the cascade past."""
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "1")
+    get_settings.cache_clear()
+    kind, name = armed
+    _arm(estate, kind, name)
+    dropped_kind, dropped_name = dropped
+    gone = estate.post(f"/v1/{dropped_kind}/{dropped_name}/drop", params={"force": "true"}, json=body)
+    assert gone.status_code == 200, gone.text
+
+    undropped = estate.post(f"/management/v1/{dropped_kind}/{dropped_name}/undrop", json={})
+
+    assert undropped.status_code == 200, undropped.text
+    read = estate.get(f"/management/v1/{kind}/{name}/protection")
+    assert (read.status_code, read.json()["protected"], read.json().get("set_by")) == (200, False, None), read.text
 
 
 def _history(client: TestClient) -> tuple[list[str], list[str], list[int]]:

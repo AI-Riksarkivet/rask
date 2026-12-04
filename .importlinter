@@ -262,7 +262,6 @@ ignore_imports =
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri
     lakehouse.records.object_records -> lakehouse.storage.options
     lakehouse.records.project_records -> lakehouse.database
-    lakehouse.records.protection -> lakehouse.storage.options
     lakehouse.records.record_store -> lakehouse.storage.errors
     lakehouse.records.record_store -> lakehouse.storage.objectfs
     lakehouse.records.record_store -> lakehouse.storage.options

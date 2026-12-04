@@ -18089,7 +18089,7 @@
         ]
       },
       "post": {
-        "description": "Set or clear deletion protection on namespace ``id`` (#73). Owner-gated by the router\n(``protection`` maps to ``can_set_protection``, held by the namespace's owner, so a writer cannot arm or disarm the\nsafety on what it writes). Same control-root record contract as the table door.",
+        "description": "Set or clear deletion protection on namespace ``id`` (#73). Owner-gated by the router\n(``protection`` maps to ``can_set_protection``, held by the namespace's owner, so a writer cannot arm or disarm the\nsafety on what it writes). The table door's contract: a column of the namespace's own row, armed or cleared in one\ntransaction with its announcement.",
         "operationId": "set_namespace_protection_management_v1_namespace__id__protection_post",
         "parameters": [
           {
@@ -24168,7 +24168,7 @@
     },
     "/management/v1/table/{id}/protection": {
       "get": {
-        "description": "Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:\nan operator could not arm, disarm-check, or audit protection \u2014 they discovered it by eating a\n409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and the\nrecord's `set_by` comes back so a refused drop can name who armed it.",
+        "description": "Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:\nan operator could not arm, disarm-check, or audit protection \u2014 they discovered it by eating a\n409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and who\narmed it comes back as `set_by`, so a refused drop can name them.",
         "operationId": "get_table_protection_management_v1_table__id__protection_get",
         "parameters": [
           {
@@ -24260,7 +24260,7 @@
         ]
       },
       "post": {
-        "description": "Set or clear deletion protection on the table at ``id`` (#73 \u2014 the warehouse contract on the\nrung where a drop deletes bytes). Owner-gated by the router (``protection`` maps to\n``can_set_protection``, a computed userset over ``owner``: whoever may destroy the table decides\nwhether destroying it needs a second thought). Its OWN relation at the drop's tier rather than\n``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the\nrecord \u2014 sharing the name made arming the safety and destroying the table one audit line. The flag is\na CONTROL-ROOT record, deliberately not schema metadata \u2014 control-plane state that emits a\ncontrol event and never creates a table version, readable even when the dataset is corrupted,\nand unreachable from the future properties write door (#78).",
+        "description": "Set or clear deletion protection on the table at ``id`` (#73 \u2014 the warehouse contract on the\nrung where a drop deletes bytes). Owner-gated by the router (``protection`` maps to\n``can_set_protection``, a computed userset over ``owner``: whoever may destroy the table decides\nwhether destroying it needs a second thought). Its OWN relation at the drop's tier rather than\n``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the\nrecord \u2014 sharing the name made arming the safety and destroying the table one audit line. The flag is\na column of the table's own row in the catalog's database (ADR 0230 \u00a71), deliberately not schema\nmetadata \u2014 control-plane state that never creates a table version, readable even when the dataset is\ncorrupted, and unreachable from the future properties write door (#78). It is armed or cleared in one\ntransaction with its announcement, and each arm names its caller as the armer the read answers.",
         "operationId": "set_table_protection_management_v1_table__id__protection_post",
         "parameters": [
           {
@@ -27573,7 +27573,7 @@
     },
     "/v1/namespace/{id}/drop": {
       "post": {
-        "description": "Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples \u2014 and, for a Cascade drop, every\ndropped child's \u2014 so a reused id can't inherit stale grants.\n\nDeletion protection (#73): a ``protected`` control-root record refuses 409 unless ``force=true``.\nA CASCADE is checked against the whole SUBTREE before the native call \u2014 its children are destroyed\ninside that one call and never reach this door, so a protected table under a cascaded namespace\nwould otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.\n\nWith a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached \u2014\ntables deregistered, namespaces emptied then dropped \u2014 with a trash record per destroyed object,\nand ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same\nexplicit opt-out the table door has. A plain RESTRICT drop stays destructive-but-cheap: the\nnamespace it removes is empty by definition, and re-creating an empty namespace needs no trash.",
+        "description": "Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples \u2014 and, for a Cascade drop, every\ndropped child's \u2014 so a reused id can't inherit stale grants.\n\nDeletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.\nA CASCADE is checked against the whole SUBTREE before the native call \u2014 its children are destroyed\ninside that one call and never reach this door, so a protected table under a cascaded namespace\nwould otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.\n\nWith a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached \u2014\ntables deregistered, namespaces emptied then dropped \u2014 with a trash record per destroyed object,\nand ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same\nexplicit opt-out the table door has. A plain RESTRICT drop stays destructive-but-cheap: the\nnamespace it removes is empty by definition, and re-creating an empty namespace needs no trash.",
         "operationId": "drop_namespace_v1_namespace__id__drop_post",
         "parameters": [
           {
@@ -31463,7 +31463,7 @@
     },
     "/v1/table/{id}/drop": {
       "post": {
-        "description": "Drop the table at ``id`` via ``drop_table``, then revoke its FGA tuples and\nemit a best-effort ``drop_table`` lineage event.\n\nDeletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a\ndrop deletes BYTES): a ``protected`` control-root record refuses 409 unless ``force=true``, and\n``force`` turns the protection lock ONLY \u2014 the FGA gate ran before this handler, identically\nwith or without it.",
+        "description": "Drop the table at ``id`` via ``drop_table``, then revoke its FGA tuples and\nemit a best-effort ``drop_table`` lineage event.\n\nDeletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a\ndrop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and\n``force`` turns the protection lock ONLY \u2014 the FGA gate ran before this handler, identically\nwith or without it.",
         "operationId": "drop_table_v1_table__id__drop_post",
         "parameters": [
           {

@@ -22,7 +22,7 @@ commit that adds rows, a create included, is the arrival. A register adopts a da
 it is announced as a definition change naming no version.
 
 **Every table is governed from its first row.** Because the only way in is the catalog, a table is a `table:` object
-in OpenFGA before anyone reads it; the maintenance policy, the protection record, its labels and every grant key off
+in OpenFGA before anyone reads it; the maintenance policy, its protection, its labels and every grant key off
 that object.
 
 ## How a pipeline learns a table changed

@@ -138,10 +138,10 @@ def reclaim(rustfs_store: ThrowawayStore) -> _Reclaim:
     record = trash.make_record(f"lance_catalog$ns${name}", uuid=table_uuid, location=location, dropped_by=None, grace_days=1, now=past)
     trash.put(control_root, own, record.model_copy(update={"released_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}))
     for key in (
-        record_key("_protection", "table", table_uuid),
+        record_key("_history_fences", "table", table_uuid),
         f"_file_identities/{table_uuid}/txn.json",
         f"_policies/state/{table_uuid}/cadence-x.json",
-        record_key("_protection", "table", other_uuid),
+        record_key("_history_fences", "table", other_uuid),
     ):
         put_record(control_root, own, key, record={"kept": "until the reclaim"})
     scope = ReclaimScope(location=location)
@@ -158,7 +158,7 @@ def reclaim(rustfs_store: ThrowawayStore) -> _Reclaim:
         table=f"lance_catalog$ns${name}",
         uuid=table_uuid,
         location=location,
-        other_record=record_key("_protection", "table", other_uuid),
+        other_record=record_key("_history_fences", "table", other_uuid),
         parent=(parent, secret),
         issued=(issued["AccessKeyId"], issued["SecretAccessKey"], issued["SessionToken"]),
     )

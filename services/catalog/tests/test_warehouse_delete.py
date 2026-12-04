@@ -14,6 +14,7 @@ pylance, is `tests/integration/test_a_warehouse_cascade_revokes_a_grant_only_onc
 """
 
 import asyncio
+from contextlib import nullcontext
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -258,3 +259,27 @@ def test_force_true_overrides_the_protection_flag(tmp_path: Any, catalog_databas
     _seed(catalog_database.url, protected=True)
     _delete(settings, _request(), force=True)
     assert not _stands(catalog_database.url)
+
+
+@pytest.mark.parametrize(
+    ("force", "refused", "dropped"),
+    [
+        pytest.param(False, True, [], id="refused"),
+        pytest.param(True, False, [["acme-wh", "bronze"], ["acme-wh", "silver"], ["acme-wh"]], id="forced"),
+    ],
+)
+def test_a_cascade_over_a_protected_namespace_removes_nothing_unless_forced(
+    tmp_path: Any, catalog_database: PostgresDatabase, force: bool, refused: bool, dropped: list[list[str]]
+) -> None:
+    """Every object the cascade would remove is held to its protection before any is removed, as at the namespace door's
+    cascade, so a protected namespace among the warehouse's refuses the delete naming it; ``force`` turns that lock as it
+    turns the warehouse's own."""
+    settings = _settings(tmp_path)
+    _seed(catalog_database.url)
+    seeding.put_protection(catalog_database.url, str(uuid5(NAMESPACE_URL, "acme-wh$bronze")), kind="namespace", armed_by="dex~alice")
+    ns = _FakeNamespace(held=("bronze", "silver"))
+
+    with pytest.raises(NamespaceNotEmptyError, match=r"namespace 'acme-wh\$bronze' is protected against deletion") if refused else nullcontext():
+        _delete(settings, _request(ns=ns), cascade=True, force=force)
+
+    assert (ns.dropped, _stands(catalog_database.url)) == (dropped, refused)

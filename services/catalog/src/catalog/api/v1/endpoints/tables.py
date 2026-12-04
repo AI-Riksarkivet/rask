@@ -99,6 +99,7 @@ from catalog.core.vending import (
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
 from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, warehouses
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
+from catalog.services.registries import ProtectionChange
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
 from lakehouse.database import Database
@@ -111,8 +112,7 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
-from lakehouse.records import base_registry, location_claims, protection, trash
-from lakehouse.records.protection import ProtectionRecord
+from lakehouse.records import base_registry, location_claims, trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -848,7 +848,7 @@ async def drop_table(
     emit a best-effort ``drop_table`` lineage event.
 
     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
-    drop deletes BYTES): a ``protected`` control-root record refuses 409 unless ``force=true``, and
+    drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
     ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
     with or without it."""
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
@@ -859,7 +859,7 @@ async def drop_table(
     if converge.replay is not None:
         return DropTableResponse.model_validate(converge.replay.body)
 
-    await hierarchy.require_table_unprotected(context.settings, table, force=force)
+    await hierarchy.require_table_unprotected(database, table, force=force)
     table_uuid = table.require_uuid()
     # What the drop's announcements name the table by, read while it still stands (ADR 0173 §10).
     known = await uuids.table(segments, uuid=table.uuid)
@@ -969,7 +969,7 @@ async def deregister_table(
         response = await _deregister_unidentified(ns, context.settings, table, control=control, token=context.token, segments=segments)
         await converge.remember(200, response)
         return response
-    await hierarchy.require_table_unprotected(context.settings, table, force=force)
+    await hierarchy.require_table_unprotected(database, table, force=force)
     table_uuid = table.require_uuid()
     known = await uuids.table(segments, uuid=table.uuid)
     # It landed once the table is registered under no name and no record filed since keeps it (`Unregistered`). Its limit:
@@ -1339,14 +1339,15 @@ async def _require_clone_sources(
 
 
 @management_router.get("/{id}/protection", response_model_exclude_none=True)
-async def get_table_protection(id: str, table: ResolvedTableDep, settings: SettingsDep) -> ProtectionResponse:
+async def get_table_protection(id: str, table: ResolvedTableDep, database: DatabaseDep) -> ProtectionResponse:
     """Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:
     an operator could not arm, disarm-check, or audit protection — they discovered it by eating a
-    409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and the
-    record's `set_by` comes back so a refused drop can name who armed it."""
+    409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and who
+    armed it comes back as `set_by`, so a refused drop can name them."""
     canonical = fga_ids.canonical_object_id(table.segments)
-    record = await run_in_threadpool(protections.read, settings, "table", table.require_uuid())
-    return ProtectionResponse(id=canonical, protected=record is not None and record.protected, set_by=record.set_by if record is not None else None)
+    table_uuid = table.require_uuid()
+    armer = await protections.armer(database, table_uuid)
+    return ProtectionResponse(id=canonical, protected=armer is not None, set_by=armer)
 
 
 @management_router.get("/{id}/tasks", response_model_exclude_none=True)
@@ -1484,7 +1485,7 @@ async def set_table_protection(
     id: str,
     body: SetProtectionRequest,
     table: ResolvedTableDep,
-    settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ProtectionResponse:
@@ -1494,25 +1495,26 @@ async def set_table_protection(
     whether destroying it needs a second thought). Its OWN relation at the drop's tier rather than
     ``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the
     record — sharing the name made arming the safety and destroying the table one audit line. The flag is
-    a CONTROL-ROOT record, deliberately not schema metadata — control-plane state that emits a
-    control event and never creates a table version, readable even when the dataset is corrupted,
-    and unreachable from the future properties write door (#78)."""
+    a column of the table's own row in the catalog's database (ADR 0230 §1), deliberately not schema
+    metadata — control-plane state that never creates a table version, readable even when the dataset is
+    corrupted, and unreachable from the future properties write door (#78). It is armed or cleared in one
+    transaction with its announcement, and each arm names its caller as the armer the read answers."""
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()
-    so = settings.storage_options()
-    if body.protected:
-        record = ProtectionRecord(kind="table", id=canonical, uuid=table_uuid, protected=True, set_by=record_actor_of(token))
-        await run_in_threadpool(protection.set_protection, settings.registry_root, so, record)
-    else:
-        await run_in_threadpool(protection.clear_protection, settings.registry_root, so, "table", uuid=table_uuid)
-    await emit_control(
-        control,
-        action="table_protected" if body.protected else "table_unprotected",
-        object_type="table",
-        object_id=fga_ids.table_object(table_uuid),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={},
+    # Named before the transaction opens, since naming reads the store; owed in the arming's transaction, so the
+    # protection and its announcement commit together or not at all (ADR 0230 §7).
+    event = await control.named(
+        CatalogControlEvent(
+            action="table_protected" if body.protected else "table_unprotected",
+            object_type="table",
+            object_id=fga_ids.table_object(table_uuid),
+            object_name=canonical,
+            actor=actor_of(token),
+            extra={},
+        )
+    )
+    await protections.change_announced(
+        database, control, table_uuid, event=event, kind="table", change=ProtectionChange(protected=body.protected, by=record_actor_of(token))
     )
     return ProtectionResponse(id=canonical, protected=body.protected)
 
@@ -1527,6 +1529,7 @@ async def rename_table(
     table: ResolvedTableDep,
     so: StorageOptionsDep,
     context: AuthzContextDep,
+    database: DatabaseDep,
     uuids: ObjectUuidsDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
@@ -1577,7 +1580,7 @@ async def rename_table(
     # the query string as on the sibling doors, and the protection travels with the table to its new name.
     # Checked FIRST — before the parent/create gates — so a protected source refuses identically regardless
     # of destination.
-    await hierarchy.require_table_unprotected(context.settings, table, force=force)
+    await hierarchy.require_table_unprotected(database, table, force=force)
     # A rename can MINT an orphan as surely as a create, so its destination's namespace must exist. Same rule, same
     # door — checked before the native call, so a refused rename leaves the source exactly where it was.
     hierarchy.require_rename_within_its_warehouse(segments, new_segments)

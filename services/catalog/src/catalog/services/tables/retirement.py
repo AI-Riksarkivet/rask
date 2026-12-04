@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.core import native
 from catalog.core.config import CatalogStore
-from catalog.services import clone_endings, object_endings, table_claims
+from catalog.services import clone_endings, object_endings, protections, table_claims
 from catalog.services.clone_ending_records import CloneEnding
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import destroy
@@ -24,7 +24,7 @@ from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, location_claims, protection, trash
+from lakehouse.records import base_registry, location_claims, trash
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
 
@@ -253,7 +253,8 @@ async def _drop_into_the_trash(held: _FencedDrop, *, grace: float, drop: str | N
         await run_in_threadpool(table_claims.lift_fence, held.claims, held.fenced)
     # A recoverable drop keeps its maintenance policy for the undrop, as it keeps its grants, and the trash purge ends
     # both. Its protection goes now, because the drop it guarded has happened.
-    await run_in_threadpool(protection.clear_protection, held.settings.registry_root, held.settings.storage_options(), "table", uuid=held.table_uuid)
+    async with held.database.writing() as session:
+        await protections.clear(session, [held.table_uuid])
     return response
 
 

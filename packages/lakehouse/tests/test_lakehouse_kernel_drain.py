@@ -15,23 +15,16 @@ from lakehouse.records.trash import UnreadableTrashRecordError
 from lakehouse.storage.options import StorageOptions
 
 
-_TABLE_UUID = "7c0e2f4a-5b1d-4e8f-9a3c-2d6b8e1f0a47"
-
-
 # --------------------------------------------------------------------------------------------------
 # SKG-08 — one registry primitive, and the drift the four copies produced
 # --------------------------------------------------------------------------------------------------
 
 
 def test_the_record_key_shape_is_unchanged_by_the_de_duplication() -> None:
-    """A golden key per prefix: records already on the control root must stay addressable.
-
-    A protection record is keyed by its object's uuid (ADR 0173 §8), the trash record by the dropped object's name; the
-    derivation from that key is the one ``record_key``.
-    """
+    """A golden key: records already on the control root must stay addressable, so the derivation of a record's key from
+    its prefix, kind and key is the one ``record_key``."""
     from lakehouse.records.record_store import record_key
 
-    assert record_key("_protection", "table", _TABLE_UUID) == "_protection/table-9f9a37202eeb7dc7cabba84b.json"
     assert record_key("_trash", "table", "db$t") == "_trash/table-f74c29b36c7f71a511912ddc.json"
 
 

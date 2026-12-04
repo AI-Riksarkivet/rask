@@ -8,7 +8,7 @@ request.
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import psycopg
 from psycopg import sql
@@ -152,6 +152,17 @@ def put_policy(database_url: str, record: dict[str, Any] | maintenance_policies.
                 "settings": Jsonb(held.model_extra or {}),
                 "set_by": set_by,
             },
+        )
+
+
+def put_protection(database_url: str, object_uuid: str, *, kind: Literal["table", "namespace"], armed_by: str) -> None:
+    """Hold the ``kind`` object ``object_uuid`` names as protected, armed by ``armed_by``, the row the catalog's database at
+    ``database_url`` keeps for it, replacing any."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.governed_objects (object_uuid, kind, protected, protected_by) VALUES (%s, %s, true, %s)"  # noqa: S608 — the schema is a constant
+            " ON CONFLICT (object_uuid) DO UPDATE SET kind = excluded.kind, protected = true, protected_by = excluded.protected_by",
+            (object_uuid, kind, armed_by),
         )
 
 

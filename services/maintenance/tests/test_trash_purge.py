@@ -1,7 +1,7 @@
 """The expired-trash purge (#79) — reclamation, against REAL stores.
 
 This is the first thing in ``services/maintenance`` that deletes bytes it did not write, so the harness
-is deliberately the same shape as ``test_drop_protection.py`` / ``test_reconcile_report.py``: a real
+is deliberately the same shape as ``test_a_recoverable_drop_and_its_undrop.py`` / ``test_reconcile_report.py``: a real
 ``file://`` control root written with the real ``lakehouse.records.trash`` primitives, and a real
 Lance estate built through ``lance_namespace.connect("dir", …)`` — the impl the chart runs. Nothing about
 the object store or the trash registry is mocked, because every interesting refusal in this module is a

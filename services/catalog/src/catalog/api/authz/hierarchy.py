@@ -1,7 +1,5 @@
 """The hierarchy's shape and existence guards, which ask no FGA question."""
 
-import asyncio
-
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     InvalidInputError,
@@ -16,7 +14,6 @@ from lance_namespace import (
 
 from catalog.api.authz.objects import GovernedObject
 from catalog.core import native
-from catalog.core.config import CatalogStore
 from catalog.core.identifiers import MAX_NAMESPACE_DEPTH
 from catalog.services import object_uuids, protections
 from catalog.services import projects as project_registry
@@ -198,8 +195,8 @@ class ContainerHoldsError(ProblemExtensions, NamespaceNotEmptyError):
 def require_not_protected(protected: bool, *, kind: str, obj_id: str, force: bool) -> None:
     """Refuse to delete an object marked ``protected`` unless the caller passed ``force=true``.
 
-    Deletion protection: an opt-in flag on the registry
-    record that makes an object refuse deletion. It is what makes ``cascade`` survivable — a
+    Deletion protection: an opt-in flag on the object's own row in the catalog's database that makes the object
+    refuse deletion. It is what makes ``cascade`` survivable — a
     fat-fingered cascade cannot take a protected object with it — and it is the ONE thing standing
     between a mistyped id and an irreversible purge.
 
@@ -249,11 +246,11 @@ async def require_namespace_as_identified(ns: LanceNamespace, namespace: Governe
     object_uuids.require_standing_as_identified(namespace.segments, identified=namespace.uuid, standing=standing)
 
 
-async def require_table_unprotected(settings: CatalogStore, table: ResolvedTable, *, force: bool) -> None:
-    """Refuse a door that destroys some of ``table`` while its protection record stands, unless ``force``.
+async def require_table_unprotected(database: Database, table: ResolvedTable, *, force: bool) -> None:
+    """Refuse a door that destroys some of ``table`` while its protection is armed, unless ``force``.
 
-    The record is read under the uuid the door's name resolved to (ADR 0173 §8): a table that gave up the name, or
-    one that took it since, holds a record under another key.
+    The protection is read under the uuid the door's name resolved to (ADR 0173 §8): a table that gave up the name, or
+    one that took it since, is protected or not under its own uuid.
 
     Raises:
         TableNotFoundError: The name named no table.
@@ -261,20 +258,20 @@ async def require_table_unprotected(settings: CatalogStore, table: ResolvedTable
     """
     if force:
         return
-    guard = await run_in_threadpool(protections.read, settings, "table", table.require_uuid())
-    require_not_protected(guard is not None and guard.protected, kind="table", obj_id=fga_ids.canonical_object_id(table.segments), force=False)
+    armer = await protections.armer(database, table.require_uuid())
+    require_not_protected(armer is not None, kind="table", obj_id=fga_ids.canonical_object_id(table.segments), force=False)
 
 
-async def require_namespace_unprotected(settings: CatalogStore, namespace: GovernedObject, *, force: bool) -> None:
-    """Refuse a door that removes ``namespace`` while its protection record stands, unless ``force``.
+async def require_namespace_unprotected(database: Database, namespace: GovernedObject, *, force: bool) -> None:
+    """Refuse a door that removes ``namespace`` while its protection is armed, unless ``force``.
 
     Raises:
         NamespaceNotEmptyError: The namespace is protected.
     """
     if force:
         return
-    guard = await run_in_threadpool(protections.read, settings, "namespace", namespace.uuid)
-    require_not_protected(guard is not None and guard.protected, kind="namespace", obj_id=fga_ids.canonical_object_id(namespace.segments), force=False)
+    armer = await protections.armer(database, namespace.uuid)
+    require_not_protected(armer is not None, kind="namespace", obj_id=fga_ids.canonical_object_id(namespace.segments), force=False)
 
 
 async def require_project_exists(database: Database, project: str) -> None:
@@ -319,15 +316,17 @@ def require_rename_within_its_warehouse(source: list[str], destination: list[str
         )
 
 
-async def require_descendants_unprotected(settings: CatalogStore, descendants: list[GovernedObject], *, force: bool) -> None:
-    """Refuse a cascade that would destroy a PROTECTED descendant, naming the first one found.
+async def require_descendants_unprotected(database: Database, descendants: list[GovernedObject], *, force: bool) -> None:
+    """Refuse a cascade that would destroy a PROTECTED descendant, naming the first one in ``descendants``' order.
 
     The guard at the named rung only sees the id in the URL; a cascade's unit of destruction is the
     whole subtree, and those children are destroyed inside one native call that never reaches a door.
-    So the check belongs here, where the destroyed set is actually enumerated.
+    So the check belongs here, where the destroyed set is actually enumerated. The whole subtree's protection is read in
+    one query, however large it is.
     """
     if force or not descendants:
         return
-    records = await asyncio.gather(*(run_in_threadpool(protections.read, settings, item.kind, item.uuid) for item in descendants))
-    for item, record in zip(descendants, records, strict=True):
-        require_not_protected(record is not None and record.protected, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)
+    async with database.reading() as session:
+        armed = await protections.armed_among(session, [item.uuid for item in descendants])
+    for item in descendants:
+        require_not_protected(item.uuid in armed, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)

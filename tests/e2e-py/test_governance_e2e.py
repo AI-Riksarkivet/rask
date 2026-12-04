@@ -15,7 +15,7 @@ Asserts the dataops/governance story end to end:
   6. a promote run (raw → cleaned, as a user's pipeline commits it through the catalog) makes cleaned derived from raw at the
      catalog's downstream door;
   7. every subject the store holds names its identity provider;
-  8. a forced rename keeps a direct grant and the protection record and writes no tuple, and a table created again at the
+  8. a forced rename keeps a direct grant and the protection and writes no tuple, and a table created again at the
      old name is another uuid the grant does not reach ([[LH-524]]), answered to that grant's holder as an absent table;
   9. a rename into another namespace takes the table's grants along, so across a managed-access boundary it needs grant
      authority ([[LH-568]]): a writer brings no table into a managed namespace and an owner inside one takes none out,

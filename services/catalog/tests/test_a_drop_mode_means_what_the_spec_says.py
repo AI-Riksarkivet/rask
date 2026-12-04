@@ -60,20 +60,12 @@ async def _drop(
     behavior: str | None,
     monkeypatch: pytest.MonkeyPatch,
     announced: list[str],
-    reads: list[str] | None = None,
 ) -> DropNamespaceResponse:
-    """Drive the door with the protection read, the registry and the backend all faked.
+    """Drive the door with the registry and the backend faked, on the catalog's database.
 
-    The protection read finds no record, so the guards pass, each answering a different question with its own
-    suite; what is under test is what the door does with `mode` once they pass.
+    No row there arms a protection, so the guards pass, each answering a different question with its own suite; what is
+    under test is what the door does with `mode` once they pass.
     """
-    reads = [] if reads is None else reads
-
-    def _protection(*_a: Any, **_k: Any) -> None:
-        reads.append("protection")
-
-    monkeypatch.setattr(ns_ep.protection, "get_protection", _protection)
-    monkeypatch.setattr(ns_ep.protection, "clear_protection", lambda *a, **k: None)
 
     class _Announced:
         async def emit(self, event: CatalogControlEvent) -> None:

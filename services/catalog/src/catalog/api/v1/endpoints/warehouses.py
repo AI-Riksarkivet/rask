@@ -776,7 +776,9 @@ async def _owe_protection(control: CatalogControl, session: AsyncSession, *, war
 # --------------------------------------------------------------------------- #
 
 
-async def _cascade_subtrees(ns: LanceNamespace, settings: CatalogStore, held: list[str], *, force: bool) -> list[warehouse_removal.NamespaceSubtree]:
+async def _cascade_subtrees(
+    ns: LanceNamespace, settings: CatalogStore, held: list[str], *, database: Database, force: bool
+) -> list[warehouse_removal.NamespaceSubtree]:
     """Every namespace ``held`` directly in the warehouse with its subtree, enumerated and held to its protection before
     anything is removed.
 
@@ -802,7 +804,7 @@ async def _cascade_subtrees(ns: LanceNamespace, settings: CatalogStore, held: li
         descendants = await objects.identify_descendants(ns, settings, listed)
         subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=namespace.uuid, descendants=descendants))
     doomed = [item for subtree in subtrees for item in subtree.guarded]
-    await hierarchy.require_descendants_unprotected(settings, doomed, force=force)
+    await hierarchy.require_descendants_unprotected(database, doomed, force=force)
     return subtrees
 
 
@@ -881,7 +883,7 @@ async def delete_warehouse(
     record = await _to_delete(warehouse_id, context, database, purge_bucket=purge_bucket)
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
-    plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, so=so)
+    plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, database=database, so=so)
     await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
     ns_conn = plan.ns_conn
     delete = _WarehouseDelete(
@@ -1089,7 +1091,9 @@ class _DeletePlan(BaseModel):
     trashed: list[TrashRecord]
 
 
-async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, so: StorageOptions) -> _DeletePlan:
+async def _plan_the_delete(
+    record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database, so: StorageOptions
+) -> _DeletePlan:
     """Every refusal a delete makes before it changes anything; the store's connection, the subtrees and the trash it removes."""
     warehouse_id = asked.warehouse_id
     # Everything below discloses the warehouse's CONTENTS (the 409 names its namespaces) or its protection
@@ -1121,7 +1125,7 @@ async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, requ
 
     # The warehouse's OWN endpoint ([[LH-067]]): a cascade that opened the estate's store would find none of
     # this warehouse's namespaces and report a clean delete having removed nothing.
-    subtrees = await _cascade_subtrees(ns_conn, settings, held, force=asked.force) if ns_conn is not None else []
+    subtrees = await _cascade_subtrees(ns_conn, settings, held, database=database, force=asked.force) if ns_conn is not None else []
     # The warehouse's own trash: the records whose names begin with its id.
     trashed = await run_in_threadpool(warehouses.trash_owned_by, settings.registry_root, so, warehouse_id)
     if asked.purge_bucket:

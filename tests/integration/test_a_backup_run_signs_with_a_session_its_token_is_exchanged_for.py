@@ -29,7 +29,7 @@ def bucket(moto_url: str) -> str:
     name = f"backup-{uuid.uuid4().hex[:10]}"
     seeder = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="seed", aws_secret_access_key="seed", region_name="us-east-1")
     seeder.create_bucket(Bucket=name)
-    seeder.put_object(Bucket=name, Key="_protection/table/acme.json", Body=b'{"protected": true}')
+    seeder.put_object(Bucket=name, Key="_bases/acme.json", Body=b'{"location": "acme-bucket/cleaned", "entries": []}')
     return name
 
 
@@ -66,7 +66,7 @@ def _back_up_the_control_root(bucket: str, monkeypatch: pytest.MonkeyPatch) -> i
             _back_up_the_control_root,
             "control-root-backup",
             "_backups/control/",
-            ["MANIFEST.json", "_protection/table/acme.json"],
+            ["MANIFEST.json", "_bases/acme.json"],
             id="the-control-root-backup",
         ),
     ],

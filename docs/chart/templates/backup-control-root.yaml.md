@@ -23,8 +23,8 @@ it signs the whole run with (`scripts/_backup_store.py`'s `JobStoreIdentity` and
 endpoint and the role are required, so a run missing one fails at its start rather than signing with whatever boto3's
 default chain finds, which on a cloud node is the node's own role. The session's reach is the canned policy written
 under the account's name (`lance.objectStorePolicy`, `<release>-object-store-identities`): read the control-root record
-prefixes it copies (`_projects`, `_warehouses`, `_trash`, `_protection`, `_policies`, `_contracts`, `_bases`), and write and
-prune under `backups.controlRoot.dest` (default `<control bucket>/_backups/control`), and nothing else.
+prefixes it copies (`lakehouse.records.control_prefixes.RECORD_PREFIXES`, which the helper's `$records` lists), and write
+and prune under `backups.controlRoot.dest` (default `<control bucket>/_backups/control`), and nothing else.
 
 The component label is load-bearing under the prod default-deny NetworkPolicy: an unlabelled pod matches no allow rule
 and its writes are dropped in silence.

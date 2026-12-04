@@ -1,6 +1,7 @@
 """What the catalog keeps for a governed object under its uuid (ADR 0173 §8, ADR 0230), ended with the object: its records
-on the control root (`lakehouse.records.object_records`) and its rows in the catalog's database, a table's data contract
-and maintenance policy and a namespace's maintenance policy.
+on the control root (`lakehouse.records.object_records`) and its rows in the catalog's database, its own row
+(`rask.governed_objects`, which holds its protection), a table's data contract and maintenance policy and a namespace's
+maintenance policy.
 
 Every door that ends an object ends them here, under the uuid it read before the object went, so a kind moved from the
 control root into the database changes this module and no door. What an ending missed governs nothing, since no other
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from fastapi.concurrency import run_in_threadpool
 
-from catalog.services import contracts
+from catalog.services import contracts, protections
 from catalog.services import maintenance_policies as kept_policies
 from lakehouse.records import object_records, trash
 
@@ -52,6 +53,7 @@ async def end_trashed(settings: CatalogStore, database: Database, record: trash.
 
 async def _end_rows(database: Database, kind: Literal["table", "namespace"], *, uuid: str) -> None:
     async with database.writing() as session:
+        await protections.forget(session, uuid)
         await kept_policies.forget_policy(session, kind, uuid)
         if kind == "table":
             await contracts.forget(session, uuid)

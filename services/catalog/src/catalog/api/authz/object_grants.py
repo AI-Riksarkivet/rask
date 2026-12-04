@@ -655,8 +655,8 @@ async def end_removed_subtree(
 ) -> AsyncIterator[int]:
     """End what the namespace ``root_uuid`` and ``removed``, which a lifecycle delete removed, still hold, children first.
 
-    Each object's records go, keyed by its uuid (its protection and maintenance-policy records on the control root, its
-    rows in the catalog's database), then its grants. Yields each
+    Each object's records go, keyed by its uuid (its records on the control root, and its rows in the catalog's
+    database, its protection's among them), then its grants. Yields each
     object's revoked count as its revoke lands, so a door reporting what it revoked counts every object revoked before a
     failure. Run ONLY ONCE EVERY OBJECT IN THE SUBTREE IS GONE ([[LH-495]]): a grant revoked before its object is
     removed strands the object, alive and with nobody left who may read, drop or recover it through a door.
@@ -668,7 +668,7 @@ async def end_removed_subtree(
     records are kept under, so an object found only by its edge loses its records as well as its grants. Each edge is
     followed before the object holding it is revoked. ``removed`` (the catalog's own listing) covers an object created
     before the edges existed; with FGA off nothing names an object once it is gone, and only the listed ones are ended.
-    Every clear is idempotent, so a protection record is cleared without asking whether one exists: an object a forced
+    Every ending is idempotent, so an object's row is deleted without asking whether one exists: an object a forced
     attempt left unfinished may be re-issued without ``force``. A root whose uuid nothing records any more
     (``root_uuid`` is ``None``) has its children ended from ``removed`` alone.
 

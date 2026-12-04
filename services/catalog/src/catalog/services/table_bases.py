@@ -155,7 +155,7 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
       the credential to sibling objects and ``${`` as a policy variable it substitutes
       (:data:`catalog.core.vending.IAM_POLICY_SYNTAX`, [[LH-437]], [[LH-526]]);
     - no segment may begin with ``_`` once decoded: every control-root prefix does (``_bases``,
-      ``_protection``, ``_trash``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
+      ``_locations``, ``_trash``, ``__manifest`` …), and a glob keeps a prefix the next feature adds out of
       every vend without anyone remembering to list it. Judged decoded, so a ``%5F`` is refused on this
       door's own word rather than on the backend re-encoding it;
     - its first segment, the directory directly under the namespace root, may not be spelled as a uuid once decoded

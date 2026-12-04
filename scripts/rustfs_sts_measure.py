@@ -265,8 +265,8 @@ def _pyarrow_writes_records_with_the_own_pair(options: dict[str, str]) -> None:
         {"endpoint": ENDPOINT, "aws_access_key_id": "catalog", "aws_secret_access_key": CATALOG_SECRET, "region": REGION, "allow_http": "true"}
     )
     try:
-        put_record("s3://tenant-a", own, "_protection/x.json", record={"k": "v"})
-        back = get_record("s3://tenant-a", own, "_protection/x.json", event="measure")
+        put_record("s3://tenant-a", own, "_trash/x.json", record={"k": "v"})
+        back = get_record("s3://tenant-a", own, "_trash/x.json", event="measure")
         record(back == {"k": "v"}, "pyarrow's record-store write (multipart) with the scoped user's own pair, read back", f"read {back}")
     except Exception as exc:  # noqa: BLE001 — a measurement: each check reports what it answered, and a failed one exits non-zero
         record(False, "pyarrow's record-store write (multipart) with the scoped user's own pair, read back", f"{type(exc).__name__}: {str(exc)[:200]}")
@@ -274,7 +274,7 @@ def _pyarrow_writes_records_with_the_own_pair(options: dict[str, str]) -> None:
     # s3:ListBucket (`rustfs@1.0.3:rustfs/src/storage/access.rs:2955-2960`), so a prefix-scoped session is refused it:
     # a vended credential writes through Lance's object_store, which never asks.
     try:
-        put_record("s3://tenant-a/t1", StorageOptions.from_flat(options), "_protection/x.json", record={"k": "v"})
+        put_record("s3://tenant-a/t1", StorageOptions.from_flat(options), "_trash/x.json", record={"k": "v"})
         record(False, "a prefix-scoped write session is refused pyarrow's HeadBucket on the bucket root", "the write succeeded")
     except OSError as exc:
         record("ACCESS_DENIED" in str(exc), "a prefix-scoped write session is refused pyarrow's HeadBucket on the bucket root", f"{str(exc)[:120]}")

@@ -64,7 +64,7 @@ field set above is a test, not a convention.
 ## Why not a sidecar record per grant
 
 The alternative considered (diff2 F10 item 11) was a `granted_by`/`granted_at` record on the control
-root beside each grant, same shape as protection records. Rejected as redundant rather than wrong:
+root beside each grant, one record per grant naming who made it and when. Rejected as redundant rather than wrong:
 the audit stream already carries every field such a record would hold, with the outcome and the
 failed attempts as well — and a second store would be a second thing that can disagree with the
 first, on exactly the question ("who granted this?") where two answers are worse than one.

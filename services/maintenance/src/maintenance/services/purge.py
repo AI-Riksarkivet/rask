@@ -47,8 +47,7 @@ could destroy live data:
   non-deactivated warehouse) or it is refused. A deactivated warehouse is outside that set on purpose:
   quarantine means nobody touches those bytes, least of all a reclaimer.
 * **a store root or a control prefix.** ``s3://bkt`` as a location would ``delete_dir`` a whole bucket;
-  a path through ``_trash``/``_projects``/``_warehouses``/``_policies``/``_protection``/``__manifest``
-  would delete the estate's own registries.
+  a path through ``_trash``/``_locations``/``_bases``/``__manifest`` would delete the estate's own registries.
 
 And one gate stands in front of the whole pass: :func:`report_is_clean`. The purge consumes the drift
 report from the SAME tick, and reclaims nothing unless that report found no drift, could check every

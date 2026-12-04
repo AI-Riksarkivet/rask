@@ -77,8 +77,8 @@ async def require_staged_operation(
     update its due record lists without the writer rung. Any other ``CreateIndex`` asks the writer rung.
 
     ``creates`` is true for the table's first version, which writes the rows of a table only declared so far: it asks
-    the writer rung, as every write does, since the router admits a maintainer too, and no protection record, since
-    none holds a table with no version. An Overwrite of a table with a version replaces its tip, so it asks the
+    the writer rung, as every write does, since the router admits a maintainer too, and no protection, since none is armed
+    on a table with no version. An Overwrite of a table with a version replaces its tip, so it asks the
     owner-tier ``can_drop``; it asks nothing of the table's protection, which guards its drop (ADR 0221).
     With FGA off the rung check allows (:func:`authorization`); an operation outside the map (``Clone`` among them,
     which the branch and clone doors own) is refused whatever FGA says.

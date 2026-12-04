@@ -6,7 +6,9 @@ Each door here is stopped where it would mark its first announcement owed, as a 
 its announcement would stop it, so its rows stay ``intended``. Once they are older than a door can act, the relay judges
 each by its evidence and sends what the store shows landed, as the event the door built: a control event under the id
 the door gave it, a lineage marker at the time the door fixed, which its run id and so its id are derived from. A change
-the store shows did not land is announced by nobody, and its rows are deleted.
+the store shows did not land is announced by nobody, and its rows are deleted. A door whose change is itself a row of
+the catalog's database owes its event in that change's transaction, so it is stopped where it would send, with its row
+already ``owed``, and the relay sends it.
 
 Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
 own ([[LH-235]]), on a real ``dir`` namespace and the catalog's own database, with the connection to the bus a recording
@@ -30,6 +32,7 @@ from catalog.api import announcing, events_relay
 from catalog.api.announcing import Filing
 from catalog.core.config import get_settings
 from catalog.services import announcement_intents
+from catalog.services.owed_control import OwedControlEmitter
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.events.control_events import CONTROL_TOPIC
 from lakehouse.naming import UUID_PROPERTY
@@ -355,6 +358,40 @@ def _in_a_warehouse(catalog: GovernedCatalog) -> None:
     assert made.status_code == 200, made.text
     made = catalog.client.post("/v1/table/wh-a$db$t/create", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE})
     assert made.status_code == 200, made.text
+
+
+@pytest.mark.parametrize(
+    ("arranged", "kind", "name", "action"),
+    [
+        pytest.param(_created, "table", "lance_catalog$db$t", "table_protected", id="a-table"),
+        pytest.param(_declared, "namespace", "lance_catalog$db", "namespace_protected", id="a-namespace"),
+    ],
+)
+def test_a_protection_whose_door_stopped_after_it_landed_is_announced_by_the_relay(  # noqa: PLR0913 — the fixtures and the case
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, arranged: Callable[[GovernedCatalog], None], kind: str, name: str, action: str
+) -> None:
+    """A table's or a namespace's protection is a row of the catalog's database, so its event is owed in the transaction
+    that arms it (ADR 0230 §7): a door stopped once that transaction committed has armed it, and the relay sends its
+    event once, under the id the door owed it with, naming the object as the door named it."""
+    catalog = estate.catalog
+    arranged(catalog)
+    uuid = catalog.uuid(kind, name, ADMIN)
+    with psycopg.connect(estate.database.url, autocommit=True) as superuser:
+        before = {event_id for (event_id,) in superuser.execute("SELECT event_id FROM rask.events_owed").fetchall()}
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        during.setattr(OwedControlEmitter, "send", _ended)
+        status = catalog.client.post(f"/management/v1/{kind}/{name}/protection", json={"protected": True}, headers=catalog.bearer(ADMIN)).status_code
+    with psycopg.connect(estate.database.url, autocommit=True) as superuser:
+        owed = {event_id for (event_id,) in superuser.execute("SELECT event_id FROM rask.events_owed").fetchall()} - before
+
+    report = estate.relay()
+
+    assert (status, len(owed), report.sent) == (500, 1, 1), "the arming's event was owed by no row, so the relay had nothing to send"
+    told = [(told_action, event_id, event["object_id"], event["object_name"]) for told_action, event_id, event in estate.told()]
+    assert told == [(action, *owed, f"{kind}:{uuid}", name)]
+    armed = catalog.client.get(f"/management/v1/{kind}/{name}/protection", headers=catalog.bearer(ADMIN))
+    assert (armed.status_code, armed.json()["protected"], estate.relay().sent) == (200, True, 0)
 
 
 _CASCADE = {"behavior": "Cascade"}

@@ -6,7 +6,7 @@ replaced with fresh ownership and a non-empty one is refused 409 code 3 (Namespa
 
 DropNamespaceRequest.mode: "Skip: the server must return 204 indicating the drop operation has
 succeeded." Skip is the retry lever for a drop that removed the namespace and died before its trailer
-ran, so a Skip over an absent namespace finishes that trailer: no tuple, protection record or policy survives for the
+ran, so a Skip over an absent namespace finishes that trailer: no tuple, protection or policy survives for the
 next namespace created at the id.
 
 Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's

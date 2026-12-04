@@ -1021,7 +1021,8 @@ export interface paths {
          * Set Namespace Protection
          * @description Set or clear deletion protection on namespace ``id`` (#73). Owner-gated by the router
          *     (``protection`` maps to ``can_set_protection``, held by the namespace's owner, so a writer cannot arm or disarm the
-         *     safety on what it writes). Same control-root record contract as the table door.
+         *     safety on what it writes). The table door's contract: a column of the namespace's own row, armed or cleared in one
+         *     transaction with its announcement.
          */
         post: operations["set_namespace_protection_management_v1_namespace__id__protection_post"];
         delete?: never;
@@ -2378,8 +2379,8 @@ export interface paths {
          * Get Table Protection
          * @description Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:
          *     an operator could not arm, disarm-check, or audit protection — they discovered it by eating a
-         *     409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and the
-         *     record's `set_by` comes back so a refused drop can name who armed it.
+         *     409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and who
+         *     armed it comes back as `set_by`, so a refused drop can name them.
          */
         get: operations["get_table_protection_management_v1_table__id__protection_get"];
         put?: never;
@@ -2391,9 +2392,10 @@ export interface paths {
          *     whether destroying it needs a second thought). Its OWN relation at the drop's tier rather than
          *     ``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the
          *     record — sharing the name made arming the safety and destroying the table one audit line. The flag is
-         *     a CONTROL-ROOT record, deliberately not schema metadata — control-plane state that emits a
-         *     control event and never creates a table version, readable even when the dataset is corrupted,
-         *     and unreachable from the future properties write door (#78).
+         *     a column of the table's own row in the catalog's database (ADR 0230 §1), deliberately not schema
+         *     metadata — control-plane state that never creates a table version, readable even when the dataset is
+         *     corrupted, and unreachable from the future properties write door (#78). It is armed or cleared in one
+         *     transaction with its announcement, and each arm names its caller as the armer the read answers.
          */
         post: operations["set_table_protection_management_v1_table__id__protection_post"];
         delete?: never;
@@ -3133,7 +3135,7 @@ export interface paths {
          * @description Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples — and, for a Cascade drop, every
          *     dropped child's — so a reused id can't inherit stale grants.
          *
-         *     Deletion protection (#73): a ``protected`` control-root record refuses 409 unless ``force=true``.
+         *     Deletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.
          *     A CASCADE is checked against the whole SUBTREE before the native call — its children are destroyed
          *     inside that one call and never reach this door, so a protected table under a cascaded namespace
          *     would otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.
@@ -3747,7 +3749,7 @@ export interface paths {
          *     emit a best-effort ``drop_table`` lineage event.
          *
          *     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
-         *     drop deletes BYTES): a ``protected`` control-root record refuses 409 unless ``force=true``, and
+         *     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
          *     ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
          *     with or without it.
          */

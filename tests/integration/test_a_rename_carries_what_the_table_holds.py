@@ -1,8 +1,8 @@
 """A table's records are keyed by its uuid, so a rename moves none of them and a new table under an old name inherits none.
 
 The catalog mints a table's uuid when the table comes into being and a rename keeps it ([[LH-519]], ADR 0173 §2). Every
-record kept for the table names that uuid (ADR 0173 §8, [[LH-523]], ADR 0230): on the control root its protection,
-maintenance's due record and an erasure obligation, and in the catalog's database its maintenance policy and its data
+record kept for the table names that uuid (ADR 0173 §8, [[LH-523]], ADR 0230): on the control root maintenance's due
+record and an erasure obligation, and in the catalog's database its protection, its maintenance policy and its data
 contract. A rename changes the table's name and writes no record, and every surface that lists one names the table by
 its name now. A table created later under a name another table gave up is given a new uuid, so nothing kept for the old
 table governs it, even when the drop that ended the old table failed to end its records.
@@ -43,7 +43,7 @@ from tests.integration.openfga_grants import TupleStore, act_as
 
 
 #: The control-root registries a table's own records live in.
-_RECORD_PREFIXES = ("_protection", "_maintenance_due", "_erasure_obligations")
+_RECORD_PREFIXES = ("_maintenance_due", "_erasure_obligations")
 #: A contract naming the one column `ROWS` holds.
 _CONTRACT = {
     "apiVersion": "v3.0.2",

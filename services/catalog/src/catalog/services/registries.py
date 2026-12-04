@@ -1,5 +1,6 @@
-"""What the project and warehouse registries share, as their rows keep it: the declaration's mark, a change to deletion
-protection, and the key their listings page by (ADR 0230, ADR 0206)."""
+"""What the project and warehouse registries share, as their rows keep it: the declaration's mark and the key their
+listings page by, and a change to deletion protection, which a table's and a namespace's rows keep too (ADR 0230, ADR
+0206)."""
 
 from datetime import datetime
 from typing import Any, Final
@@ -15,7 +16,8 @@ GIT: Final = "git"
 
 
 class ProtectionChange(BaseModel):
-    """A request to arm or clear a warehouse's or project's deletion protection ([[LH-548]], [[LH-549]]).
+    """A request to arm or clear the deletion protection of a project, a warehouse, a namespace or a table ([[LH-548]],
+    [[LH-549]], ADR 0230 §1).
 
     Attributes:
         protected: Arm the protection when true, clear it when false.
