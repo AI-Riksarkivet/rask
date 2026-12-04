@@ -14,8 +14,9 @@ IO here is blocking, and its callers threadpool it; the registry's reads and wri
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
+from datetime import datetime
 from itertools import batched
 from typing import Any, Final
 
@@ -29,12 +30,14 @@ from lance_namespace import (
     NamespaceNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import ColumnElement
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.identifiers import with_minted_uuid
+from catalog.services import delete_runs
 from catalog.services.registries import ListingKey, ProtectionChange, protection_values
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import trash
@@ -273,49 +276,99 @@ async def set_manager(session: AsyncSession, warehouse_id: str, *, manager: str 
     return await _updated(session, warehouse_id, {"managed_by": manager})
 
 
-async def mark_deleting(session: AsyncSession, read: WarehouseRecord, *, by: str, purging: bool) -> WarehouseRecord | None:
-    """Record that ``by`` started deleting the warehouse ``read`` names, keeping the starter of a delete already started;
-    the row as written, or ``None`` when the row is no longer the one the delete read and judged (made again since,
-    ended, protected, or declared in git since), or, unless ``purging``, no longer stands. The update waits for a create
-    holding the row."""
+async def mark_deleting(session: AsyncSession, read: WarehouseRecord, *, by: str, purging: bool, attempt: str) -> WarehouseRecord | None:
+    """Record that ``attempt``, started by ``by``, runs the delete of the warehouse ``read`` names, keeping the starter of a
+    delete already started; the row as written, or ``None`` when the row is no longer the one the delete read and judged
+    (made again since, ended, protected, or declared in git since), or, unless ``purging``, no longer stands, or another
+    attempt runs its delete within the lease (``delete_runs.LEASE``, on the database's clock). The update waits for a
+    create or a grant holding the row."""
     statement = update(WarehouseRow).where(
         col(WarehouseRow.id) == read.id,
         col(WarehouseRow.created_at) == read.created_at,
         col(WarehouseRow.protected) == read.protected,
         col(WarehouseRow.managed_by).is_not_distinct_from(read.managed_by),
+        delete_runs.free_for_another(col(WarehouseRow.deleting_attempt), col(WarehouseRow.deleting_since)),
     )
     if not purging:
         statement = statement.where(col(WarehouseRow.deleted_at).is_(None))
-    written = await session.exec(statement.values(deleting_by=func.coalesce(col(WarehouseRow.deleting_by), by)).returning(*_COLUMNS))
+    values = {"deleting_by": func.coalesce(col(WarehouseRow.deleting_by), by), "deleting_attempt": attempt, "deleting_since": func.clock_timestamp()}
+    written = await session.exec(statement.values(**values).returning(*_COLUMNS))
     return _written(written.mappings().first())
 
 
-async def hold_for_ending(session: AsyncSession, warehouse_id: str) -> bool:
-    """Hold the row of ``warehouse_id`` its delete marked until the transaction ends; whether one stands marked. A row
-    no delete marks is no longer the delete's: another ended it, and a create may have made the warehouse again since."""
-    held = await session.exec(select(WarehouseRow.id).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_by).is_not(None)).with_for_update())
+async def renew_its_delete(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
+    """Whether ``attempt`` still runs the delete of ``warehouse_id`` (no other took it over, and no end ended it), renewing
+    its lease from now where it does; the row stays locked until the transaction ends."""
+    renewed = await session.exec(
+        update(WarehouseRow)
+        .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_attempt) == attempt)
+        .values(deleting_since=func.clock_timestamp())
+        .returning(col(WarehouseRow.id))
+    )
+    return renewed.first() is not None
+
+
+async def stop_running_its_delete(session: AsyncSession, warehouse_id: str, attempt: str) -> None:
+    """Leave the delete of ``warehouse_id`` started and run by no attempt, where ``attempt`` runs it, so its re-issue takes it
+    at once."""
+    await session.exec(
+        update(WarehouseRow)
+        .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_attempt) == attempt)
+        .values(deleting_attempt=None, deleting_since=None)
+    )
+
+
+async def hold_for_ending(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
+    """Hold the row of ``warehouse_id`` until the transaction ends, while ``attempt`` runs its delete; whether it does. A row
+    another attempt runs is that attempt's to end, and one no delete marks was ended, and may have been made again since."""
+    held = await session.exec(
+        select(WarehouseRow.id).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_attempt) == attempt).with_for_update()
+    )
     return held.first() is not None
 
 
-async def mark_deleted(session: AsyncSession, warehouse_id: str) -> bool:
-    """End the standing warehouse ``warehouse_id`` its delete marked and keep its row as its bucket's claim, the bytes being
-    kept, clearing the mark; whether it stood marked."""
+async def mark_deleted(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
+    """End the standing warehouse ``warehouse_id`` whose delete ``attempt`` runs and keep its row as its bucket's claim, the
+    bytes being kept, clearing the mark; whether it did."""
     ended = await session.exec(
         update(WarehouseRow)
-        .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None), col(WarehouseRow.deleting_by).is_not(None))
-        .values(deleted_at=func.now(), deleting_by=None)
+        .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None), col(WarehouseRow.deleting_attempt) == attempt)
+        .values(deleted_at=func.now(), deleting_by=None, deleting_attempt=None, deleting_since=None)
         .returning(col(WarehouseRow.id))
     )
     return ended.first() is not None
 
 
-async def remove(session: AsyncSession, warehouse_id: str) -> bool:
-    """Delete the warehouse's row its delete marked, standing or deleted, once its bucket's bytes are gone; whether one
-    stood marked."""
+async def remove(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
+    """Delete the warehouse's row whose delete ``attempt`` runs, standing or deleted, once its bucket's bytes are gone;
+    whether it did."""
     removed = await session.exec(
-        delete(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_by).is_not(None)).returning(col(WarehouseRow.id))
+        delete(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleting_attempt) == attempt).returning(col(WarehouseRow.id))
     )
     return removed.first() is not None
+
+
+def _standing(warehouse_id: str) -> tuple[ColumnElement[bool], ...]:
+    """The conditions under which the warehouse ``warehouse_id`` stands with no delete started."""
+    return (col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None), col(WarehouseRow.deleting_by).is_(None))
+
+
+async def hold_while_granted(session: AsyncSession, warehouse_id: str) -> datetime | None:
+    """Hold the row of the standing warehouse ``warehouse_id`` until the transaction ends, so no delete marks it meanwhile;
+    when the warehouse it holds was made, or ``None`` when it does not stand with no delete started."""
+    held = await session.exec(select(WarehouseRow.created_at).where(*_standing(warehouse_id)).with_for_update(read=True))
+    return held.first()
+
+
+async def standing_since(session: AsyncSession, warehouse_id: str) -> datetime | None:
+    """When the warehouse ``warehouse_id`` was made, while it stands with no delete started, or ``None``."""
+    return (await session.exec(select(WarehouseRow.created_at).where(*_standing(warehouse_id)))).first()
+
+
+async def stands(session: AsyncSession, warehouse_id: str) -> bool:
+    """Whether the warehouse stands, a delete it names included: a row whose delete has not ended it."""
+    row = await warehouse_row(session, warehouse_id)
+    return row is not None and row.deleted_at is None
 
 
 async def remove_deleted(session: AsyncSession, wanted: WantedWarehouse) -> bool:
@@ -383,13 +436,16 @@ async def trash_owned_by(session: AsyncSession, warehouse_id: str) -> list[Trash
     return sorted(owned, key=lambda r: (r.kind == "namespace", -len(r.id.split(CATALOG_DELIMITER))))
 
 
-def purge_bucket(bucket: str, storage_options: StorageOptions) -> int:
-    """Delete every object in ``bucket`` and then the bucket itself. Returns the object count removed.
+def purge_bucket(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
+    """Delete every object in ``bucket`` and then the bucket itself, calling ``before_each_delete`` before each delete
+    request, which refuses the next by raising. Returns the object count removed.
 
     The IRREVERSIBLE half of a warehouse delete, reached only through an explicit ``?purge_bucket=true``.
     S3 refuses to delete a non-empty bucket, so the contents go first, one delete request's worth of the listing at a
     time (a warehouse holds far more than one page of objects), each object's delete recorded as every delete by key is
     ([[LH-232]]). An already-absent bucket is a no-op (0), so a retry after a partial purge converges instead of erroring.
+    The delete that runs the purge asks before each request whether it still runs (``delete_runs``), so a purge longer
+    than its lease keeps it, and one whose delete another took over deletes no more of a bucket made again since.
 
     Raises:
         OSError: The store refused the listing, a key's delete or the bucket's, or did not answer it. What was deleted
@@ -399,8 +455,10 @@ def purge_bucket(bucket: str, storage_options: StorageOptions) -> int:
     removed = 0
     try:
         for listed in batched(stored_objects.iter_under(root, storage_options), stored_objects.DELETE_BATCH, strict=False):
+            before_each_delete()
             stored_objects.delete_objects(root, storage_options, [stored.path for stored in listed])
             removed += len(listed)
+        before_each_delete()
         with store_call(f"deleting bucket {bucket}"):
             object_client(storage_options).delete_bucket(Bucket=bucket)
     except BucketNotFoundError:

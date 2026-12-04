@@ -91,6 +91,10 @@ TupleOrigin = Literal[
     # Revoking every tuple naming a principal the estate admin offboarded ([[LH-233]]). Its own value because the
     # grants were not revoked one by one by someone deciding each: one door removed a person from the estate.
     "principal_delete",
+    # Taking back the tuple a grant door wrote while it held its project's or warehouse's row, once that hold was lost
+    # before its transaction ended and the object it held no longer stands as it did. Its own value because nobody
+    # revoked a decision: the grant failed, and what it had written goes with it.
+    "grant_taken_back",
     "lifecycle_delete",
 ]
 

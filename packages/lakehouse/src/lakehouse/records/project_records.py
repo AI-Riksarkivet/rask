@@ -33,6 +33,9 @@ class ProjectRow(SQLModel, table=True):
     managed_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     #: The principal key of the caller who started the project's delete, while that delete is unfinished ([[LH-576]]).
     deleting_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: The one attempt running the delete, and since when: another delete takes it over only past the lease.
+    deleting_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    deleting_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class ProjectRecord(BaseModel):

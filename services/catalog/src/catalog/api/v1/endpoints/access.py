@@ -24,6 +24,8 @@ logs a warning when a result looks capped).
 
 import asyncio
 import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache
 from typing import Literal
 
@@ -36,7 +38,7 @@ from catalog.api import announcing
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.dependencies import FgaClientDep, Resolver, ResolverDep, SettingsDep
+from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import actor_of
 from catalog.core.identifiers import parse_identifier
 from catalog.schemas import (
@@ -53,6 +55,7 @@ from catalog.schemas import (
     MyPermissionsResponse,
     RelationGrants,
 )
+from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -480,14 +483,37 @@ class _AccessTarget(BaseModel):
     body: AccessGrantRequest
 
 
-async def _grant_access(context: AuthzContext, *, announcer: Announcer, resolver: Resolver, target: _AccessTarget) -> AccessGrantResponse:
-    """Grant one grantable rung (:func:`_change_access`)."""
-    return await _change_access(context, announcer=announcer, resolver=resolver, target=target, change=_GRANT, store=fga_writes.write_tuples)  # noqa: TID251
+#: The hold a grant writes its tuple inside, given that tuple (``row_holds``).
+type _Hold = Callable[[GrantedTuple], AbstractAsyncContextManager[None]]
+
+
+async def _grant_access(
+    context: AuthzContext, *, announcer: Announcer, resolver: Resolver, target: _AccessTarget, hold: _Hold | None = None
+) -> AccessGrantResponse:
+    """Grant one grantable rung (:func:`_change_access`), writing it inside ``hold``, the hold on its object's row where the
+    object has one."""
+    return await _change_access(
+        context,
+        announcer=announcer,
+        resolver=resolver,
+        target=target,
+        change=_GRANT,
+        store=fga_writes.write_tuples,  # noqa: TID251
+        hold=hold,
+    )
 
 
 async def _revoke_access(context: AuthzContext, *, announcer: Announcer, resolver: Resolver, target: _AccessTarget) -> AccessGrantResponse:
     """Revoke one grantable rung (:func:`_change_access`)."""
-    return await _change_access(context, announcer=announcer, resolver=resolver, target=target, change=_REVOKE, store=fga_writes.delete_tuples)  # noqa: TID251
+    return await _change_access(
+        context,
+        announcer=announcer,
+        resolver=resolver,
+        target=target,
+        change=_REVOKE,
+        store=fga_writes.delete_tuples,  # noqa: TID251
+        hold=None,
+    )
 
 
 async def _change_access(
@@ -498,6 +524,7 @@ async def _change_access(
     target: _AccessTarget,
     change: _AccessChange,
     store: fga_writes.TupleStore,
+    hold: _Hold | None,
 ) -> AccessGrantResponse:
     """Grant or revoke one grantable rung to a subject on a table, a namespace, a warehouse, a project or a classification label.
 
@@ -539,9 +566,11 @@ async def _change_access(
     tup = fga_writes.ClientTuple(user=grantee, relation=body.relation, object=obj)
     event = change.event
     told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)
+    granted = GrantedTuple(client=client, tuple=tup, actor=actor)
     async with announcer.announcing(door=change.door, target=obj, announcements=[told]) as filing:
         try:
-            await store(client, [tup], actor=actor, origin="grant_api")
+            async with nullcontext() if hold is None else hold(granted):
+                await store(client, [tup], actor=actor, origin="grant_api")
         except ServiceUnavailableError:
             audit(event, AuditOutcome.FAILURE, subject=actor, resource=obj, grantee=grantee, relation=body.relation)
             raise
@@ -588,10 +617,24 @@ async def grant_warehouse_access(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
-    """Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]])."""
-    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="warehouse", id=id, body=body))
+    """Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
+    the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+    \f
+
+    Raises:
+        TableNotFoundError: The warehouse went since the gate read it; nothing was granted.
+        ConcurrentModificationError: The warehouse's delete has started, or held its row past the wait; nothing was
+            granted.
+        ServiceUnavailableError: OpenFGA did not answer.
+    """
+
+    def hold(granted: GrantedTuple) -> AbstractAsyncContextManager[None]:
+        return standing_while_granted(database, kind="warehouse", object_id=id, granted=granted)
+
+    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="warehouse", id=id, body=body), hold=hold)
 
 
 @warehouse_router.post("/{id}/access/revoke", dependencies=[Depends(require_warehouse_revoke)])
@@ -614,9 +657,11 @@ async def grant_project_access(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
-    """Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]).
+    """Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
+    grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
 
     The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
     nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
@@ -628,6 +673,7 @@ async def grant_project_access(
         context: The request's authorization context: the OpenFGA client, the settings and the caller.
         announcer: Where the grant is filed and announced.
         resolver: The request's name resolver.
+        database: The catalog's database, which holds the project's row.
         body: The subject and the rung.
 
     Returns:
@@ -635,9 +681,16 @@ async def grant_project_access(
 
     Raises:
         InvalidInputError: The rung is no rung this door grants on a project.
+        TableNotFoundError: The project went since the gate read it; nothing was granted.
+        ConcurrentModificationError: The project's delete has started, or held its row past the wait; nothing was
+            granted.
         ServiceUnavailableError: OpenFGA did not answer.
     """
-    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="project", id=id, body=body))
+
+    def hold(granted: GrantedTuple) -> AbstractAsyncContextManager[None]:
+        return standing_while_granted(database, kind="project", object_id=id, granted=granted)
+
+    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="project", id=id, body=body), hold=hold)
 
 
 @project_router.post("/{id}/access/revoke", dependencies=[Depends(require_project_revoke)])

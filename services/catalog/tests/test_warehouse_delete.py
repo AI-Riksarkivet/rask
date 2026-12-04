@@ -14,6 +14,7 @@ pylance, is `tests/integration/test_a_warehouse_cascade_revokes_a_grant_only_onc
 """
 
 import asyncio
+from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -204,7 +205,7 @@ def test_the_bucket_survives_a_plain_delete(tmp_path: Any, monkeypatch: pytest.M
     settings = _settings(tmp_path)
     _seed(catalog_database.url)
     purged: list[str] = []
-    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
+    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
 
     result = _delete(settings, _request())
 
@@ -219,7 +220,8 @@ def test_purge_bucket_true_removes_the_bytes_and_reports_the_count(tmp_path: Any
     _seed(catalog_database.url)
     purged: list[str] = []
 
-    def fake_purge(bucket: str, _so: object) -> int:
+    def fake_purge(bucket: str, _so: object, *, before_each_delete: Callable[[], None]) -> int:
+        before_each_delete()
         purged.append(bucket)
         return 7
 
@@ -239,7 +241,7 @@ def test_a_purge_refuses_a_bucket_that_is_reserved_platform_storage(tmp_path: An
     monkeypatch.setattr(type(settings), "reserved_bucket_set", property(lambda _self: frozenset({"acme-bkt"})))
     _seed(catalog_database.url)
     purged: list[str] = []
-    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
+    monkeypatch.setattr(warehouses, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
 
     with pytest.raises(InvalidInputError) as exc:
         _delete(settings, _request(), purge_bucket=True)

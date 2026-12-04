@@ -17,6 +17,7 @@ import pyarrow as pa
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from tests import seeding
 
 
 #: The Lance Namespace spec's code for a refused caller (`lance_docs/ns_catalog/spec.yaml`).
@@ -78,13 +79,14 @@ def test_a_modifier_runs_the_lifecycle_and_neither_grants_nor_sees_who_holds_wha
     assert dropped.status_code == 200, dropped.text
 
 
-def test_a_rung_given_on_the_project_covers_a_table_of_its_warehouse(estate: Any) -> None:  # noqa: ANN401
+def test_a_rung_given_on_the_project_covers_a_table_of_its_warehouse(estate: Any, catalog_database: Any) -> None:  # noqa: ANN401
     """One grant on a project reaches every warehouse of it, a table beneath included, and membership gives nothing:
     dave holds no rung on the table, and grace, an admin of the project, gives him `describer` on the project at its
     access door. A security admin of the project, who holds no data, is refused giving it."""
     dave = estate.bearer("dave")
     # No door makes a project's first admins or places the estate's own warehouse in a project: the estate's
-    # declaration does, so they are seeded as it writes them.
+    # declaration does, so they are seeded as it writes them, the project's row with them.
+    seeding.put_project(catalog_database.url, {"id": "default"})
     estate.store.write(
         (estate.person("grace"), "admin", "project:default"),
         (estate.person("erin"), "security_admin", "project:default"),

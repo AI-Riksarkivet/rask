@@ -1212,7 +1212,8 @@ export interface paths {
         put?: never;
         /**
          * Grant Project Access
-         * @description Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]).
+         * @description Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
+         *     grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
          *
          *     The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
          *     nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
@@ -1452,9 +1453,12 @@ export interface paths {
          *
          *     **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
          *     it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-         *     not reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness
-         *     were judged when the delete was recorded: from then on the project is absent to every other door
-         *     (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+         *     not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+         *     and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+         *     door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+         *
+         *     **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
+         *     another took over past its lease changes nothing more and answers 409.
          *
          *     **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
          *     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
@@ -2634,7 +2638,8 @@ export interface paths {
         put?: never;
         /**
          * Grant Warehouse Access
-         * @description Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]).
+         * @description Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
+         *     the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
          */
         post: operations["grant_warehouse_access_management_v1_warehouse__id__access_grant_post"];
         delete?: never;

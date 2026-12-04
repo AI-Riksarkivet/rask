@@ -90,6 +90,9 @@ class WarehouseRow(SQLModel, table=True):
     deleted_at: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     #: Who started the warehouse's delete, while it runs; ``None`` when none is running.
     deleting_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    #: The one attempt running the delete, and since when: another delete takes it over only past the lease.
+    deleting_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    deleting_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class WarehouseRecord(BaseModel):

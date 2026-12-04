@@ -10,6 +10,7 @@ for it and then finds the warehouse.
 """
 
 from collections.abc import Collection, Mapping
+from datetime import datetime
 from typing import Any, Final
 
 from lance_namespace import ConcurrentModificationError
@@ -17,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.services import delete_runs
 from catalog.services.registries import ListingKey, ProtectionChange, protection_values
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 
@@ -125,26 +127,72 @@ def _written(row: Mapping[str, Any]) -> ProjectRecord:
     return project_record(ProjectRow.model_validate(dict(row)))
 
 
-async def mark_deleting(session: AsyncSession, read: ProjectRecord, *, by: str) -> ProjectRecord | None:
-    """Record that ``by`` started the delete of the project ``read`` names ([[LH-576]]), keeping the starter of a delete
-    already started; the project as written, or ``None`` when its row is no longer the one the delete read and judged
-    (gone, made again since, protected, or declared in git since). The update waits for every warehouse create holding the
-    project (:func:`hold_project`)."""
+async def mark_deleting(session: AsyncSession, read: ProjectRecord, *, by: str, attempt: str) -> ProjectRecord | None:
+    """Record that ``attempt``, started by ``by``, runs the delete of the project ``read`` names ([[LH-576]]), keeping the
+    starter of a delete already started; the project as written, or ``None`` when its row is no longer the one the delete
+    read and judged (gone, made again since, protected, or declared in git since) or another attempt runs its delete within
+    the lease (``delete_runs.LEASE``, on the database's clock). The update waits for every warehouse create and every grant
+    holding the project (:func:`hold_project`, :func:`hold_while_granted`)."""
     statement = update(ProjectRow).where(
         col(ProjectRow.id) == read.id,
         col(ProjectRow.created_at) == read.created_at,
         col(ProjectRow.protected) == read.protected,
         col(ProjectRow.managed_by).is_not_distinct_from(read.managed_by),
+        delete_runs.free_for_another(col(ProjectRow.deleting_attempt), col(ProjectRow.deleting_since)),
     )
-    written = await session.exec(statement.values(deleting_by=func.coalesce(col(ProjectRow.deleting_by), by)).returning(*_COLUMNS))
+    values = {"deleting_by": func.coalesce(col(ProjectRow.deleting_by), by), "deleting_attempt": attempt, "deleting_since": func.clock_timestamp()}
+    written = await session.exec(statement.values(**values).returning(*_COLUMNS))
     row = written.mappings().first()
     return None if row is None else _written(row)
 
 
-async def delete_project(session: AsyncSession, project_id: str) -> bool:
-    """Delete the project's row; whether one stood. The database refuses it while a warehouse names the project."""
-    deleted = await session.exec(delete(ProjectRow).where(col(ProjectRow.id) == project_id).returning(col(ProjectRow.id)))
+async def renew_its_delete(session: AsyncSession, project_id: str, attempt: str) -> bool:
+    """Whether ``attempt`` still runs the delete of ``project_id`` (no other took it over, and no end ended it), renewing its
+    lease from now where it does; the row stays locked until the transaction ends."""
+    renewed = await session.exec(
+        update(ProjectRow)
+        .where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt)
+        .values(deleting_since=func.clock_timestamp())
+        .returning(col(ProjectRow.id))
+    )
+    return renewed.first() is not None
+
+
+async def stop_running_its_delete(session: AsyncSession, project_id: str, attempt: str) -> None:
+    """Leave the delete of ``project_id`` started and run by no attempt, where ``attempt`` runs it, so its re-issue takes it
+    at once."""
+    await session.exec(
+        update(ProjectRow)
+        .where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt)
+        .values(deleting_attempt=None, deleting_since=None)
+    )
+
+
+async def delete_project(session: AsyncSession, project_id: str, attempt: str) -> bool:
+    """Delete the project's row whose delete ``attempt`` runs; whether it did. The database refuses it while a warehouse
+    names the project."""
+    deleted = await session.exec(
+        delete(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt).returning(col(ProjectRow.id))
+    )
     return deleted.first() is not None
+
+
+async def hold_while_granted(session: AsyncSession, project_id: str) -> datetime | None:
+    """Hold the row of the project ``project_id`` until the transaction ends, so no delete marks it meanwhile; when the
+    project it holds was made, or ``None`` when it does not stand with no delete started."""
+    held = await hold_project(session, project_id)
+    return None if held is None else held.created_at
+
+
+async def standing_since(session: AsyncSession, project_id: str) -> datetime | None:
+    """When the project ``project_id`` was made, while it stands with no delete started, or ``None``."""
+    record = await get_project(session, project_id)
+    return None if record is None else record.created_at
+
+
+async def stands(session: AsyncSession, project_id: str) -> bool:
+    """Whether the project's row stands, a delete it names included."""
+    return await get_project_record(session, project_id) is not None
 
 
 def listing_key(record: ProjectRecord) -> ListingKey:

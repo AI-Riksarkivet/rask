@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from functools import partial
 from typing import Any, Literal
 
@@ -652,7 +652,7 @@ async def end_removed_subtree(
     database: Database,
     root_uuid: str | None,
     removed: Sequence[GovernedObject],
-) -> AsyncIterator[int]:
+) -> AsyncGenerator[int]:
     """End what the namespace ``root_uuid`` and ``removed``, which a lifecycle delete removed, still hold, children first.
 
     Each object's records go, keyed by its uuid (its records on the control root, and its rows in the catalog's

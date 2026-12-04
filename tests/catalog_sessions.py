@@ -29,3 +29,15 @@ def until_waiting_on_a_lock(database: PostgresDatabase, count: int, *, unless: C
                 return
             time.sleep(0.05)
     pytest.fail(f"{count} of the catalog's sessions never waited on the held lock together")
+
+
+def end_open_transactions(database: PostgresDatabase) -> int:
+    """End every session of the catalog's on ``database`` that holds a transaction open between its statements, as a lost
+    connection or the server's idle-in-transaction timeout ends one; how many it ended."""
+    with psycopg.connect(database.url, autocommit=True) as ender:
+        ended = ender.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND application_name = %s AND state = 'idle in transaction'",
+            (DATABASE_APPLICATION_NAME,),
+        ).fetchall()
+    return sum(1 for (done,) in ended if done)

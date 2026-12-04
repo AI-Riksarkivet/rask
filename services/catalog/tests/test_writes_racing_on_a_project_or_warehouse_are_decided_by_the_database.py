@@ -15,9 +15,13 @@ no warehouse is left standing in a project its delete removed.
 
 A warehouse's delete marks the row it read before its first destructive step, and ends its grants and that row in one
 transaction holding it, only while the row is still marked. A create of the warehouse meanwhile is refused until the
-delete has ended it, so no purge empties the bucket of a warehouse brought back while it ran; and the end of a delete
-another delete finished first leaves the warehouse a create made again since, with its grants. Two deletes of one
-warehouse at once do not yet run one at a time: their steps before the end are #869's (ADR 0230 §1).
+delete has ended it, so no purge empties the bucket of a warehouse brought back while it ran. A delete runs alone: its
+mark names its attempt, a second delete meanwhile is told to retry, and one that finds the attempt past its lease (its
+request died) takes it over; the attempt taken over is told to retry before its next step, so it changes nothing of a
+warehouse made again since.
+
+A grant on a project or a warehouse holds the object's row while it writes the tuple, so a delete's mark waits for a
+grant already writing, and then revokes that tuple with the rest: no grant outlives the object it names.
 
 A delete's mark is its compare: it lands only on the row the delete read and judged, unchanged in its protection and in
 git's declaration of it, so a delete of a project or warehouse protected or declared in git after its checks changes
@@ -42,21 +46,26 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from secrets import token_hex
 from types import ModuleType
-from typing import Any, LiteralString
+from typing import Any, Final, LiteralString
 
+import boto3
 import httpx2
 import psycopg
 import pytest
 from lance_namespace import ListNamespacesRequest, ServiceUnavailableError
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from catalog.api.authz import hierarchy, object_grants, warehouse_grants
 from catalog.api.v1.endpoints import projects as project_doors
 from catalog.api.v1.endpoints import warehouses as warehouse_doors
 from catalog.core.config import get_settings
-from catalog.services import warehouses
+from catalog.services import roles, warehouses
+from lakehouse.database import Database
+from lakehouse.governed import fga_writes
+from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
 from tests import seeding, served_warehouses
-from tests.catalog_sessions import until_waiting_on_a_lock
+from tests.catalog_sessions import end_open_transactions, until_waiting_on_a_lock
 from tests.governed_catalog import GovernedCatalog
 from tests.postgres_server import PostgresDatabase
 
@@ -186,38 +195,280 @@ def test_a_project_delete_racing_a_warehouse_create_leaves_no_warehouse_without_
     assert (codes, answered["delete"].json().get("holds"), left) == (answers, holds, stands), {name: answer.text for name, answer in answered.items()}
 
 
-def test_the_end_of_a_delete_another_finished_leaves_the_warehouse_made_again_since(
-    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+def _store(moto_url: str) -> Any:  # noqa: ANN401 — boto3's client is typed by stubs this suite does not install
+    return boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+
+
+def _warehouse_stands(url: str, moto_url: str) -> object:
+    """Whether the warehouse stands, and what its bucket's catalog still holds, read off the store itself: a catalog the
+    catalog serves keeps what it read, so a purge's deletes show only in the bucket."""
+    row = seeding.read_warehouse(url, "acme-wh")
+    if row is None:
+        return "no warehouse"
+    listed = _store(moto_url).list_objects_v2(Bucket=row.bucket).get("Contents", [])
+    return (row.deleted_at is None, sorted({item["Key"].split("/")[1] for item in listed if item["Key"].startswith("__manifest/")}))
+
+
+def _project_stands(url: str, _moto_url: str) -> object:
+    row = seeding.read_project(url, "acme")
+    return row is not None and row.deleting_by is None
+
+
+class _Taken(BaseModel):
+    """A delete taken over past its lease: how the object is made, where its first delete waits, and what stands."""
+
+    # `arbitrary_types_allowed` for `age_its_attempt`: pydantic has no schema for `LiteralString`, which psycopg's
+    # `execute` asks of a statement.
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    create: tuple[str, dict[str, str]]
+    door: str
+    #: The first delete's parameters: a warehouse's purges, so a step it took after its takeover would empty the bucket.
+    params: dict[str, str]
+    #: The statement that ages the first delete's attempt past the lease.
+    age_its_attempt: SkipValidation[LiteralString]
+    obj: str
+    #: Where the first delete waits, past its mark: installed with what it waits in, which waits only the first time.
+    hold: Callable[[pytest.MonkeyPatch, Callable[[], None]], None]
+    #: What stands afterwards, read from the catalog's database and the store.
+    stands: Callable[[str, str], object]
+    standing: object
+
+
+#: A key that sorts before every key a warehouse's bucket holds, so a purge one object at a time deletes it first.
+_FIRST_TO_GO = "0-first-to-go"
+
+#: Ages a warehouse's delete attempt past the lease, as a request taken for dead leaves it.
+_AGE_THE_WAREHOUSES_ATTEMPT: Final = "UPDATE rask.warehouses SET deleting_since = deleting_since - interval '1 hour' WHERE id = 'acme-wh'"
+
+
+class _Gate(BaseModel):
+    """Where a request waits, the first time it gets there, until the test releases it."""
+
+    # `arbitrary_types_allowed` for the events and the lock: no pydantic types.
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    reached: SkipValidation[threading.Event] = Field(default_factory=threading.Event)
+    release: SkipValidation[threading.Event] = Field(default_factory=threading.Event)
+    taken: SkipValidation[threading.Lock] = Field(default_factory=threading.Lock)
+
+    def wait_once(self) -> None:
+        if self.taken.acquire(blocking=False):
+            self.reached.set()
+            self.release.wait(30)
+
+
+def _held_at(module: ModuleType, name: str) -> Callable[[pytest.MonkeyPatch, Callable[[], None]], None]:
+    """Hold the first delete at the step the delete calls ``module``'s ``name`` for, before the step runs."""
+
+    def install(monkeypatch: pytest.MonkeyPatch, wait: Callable[[], None]) -> None:
+        step = getattr(module, name)
+
+        async def held(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the step's own arguments and answer
+            await asyncio.to_thread(wait)
+            return await step(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, held)
+
+    return install
+
+
+def _held_between_purge_batches(monkeypatch: pytest.MonkeyPatch, wait: Callable[[], None]) -> None:
+    """Hold the first delete inside its purge, one object at a time, after the first object went and before the rest."""
+    monkeypatch.setattr(stored_objects, "DELETE_BATCH", 1)
+    delete = stored_objects.delete_objects
+
+    def deleted_then_held(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
+        delete(*args, **kwargs)
+        wait()
+
+    monkeypatch.setattr(stored_objects, "delete_objects", deleted_then_held)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            _Taken(
+                create=("/management/v1/warehouses", {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}),
+                door="/management/v1/warehouses/acme-wh",
+                params={"purge_bucket": "true"},
+                age_its_attempt=_AGE_THE_WAREHOUSES_ATTEMPT,
+                obj="warehouse:acme-wh",
+                hold=_held_between_purge_batches,
+                stands=_warehouse_stands,
+                standing=(True, ["_transactions", "_versions", "data"]),
+            ),
+            id="a-warehouse",
+        ),
+        pytest.param(
+            _Taken(
+                create=("/management/v1/projects", {"id": "acme"}),
+                door="/management/v1/projects/acme",
+                params={},
+                age_its_attempt="UPDATE rask.projects SET deleting_since = deleting_since - interval '1 hour' WHERE id = 'acme'",
+                obj="project:acme",
+                hold=_held_at(roles, "list_roles"),
+                stands=_project_stands,
+                standing=True,
+            ),
+            id="a-project",
+        ),
+    ],
+)
+def test_a_delete_runs_alone_and_one_taken_over_past_its_lease_changes_nothing_made_again_since(
+    estate: GovernedCatalog, two_connections: PostgresDatabase, moto_url: str, monkeypatch: pytest.MonkeyPatch, case: _Taken
+) -> None:
+    path, body = case.create
+    if case.obj.startswith("warehouse:"):
+        assert estate.client.post(path, json=body, headers=estate.bearer(ROOT)).status_code == 200
+        _store(moto_url).put_object(Bucket=body["bucket"], Key=_FIRST_TO_GO, Body=b"x")
+    seeded = {held for held in estate.store.tuples() if held[2] == case.obj}
+    # The first delete waits past its mark and before its next change, until the test has run the others.
+    gate = _Gate()
+    case.hold(monkeypatch, gate.wait_once)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stale = pool.submit(lambda: estate.client.delete(case.door, params=case.params, headers=estate.bearer(ROOT)))
+        assert gate.reached.wait(30), "the first delete never reached the step it waits at"
+        alone = estate.client.delete(case.door, headers=estate.bearer(ROOT))
+        # The first delete's request is taken for dead: its attempt is aged past the lease, as a crash would leave it.
+        _execute(two_connections.url, case.age_its_attempt)
+        taken_over = estate.client.delete(case.door, headers=estate.bearer(ROOT))
+        again = estate.client.post(path, json=body, headers=estate.bearer(ROOT))
+        gate.release.set()
+        refused = stale.result(timeout=60)
+
+    left = (case.stands(two_connections.url, moto_url), {held for held in estate.store.tuples() if held[2] == case.obj})
+    answers = ((alone.status_code, alone.json().get("code")), taken_over.status_code, again.status_code, (refused.status_code, refused.json().get("code")))
+    assert (answers, left) == (((409, 14), 200, 200, (409, 14)), (case.standing, seeded)), (alone.text, taken_over.text, again.text, refused.text)
+
+
+def test_a_delete_past_its_lease_keeps_it_by_the_next_step_it_takes(
+    estate: GovernedCatalog, two_connections: PostgresDatabase, moto_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
-    seeded = {held for held in estate.store.tuples() if held[2] == "warehouse:acme-wh"}
-    reached, release = threading.Event(), threading.Event()
-    orphaned = object_grants.orphaned_children
-    calls = 0
-
-    async def held_once(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the walk's own arguments and answer
-        # The first delete waits here, past its mark and before its end, until the test has run the others.
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            reached.set()
-            await asyncio.to_thread(release.wait, 30)
-        return await orphaned(*args, **kwargs)
-
-    monkeypatch.setattr(object_grants, "orphaned_children", held_once)
+    _store(moto_url).put_object(Bucket=body["bucket"], Key=_FIRST_TO_GO, Body=b"x")
+    door = "/management/v1/warehouses/acme-wh"
+    # The delete waits before its purge, where its attempt is aged past the lease, and again after the purge's first
+    # delete request, which it asked for as the attempt still running.
+    before_the_purge, in_the_purge = _Gate(), _Gate()
+    _held_at(object_grants, "orphaned_children")(monkeypatch, before_the_purge.wait_once)
+    _held_between_purge_batches(monkeypatch, in_the_purge.wait_once)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(lambda: estate.client.delete("/management/v1/warehouses/acme-wh", headers=estate.bearer(ROOT)))
-        assert reached.wait(30), "the first delete never reached its end"
-        second = estate.client.delete("/management/v1/warehouses/acme-wh", headers=estate.bearer(ROOT))
-        again = estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT))
-        release.set()
-        finished = first.result(timeout=60)
+        running = pool.submit(lambda: estate.client.delete(door, params={"purge_bucket": "true"}, headers=estate.bearer(ROOT)))
+        assert before_the_purge.reached.wait(30), "the delete never reached its purge"
+        _execute(two_connections.url, _AGE_THE_WAREHOUSES_ATTEMPT)
+        before_the_purge.release.set()
+        assert in_the_purge.reached.wait(30), "the purge never deleted its first object"
+        second = estate.client.delete(door, headers=estate.bearer(ROOT))
+        in_the_purge.release.set()
+        first = running.result(timeout=60)
 
-    row = seeding.read_warehouse(two_connections.url, "acme-wh")
-    left = (row is not None and row.deleted_at is None, {held for held in estate.store.tuples() if held[2] == "warehouse:acme-wh"})
-    answers = (second.status_code, again.status_code, finished.status_code)
-    assert (answers, left) == ((200, 200, 200), (True, seeded)), (second.text, again.text, finished.text)
+    answers = (first.status_code, (second.status_code, second.json().get("code")))
+    assert (answers, seeding.read_warehouse(two_connections.url, "acme-wh")) == ((200, (409, 14)), None), (first.text, second.text)
+
+
+_WAREHOUSE_GRANT = ("/management/v1/warehouse/acme-wh/access/grant", "POST", {"user": "dex~erin", "relation": "reader"})
+_PROJECT_MEMBER = ("/management/v1/projects/acme/members", "PUT", {"user": "dex~erin", "relation": "member"})
+
+
+@pytest.mark.parametrize(
+    ("grant", "delete", "obj", "answered"),
+    [
+        pytest.param(_WAREHOUSE_GRANT, "/management/v1/warehouses/acme-wh", "warehouse:acme-wh", 200, id="a-warehouse-grant"),
+        pytest.param(
+            ("/management/v1/projects/acme/access/grant", "POST", {"user": "dex~erin", "relation": "describer"}),
+            "/management/v1/projects/acme",
+            "project:acme",
+            200,
+            id="a-project-grant",
+        ),
+        pytest.param(_PROJECT_MEMBER, "/management/v1/projects/acme", "project:acme", 200, id="a-project-member"),
+        # The grant's transaction ends under it before it writes, as a lost connection or the server's idle timeout ends
+        # one, so its hold is gone and the delete runs meanwhile: the grant fails, and takes back what it wrote. Its commit
+        # got no answer, which the database seam answers 500 (`CommitOutcomeUnknownError`).
+        pytest.param(_WAREHOUSE_GRANT, "/management/v1/warehouses/acme-wh", "warehouse:acme-wh", 500, id="a-warehouse-grant-whose-hold-was-lost"),
+        pytest.param(_PROJECT_MEMBER, "/management/v1/projects/acme", "project:acme", 500, id="a-project-member-whose-hold-was-lost"),
+    ],
+)
+def test_a_grant_written_while_its_object_is_deleted_outlives_nothing(  # noqa: PLR0913 — the fixtures and the case
+    estate: GovernedCatalog,
+    two_connections: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: tuple[str, str, dict[str, str]],
+    delete: str,
+    obj: str,
+    answered: int,
+) -> None:
+    if obj.startswith("warehouse:"):
+        body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
+        assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
+    reached, release = threading.Event(), threading.Event()
+    write = fga_writes.write_tuples
+
+    async def authorized_then_held(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the write's own arguments and answer
+        # The grant was authorized while its object stood; it writes once the test has sent the delete.
+        reached.set()
+        await asyncio.to_thread(release.wait, 30)
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(fga_writes, "write_tuples", authorized_then_held)
+    path, method, sent = grant
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        granting = pool.submit(lambda: estate.client.request(method, path, json=sent, headers=estate.bearer(ROOT)))
+        assert reached.wait(30), "the grant never reached its write"
+        if answered != 200:
+            assert end_open_transactions(two_connections) == 1, "the grant held no transaction open at its write"
+        deleting = pool.submit(lambda: estate.client.delete(delete, headers=estate.bearer(ROOT)))
+        until_waiting_on_a_lock(two_connections, 1, unless=deleting.done)
+        release.set()
+        granted, deleted = granting.result(timeout=60), deleting.result(timeout=60)
+
+    left = {held for held in estate.store.tuples() if obj in (held[0], held[2])}
+    assert ((granted.status_code, deleted.status_code), left) == ((answered, 200), set()), (granted.text, deleted.text)
+
+
+def _unanswered(_database: Database) -> None:
+    raise ConnectionError("the catalog's database did not answer")
+
+
+@pytest.mark.parametrize(
+    ("held_before", "read", "answered"),
+    [
+        # The hold's transaction changed nothing, so a grant whose project stands as it held it stands.
+        pytest.param(False, True, 200, id="a-grant-on-a-project-that-still-stands"),
+        # The project cannot be read, as when the outage that ended the hold lasts: the grant fails, and the tuple it found
+        # in the store before it wrote is another grant's, which stays.
+        pytest.param(True, False, 500, id="a-re-grant-whose-project-cannot-be-read"),
+    ],
+)
+def test_a_grant_whose_hold_ends_under_it_takes_back_only_what_it_wrote(
+    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, held_before: bool, read: bool, answered: int
+) -> None:
+    door, sent = "/management/v1/projects/acme/access/grant", {"user": "dex~erin", "relation": "describer"}
+    if held_before:
+        assert estate.client.post(door, json=sent, headers=estate.bearer(ROOT)).status_code == 200
+    reached, release = threading.Event(), threading.Event()
+    write = fga_writes.write_tuples
+
+    async def held_at_its_write(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the write's own arguments and answer
+        reached.set()
+        await asyncio.to_thread(release.wait, 30)
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(fga_writes, "write_tuples", held_at_its_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        granting = pool.submit(lambda: estate.client.post(door, json=sent, headers=estate.bearer(ROOT)))
+        assert reached.wait(30), "the grant never reached its write"
+        assert end_open_transactions(two_connections) == 1, "the grant held no transaction open at its write"
+        if not read:
+            monkeypatch.setattr(Database, "reading", _unanswered)
+        release.set()
+        granted = granting.result(timeout=60)
+
+    stands = ("user:dex~erin", "describer", "project:acme") in estate.store.tuples()
+    assert (granted.status_code, stands) == (answered, True), granted.text
 
 
 def test_a_project_made_again_while_its_delete_starts_leaves_no_grant_on_it(
@@ -255,11 +506,11 @@ def test_a_warehouse_brought_back_while_its_purge_runs_is_refused_and_keeps_noth
     reached, release = threading.Event(), threading.Event()
     purge = warehouses.purge_bucket
 
-    def held_at_the_purge(bucket: str, storage_options: StorageOptions) -> int:
+    def held_at_the_purge(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
         # The purge waits here, before the first byte goes, until the test has sent the create.
         reached.set()
         release.wait(30)
-        return purge(bucket, storage_options)
+        return purge(bucket, storage_options, before_each_delete=before_each_delete)
 
     monkeypatch.setattr(warehouses, "purge_bucket", held_at_the_purge)
     with ThreadPoolExecutor(max_workers=1) as pool:

@@ -99,7 +99,7 @@ def test_a_purge_deletes_every_object_and_then_the_bucket_and_counts_the_objects
     for key in held or []:
         client.put_object(Bucket="bkt-a", Key=key, Body=b"x")
 
-    purged = warehouses.purge_bucket("bkt-a", _WEST)
+    purged = warehouses.purge_bucket("bkt-a", _WEST, before_each_delete=lambda: None)
 
     assert (purged, [bucket["Name"] for bucket in client.list_buckets()["Buckets"]]) == (removed, [])
 

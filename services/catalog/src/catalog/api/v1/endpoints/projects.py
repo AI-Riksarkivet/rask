@@ -77,13 +77,14 @@ from catalog.schemas import (
     ProtectionResponse,
     SetProtectionRequest,
 )
-from catalog.services import granted_creates, object_labels, role_grants, roles, warehouses
+from catalog.services import delete_runs, granted_creates, object_labels, role_grants, roles, warehouses
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl, owe_control
 from catalog.services.registries import GIT, ListingKey, ProtectionChange
+from catalog.services.row_holds import DeleteRun
 from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
@@ -538,33 +539,38 @@ async def protect_project(database: Database, control: CatalogControl, project_i
     await control.send(owed)
 
 
-async def _start_delete(project_id: str, record: ProjectRecord, database: Database, *, token: CurrentToken, force: bool) -> None:
-    """Judge a delete's start, its protection and the project's emptiness, and record it on the project's row.
+async def _start_delete(record: ProjectRecord, database: Database, *, token: CurrentToken, force: bool) -> DeleteRun:
+    """Judge a delete's start, its protection and the project's emptiness, and record on the project's row the attempt
+    that runs it: the first of a delete, or a re-issue finishing one.
 
     The row is written before the warehouses are read, in one transaction: the write waits for every warehouse create
-    holding the project (``project_registry.hold_project``), so a warehouse such a create commits is found here, and once
-    the delete is recorded no create holds the project again. A refusal leaves the row as it was.
+    and every grant holding the project (``project_registry.hold_project``, ``row_holds``), so a warehouse such a create
+    commits is found here and a tuple such a grant writes is revoked with the rest, and once the delete is recorded no
+    create or grant holds the project again. A refusal leaves the row as it was.
 
     Raises:
         ProtectedContainerError: It is protected and ``force`` is false.
         ContainerHoldsError: Warehouses name it, a warehouse deleted with its bucket's bytes kept included, which the
             problem's ``holds`` names.
         TableNotFoundError: Its row went meanwhile.
-        ConcurrentModificationError: Its row changed since the delete read it, made again, protected or declared in git;
-            retry.
+        ConcurrentModificationError: Its row changed since the delete read it, made again, protected or declared in git,
+            or another delete of it runs (``delete_runs``); retry.
     """
+    project_id = record.id
     # Protection state and the warehouse listing below are both tenant DISCLOSURE, so they run only after
     # `project_to_delete` has proven the caller administers this tenant.
     hierarchy.require_not_protected(record.protected, kind="project", obj_id=project_id, force=force)
+    attempt = delete_runs.new_attempt()
     async with database.writing() as session, waiting_at_most(session, what=f"project {project_id!r}"):
         # Recorded before the first destructive step, so whichever step fails, the retry finds the delete and who started it.
-        if await project_registry.mark_deleting(session, record, by=caller_subject(token)) is None:
+        if await project_registry.mark_deleting(session, record, by=caller_subject(token), attempt=attempt) is None:
             if await project_registry.get_project_record(session, project_id) is None:
                 raise TableNotFoundError(f"project not found: {project_id}")
-            raise ConcurrentModificationError(f"project {project_id!r} changed while it was deleted; retry")
+            raise ConcurrentModificationError(f"project {project_id!r} changed while it was deleted, or another delete of it runs; retry")
         held = await warehouses.named_by(session, project_id)
         if held:
             raise _holds(project_id, held)
+    return DeleteRun(kind="project", object_id=project_id, attempt=attempt, database=database)
 
 
 def _holds(project_id: str, held: list[WarehouseRecord]) -> hierarchy.ContainerHoldsError:
@@ -610,9 +616,12 @@ async def delete_project(
 
     **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
     it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-    not reached, or the estate's owner finish it. Every later step is idempotent, and the protection and emptiness
-    were judged when the delete was recorded: from then on the project is absent to every other door
-    (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+    not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+    and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+    door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+
+    **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
+    another took over past its lease changes nothing more and answers 409.
 
     **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
@@ -642,6 +651,8 @@ async def delete_project(
     Raises:
         ProtectedContainerError: It is protected and ``force`` is false.
         ContainerHoldsError: Warehouses name it, which the problem's ``holds`` names.
+        ConcurrentModificationError: Another delete of it runs, or took this one over (:class:`AttemptTakenOverError`), or
+            its row changed since it was read; retry.
         ServiceUnavailableError: The catalog's database or the store did not answer, or OpenFGA could not revoke its
             tuples; a delete recorded by then is finished by a retry.
     """
@@ -654,89 +665,103 @@ async def delete_project(
     so = context.settings.storage_options()
     # Asked before the delete is recorded, so a deployment whose client is not wired refuses with nothing started.
     authz = decisions.wired(context.settings, context.client)
-    if not record.is_being_deleted:
-        await _start_delete(project_id, record, database, token=context.token, force=force)
-    # The caller who retired the tenant, in the two spellings `establish_project` names its author by: the subject the
-    # audit trail and the revoked tuples' writer name, and the actor its control events name; on a stack that verifies no
-    # caller, `anonymous` in both (`lakehouse.naming.ANONYMOUS`), never a service that did not act.
-    writer = caller_subject(context.token)
-    announced = actor_of(context.token)
-    obj = fga_ids.project_object(project_id)
-    retiring = _Retiring(project_id=project_id, settings=context.settings, so=so, database=database, authz=authz, writer=writer, announced=announced)
-    # Whom the revoke reaches is read and filed before it reaches them, so a failure after it still tells them ([[LH-576]]).
-    grants = announcing.grant_changes(
-        await fga_reads.read_object_tuples(authz, obj) if authz is not None else [], action="grant_revoked", actor=announced, reason="project_deleted"
-    )
-    deleted_event = CatalogControlEvent(action="project_deleted", object_type="project", object_id=obj, actor=announced)
-    deleted = Announcement(evidence=ProjectGone(project=project_id), message=ControlMessage(event=deleted_event))
-    async with announcer.announcing(door="delete_project", target=obj, announcements=[deleted, *grants.values()]) as filing:
-        removed: list[fga_writes.ClientTuple] = []
-        # Tuples FIRST, record second. A revoke that fails (OpenFGA outage → 503) leaves the tenant fully
-        # described and re-deletable; the opposite order would strand grants on a project no API can name any
-        # more — privilege that nothing in the product can see, let alone clear.
-        if authz is not None:
-            removed = await fga_writes.revoke_object_tuples(authz, obj, actor=writer, origin="lifecycle_delete")  # noqa: TID251
-        await _end_its_roles(retiring, announcer)
-        if authz is not None:
+    run = await _start_delete(record, database, token=context.token, force=force)
+    async with run.handed_back_on_failure():
+        # The caller who retired the tenant, in the two spellings `establish_project` names its author by: the subject the
+        # audit trail and the revoked tuples' writer name, and the actor its control events name; on a stack that verifies
+        # no caller, `anonymous` in both (`lakehouse.naming.ANONYMOUS`), never a service that did not act.
+        writer = caller_subject(context.token)
+        announced = actor_of(context.token)
+        obj = fga_ids.project_object(project_id)
+        retiring = _Retiring(project_id=project_id, settings=context.settings, so=so, run=run, authz=authz, writer=writer, announced=announced)
+        # Whom the revoke reaches is read and filed before it reaches them, so a failure after it still tells them ([[LH-576]]).
+        grants = announcing.grant_changes(
+            await fga_reads.read_object_tuples(authz, obj) if authz is not None else [], action="grant_revoked", actor=announced, reason="project_deleted"
+        )
+        deleted_event = CatalogControlEvent(action="project_deleted", object_type="project", object_id=obj, actor=announced)
+        deleted = Announcement(evidence=ProjectGone(project=project_id), message=ControlMessage(event=deleted_event))
+        async with announcer.announcing(door="delete_project", target=obj, announcements=[deleted, *grants.values()]) as filing:
+            removed = await _revoke_its_tuples(retiring)
+            await _end_its_roles(retiring, announcer)
             # A role's ending moves its project's `admin_revision` (`project_admins.withdraw`), bookkeeping no grant
             # reads and nobody is told of, so the project's tuples are revoked once more after its last role ended.
-            await fga_writes.revoke_object_tuples(authz, obj, actor=writer, origin="lifecycle_delete")  # noqa: TID251
-        # The revoke removes every tuple whose OBJECT is `project:<id>` (the admin/member grants), and each role's end every
-        # tuple on and naming that role, its `project` edge among them. Tuples where the project is the USER are otherwise
-        # `warehouse:X#project@project:<id>`: none can survive here, because the emptiness refusal above proves no warehouse
-        # names this project, and a warehouse's delete revokes its own tuples (that edge among them) before its row ends.
-        owed = await _end_its_records(retiring, owe=partial(filing.owe, announcement=deleted))
+            await _revoke_its_tuples(retiring)
+            # The revoke removes every tuple whose OBJECT is `project:<id>` (the admin/member grants), and each role's end every
+            # tuple on and naming that role, its `project` edge among them. Tuples where the project is the USER are otherwise
+            # `warehouse:X#project@project:<id>`: none can survive here, because the emptiness refusal above proves no warehouse
+            # names this project, and a warehouse's delete revokes its own tuples (that edge among them) before its row ends.
+            owed = await _end_its_records(retiring, owe=partial(filing.owe, announcement=deleted))
 
-        log.info("project_deleted", extra={"project": project_id, "tuples_revoked": len(removed), "forced": force})
-        if authz is not None:
-            # Mirrors create_project's grant audit, and only when the revoke really ran: an FGA-off stack must
-            # not fabricate a compliance record for a revocation that never happened. The revoke is
-            # subject-agnostic by design (it deletes EVERY tuple on the object), so the grantee is the wildcard
-            # and `removed` carries the magnitude.
-            audit(
-                AuditAction.ACCESS_REVOKE,
-                AuditOutcome.SUCCESS,
-                subject=writer,
-                resource=obj,
-                grantee="*",
-                relation="*",
-                removed=len(removed),
-                reason="project_deleted",
-            )
-        await filing.sent(owed)
-        # TELL EVERYONE WHO JUST LOST IT. `project_deleted` names the project and nobody in it, so the admins and members who
-        # can no longer see their own work would find out by hitting a 403, the failure `grant_revoked` exists to prevent.
-        # A structural edge names no person: `grant_changes` keeps a principal (`user:<principal>`) or a userset
-        # (`role:x#assignee`, which the lane expands), never a `project`/`parent`/`child` edge whose user is an object.
-        await filing.send_grant_changes(grants, removed, action="grant_revoked", actor=announced, reason="project_deleted")
+            log.info("project_deleted", extra={"project": project_id, "tuples_revoked": len(removed), "forced": force})
+            if authz is not None:
+                # Mirrors create_project's grant audit, and only when the revoke really ran: an FGA-off stack must
+                # not fabricate a compliance record for a revocation that never happened. The revoke is
+                # subject-agnostic by design (it deletes EVERY tuple on the object), so the grantee is the wildcard
+                # and `removed` carries the magnitude.
+                audit(
+                    AuditAction.ACCESS_REVOKE,
+                    AuditOutcome.SUCCESS,
+                    subject=writer,
+                    resource=obj,
+                    grantee="*",
+                    relation="*",
+                    removed=len(removed),
+                    reason="project_deleted",
+                )
+            await filing.sent(owed)
+            # TELL EVERYONE WHO JUST LOST IT. `project_deleted` names the project and nobody in it, so the admins and members who
+            # can no longer see their own work would find out by hitting a 403, the failure `grant_revoked` exists to prevent.
+            # A structural edge names no person: `grant_changes` keeps a principal (`user:<principal>`) or a userset
+            # (`role:x#assignee`, which the lane expands), never a `project`/`parent`/`child` edge whose user is an object.
+            await filing.send_grant_changes(grants, removed, action="grant_revoked", actor=announced, reason="project_deleted")
     answer = DeleteProjectResponse(project=project_id, tuples_revoked=len(removed))
     await converge.remember(200, answer)
     return answer
 
 
 class _Retiring(BaseModel):
-    """The project a delete retires, the store and the database its records are in, and who retires it, in both
-    spellings."""
+    """The project a delete retires, the store its records are in, the attempt running the delete on the database, and who
+    retires it, in both spellings."""
 
-    # `arbitrary_types_allowed` for `authz` and `database`: neither an OpenFgaClient nor a pool is a pydantic type.
+    # `arbitrary_types_allowed` for `authz`: an OpenFgaClient is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     project_id: str
     settings: CatalogStore
     so: StorageOptions
-    database: SkipValidation[Database]
+    run: DeleteRun
     # An OpenFGA client is opaque: what the door was handed is what it uses, a stand-in in a test included.
     authz: SkipValidation[OpenFgaClient | None]
     writer: str
     announced: str | None
 
+    @property
+    def database(self) -> Database:
+        """The catalog's database, which holds the project's row."""
+        return self.run.database
+
+
+async def _revoke_its_tuples(retiring: _Retiring) -> list[fga_writes.ClientTuple]:
+    """Revoke every tuple on the retiring project, while its attempt still runs the delete; the tuples revoked.
+
+    Tuples first, record last: a revoke that fails (an OpenFGA outage, 503) leaves the tenant fully described and
+    re-deletable, where the opposite order would strand grants on a project no door can name.
+    """
+    if retiring.authz is None:
+        return []
+    await retiring.run.require_running()
+    obj = fga_ids.project_object(retiring.project_id)
+    return await fga_writes.revoke_object_tuples(retiring.authz, obj, actor=retiring.writer, origin="lifecycle_delete")  # noqa: TID251
+
 
 async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
-    """End every role of the retiring project, each announced as its own delete door announces it."""
+    """End every role of the retiring project, each announced as its own delete door announces it, while its attempt still
+    runs the delete."""
     # Each role is ended as its own delete door ends it, with authorization off too, so no row outlives its project.
     async with retiring.database.reading() as session:
         standing = await roles.list_roles(session, retiring.project_id)
     for role in standing:
+        await retiring.run.require_running()
         ending = await announcing.role_ending(retiring.authz, role, actor=retiring.announced, reason="project_deleted")
         async with announcer.announcing(door="end_role", target=roles.role_object(role.id), announcements=ending.announcements()) as ending_filed:
             ended, owed = await role_grants.end_role(retiring.authz, role, database=retiring.database, actor=retiring.writer, owe=ending.owing(ending_filed))
@@ -744,15 +769,25 @@ async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
 
 
 async def _end_its_records(retiring: _Retiring, *, owe: Callable[[AsyncSession], Awaitable[OwedEvent | None]]) -> OwedEvent | None:
-    """End the retiring project's maintenance policy, label definitions and row, in that order; what ``owe`` wrote in the
-    transaction that deletes the row, so the project's end and its announcement commit together."""
+    """End the retiring project's maintenance policy, label definitions and row, in that order, while its attempt still
+    runs the delete; what ``owe`` wrote in the transaction that deletes the row, so the project's end and its announcement
+    commit together.
+
+    Raises:
+        AttemptTakenOverError: Another attempt runs the delete now, or ended it.
+    """
     # Its maintenance policy goes before its row ([[LH-562]]): a project created again under the id is another tenant,
-    # and a policy kept for the id would govern that tenant's buckets as soon as it named them.
+    # and a policy kept for the id would govern that tenant's buckets as soon as it named them. The policy's row is ended
+    # in the transaction whose update renews the attempt and locks the project's row, so a delete taken over ends none of a
+    # project made again since.
     async with retiring.database.writing() as session:
+        await retiring.run.require_running_in(session)
         await kept_policies.forget_policy(session, "project", retiring.project_id)
     # Its label definitions too, for the same reason (ADR 0211). No object of it carries one by now: every object
     # lay in a warehouse of it, and each ended its labels as it went.
+    await retiring.run.require_running()
     await run_in_threadpool(object_labels.end_definitions, retiring.settings.registry_root, retiring.so, retiring.project_id)
     async with retiring.database.writing() as session:
-        await project_registry.delete_project(session, retiring.project_id)
+        if not await project_registry.delete_project(session, retiring.project_id, retiring.run.attempt):
+            raise retiring.run.taken_over()
         return await owe(session)

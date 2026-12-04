@@ -421,7 +421,7 @@ def test_a_warehouse_declared_protected_refuses_its_delete(client: TestClient, t
     """The protection a create declares is the flag the delete door's guard reads (#123), so even a purging delete is
     refused 409 code 3, naming `force=true`, before anything irreversible: the warehouse stands and no byte is purged."""
     purged: list[str] = []
-    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
+    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
     s = _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     _mk_projects(client, "acme")
@@ -446,7 +446,7 @@ def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes
     warehouse is registered on it, the project that owns it is not deleted from under it, and only the same warehouse,
     its id, project and bucket, comes back on it. A delete that purges the bucket ends the warehouse, and another project
     may then register the bucket."""
-    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so: 0)
+    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: 0)
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "globex")
     assert client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"}).status_code == 200
@@ -472,7 +472,7 @@ def test_a_replayed_delete_answers_the_first_one_and_leaves_a_warehouse_register
     """A delete sent again under its `Idempotency-Key` is answered with the first one's response and deletes nothing: a
     warehouse registered under the id since is another warehouse, which the replay would otherwise purge."""
     purged: list[str] = []
-    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so: purged.append(bucket) or 0)
+    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme")
     keyed = {"Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f70"}
@@ -491,7 +491,8 @@ def test_a_purge_that_fails_is_finished_by_the_same_call_again(client: TestClien
     warehouse still standing, and the same call issued again purges the bucket and removes the warehouse."""
     purged: list[str] = []
 
-    def _a_store_that_fails_once(bucket: str, _so: object) -> int:
+    def _a_store_that_fails_once(bucket: str, _so: object, *, before_each_delete: Callable[[], None]) -> int:
+        before_each_delete()
         purged.append(bucket)
         if len(purged) == 1:
             raise OSError("the store did not answer the purge")

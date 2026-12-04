@@ -28,10 +28,11 @@ from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import ResolverDep
+from catalog.api.dependencies import DatabaseDep, ResolverDep
 from catalog.api.security import actor_of
 from catalog.schemas import GRANTABLE, GrantRequest, Member, MemberList
 from catalog.services import project_admins
+from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -107,6 +108,7 @@ async def grant_member(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
 ) -> MemberList:
     """Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
 
@@ -123,7 +125,10 @@ async def grant_member(
     Raises:
         PermissionDeniedError: The caller may not grant the rung.
         InvalidInputError: The subject is a role another project owns.
-        ConcurrentModificationError: The project's administration changed under both of an ``admin`` grant's reads.
+        TableNotFoundError: The project went since the gate read it; nothing was granted.
+        ConcurrentModificationError: The project's administration changed under both of an ``admin`` grant's reads, or
+            the project's delete has started.
+        ServiceUnavailableError: OpenFGA did not answer; nothing was granted.
     """
     obj = fga_ids.project_object(project_id)
     await door_gates.require_relation(context, relation=f"can_grant_{payload.relation}", obj=obj)
@@ -142,11 +147,18 @@ async def grant_member(
     # row in someone's inbox for something that did not happen.
     told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token))
     async with announcer.announcing(door="member_grant", target=obj, announcements=[told]) as filing:
-        if payload.relation in ADMINISTRATIVE:
-            if not await project_admins.confer(wired, tup, actor=actor, origin="grant_api"):
-                return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
-        else:
-            await fga_writes.write_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
+        # Written while the grant holds the project's row, so no delete of the project ends it meanwhile (`row_holds`). A
+        # take-back revokes only the tuple this grant wrote, on a project no longer standing as held, so it needs no
+        # last-admin guard, and the `admin_revision` it moved is bookkeeping no grant reads.
+        conferred = True
+        granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
+        async with standing_while_granted(database, kind="project", object_id=project_id, granted=granted):
+            if payload.relation in ADMINISTRATIVE:
+                conferred = await project_admins.confer(wired, tup, actor=actor, origin="grant_api")
+            else:
+                await fga_writes.write_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
+        if not conferred:
+            return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
         existing = await fga_reads.read_object_tuples(wired, obj)
         audit(AuditAction.PROJECT_MEMBER_GRANT, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
         await filing.send(told)

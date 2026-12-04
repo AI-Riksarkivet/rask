@@ -26,6 +26,7 @@ from contextlib import aclosing, suppress
 from functools import partial
 from typing import Annotated, Final
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -73,12 +74,14 @@ from catalog.schemas import (
     WarehouseListing,
     WarehouseResponse,
 )
-from catalog.services import granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
+from catalog.services import delete_runs, granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded
 from catalog.services.events_owed import OwedEvent
+from catalog.services.governed_object import GovernedObject
 from catalog.services.owed_control import CatalogControl, owe_control
 from catalog.services.registries import ListingKey, ProtectionChange
+from catalog.services.row_holds import AttemptTakenOverError, DeleteRun
 from catalog.services.row_locks import waiting_at_most
 from catalog.services.vend_probe import (
     CAS_CHECK,
@@ -888,42 +891,43 @@ async def delete_warehouse(
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
     plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, database=database, so=so)
-    await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
+    run = await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
     ns_conn = plan.ns_conn
-    delete = _WarehouseDelete(
-        warehouse_id=warehouse_id,
-        project=record.project,
-        bucket=record.bucket,
-        purge_bucket=purge_bucket,
-        so=so,
-        database=database,
-        subtrees=plan.subtrees,
-        trashed=plan.trashed,
-    )
-    announced = await _what_the_delete_announces(delete, announcer=announcer, token=context.token, uuids=uuids)
-    async with announcer.announcing(
-        door="delete_warehouse", target=fga_ids.warehouse_object(warehouse_id), announcements=[*announced.detached.values(), announced.deleted]
-    ) as filing:
-        steps = _cascade_the_delete(delete, ns_conn, context=context, owe=partial(_owe_the_end, filing=filing, announced=announced))
-        landed, owed = await _run_the_cascade(steps, delete, announced=announced, filing=filing)
-
-        log.info(
-            "warehouse_deleted",
-            extra={
-                "warehouse": warehouse_id,
-                "project": delete.project,
-                "bucket": delete.bucket,
-                "namespaces_dropped": landed.namespaces_dropped,
-                "tables_removed": landed.tables_removed,
-                "trash_ended": landed.trash_ended,
-                "tuples_revoked": landed.revoked,
-                "bucket_purged": purge_bucket,
-                "objects_purged": landed.purged,
-                "forced": force,
-            },
+    async with run.handed_back_on_failure():
+        delete = _WarehouseDelete(
+            warehouse_id=warehouse_id,
+            project=record.project,
+            bucket=record.bucket,
+            purge_bucket=purge_bucket,
+            so=so,
+            run=run,
+            subtrees=plan.subtrees,
+            trashed=plan.trashed,
         )
-        # Owed with the row's ending, with what the delete dropped and purged, under the id the planned event was filed with.
-        await filing.sent(owed)
+        announced = await _what_the_delete_announces(delete, announcer=announcer, token=context.token, uuids=uuids)
+        async with announcer.announcing(
+            door="delete_warehouse", target=fga_ids.warehouse_object(warehouse_id), announcements=[*announced.detached.values(), announced.deleted]
+        ) as filing:
+            steps = _cascade_the_delete(delete, ns_conn, context=context, owe=partial(_owe_the_end, filing=filing, announced=announced))
+            landed, owed = await _run_the_cascade(steps, delete, announced=announced, filing=filing)
+
+            log.info(
+                "warehouse_deleted",
+                extra={
+                    "warehouse": warehouse_id,
+                    "project": delete.project,
+                    "bucket": delete.bucket,
+                    "namespaces_dropped": landed.namespaces_dropped,
+                    "tables_removed": landed.tables_removed,
+                    "trash_ended": landed.trash_ended,
+                    "tuples_revoked": landed.revoked,
+                    "bucket_purged": purge_bucket,
+                    "objects_purged": landed.purged,
+                    "forced": force,
+                },
+            )
+            # Owed with the row's ending, with what the delete dropped and purged, under the id the planned event was filed with.
+            await filing.sent(owed)
     answer = DeleteWarehouseResponse(
         id=warehouse_id,
         bucket=delete.bucket,
@@ -936,17 +940,21 @@ async def delete_warehouse(
     return answer
 
 
-async def _start_delete(database: Database, record: WarehouseRecord, *, by: str, purging: bool) -> None:
+async def _start_delete(database: Database, record: WarehouseRecord, *, by: str, purging: bool) -> DeleteRun:
     """Mark the warehouse ``record`` as being deleted by ``by`` before the delete's first destructive step, so no create
-    acts on it until the delete has ended it ([[LH-617]]); a re-issue keeps the first starter.
+    acts on it until the delete has ended it ([[LH-617]]), and name on the mark the attempt that runs it, so no other delete
+    runs beside it (``delete_runs``); a re-issue keeps the first starter.
 
     Raises:
         ConcurrentModificationError: The warehouse is no longer the one the delete read and judged (made again, ended by
-            another delete, protected, or declared in git since), or a create held its row past the wait; retry.
+            another delete, protected, or declared in git since), another delete of it runs, or a create or a grant held
+            its row past the wait; retry.
     """
+    attempt = delete_runs.new_attempt()
     async with database.writing() as session, waiting_at_most(session, what=f"warehouse {record.id!r}"):
-        if await warehouses.mark_deleting(session, record, by=by, purging=purging) is None:
-            raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted; retry")
+        if await warehouses.mark_deleting(session, record, by=by, purging=purging, attempt=attempt) is None:
+            raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted, or another delete of it runs; retry")
+    return DeleteRun(kind="warehouse", object_id=record.id, attempt=attempt, database=database)
 
 
 async def _to_delete(warehouse_id: str, context: AuthzContext, database: Database, *, purge_bucket: bool) -> WarehouseRecord:
@@ -995,6 +1003,10 @@ async def _run_the_cascade(
         if isinstance(exc, fga_writes.RevokeInterruptedError):
             # The object whose revoke the outage stopped lost these before it.
             landed = landed.added(_Landed(revoked=len(exc.removed)))
+        if isinstance(exc, AttemptTakenOverError):
+            # The attempt that runs the delete now finishes what this one landed; a re-issue would only meet it.
+            log.warning("warehouse_delete_taken_over", extra={"warehouse": delete.warehouse_id, "landed": landed.model_dump()})
+            raise
         if _a_refusal(exc) and not (landed.namespaces_dropped or landed.tables_removed or landed.trash_ended or landed.revoked):
             # A GUARD'S REFUSAL BEFORE ANY STEP LANDED is the answer, under its own code ([[LH-572]]): a guard refuses before
             # its step writes, so nothing is partial. A failure of the store or of OpenFGA is reported as partial even with
@@ -1023,19 +1035,24 @@ class _DeleteAsked(BaseModel):
 
 
 class _WarehouseDelete(BaseModel):
-    """A warehouse delete that passed every refusal, what it removes, and the database the rows its objects hold are in."""
+    """A warehouse delete that passed every refusal, what it removes, and the attempt running it on the database the rows
+    its objects hold are in."""
 
-    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+    model_config = ConfigDict(frozen=True)
 
     warehouse_id: str
     project: str
     bucket: str
     purge_bucket: bool
     so: StorageOptions
-    database: SkipValidation[Database]
+    run: DeleteRun
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
+
+    @property
+    def database(self) -> Database:
+        """The catalog's database, which holds the warehouse's row and its objects'."""
+        return self.run.database
 
 
 class _DeleteAnnouncements(BaseModel):
@@ -1214,12 +1231,14 @@ async def _cascade_the_delete(
     owed: OwedEvent | None = None
     try:
         async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
-            # A row no delete marks is no longer this one's: another delete ended it, and a create may stand there since.
-            if await warehouses.hold_for_ending(session, delete.warehouse_id):
-                await _require_nothing_dropped_since_the_plan(session, delete)
-                revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
-                await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id)
-                owed = await owe(session, so_far)
+            # A row this attempt no longer runs is not this delete's to end: another attempt took it over, or ended it and a
+            # create may stand there since.
+            if not await warehouses.hold_for_ending(session, delete.warehouse_id, delete.run.attempt):
+                raise delete.run.taken_over()
+            await _require_nothing_dropped_since_the_plan(session, delete)
+            revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
+            await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id, delete.run.attempt)
+            owed = await owe(session, so_far)
     except Exception:
         # A row whose ending failed after its grants went: the partial answer counts what the store lost.
         if revoked:
@@ -1249,6 +1268,8 @@ async def _require_nothing_dropped_since_the_plan(session: AsyncSession, delete:
 async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:
     """Remove everything the warehouse holds and its catalog row, and purge its bucket where asked, yielding each step as
     it lands: all a delete does before the warehouse's own grants and row end."""
+    # Every step that changes another store first asks whether this attempt still runs the delete (`delete_runs`), so an
+    # attempt taken over changes nothing more of a warehouse the one that took it over ended and a create made again.
     for entry in delete.trashed:
         async with aclosing(_end_trashed(entry, delete, context=context)) as ending:
             async for step in ending:
@@ -1258,17 +1279,21 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
             async for step in removing:
                 yield step
         # The warehouse's own row last, once every namespace beneath it is gone.
+        await delete.run.require_running()
         with suppress(NamespaceNotFoundError):
             await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=[delete.warehouse_id]))
     # A namespace an earlier attempt removed is named by nothing but this warehouse's `child` edge, so its subtree
     # is ended from there before the warehouse's own grants go.
     ended = {fga_ids.namespace_object(subtree.uuid) for subtree in delete.subtrees if subtree.uuid is not None}
     for orphan in await object_grants.orphaned_children(context, delete.database, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
-        async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=orphan, removed=[]):
-            yield _Step(landed=_Landed(revoked=count))
+        async with aclosing(_end_subtree_grants(delete, context=context, root_uuid=orphan, removed=[])) as ending:
+            async for step in ending:
+                yield step
 
     if delete.purge_bucket:
-        purged = await run_in_threadpool(warehouses.purge_bucket, delete.bucket, delete.so)
+        # Asked before each delete request of the purge, on the event loop the purge's thread was started from.
+        still_running = partial(from_thread.run, delete.run.require_running)
+        purged = await run_in_threadpool(partial(warehouses.purge_bucket, delete.bucket, delete.so, before_each_delete=still_running))
         yield _Step(landed=_Landed(purged=purged, bucket_purged=True))
 
 
@@ -1288,9 +1313,11 @@ async def _end_trashed(entry: TrashRecord, delete: _WarehouseDelete, *, context:
     trashed_uuid = entry.uuid
     if trashed_uuid is not None:
         obj = fga_ids.object_of(kind, trashed_uuid)
+        await delete.run.require_running()
         yield _Step(landed=_Landed(revoked=await object_grants.revoke_removed_object(context, obj)))
     else:
         log.warning("warehouse_cascade_trash_uuid_unread", extra={"warehouse": delete.warehouse_id, "kind": kind, "id": canonical})
+    await delete.run.require_running()
     await warehouse_removal.forget_trashed(context.settings, delete.database, entry, purge=delete.purge_bucket)
     yield _Step(landed=_Landed(trash_ended=[f"{kind}:{canonical}"]))
 
@@ -1306,6 +1333,7 @@ async def _remove_subtree(
         if item.kind != "table":
             continue
         # What the announcement names the table by, read while it still stands (ADR 0173 §10).
+        await delete.run.require_running()
         if await warehouse_removal.detach_table(
             ns_conn, context.settings, delete.database, segments=item.segments, purge=delete.purge_bucket, table_uuid=item.uuid
         ):
@@ -1313,6 +1341,7 @@ async def _remove_subtree(
             yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=tuple(item.segments))
     # The namespaces deepest first, then what each object held ended.
     for namespace in subtree.namespaces:
+        await delete.run.require_running()
         try:
             await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=namespace))
         except NamespaceNotFoundError:
@@ -1320,8 +1349,21 @@ async def _remove_subtree(
             # here would leave records and grants nobody can end, so the catalog's own records still go.
             log.warning("warehouse_cascade_namespace_absent", extra={"warehouse": delete.warehouse_id, "namespace": namespace})
         yield _Step(landed=_Landed(namespaces_dropped=[fga_ids.canonical_object_id(namespace)]))
-    async for count in object_grants.end_removed_subtree(context, database=delete.database, root_uuid=subtree.uuid, removed=removed):
-        yield _Step(landed=_Landed(revoked=count))
+    async with aclosing(_end_subtree_grants(delete, context=context, root_uuid=subtree.uuid, removed=removed)) as ending:
+        async for step in ending:
+            yield step
+
+
+async def _end_subtree_grants(
+    delete: _WarehouseDelete, *, context: AuthzContext, root_uuid: str | None, removed: list[GovernedObject]
+) -> AsyncGenerator[_Step]:
+    """End what each object of a removed subtree held (``object_grants.end_removed_subtree``), asking before each object
+    whether this attempt still runs the delete, since a subtree's objects are unbounded in number."""
+    await delete.run.require_running()
+    async with aclosing(object_grants.end_removed_subtree(context, database=delete.database, root_uuid=root_uuid, removed=removed)) as ending:
+        async for count in ending:
+            yield _Step(landed=_Landed(revoked=count))
+            await delete.run.require_running()
 
 
 def _partially_deleted(landed: _Landed, delete: _WarehouseDelete) -> PartiallyAppliedError:
