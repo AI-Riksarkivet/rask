@@ -252,6 +252,11 @@ class MaintenanceQueue(BaseSettings):
     #: A check's own bound, as `max_pass_seconds` is a pass's: past it the check is logged and counted, and at twice it its
     #: replica ends itself.
     orphan_check_max_seconds: int = Field(default=1800, ge=60, alias="MAINTENANCE_ORPHAN_CHECK_MAX_SECONDS")
+    #: The catalog's request deadline, rendered from the chart's one `catalog.requestDeadlineSeconds`: no door's write
+    #: outlives it. The drift report waits at most this long for the catalog's transactions open when it read the grant
+    #: census, and leaves a bucket younger than this to the next sweep, since its warehouse's create may still be writing
+    #: the row that claims it (:func:`maintenance.services.reconcile.load_sources`).
+    catalog_request_deadline_s: float = Field(default=300.0, gt=0, alias="MAINTENANCE_CATALOG_REQUEST_DEADLINE_S")
     #: The hourly audit's own bound. It reads one record per table (about 7 ms a table over moto, measured 2026-11-13),
     #: and an audit still running when the next fires holds the claim the two share, so its bound stays under the hour.
     audit_max_seconds: int = Field(default=1800, ge=60, alias="MAINTENANCE_AUDIT_MAX_SECONDS")

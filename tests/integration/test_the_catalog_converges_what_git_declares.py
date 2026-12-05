@@ -8,6 +8,7 @@ test's own) over an S3 store, the tick run on the app's own event loop as the ca
 
 import json
 import logging
+import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +27,7 @@ from catalog.services import warehouses
 from lakehouse.database import SCHEMA
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
+from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_of
 from tests.postgres_server import PostgresDatabase
@@ -40,6 +42,8 @@ MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
 WRITE, DELETE = AuditAction.ACCESS_TUPLE_WRITE, AuditAction.ACCESS_TUPLE_DELETE
 PROBLEM = "application/problem+json"
+#: How long a provisioning the test slows takes: three times the deadline it runs under.
+_PAST_THE_DEADLINE_S = 0.3
 
 
 class Estate:
@@ -230,6 +234,27 @@ def test_a_warehouse_whose_establish_failed_is_completed_by_the_next_tick_and_th
     made = estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=estate.bearer("alice"))
     assert [(tick.converged, tick.failed) for tick in ticks] == [(["project:acme"], ["warehouse:acme"]), (["warehouse:acme"], []), ([], [])]
     assert (made.status_code, (estate.record("acme") or {}).get("managed_by")) == (200, "git"), made.text
+
+
+def test_a_declared_warehouse_whose_create_outlives_the_request_deadline_writes_no_row(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The converge's create is held to a door's deadline: its row's commit is refused once the deadline has passed since
+    the create began, so a bucket older than the deadline is claimed by a committed row or by none, which the drift report
+    relies on to judge every bucket older than the deadline."""
+    provision = warehouses.provision_bucket
+
+    def provisioned_past_the_deadline(bucket: str, storage_options: StorageOptions) -> None:
+        time.sleep(_PAST_THE_DEADLINE_S)
+        provision(bucket, storage_options)
+
+    monkeypatch.setattr(warehouses, "provision_bucket", provisioned_past_the_deadline)
+    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")])
+    app = app_of(estate.client)
+    assert estate.client.portal is not None, "the converge ticks inside the app's lifespan"
+    hurried = app.state.settings.model_copy(update={"request_deadline_seconds": _PAST_THE_DEADLINE_S / 3})
+
+    tick = estate.client.portal.call(declaration_converge.tick, Tick(app, hurried))
+
+    assert (tick.failed, estate.record("acme")) == (["warehouse:acme"], None)
 
 
 def test_a_warehouse_git_declares_in_another_project_than_it_stands_in_is_left_as_it_is(estate: Estate) -> None:

@@ -10,12 +10,15 @@ REPORT ONLY is asserted MECHANICALLY, not by comment: :func:`test_a_full_run_lea
 snapshots the control root before and after a run and drives it with stores whose write paths raise.
 """
 
-import asyncio
 import hashlib
+import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, cast
+from typing import Any
+from uuid import uuid4
 
 import boto3
 import psycopg
@@ -37,6 +40,9 @@ from tests.postgres_server import PostgresDatabase
 
 
 _PRIMARY_BUCKET = "lance-catalog"
+
+#: When every bucket a case does not make mid-sweep was made: long before any create a sweep could overlap.
+_MADE_LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
 #: The estate's own warehouse: the first segment of every name its own root holds.
 ESTATE = "lance_catalog"
@@ -86,15 +92,18 @@ class _FakeS3:
     """The bucket-listing half of an S3 client. Every write verb raises: a report that touches object
     storage is a defect, and this makes it a FAILURE rather than a silent success."""
 
-    def __init__(self, buckets: list[str], *, error: Exception | None = None, truncated: bool = False) -> None:
+    def __init__(self, buckets: list[str], *, error: Exception | None = None, truncated: bool = False, made_now: frozenset[str] = frozenset()) -> None:
         self.buckets = buckets
         self.error = error
         self.truncated = truncated
+        self.made_now = made_now
 
     def list_buckets(self) -> dict[str, Any]:
         if self.error is not None:
             raise self.error
-        body: dict[str, Any] = {"Buckets": [{"Name": name} for name in self.buckets]}
+        body: dict[str, Any] = {
+            "Buckets": [{"Name": name, "CreationDate": datetime.now(UTC) if name in self.made_now else _MADE_LONG_AGO} for name in self.buckets]
+        }
         if self.truncated:
             body["ContinuationToken"] = "next-page"
         return body
@@ -346,11 +355,11 @@ def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp
     assert set(report.counts) == set(mod.CATEGORIES) - {"orphan_buckets", "unregistered_datasets", "absent_datasets"}
 
 
-def test_an_unreadable_trash_degrades_only_the_categories_that_read_it(stores: _Stores, tmp_path: Path) -> None:
-    """A table in the trash is in no catalog listing and keeps its grants for its undrop, so only the trash tells it
-    apart from a ghost ([[LH-516]]). With the trash unreadable (here maintenance's grant on its table revoked),
-    `ghost_tables` reports UNAVAILABLE beside `orphaned_trash` rather than naming the trash as ghosts for drift repair
-    to revoke."""
+def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores: _Stores, tmp_path: Path) -> None:
+    """A table's row, the trash among them, is what tells its grants apart from a ghost's ([[LH-516]], [[LH-524]]), and
+    what maps a table the manifest names to the uuid its grants are on. With the rows unreadable (here maintenance's grant
+    on their table revoked), `ghost_tables` and `ungoverned_tables` report UNAVAILABLE beside `orphaned_trash` rather than
+    naming every grant a ghost for drift repair to revoke, or every table ungoverned."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["table:wh-a$team_ns$dropped"] = [("user:alice", "owner")]
     with psycopg.connect(stores.database_url, autocommit=True) as superuser:
@@ -358,8 +367,8 @@ def test_an_unreadable_trash_degrades_only_the_categories_that_read_it(stores: _
 
     report = estate.run()
 
-    assert {u.category for u in report.unavailable} == {"ghost_tables", "orphaned_trash"}
-    assert all("registry:trash" in u.reason for u in report.unavailable)
+    assert {u.category for u in report.unavailable} == {"ghost_tables", "orphaned_trash", "ungoverned_tables"}
+    assert all("governed_objects" in u.reason for u in report.unavailable)
     assert (report.ghost_tables, "ghost_tables" in report.counts) == ([], False)
 
 
@@ -587,58 +596,201 @@ def test_a_category_with_a_door_still_gates(stores: _Stores, tmp_path: Path, mon
 
 
 # --------------------------------------------------------------------------- #
-# load_sources reads the independent stores concurrently (not one-at-a-time)
+# what the catalog's doors write while a sweep reads
 # --------------------------------------------------------------------------- #
 
+#: How long a create a case holds open waits for the report to wait for it before committing regardless: on a report
+#: that does not wait, the commit lands after the rows were read.
+_HOLD_SECONDS = 10.0
 
-def test_load_sources_reads_the_independent_stores_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The source reads that depend on nothing (FGA tuples, the registries, the bucket
-    listing) are independent IO, so they must run OVERLAPPED — the namespace scan alone waits, because
-    it consumes the warehouse records. Instrumenting each read's start/end proves the overlap: run
-    sequentially, exactly one read is in flight before the first one finishes; run concurrently, they
-    all start before any ends.
-    """
-    log: list[tuple[str, str]] = []
 
-    async def _instrument(name: str, ret: Any) -> Any:
-        log.append(("start", name))
-        # Two yields so the event loop can interleave every scheduled read before any resumes to end.
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        log.append(("end", name))
-        return ret
+class _MidSweep:
+    """What a case's doors leave open while the report runs, ended when the test ends."""
 
-    async def _fake_fga(_sources: Any, _client: Any) -> Any:
-        return await _instrument("fga", (None, None))
+    def __init__(self, estate: _Estate) -> None:
+        self.estate = estate
+        self.open: list[psycopg.Connection] = []
+        self.committers: list[threading.Thread] = []
+        #: Each create committed before the report was seen waiting, which stages no race at all.
+        self.committed_unwaited: list[str] = []
 
-    async def _fake_rows(source: str, _database: Any, _read: Any) -> Any:
-        return await _instrument(source, ([], None))
+    def project_being_created(self, project_id: str) -> psycopg.Connection:
+        """The project's row in a create's open transaction, whose grant the census reads, as `create_with_grants` writes
+        them: the row, then the grant, then the commit."""
+        connection = seeding.project_being_created(self.estate.stores.database_url, {"id": project_id, "created_by": "bob"})
+        self.open.append(connection)
+        self.estate.fga.tuples[f"project:{project_id}"] = [("user:bob", "admin")]
+        return connection
 
-    async def _fake_bucket(_sources: Any, _bucket_client: Any) -> Any:
-        return await _instrument("buckets", (None, None))
+    def commit_once_the_report_waits(self, connection: psycopg.Connection) -> None:
+        """Commit ``connection`` from a thread of its own once the report waits for it, or record that it never did.
 
-    def _fake_namespaces(*_a: Any, **_k: Any) -> Any:
-        return ({}, [])
+        The report's wait begins by taking a transaction id of its own, the first one after the census, and ends that
+        transaction at once: once the server has completed an id newer than this create's, the report is waiting on it.
+        """
+        open_id = int((connection.execute("SELECT pg_current_xact_id()::text::bigint").fetchone() or (0,))[0])
 
-    monkeypatch.setattr(mod, "_fga_source", _fake_fga)
-    monkeypatch.setattr(mod, "_registry_rows", _fake_rows)
-    monkeypatch.setattr(mod, "_bucket_source", _fake_bucket)
-    monkeypatch.setattr(mod, "_top_level_namespaces_across", _fake_namespaces)
+        def commit() -> None:
+            deadline = time.monotonic() + _HOLD_SECONDS
+            with psycopg.connect(self.estate.stores.database_url, autocommit=True) as watcher:
+                completed = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint"
+                while int((watcher.execute(completed).fetchone() or (0,))[0]) <= open_id + 1:
+                    if time.monotonic() > deadline:
+                        self.committed_unwaited.append(f"the create holding transaction {open_id}")
+                        break
+                    time.sleep(0.005)
+            connection.commit()
 
-    asyncio.run(
-        mod.load_sources(
-            grants=_FakeGrants().census,
-            database=cast(Any, object()),
-            control_root="file:///control",
-            namespace_root="file:///data",
-            storage_options=cast(Any, {}),
-            bucket_client=cast(Any, object()),
+        self.committers.append(threading.Thread(target=commit))
+        self.committers[-1].start()
+
+    def table_row(self, name: str, location: str) -> str:
+        """A table's row, which its create commits before it grants the table and before the manifest names it."""
+        table_uuid = str(uuid4())
+        seeding.put_table(self.estate.stores.database_url, table_uuid, name=name, location=location)
+        return table_uuid
+
+    def end(self) -> None:
+        for committer in self.committers:
+            committer.join()
+        for connection in self.open:
+            connection.close()
+
+
+def _a_project_whose_row_commits_after_its_grant_is_read(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    def census() -> fga_reads.GrantCensus:
+        sweep.commit_once_the_report_waits(sweep.project_being_created("late"))
+        return sweep.estate.fga.census()
+
+    return census
+
+
+def _a_create_that_outlives_the_wait(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    sweep.estate.settings = sweep.estate.settings.model_copy(update={"catalog_request_deadline_s": 0.3})
+
+    def census() -> fga_reads.GrantCensus:
+        sweep.project_being_created("late")
+        return sweep.estate.fga.census()
+
+    return census
+
+
+def _a_project_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    def census() -> fga_reads.GrantCensus:
+        counted = sweep.estate.fga.census()
+        seeding.put_project(sweep.estate.stores.database_url, {"id": "fresh", "created_by": "bob"})
+        return counted
+
+    return census
+
+
+def _a_table_granted_before_its_manifest_names_it(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    table_uuid = sweep.table_row("wh-a$team_ns$arriving", f"{sweep.estate.warehouse_root}/arriving")
+    sweep.estate.fga.tuples[f"table:{table_uuid}"] = [("user:bob", "owner")]
+    return sweep.estate.fga.census
+
+
+def _a_table_created_after_the_census(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    def census() -> fga_reads.GrantCensus:
+        counted = sweep.estate.fga.census()
+        made = sweep.estate.catalog(sweep.estate.warehouse_root).create_table(
+            CreateTableRequest(id=["wh-a", "team_ns", "fresh"]), encode_arrow_stream(pa.table({"a": pa.array([1])}))
         )
-    )
+        sweep.table_row("wh-a$team_ns$fresh", str(made.location))
+        return counted
 
-    starts_before_first_end = 0
-    for kind, _name in log:
-        if kind == "end":
-            break
-        starts_before_first_end += 1
-    assert starts_before_first_end >= 2, f"the independent source reads ran sequentially, not overlapped: {log}"
+    return census
+
+
+def _a_bucket_provisioned_before_its_warehouse_row(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET, sweep.estate.bucket, "bkt-provisioned"], made_now=frozenset({"bkt-provisioned"}))
+    return sweep.estate.fga.census
+
+
+def _a_warehouse_removed_after_its_root_was_read(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET])
+
+    def census() -> fga_reads.GrantCensus:
+        with psycopg.connect(sweep.estate.stores.database_url, autocommit=True) as superuser:
+            superuser.execute("DELETE FROM rask.warehouses WHERE id = 'wh-a'")
+        return sweep.estate.fga.census()
+
+    return census
+
+
+def _a_bucket_made_for_a_warehouse_whose_row_stands(sweep: _MidSweep) -> Callable[[], fga_reads.GrantCensus]:
+    sweep.estate.s3 = _FakeS3([_PRIMARY_BUCKET, sweep.estate.bucket], made_now=frozenset({sweep.estate.bucket}))
+    return sweep.estate.fga.census
+
+
+def _named(report: mod.ReconcileReport) -> dict[str, list[str]]:
+    """Every finding a case's write could be mistaken for, and the categories and sources the report could not judge."""
+    return {
+        "ghost_projects": [g.id for g in report.ghost_projects],
+        "unreferenced_projects": [p.id for p in report.unreferenced_projects],
+        "ghost_tables": [g.id for g in report.ghost_tables],
+        "ungoverned_tables": [t.table for t in report.ungoverned_tables],
+        "unreachable_namespaces": [n.namespace for n in report.unreachable_namespaces],
+        "orphan_buckets": [b.bucket for b in report.orphan_buckets],
+        "unavailable": sorted(u.category for u in report.unavailable),
+        "incomplete": sorted(s.source for s in report.incomplete),
+    }
+
+
+_NOTHING: dict[str, list[str]] = {
+    "ghost_projects": [],
+    "unreferenced_projects": [],
+    "ghost_tables": [],
+    "ungoverned_tables": [],
+    "unreachable_namespaces": [],
+    "orphan_buckets": [],
+    "unavailable": [],
+    "incomplete": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        pytest.param(_a_project_whose_row_commits_after_its_grant_is_read, _NOTHING, id="a-project-whose-row-commits-after-its-grant-is-read"),
+        pytest.param(_a_project_created_after_the_census, _NOTHING, id="a-project-created-after-the-census"),
+        pytest.param(_a_table_granted_before_its_manifest_names_it, _NOTHING, id="a-table-granted-before-its-manifest-names-it"),
+        pytest.param(_a_table_created_after_the_census, _NOTHING, id="a-table-created-after-the-census"),
+        pytest.param(_a_bucket_provisioned_before_its_warehouse_row, {**_NOTHING, "incomplete": ["storage:buckets"]}, id="a-bucket-provisioned-before-its-row"),
+        pytest.param(_a_bucket_made_for_a_warehouse_whose_row_stands, _NOTHING, id="a-young-bucket-its-row-claims"),
+        pytest.param(_a_warehouse_removed_after_its_root_was_read, _NOTHING, id="a-warehouse-removed-after-its-root-was-read"),
+        pytest.param(
+            _a_create_that_outlives_the_wait,
+            {
+                **_NOTHING,
+                "unavailable": [
+                    "ghost_projects",
+                    "ghost_tables",
+                    "ghost_warehouses",
+                    "orphan_buckets",
+                    "orphaned_trash",
+                    "ungoverned_tables",
+                    "unreferenced_projects",
+                ],
+            },
+            id="a-create-that-outlives-the-wait",
+        ),
+    ],
+)
+def test_a_record_written_during_a_sweep_is_never_treated_as_missing(
+    stage: Callable[[_MidSweep], Callable[[], fga_reads.GrantCensus]], expected: dict[str, list[str]], stores: _Stores, tmp_path: Path
+) -> None:
+    """Each case is a catalog door writing while the report reads, in the order the door writes. A project's or
+    warehouse's grant is written inside its row's transaction, so a census can count a grant whose row has not committed;
+    a table's row commits before its grant and its grant before its manifest names it; a warehouse's bucket is
+    provisioned before its row's transaction begins. None of them may read as a ghost, an unreferenced project, an
+    ungoverned table or an orphan bucket, and a create the report cannot wait out leaves the categories it would judge
+    unavailable, naming why, rather than judged against rows it may be missing."""
+    sweep = _MidSweep(_Estate(tmp_path, stores))
+    try:
+        census = stage(sweep)
+        report = sweep.estate.run(census)
+    finally:
+        sweep.end()
+
+    assert (_named(report), sweep.committed_unwaited) == (expected, [])

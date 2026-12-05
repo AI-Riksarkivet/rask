@@ -12,7 +12,7 @@ checks that they do:
   held three such projects), and it can hold none at all for one that exists. Maintenance holds no OpenFGA credential,
   since one could write any tuple ([[XC-084]]): it reads the store's grant census through the catalog
   (``GET /management/v1/grants/census``).
-* **The registries** — JSON records on the control root (``_projects/``, ``_warehouses/``) — say WHAT
+* **The registries** — the rows of the catalog's database (projects, warehouses, each table's row) — say WHAT
   EXISTS. Since Decision 1 this is the definition of existence.
 * **Object storage** holds the BYTES. A warehouse delete removes the record; the bucket survives unless
   someone explicitly asked to purge it, so a bucket can outlive the record that named it.
@@ -23,24 +23,22 @@ report. A drift report that 500s on one bad store tells you nothing about the ot
 anything capped silently — a truncated scan that reads as "all clear" is worse than no scan, so every
 page ceiling, unreadable record and paginated listing lands in :attr:`ReconcileReport.incomplete`.
 
-Why the registries are re-read here rather than imported from the catalog: maintenance has no catalog
-client BY DESIGN, and declaring one would put the whole catalog closure in the maintenance image, because
-`uv sync --package` installs a member's declared closure. This is the same catalog↔maintenance shape as
-:mod:`lakehouse.records.maintenance_policies` and :mod:`lakehouse.records.warehouse_records`:
-one service writes the records, another reads them straight off the bucket. The record layout is the
-shared contract, and the reader below is deliberately the *tolerant* half of it — a record it cannot
-parse is reported as an incomplete scan, never allowed to void a category.
+Why the registries are read here rather than asked of the catalog: maintenance reads them on a database role of its
+own, which may read them and write none of them (ADR 0230 §9), so the rows are the shared contract and the catalog's
+doors stay the only writers.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Final
 
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+from sqlalchemy import TextClause, text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import Database
@@ -445,18 +443,36 @@ def _top_level_namespaces_across(roots: list[str], storage_options: StorageOptio
     return sorted(found), unreadable
 
 
-def _list_bucket_names(client: Any) -> tuple[list[str], str | None]:
-    """Every bucket the credentials can see, sorted, plus a truncation reason when the listing paged.
+class _BucketListing(BaseModel):
+    """What one ListBuckets answered: the buckets made before ``settled_before``, the younger ones apart, and a truncation
+    reason when the listing paged."""
+
+    names: list[str]
+    young: list[str]
+    truncation: str | None
+
+
+def _list_bucket_names(client: Any, *, settled_before: datetime) -> _BucketListing:  # noqa: ANN401 — the S3 client, which boto3 builds dynamically
+    """Every bucket the credentials can see, sorted, those made at or after ``settled_before`` apart.
+
+    A warehouse's create provisions its bucket before its row's transaction begins, so a bucket younger than the catalog's
+    request deadline may be one whose create is still writing the row that claims it. A bucket the store dates no
+    creation of is judged, as S3 dates every one.
 
     S3 ListBuckets grew pagination; a page silently read as the whole estate would make every bucket
     past it look claimed, which is the direction that HIDES drift.
     """
     response = client.list_buckets()
-    names = sorted(str(b["Name"]) for b in (response.get("Buckets") or []) if b.get("Name"))
+    names: list[str] = []
+    young: list[str] = []
+    for bucket in response.get("Buckets") or []:
+        if not (name := bucket.get("Name")):
+            continue
+        made = bucket.get("CreationDate")
+        (young if isinstance(made, datetime) and made >= settled_before else names).append(str(name))
     truncated = response.get("ContinuationToken") or response.get("NextContinuationToken") or response.get("IsTruncated")
-    if truncated:
-        return names, f"ListBuckets returned a continuation cursor — these {len(names)} bucket(s) are ONE PAGE, not the estate"
-    return names, None
+    truncation = f"ListBuckets returned a continuation cursor — these {len(names) + len(young)} bucket(s) are ONE PAGE, not the estate" if truncated else None
+    return _BucketListing(names=sorted(names), young=sorted(young), truncation=truncation)
 
 
 # --------------------------------------------------------------------------- #
@@ -464,14 +480,13 @@ def _list_bucket_names(client: Any) -> tuple[list[str], str | None]:
 # --------------------------------------------------------------------------- #
 
 
-def _ghosts(kind: str, tuple_counts: Mapping[str, int], *, record_ids: set[str], exclude: set[str] | None = None) -> list[GhostObject]:
-    """FGA objects of ``kind`` holding tuples that no registry record names, but those ``exclude`` names. The objects a
+def _ghosts(kind: str, tuple_counts: Mapping[str, int], *, record_ids: set[str]) -> list[GhostObject]:
+    """FGA objects of ``kind`` holding tuples that no registry record names. The objects a
     deployment keeps for itself are not in the census, which the catalog reads without them."""
-    left_out = exclude or set()
     return [
         GhostObject(kind=kind, id=obj_id, fga_object=f"{kind}:{obj_id}", tuples=count)
         for obj_id, count in sorted(tuple_counts.items())
-        if obj_id not in record_ids and obj_id not in left_out
+        if obj_id not in record_ids
     ]
 
 
@@ -628,6 +643,16 @@ class Sources(BaseModel):
     tuples_error: str | None = None
     project_records: list[ProjectRecord] | None = None
     project_records_error: str | None = None
+    #: The projects whose rows had committed before the grant census was read: a project whose census holds no grant is
+    #: unreferenced only if its row had, since a create commits its row with its grant.
+    projects_before: set[str] | None = None
+    projects_before_error: str | None = None
+    #: The warehouses standing before the manifests were read, whose roots were scanned: a top-level namespace is
+    #: unreachable only against the warehouse its root served when it was read.
+    warehouses_scanned: list[WarehouseRecord] | None = None
+    warehouses_scanned_error: str | None = None
+    #: The buckets made within the catalog's request deadline, which a warehouse create may still be claiming.
+    young_buckets: list[str] = Field(default_factory=list)
     warehouse_records: list[WarehouseRecord] | None = None
     warehouse_records_error: str | None = None
     trash: list[TrashRecord] | None = None
@@ -639,10 +664,11 @@ class Sources(BaseModel):
     #: pairs rather than widening them: three call sites unpack `(table, root)`.
     table_locations: dict[str, tuple[str, str | None]] | None = None
     tables_error: str | None = None
-    #: Each table's uuid (ADR 0173 §6), read off its location's claim; a table whose claim records none is absent.
+    #: Each table's uuid (ADR 0173 §6), read off the row holding its location; a table no row holds is absent.
     table_uuids: dict[str, str] | None = None
-    #: The uuids of the tables and namespaces the trash keeps, whose grants stay for their undrop (#75).
-    trashed_uuids: set[str] | None = None
+    #: The uuid of every table's row, in the trash or not, mid-create or not: a table's grants are no ghost's while its row
+    #: stands, as the catalog's revoke judges them (`catalog.services.grant_reconcile.row_refusal`).
+    row_uuids: set[str] | None = None
     uuids_error: str | None = None
     buckets: list[str] | None = None
     buckets_error: str | None = None
@@ -708,90 +734,157 @@ async def _registry_rows[T](source: str, database: Database, read: Callable[[Asy
     return await _read_async(source, rows())
 
 
-async def _bucket_source(sources: Sources, bucket_client: Any) -> tuple[list[str] | None, str | None]:
-    """The bucket listing, folding its pagination note into ``sources.incomplete``."""
+async def _bucket_source(sources: Sources, bucket_client: Any, *, settle_seconds: float) -> tuple[list[str] | None, str | None]:  # noqa: ANN401 — the S3 client
+    """The bucket listing, folding its pagination note into ``sources.incomplete``; the buckets too young to judge are kept
+    apart in ``sources.young_buckets``."""
     if bucket_client is None:
         return None, "no S3 client is wired into this process, so bucket residue cannot be checked"
-    listing, error = await _read_blocking("storage:buckets", _list_bucket_names, bucket_client)
+    settled_before = datetime.now(UTC) - timedelta(seconds=settle_seconds)
+    listing, error = await _read_blocking("storage:buckets", _list_bucket_names, bucket_client, settled_before=settled_before)
     if listing is None:
         return None, error
-    names, truncation = listing
-    if truncation:
-        sources.incomplete.append(IncompleteScan(source="storage:buckets", reason=truncation))
-    return names, None
+    if listing.truncation:
+        sources.incomplete.append(IncompleteScan(source="storage:buckets", reason=listing.truncation))
+    sources.young_buckets = listing.young
+    return listing.names, None
+
+
+#: The sweep's horizon: a transaction id of its own, which the server gives above every id it gave before. A snapshot's
+#: ``xmax`` is no such bound: a transaction open with the newest id sits at it, not among the snapshot's open ones
+#: (measured on the development Postgres 2026-12-05: ``758:758:`` while 758 held an insert open).
+_HORIZON: Final = text("SELECT pg_current_xact_id()::text::bigint")
+#: The oldest transaction still open on the server, or the next id to complete when none is.
+_OLDEST_OPEN: Final = text("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint")
+#: The longest pause between two looks at the oldest open transaction.
+_SETTLE_PAUSE_CAP_SECONDS: Final = 1.0
+
+
+async def _snapshot_bound(database: Database, statement: TextClause) -> int:
+    """One bound of the server's current snapshot, read in a transaction of its own."""
+    async with database.reading() as session:
+        return int((await (await session.connection()).execute(statement)).scalar_one())
+
+
+async def _settled(database: Database, *, within: float) -> str | None:
+    """``None`` once every transaction open on the server when it was called has ended, else why not.
+
+    A project's or warehouse's grant is written inside the transaction that writes its row, so a census read while such
+    a create runs counts a grant whose row has not committed. Every such transaction wrote its row before its grant, so
+    it holds an id below the horizon taken here; once the oldest open transaction is past it, each has committed or rolled
+    back and its row reads as it ended. No door's write outlives ``within``, the catalog's request deadline, so a
+    transaction open longer is not a create the sweep can wait out; the snapshot spans the server, whose other databases'
+    transactions count too, which the bound also covers.
+    """
+    try:
+        horizon = await _snapshot_bound(database, _HORIZON)
+        deadline = monotonic() + within
+        pause = 0.05
+        while await _snapshot_bound(database, _OLDEST_OPEN) <= horizon:
+            if (left := deadline - monotonic()) <= 0:
+                return (
+                    f"registry:cutoff: a transaction open on the catalog's database when the grant census was read was still open "
+                    f"{within:g} s later, so the rows it may write could not be read as they end"
+                )
+            await asyncio.sleep(min(pause, left))
+            pause = min(pause * 2, _SETTLE_PAUSE_CAP_SECONDS)
+    except Exception as exc:
+        log.warning("reconcile_source_unavailable", extra={"source": "registry:cutoff", "error": str(exc)}, exc_info=exc)
+        return _reason("registry:cutoff", exc)
+    return None
+
+
+async def _scan_manifests(sources: Sources, *, roots: list[str], storage_options: StorageOptions) -> None:
+    """Read every root's ``__manifest`` for its top-level namespaces and its tables, into ``sources``."""
+    scanned, sources.namespaces_error = await _read_blocking("catalog:namespaces", _top_level_namespaces_across, roots, storage_options)
+    if scanned is not None:
+        sources.namespaces, unreadable_roots = scanned
+        sources.incomplete.extend(IncompleteScan(source=f"catalog:namespaces:{root}", reason=reason) for root, reason in unreadable_roots)
+    # THE SAME ROOTS, read for their TABLE rows. One more pass over a manifest the scan above already opened is
+    # affordable, and the alternative — deriving tables from the namespace scan — cannot work: that one trims every
+    # id to its leading segment.
+    scanned_tables, sources.tables_error = await _read_blocking("catalog:tables", _tables_across, roots, storage_options)
+    if scanned_tables is not None:
+        sources.tables, unreadable_table_roots, sources.table_locations = scanned_tables
+        sources.incomplete.extend(IncompleteScan(source=f"catalog:tables:{root}", reason=reason) for root, reason in unreadable_table_roots)
 
 
 async def load_sources(
     *,
     grants: GrantCensusReader | None,
     database: Database,
-    control_root: str,
     namespace_root: str,
     storage_options: StorageOptions,
-    bucket_client: Any,
+    bucket_client: Any,  # noqa: ANN401 — the S3 client, which boto3 builds dynamically
+    settle_seconds: float,
 ) -> Sources:
-    """Read every source. Nothing here raises.
+    """Read every source, in the order the catalog's doors write, so a record written during the sweep is never treated
+    as missing. Nothing here raises.
 
-    The reads that depend on nothing — FGA tuples, the three registries, the bucket listing — run
-    CONCURRENTLY; each is independent IO into a different store, so serialising them only sums their
-    latencies. The namespace scan is the one dependent read (it consumes the warehouse records to reach
-    every registered root, diff2 F3.3), so it awaits after the gather rather than joining it.
+    1. **The projects and warehouses standing before the evidence.** A project is unreferenced only if its row had
+       committed before the census was read; the warehouses name every root the manifests are read on.
+    2. **The manifests.** A table's row and its grant are written before a manifest names it, so a table the manifests
+       name has a grant the census, read after, counts.
+    3. **The evidence: the grant census and the bucket listing**, together. A bucket younger than ``settle_seconds``, the
+       catalog's request deadline, is left to the next sweep (:func:`_list_bucket_names`).
+    4. **The cutoff** (:func:`_settled`): every transaction open when the census was read has ended, so a grant counted in
+       it whose row's transaction was open reads with its row.
+    5. **The rows the evidence is subtracted from**: projects, warehouses, the trash and every table's row, together.
+       Past the cutoff's bound they are not read, and the categories subtracted from them are unavailable.
     """
     sources = Sources()
-    (
-        (sources.tuples, sources.tuples_error),
-        (sources.project_records, sources.project_records_error),
-        (sources.warehouse_records, sources.warehouse_records_error),
-        (sources.buckets, sources.buckets_error),
-        (sources.trash, sources.trash_error),
-    ) = await asyncio.gather(
-        _fga_source(sources, grants),
+    (before, sources.projects_before_error), (sources.warehouses_scanned, sources.warehouses_scanned_error) = await asyncio.gather(
         _registry_rows("registry:projects", database, standing_projects),
         _registry_rows("registry:warehouses", database, standing_warehouses),
-        _bucket_source(sources, bucket_client),
-        _registry_rows("registry:trash", database, trash.every),
     )
-    # EVERY root, not just the shared one (diff2 F3.3). Reuses the warehouse registry loaded above rather
-    # than reading it again — two reads would be two answers, and the second could disagree with the one
-    # `orphan_buckets` is computed from.
-    warehouse_roots = sorted({record.root_uri for record in sources.warehouse_records or []})
-    namespace_roots = [namespace_root, *(r for r in warehouse_roots if r != namespace_root)]
-    scanned, sources.namespaces_error = await _read_blocking("catalog:namespaces", _top_level_namespaces_across, namespace_roots, storage_options)
-    if scanned is not None:
-        sources.namespaces, unreadable_roots = scanned
-        sources.incomplete.extend(IncompleteScan(source=f"catalog:namespaces:{root}", reason=reason) for root, reason in unreadable_roots)
-    # THE SAME ROOTS, read for their TABLE rows. One more pass over a manifest the scan above already
-    # opened is affordable, and the alternative — deriving tables from the namespace scan — cannot work:
-    # that one trims every id to its leading segment.
-    scanned_tables, sources.tables_error = await _read_blocking("catalog:tables", _tables_across, namespace_roots, storage_options)
-    if scanned_tables is not None:
-        sources.tables, unreadable_table_roots, sources.table_locations = scanned_tables
-        sources.incomplete.extend(IncompleteScan(source=f"catalog:tables:{root}", reason=reason) for root, reason in unreadable_table_roots)
-    if sources.table_locations is not None and sources.trash is not None:
-        rows, sources.uuids_error = await _registry_rows("rows:uuids", database, table_rows.every_table)
-        if rows is not None:
-            sources.table_uuids, sources.trashed_uuids = _uuids_of(sources.table_locations, sources.trash, rows)
+    sources.projects_before = None if before is None else {record.id for record in before}
+    if sources.warehouses_scanned is None:
+        sources.namespaces_error = sources.tables_error = sources.warehouses_scanned_error
+    else:
+        # EVERY root, not just the shared one (diff2 F3.3).
+        warehouse_roots = sorted({record.root_uri for record in sources.warehouses_scanned})
+        await _scan_manifests(sources, roots=[namespace_root, *(r for r in warehouse_roots if r != namespace_root)], storage_options=storage_options)
+    (sources.tuples, sources.tuples_error), (sources.buckets, sources.buckets_error) = await asyncio.gather(
+        _fga_source(sources, grants), _bucket_source(sources, bucket_client, settle_seconds=settle_seconds)
+    )
+    if (unsettled := await _settled(database, within=settle_seconds)) is not None:
+        sources.project_records_error = sources.warehouse_records_error = sources.trash_error = sources.uuids_error = unsettled
+        return sources
+    (
+        (sources.project_records, sources.project_records_error),
+        (sources.warehouse_records, sources.warehouse_records_error),
+        (sources.trash, sources.trash_error),
+        (rows, sources.uuids_error),
+    ) = await asyncio.gather(
+        _registry_rows("registry:projects", database, standing_projects),
+        _registry_rows("registry:warehouses", database, standing_warehouses),
+        _registry_rows("registry:trash", database, trash.every),
+        _registry_rows("rows:tables", database, table_rows.every_table),
+    )
+    if rows is not None:
+        sources.row_uuids = {row.uuid for row in rows}
+        if sources.table_locations is not None:
+            sources.table_uuids = _uuids_of(sources.table_locations, rows)
+    claimed = {record.bucket for record in sources.warehouse_records or []}
+    if unclaimed := [bucket for bucket in sources.young_buckets if bucket not in claimed]:
+        reason = f"made within the catalog's request deadline and claimed by no warehouse yet, so a create may still be writing the row that claims them; the next sweep judges them: {', '.join(unclaimed)}"
+        sources.incomplete.append(IncompleteScan(source="storage:buckets", reason=reason))
     return sources
 
 
-def _uuids_of(
-    registered: dict[str, tuple[str, str | None]], trash_records: list[TrashRecord], rows: list[table_rows.TableRow]
-) -> tuple[dict[str, str], set[str]]:
-    """Each live table's uuid, read off the row holding its location, and every trashed object's uuid ([[LH-524]]).
+def _uuids_of(registered: dict[str, tuple[str, str | None]], rows: list[table_rows.TableRow]) -> dict[str, str]:
+    """Each live table's uuid, read off the row holding its location ([[LH-524]]).
 
     The objects OpenFGA holds a table's grants on are keyed by these, so they are what the store's objects are compared
-    with: a table the manifest names is the uuid of the row holding its location, and a trashed one is the uuid its record
-    keeps.
+    with: a table the manifest names is the uuid of the row holding its location.
     """
     # By the location, whichever name the row holds: a rename landing mid-scan hands the row to the table's new name, and
-    # the table is still the uuid's, so reading it as gone would have drift repair revoke a live table's grants.
+    # the table is still the uuid's.
     by_path = {row.path: row.uuid for row in rows}
     live: dict[str, str] = {}
     for table, (root, location) in registered.items():
         if location and (uuid := by_path.get(table_rows.claimed_path(_resolved(root, location)))) is not None:
             live[table] = uuid
-    trashed = {uuid for record in trash_records if (uuid := record.uuid) is not None}
-    return live, trashed
+    return live
 
 
 def _by_type(sources: Sources, object_type: str) -> dict[str, int]:
@@ -847,7 +940,8 @@ def build_report(
 ) -> ReconcileReport:
     """Run every detector whose inputs are present; record the rest as unavailable or skipped.
 
-    ``served`` is the warehouse each scanned root serves (:func:`served_by_root`), read off the same registry snapshot.
+    ``served`` is the warehouse each scanned root serves (:func:`served_by_root`), read off the warehouses whose roots were
+    scanned (``sources.warehouses_scanned``).
     """
     report = ReconcileReport(checked_at=datetime.now(UTC).isoformat(), incomplete=list(sources.incomplete))
     project_ids = {record.id for record in sources.project_records or []}
@@ -873,36 +967,30 @@ def build_report(
     report.unreferenced_projects = _run_category(
         report,
         "unreferenced_projects",
-        inputs=tuples_and_projects,
-        detect=lambda: _unreferenced_projects(project_ids, _by_type(sources, "project")),
+        # The rows before the census join the guard: a project is unreferenced only if its row stood before the census
+        # was read and still stands, since a create commits its row with its grant (:func:`load_sources`).
+        inputs=(*tuples_and_projects, sources.projects_before_error),
+        detect=lambda: _unreferenced_projects(project_ids & (sources.projects_before or set()), _by_type(sources, "project")),
     )
 
-    # `warehouse_records_error` joins the guard: that registry is what ENUMERATES the roots to scan and
-    # names the warehouses each serves, so without it every registered warehouse's own row would read as
-    # unreachable on a root the scan never reached.
+    # The warehouses read before the scan join the guard: they ENUMERATE the roots scanned and name the warehouse each
+    # serves, so a warehouse that ends after its root was read is judged as it stood when its manifest was read.
     report.unreachable_namespaces = _run_category(
         report,
         "unreachable_namespaces",
-        inputs=(sources.namespaces_error, sources.warehouse_records_error),
+        inputs=(sources.namespaces_error, sources.warehouses_scanned_error),
         detect=lambda: _unreachable_namespaces(sources.namespaces or [], served),
     )
 
     report.ghost_tables = _run_category(
         report,
         "ghost_tables",
-        # THE SAME TWO INPUTS as its inverse, and for the same reason: without the tuple scan every
-        # table reads as ghostly, turning an OpenFGA outage into a report naming the whole estate.
-        # The trash index joins them ([[LH-516]]): without it every table in the trash reads as a ghost,
-        # and drift repair revokes the grants its owner's undrop needs.
-        # The claims join them too: a table is the uuid its claim records ([[LH-524]]), and without them every table
-        # reads as a ghost.
-        inputs=(sources.tables_error, sources.tuples_error, sources.trash_error, sources.uuids_error),
-        detect=lambda: _ghosts(
-            "table",
-            _by_type(sources, "table"),
-            record_ids=set((sources.table_uuids or {}).values()),
-            exclude=sources.trashed_uuids or set(),
-        ),
+        # A table is the uuid of its row ([[LH-524]]), which stands from the door that brings the table into being, before
+        # its grant is written and a manifest names it, until its trash is purged ([[LH-516]]): a grant on a uuid no row
+        # holds is a ghost's, as the catalog's revoke judges it. Without the tuple scan every table reads as ghostly, and
+        # without the rows every grant does.
+        inputs=(sources.tuples_error, sources.uuids_error),
+        detect=lambda: _ghosts("table", _by_type(sources, "table"), record_ids=sources.row_uuids or set()),
     )
     report.ungoverned_tables = _run_category(
         report,
@@ -1179,10 +1267,10 @@ async def _compare_stores(
         sources = await load_sources(
             grants=grants,
             database=database,
-            control_root=resolved_control_root,
             namespace_root=resolved_namespace_root,
             storage_options=storage_options,
             bucket_client=bucket_client,
+            settle_seconds=settings.catalog_request_deadline_s,
         )
     finally:
         # The one read that uses the client is done; a client this run built is closed with it, its connections with it.
@@ -1190,7 +1278,7 @@ async def _compare_stores(
             own_client.close()
     report = build_report(
         sources,
-        served=served_by_root(sources.warehouse_records or [], namespace_root=resolved_namespace_root, estate_warehouse=settings.estate_warehouse),
+        served=served_by_root(sources.warehouses_scanned or [], namespace_root=resolved_namespace_root, estate_warehouse=settings.estate_warehouse),
         platform_buckets=platform,
     )
     return Reconciled(report=report, sources=sources)

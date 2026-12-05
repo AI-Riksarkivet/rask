@@ -122,6 +122,20 @@ def put_project(database_url: str, record: Mapping[str, Any]) -> None:
         _upsert(connection, "projects", {**_PROJECT_DEFAULTS, "created_at": datetime.now(UTC), **record})
 
 
+def project_being_created(database_url: str, record: Mapping[str, Any]) -> psycopg.Connection:
+    """A connection whose open transaction holds ``record`` as the project ``record["id"]``'s row, as a create's
+    transaction holds it while the project's grants are written; the caller commits it, or closes it to roll it back.
+
+    Raises:
+        ValueError: ``record`` names a field no project row holds.
+    """
+    if unknown := set(record) - {"id", "created_at", *_PROJECT_DEFAULTS}:
+        raise ValueError(f"no project row holds {sorted(unknown)}")
+    connection = psycopg.connect(database_url)
+    _upsert(connection, "projects", {**_PROJECT_DEFAULTS, "created_at": datetime.now(UTC), **record})
+    return connection
+
+
 def read_project(database_url: str, project_id: str) -> ProjectRecord | None:
     """The project ``project_id``'s row in the catalog's database at ``database_url``, a delete of it started or not, or
     ``None`` where none stands."""

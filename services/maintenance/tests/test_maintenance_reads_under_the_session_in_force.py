@@ -19,7 +19,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +58,8 @@ class Store(BaseModel):
     url: str
     swept: str
     orphan: str
+    #: When the store says the orphan bucket was made, as the drift report reads it off the listing.
+    orphan_made: datetime
     role_arn: str
     rig_key: str
 
@@ -83,9 +85,27 @@ def store() -> Iterator[Store]:
     iam.create_user(UserName=rig)
     iam.put_user_policy(UserName=rig, PolicyName="do-anything", PolicyDocument=json.dumps(DO_ANYTHING))
     rig_key = iam.create_access_key(UserName=rig)["AccessKey"]["AccessKeyId"]
+    orphan_made = next(bucket["CreationDate"] for bucket in s3.list_buckets()["Buckets"] if bucket["Name"] == orphan)
     with iam_enforced():
-        yield Store(url=url, swept=swept, orphan=orphan, role_arn=f"arn:aws:iam::123456789012:role/{role}", rig_key=rig_key)
+        yield Store(url=url, swept=swept, orphan=orphan, orphan_made=orphan_made, role_arn=f"arn:aws:iam::123456789012:role/{role}", rig_key=rig_key)
     server.stop()
+
+
+#: The request deadline the drift report's test runs under: the report leaves a bucket younger than it to the next sweep.
+_DEADLINE_S = 0.05
+#: How long the test waits at most for its orphan bucket to age past that deadline.
+_AGEING_BOUND_S = 5.0
+
+
+async def _aged_past(made: datetime, seconds: float) -> None:
+    """Return once a bucket the store dates ``made`` is older than ``seconds``.
+
+    Raises:
+        TimeoutError: It is not, `_AGEING_BOUND_S` later.
+    """
+    async with asyncio.timeout(_AGEING_BOUND_S):
+        while datetime.now(UTC) - made <= timedelta(seconds=seconds):
+            await asyncio.sleep(0.01)
 
 
 def _settings(store: Store, tmp_path: Path) -> MaintenanceSettings:
@@ -124,7 +144,10 @@ class _FollowUps:
 
 @pytest.mark.asyncio
 async def test_the_drift_report_lists_the_stores_buckets_under_the_services_session(store: Store, tmp_path: Path, opened_maintenance_pool: OpenedPool) -> None:
-    settings = _settings(store, tmp_path)
+    # The report leaves a bucket younger than the catalog's request deadline to the next sweep, so the orphan is judged
+    # once it is older than this one's.
+    settings = _settings(store, tmp_path).model_copy(update={"catalog_request_deadline_s": _DEADLINE_S})
+    await _aged_past(store.orphan_made, _DEADLINE_S)
     async with Supervisor() as loops:
         session = await start_store_session(settings.web_identity, session_name="maintenance", duration_seconds=settings.s3_session_seconds, loops=loops)
         assert session is not None, "a service projecting a token holds a session"

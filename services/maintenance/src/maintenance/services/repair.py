@@ -25,21 +25,16 @@ THE REFUSALS ARE NOT A BACKLOG THIS MODULE WILL GROW INTO. The storage tier is a
 work — it needs a listing, a floor and an age, and it can destroy something unrecoverable — so it is a
 separate pass with its own evidence, not a flag on this one.
 
-A REVOKE IS JUSTIFIED BY AN ABSENCE, SO A PARTIAL READ JUSTIFIES NOTHING. Every category here is
-derived by subtraction — a tuple whose id appears in no registry record — which is evidence only while
-the listing it was measured against was COMPLETE. `_run_category` refuses a category whose source
-reported an error, so an outage produces no findings; a partial read travels on a different channel
-and does not (`_tables_across` returns unreadable roots beside the rows it did get, filed as
-`IncompleteScan`, with `tables_error` still None). One transient manifest failure on one warehouse
-root would therefore classify every table under it as a ghost. `_SUBTRACTED_FROM` names the sources
-behind each category and the pass refuses that category — by name, with the partial source in the
-reason — when any of them was read in part. The check is PER CATEGORY: this estate carries a storage-tier
-`IncompleteScan` on most ticks, and none of those feed a revoke.
+A REVOKE IS JUSTIFIED BY AN ABSENCE, SO ONLY A WHOLE LISTING JUSTIFIES ONE. Every category here is derived by
+subtraction — a tuple whose id appears in no row — and each is subtracted from rows of the catalog's database (a
+project's, a warehouse's, a table's), which a read answers whole or not at all: `_run_category` refuses a category whose
+rows did not answer, so an outage produces no findings, and the report reads the rows after every transaction open
+when the census was read has ended (`reconcile.load_sources`), so a create in flight is no ghost. The catalog judges
+each object again against its rows before it revokes (`catalog.services.grant_reconcile.ghost_refusal`).
 
-THE TOMBSTONE SWEEP NEEDS NO SUCH GUARD, and the contrast is the reason this one does. That pass
-PROBES each location and refuses unless the bytes are provably gone, so its decision rests on a direct
-observation rather than on an absence from a listing. Here there is nothing to probe: an FGA object
-that does not exist cannot be asked whether it exists.
+THE TOMBSTONE SWEEP PROBES INSTEAD. That pass refuses unless the bytes are provably gone, so its decision rests on a
+direct observation rather than on an absence from a listing. Here there is nothing to probe: an FGA object that does not
+exist cannot be asked whether it exists.
 
 OFF AND DRY-RUN BY DEFAULT. `drift_repair_dry_run` defaults TRUE, which is stricter than the trash
 purge's default and deliberately so: the purge's targets are already-expired records on a maintained
@@ -70,36 +65,6 @@ log = logging.getLogger(__name__)
 #: than branched in code so the refusal list below can be derived as "everything else that was found",
 #: which is what keeps a NEW drift category from defaulting into being deletable.
 _REVOCABLE: tuple[str, ...] = ("ghost_projects", "ghost_warehouses", "ghost_tables")
-
-#: The SOURCE each repairable category's "it is gone" inference is subtracted from, keyed by category.
-#:
-#: A revoke is justified by an ABSENCE — a tuple whose id appears in no registry record — and an
-#: absence is only evidence when the listing it was measured against was complete. `_run_category`
-#: already refuses a category whose source reported an ERROR, so an outage yields no findings; a
-#: PARTIAL read travels on a different channel and does not. `_tables_across` returns its unreadable
-#: roots beside the rows it did get and `reconcile.load_sources` files them as
-#: `IncompleteScan(source="catalog:tables:<root>")` while `tables_error` stays None, so the category
-#: runs against a record set missing exactly those roots. One transient manifest failure would then
-#: classify every table under that warehouse as a ghost and strip its authorization.
-#:
-#: Matched as a PREFIX because the catalog sources are per-root (`catalog:tables:s3://acme-wh`) while
-#: the registry sources are not (`registry:projects`).
-#:
-#: `fga:tuples` is deliberately absent. A truncated tuple scan finds FEWER objects carrying tuples,
-#: so it under-reports ghosts — the safe direction, and guarding it would refuse work for a partial
-#: read that cannot produce a false positive.
-#:
-#: `ghost_tables` is subtracted from the trash index as well as the catalog's listing ([[LH-516]]): a table in the
-#: trash keeps its grants for its owner's undrop and only its trash record names it, so a record the scan skipped
-#: makes that table read as a ghost.
-_SUBTRACTED_FROM: Final[frozendict[str, tuple[str, ...]]] = frozendict(
-    {
-        "ghost_projects": ("registry:projects",),
-        "ghost_warehouses": ("registry:warehouses",),
-        "ghost_tables": ("catalog:tables", "registry:trash"),
-    }
-)
-
 
 #: Why each non-revocable category is refused. Phrased as what the finding IS, because the reason a
 #: pass must not delete it is a property of the object rather than of this module's scope.
@@ -146,19 +111,6 @@ def _refused(fga_object: str, reason: str) -> Refused:
     return Refused(kind=kind, id=obj_id, reason=reason)
 
 
-def _partial(report: ReconcileReport, category: str) -> str | None:
-    """The reason ``category``'s inference cannot be trusted this tick, or None.
-
-    Returns the SOURCE that was read partially rather than a boolean, because the refusal has to name
-    it: a tick that revoked nothing must be distinguishable from an estate with nothing to revoke.
-    """
-    prefixes = _SUBTRACTED_FROM.get(category)
-    if prefixes is None:
-        return None
-    hit = [scan for scan in report.incomplete or [] if scan.source.startswith(prefixes)]
-    return None if not hit else ", ".join(f"{scan.source} ({scan.reason})" for scan in hit)
-
-
 def plan_repair(report: ReconcileReport) -> tuple[list[RevokedObject], dict[str, str]]:
     """The objects whose tuples are revocable, and the categories refused with their reason.
 
@@ -171,13 +123,6 @@ def plan_repair(report: ReconcileReport) -> tuple[list[RevokedObject], dict[str,
     for category in _REVOCABLE:
         findings = getattr(report, category, []) or []
         if not findings:
-            continue
-        # PER CATEGORY, never per report. This estate's reconcile carries a storage-tier IncompleteScan
-        # on most ticks (`storage:<bucket>` depth limits), and none of those feed a revoke — stopping
-        # the whole pass on any incompleteness would refuse every tick for a reason that cannot produce
-        # a false ghost.
-        if (why := _partial(report, category)) is not None:
-            refused[category] = f"the listing this absence was measured against was read only in part — {why}"
             continue
         for finding in findings:
             planned.append(RevokedObject(fga_object=finding.fga_object, tuples=finding.tuples, justified_by=category))

@@ -1039,6 +1039,18 @@ governing their data. The project-scoped surface is the console's project page, 
   two share one claim (`queue_worker._claim_key`, `reconcile`), since each repairs the estate from a report of its own: they
   never run at once, and the scan fires off the hour so it rarely waits. Maintenance runs no fixed timer; the estate's
   eight are the catalog's (`catalog.services.timer_windows`, `catalog.api.timers`).
+- **A record written during a sweep is never treated as missing** (#874): `reconcile.load_sources` reads in the order the
+  doors write. The projects and warehouses come first (the warehouses name the roots scanned and judge
+  `unreachable_namespaces`), then the manifests, then the grant census and the bucket listing. Then it waits until every
+  transaction open on the server when the census was read has ended (`_settled`: its own xid as the horizon, since a
+  read-only snapshot's `xmax` does not cover an open transaction holding the newest id), bounded by the catalog's request
+  deadline (`MAINTENANCE_CATALOG_REQUEST_DEADLINE_S`, from `catalog.requestDeadlineSeconds`), and only then reads the rows
+  the evidence is subtracted from. Past the bound, the row-derived categories are unavailable. `ghost_tables` subtracts from
+  every table row's uuid (trashed and mid-create included), as the catalog's revoke judges (`grant_reconcile.row_refusal`);
+  `unreferenced_projects` counts only projects standing both before the census and after. A bucket younger than the
+  deadline and claimed by no row is left to the next sweep as an `incomplete` note, since a warehouse create provisions
+  its bucket before its row's transaction begins. That holds for the declaration converge too, whose create runs under
+  `request_commits.commits_within`, so a row commits within the deadline or not at all.
 - **OpenFGA rejects a bare-type Read.** `read_tuples(obj="project:")` with no user is HTTP 400
   (*"the object id and user cannot be empty"*), and the wrapper reports it as
   `ServiceUnavailableError` — so it presents as a permanent outage on a healthy server. To enumerate

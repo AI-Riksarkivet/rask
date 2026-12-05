@@ -67,6 +67,13 @@ same value (`lance.busConsumers`), so its replicas compete for each announcement
 for. The signature door settings (`lance.doorEnv`) render only with the lane on, because only then does the worker
 check an announcement's signature.
 
+## `- { name: MAINTENANCE_CATALOG_REQUEST_DEADLINE_S, value: {{ .Values.catalog.requestDeadlineSeconds | quote }} }`
+
+The catalog's own request deadline, from the one value that sets it, so the two cannot disagree. No door's write outlives
+it, which the drift report relies on twice: it waits at most this long for the catalog's transactions open when it read
+the grant census, and it leaves a bucket younger than this to the next sweep, since the warehouse create that
+provisioned it may still be writing the row that claims it.
+
 ## `- { name: MAINTENANCE_TRASH_PURGE_ENABLED, value: {{ hasKey .Values.maintenance "trashPurge" | ternary .Val...`
 
 #79 reclamation. OFF unless explicitly asked for: with it on, a drop past

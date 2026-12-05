@@ -44,6 +44,7 @@ from catalog.services.owed_control import CatalogControl
 from catalog.services.registries import GIT, ProtectionChange
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
+from lakehouse.process.request_commits import commits_within
 from lakehouse.records import warehouse_records
 from lakehouse.records.project_records import standing_projects
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus
@@ -160,16 +161,19 @@ class _Converger:
             )
             wanted = warehouse_doors.wanted_warehouse(self._settings, body)
             await hierarchy.require_project_exists(self._database, declared.project)
-            record = await warehouse_doors.establish_warehouse(
-                self._request,
-                AuthzContext(client=self._client, settings=self._settings, token=None),
-                body,
-                wanted=wanted,
-                database=self._database,
-                control=self._control,
-                vendor=self._vendor,
-                author=DECLARATION,
-            )
+            # Under the deadline a door's create meets: a bucket it provisions is claimed by a row whose commit began
+            # within the deadline, or by none, which the drift report relies on to leave only a young bucket unjudged.
+            with commits_within(self._settings.request_deadline_seconds):
+                record = await warehouse_doors.establish_warehouse(
+                    self._request,
+                    AuthzContext(client=self._client, settings=self._settings, token=None),
+                    body,
+                    wanted=wanted,
+                    database=self._database,
+                    control=self._control,
+                    vendor=self._vendor,
+                    author=DECLARATION,
+                )
             if record.managed_by != GIT:
                 async with self._database.writing() as session:
                     await warehouses.set_manager(session, declared.id, manager=GIT)

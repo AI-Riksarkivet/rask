@@ -19,6 +19,7 @@
 - { name: MAINTENANCE_CATALOG_SERVICE_IDENTITY, value: {{ include "lance.saSubject" (list $root "maintenance") | quote }} }
 {{- end }}
 - { name: MAINTENANCE_ARRIVAL_ENABLED, value: {{ $arrival | quote }} }
+- { name: MAINTENANCE_CATALOG_REQUEST_DEADLINE_S, value: {{ .Values.catalog.requestDeadlineSeconds | quote }} }
 {{- if $arrival }}
 - { name: RASK_LINEAGE_TOPIC, value: {{ .Values.pubsub.topic | quote }} }
 {{- with include "lance.doorEnv" (list $root false) }}{{ . | nindent 0 }}{{- end }}
