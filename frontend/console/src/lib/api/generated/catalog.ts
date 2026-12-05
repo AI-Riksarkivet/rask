@@ -644,29 +644,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/management/v1/idempotency-keys/reclaim": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reclaim Idempotency Keys
-         * @description Delete the `Idempotency-Key` records nothing has written for their lifetime, at most a thousand, oldest first.
-         *
-         *     A record a retry wrote again after the listing is kept for another lifetime. ``left`` counts the expired records
-         *     past this call's limit, for the caller to ask again.
-         */
-        post: operations["reclaim_idempotency_keys_management_v1_idempotency_keys_reclaim_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/management/v1/maintenance/due": {
         parameters: {
             query?: never;
@@ -7972,20 +7949,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * IdempotencyKeysReclaimResponse
-         * @description What one reclaim of expired `Idempotency-Key` records did ([[LH-576]]).
-         */
-        IdempotencyKeysReclaimResponse: {
-            /** Kept */
-            kept: number;
-            /** Left */
-            left: number;
-            /** Reclaimed */
-            reclaimed: number;
-            /** Unreadable */
-            unreadable: number;
-        };
-        /**
          * Identity
          * @description Identity information of a request.
          */
@@ -11944,58 +11907,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TenancyRebuildResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    reclaim_idempotency_keys_management_v1_idempotency_keys_reclaim_post: {
-        parameters: {
-            query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
-                delimiter?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdempotencyKeysReclaimResponse"];
                 };
             };
             /** @description Validation Error */

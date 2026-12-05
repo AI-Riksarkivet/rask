@@ -118,19 +118,6 @@ class CloneEndingFinishResponse(BaseModel):
     kept: bool
 
 
-class IdempotencyKeysReclaimResponse(BaseModel):
-    """What one reclaim of expired `Idempotency-Key` records did ([[LH-576]])."""
-
-    #: Records deleted.
-    reclaimed: int
-    #: Expired records a retry wrote again since they were listed, kept for another lifetime.
-    kept: int
-    #: Expired records past this call's limit, for the caller to ask again.
-    left: int
-    #: Objects under the records' prefix that are no record, left alone.
-    unreadable: int
-
-
 class GrantCensusResponse(BaseModel):
     """Every object's grant count, by type, as the store holds them now: what a drift report's authorization categories
     read. The objects a deployment keeps for itself are left out, since no registry names them."""
@@ -167,7 +154,6 @@ __all__ = [
     "GhostRevokeRequest",
     "GhostRevokeResponse",
     "GrantCensusResponse",
-    "IdempotencyKeysReclaimResponse",
     "TenancyRebuildRequest",
     "TenancyRebuildResponse",
     "TrashEndResponse",

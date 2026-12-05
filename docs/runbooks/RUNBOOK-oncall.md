@@ -339,9 +339,9 @@ there, and one made by hand before git declared it is taken over as it stands.
 
 ## A timer has stopped
 
-**Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-events-relay`, `catalog-erasure-release`,
-`catalog-commit-reconcile`, `catalog-commit-walk`, `catalog-branch-trash`, `catalog-manifest-reclaim`,
-or `catalog-declaration-converge`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
+**Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-events-relay`, `catalog-owed-steps`,
+`catalog-idempotency-expiry`, `catalog-erasure-release`, `catalog-commit-reconcile`, `catalog-commit-walk`,
+`catalog-branch-trash`, `catalog-manifest-reclaim`, or `catalog-declaration-converge`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
 the timer took in fifteen minutes could not read or claim its window.
 
 **Cause.** Each timer is a loop in every replica of its service. Once a window, each replica reads the timer's row of

@@ -106,7 +106,6 @@ class AuditAction(StrEnum):
     CLONE_ENDING_FINISH = "clone_ending_finish"
     TRASH_RELEASE = "trash_release"
     TRASH_END = "trash_end"
-    IDEMPOTENCY_KEYS_RECLAIM = "idempotency_keys_reclaim"
     EVENTS_OWED_RETRY = "events_owed_retry"
     EVENTS_OWED_END = "events_owed_end"
 

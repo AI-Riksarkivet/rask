@@ -154,7 +154,7 @@ def _drop_table(settings: Settings, ns: Any, database_url: str) -> Any:
                 context=AuthzContext(client=None, settings=settings, token=None),
                 database=database,
                 id="bronze$pages",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 ns=ns,  # structural stand-in, recorded not mocked
                 table=_resolved(database_url),
                 announcer=unfiled(NoControl()),
@@ -190,7 +190,7 @@ def test_purge_true_still_destroys_immediately(tmp_path: Any, catalog_database: 
         lambda database: t_ep.drop_table(
             database=database,
             id="bronze$pages",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+            keyed=KeyedDoor(scope="anonymous", key=None),
             ns=ns,
             table=_resolved(catalog_database.url),
             context=AuthzContext(client=None, settings=settings, token=None),
@@ -217,7 +217,7 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
             lambda database: t_ep.undrop_table(
                 database=database,
                 id="bronze$gone",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 ns=ns,
                 root=_ROOT,
                 settings=settings,
@@ -297,7 +297,7 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, database_url: str, *, p
             database=database,
             context=AuthzContext(client=None, settings=settings, token=None),
             id="bronze",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+            keyed=KeyedDoor(scope="anonymous", key=None),
             ns=ns,
             resolver=door_resolver(settings),
             announcer=unfiled(NoControl()),
@@ -373,7 +373,7 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
             await n_ep.undrop_namespace(
                 database=database,
                 id="bronze",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 ns=ns,
                 root=_ROOT,
                 settings=settings,
@@ -405,7 +405,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
             lambda database: n_ep.undrop_namespace(
                 database=database,
                 id="bronze",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 ns=ns,
                 root=_ROOT,
                 settings=settings,

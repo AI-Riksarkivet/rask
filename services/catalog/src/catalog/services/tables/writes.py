@@ -5,14 +5,14 @@ Most take the table a door resolved (``table_claims.DoorTable``) and the storage
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import datetime, timedelta
 from typing import Final, cast
 
 import lance
 import pyarrow as pa
-from lance import FragmentMetadata, Transaction
+from lance import Transaction
+from lance.fragment import write_fragments  # noqa: TID251 — the insert door plans a keyed write uncommitted
 from lance_namespace import (
     DeleteFromTableRequest,
     DeleteFromTableResponse,
@@ -29,7 +29,6 @@ from lance_namespace import (
     UpdateTableRequest,
     UpdateTableResponse,
 )
-from pydantic import BaseModel
 
 from catalog.core import formats, primary_keys, provenance_guard
 from catalog.core.lance_refusals import caller_sql, write_schema_errors
@@ -40,18 +39,16 @@ from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERT
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_authors, committed_files, table_claims
 from catalog.services.cast_size import bytes_after_cast
-from catalog.services.tables.commits import NothingStaged, captured, commit_stamped
+from catalog.services.tables.commits import KeyFence, NothingStaged, captured, commit_stamped
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body, encode_arrow_stream
 from lakehouse.lancekit import auto_cleanup
-from lakehouse.lancekit.versions import committed_at
 from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
     "SYSTEM_INDICES",
     "coerce_insert_arrow",
-    "committed_under_key",
     "delete_from_table",
     "drop_index",
     "insert_into_table",
@@ -144,7 +141,9 @@ def _json_values(path: str, values: pa.Array) -> Iterator[tuple[str, pa.Extensio
         yield from _json_values(f"{path}[]", cast("pa.ListArray", values).values)
 
 
-def update_table(table: table_claims.DoorTable, so: StorageOptions, req: UpdateTableRequest, *, transaction_properties: dict[str, str]) -> UpdateTableResponse:
+def update_table(
+    table: table_claims.DoorTable, so: StorageOptions, req: UpdateTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
+) -> UpdateTableResponse:
     """Apply SQL ``[path, expression]`` updates to matching rows, committed with ``transaction_properties`` ([[LH-497]]).
 
     Lance's own update, captured and committed stamped (:func:`captured`): it takes no transaction properties. The rows
@@ -181,6 +180,7 @@ def update_table(table: table_claims.DoorTable, so: StorageOptions, req: UpdateT
                     lambda matched_rows: {"updated_rows": matched_rows or 0},
                 ),
                 branch=req.branch,
+                fence=fence,
             )
     except NothingStaged as unchanged:
         if unchanged.measured != 0:
@@ -190,7 +190,7 @@ def update_table(table: table_claims.DoorTable, so: StorageOptions, req: UpdateT
 
 
 def delete_from_table(
-    table: table_claims.DoorTable, so: StorageOptions, req: DeleteFromTableRequest, *, transaction_properties: dict[str, str]
+    table: table_claims.DoorTable, so: StorageOptions, req: DeleteFromTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
 ) -> DeleteFromTableResponse:
     """Delete rows matching the request predicate, committed with ``transaction_properties`` ([[LH-497]])."""
     # Same omission as `update_table` above, and worse here: a wrong-target DELETE loses rows that were
@@ -204,6 +204,7 @@ def delete_from_table(
             _with_answer(transaction_properties, {}),
             plan=captured(table, so, lambda handle: handle.delete(predicate), branch=req.branch),
             branch=req.branch,
+            fence=fence,
         )
     return DeleteFromTableResponse(version=version)
 
@@ -232,58 +233,6 @@ def _answering[T](
     return answered
 
 
-#: How far before a lapsed attempt's claim its commit is looked for: the commit's time is the pod's clock and the claim's
-#: the store's, so the search starts this much earlier than the claim, wider than any skew between them.
-_CLOCK_SKEW = timedelta(minutes=10)
-
-
-def committed_under_key[R: BaseModel](
-    table: table_claims.DoorTable, so: StorageOptions, *, branch: str | None, mark: str, since: datetime, answer: type[R]
-) -> R | None:
-    """What the write an earlier attempt under the key ``mark`` committed on ``branch`` answered, or ``None`` when it
-    committed none.
-
-    For a key taken over from an attempt whose lease ran out unanswered ([[LH-577]]): it may have committed and been lost
-    before it recorded its answer, and a write run again would apply twice. Its commit carries the key
-    (:data:`IDEMPOTENCY_KEY_PROPERTY`) and its answer (:data:`IDEMPOTENCY_ANSWER_PROPERTY`), so the versions committed
-    since that attempt claimed the key are read, newest first, until one older than the claim, and the one carrying the
-    key is answered as ``answer``: that version and the answer stamped beside the key. Lance keeps a version's
-    transaction until a cleanup removes it, and a version committed minutes ago is far inside any retention.
-    """
-    dataset = table.open(so, branch=branch)
-    earliest = since - _CLOCK_SKEW
-    for entry in reversed(dataset.versions()):
-        if committed_at(entry) < earliest:
-            return None
-        version = int(entry["version"])
-        transaction = dataset.read_transaction(version)
-        if transaction is None or (properties := transaction.transaction_properties or {}).get(IDEMPOTENCY_KEY_PROPERTY) != mark:
-            continue
-        stamped = properties.get(IDEMPOTENCY_ANSWER_PROPERTY)
-        if stamped is not None:
-            return answer.model_validate({**json.loads(stamped), "version": version})
-        recovered = _UNANSWERED.get(answer)
-        return answer.model_validate({**(recovered(transaction) if recovered is not None else {}), "version": version})
-    return None
-
-
-def _rows_added(fragments: Sequence[FragmentMetadata] | None) -> int:
-    return sum(int(fragment.physical_rows or 0) for fragment in fragments or [])
-
-
-#: What a door answers, besides the version, for a commit that carries its key and no answer (an image that stamped only
-#: the key made it), read off its transaction; a door not named answers the version alone, as a count it cannot read
-#: there is left out rather than guessed. An append's operation holds the fragments it added. An update is committed in
-#: Lance's ``rewrite_rows`` mode, whose ``new_fragments`` hold the updated rows (measured on pylance 14.0.3, 2026-11-20:
-#: three of four rows updated, ``new_fragments`` held 3 rows).
-_UNANSWERED: Final[frozendict[type[BaseModel], Callable[[Transaction], dict[str, int]]]] = frozendict(
-    {
-        InsertIntoTableResponse: lambda transaction: {"num_inserted_rows": _rows_added(getattr(transaction.operation, "fragments", None))},
-        UpdateTableResponse: lambda transaction: {"updated_rows": _rows_added(getattr(transaction.operation, "new_fragments", None))},
-    }
-)
-
-
 def insert_into_table(
     table: table_claims.DoorTable,
     so: StorageOptions,
@@ -292,6 +241,7 @@ def insert_into_table(
     data: bytes,
     max_bytes: int,
     transaction_properties: dict[str, str],
+    fence: KeyFence | None = None,
 ) -> InsertIntoTableResponse:
     """Append (or overwrite) Arrow-IPC rows on the ref the request NAMES, and report the commit it made.
 
@@ -311,8 +261,12 @@ def insert_into_table(
     lands through Lance's `merge_insert(...).when_matched_fail().when_not_matched_insert_all()`, refused
     when the table holds one of its keys as it commits ([[LH-243]], :mod:`catalog.core.primary_keys`).
 
-    ``transaction_properties`` (the door's stamp, :mod:`catalog.core.run_context`) ride the commit, on any ref: a keyed
-    append is finalized on the ref it planned on (:func:`commit_stamped`), and Lance's own insert takes them.
+    ``transaction_properties`` (the door's stamp, :mod:`catalog.core.run_context`) ride the commit, on any ref: an append
+    to a keyed table, and any insert under an `Idempotency-Key` (``fence``), is finalized on the ref it planned on
+    (:func:`commit_stamped`), and Lance's own insert takes them otherwise.
+
+    Raises:
+        CommittedUnderKey: An attempt under the request's `Idempotency-Key` committed this insert already.
     """
     # Validated here as well as at the door's coercion: this hands pyarrow's buffers to Lance in-process,
     # and Lance writes whatever an unvalidated offset points at.
@@ -327,43 +281,84 @@ def insert_into_table(
     keys = primary_keys.key_columns(dataset.lance_schema)
     primary_keys.refuse_repeats_within(rows, keys, door="insert")
     with write_schema_errors():
-        keyed_append = mode is InsertMode.APPEND and primary_keys.joinable(rows, keys)
-        if keyed_append:
+        if mode is InsertMode.APPEND and primary_keys.joinable(rows, keys):
             # Planned on the latest version and finalized as exactly the next, so a racing insert of the same key is
             # planned again and refused ([[LH-243]]).
             version, _ = commit_stamped(
-                table, so, transaction_properties, plan=lambda latest: primary_keys.plan_new_keys(latest, rows, keys, door="insert"), branch=req.branch
+                table,
+                so,
+                transaction_properties,
+                plan=lambda latest: primary_keys.plan_new_keys(latest, rows, keys, door="insert"),
+                branch=req.branch,
+                fence=fence,
+            )
+        elif fence is not None:
+            # A keyed write lands as exactly the next version, after its fence is read (:func:`commit_stamped`): Lance's own
+            # insert would rebase over an earlier attempt's commit under the key and append the rows again. Its data files
+            # are written on the version it plans on, at that version's file version (measured on pylance 15.0.0: 2.2 on a
+            # 2.2 table, its field ids and metadata kept), and a lost race writes them again.
+            version, _ = commit_stamped(
+                table,
+                so,
+                transaction_properties,
+                plan=lambda latest: (_planned_insert(latest, rows, mode), None),
+                branch=req.branch,
+                fence=fence,
             )
         else:
-            # An append or overwrite commutes with any racing append, so Lance's own rebase keeps it whole. Lance commits it
-            # itself, so it waits out another commit's turn here rather than at a finalize ([[LH-259]]); the wait refuses a
-            # table no uuid identifies, which takes no write ([[LH-534]]), and its files are recorded under the uuid once it lands.
-            table.wait_for_turn(recorded_branch(req.branch))
-            table.file_pending_commit()
-            dataset.insert(rows, mode=mode.value, transaction_properties=transaction_properties)
-            version = int(dataset.version)
-            transaction = committed_files.record_landed(
-                table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(req.branch), so=so
-            )
-            author = transaction_properties.get(AUTHOR_PROPERTY)
-            if author is not None:
-                # The ref's key is read inside the recorder, so a store that does not answer it is a counted miss: the
-                # version has landed, and an error would have the caller append it again.
-                commit_authors.record_landed(
-                    lambda transaction_uuid, landed: table.record_author(
-                        transaction_uuid,
-                        version=landed,
-                        ref=commit_ref_key(table.location, so, table.segments, branch=recorded_branch(req.branch)),
-                        author=author,
-                        manifest=None,
-                    ),
-                    transaction,
-                    version=version,
-                    table_location=table.location,
-                )
+            version = _insert_unkeyed(table, so, dataset=dataset, rows=rows, mode=mode, branch=req.branch, transaction_properties=transaction_properties)
     # The rows this request wrote, read off its own payload: a row count diff across the commit would
     # include whatever a concurrent writer appended in between.
     return InsertIntoTableResponse(version=version, num_inserted_rows=rows.num_rows)
+
+
+def _planned_insert(latest: lance.LanceDataset, rows: pa.Table, mode: InsertMode) -> Transaction:
+    """The uncommitted append or overwrite of ``rows`` on ``latest``, its data files written."""
+    planned = write_fragments(rows, latest, mode=mode.value, return_transaction=True)
+    if not isinstance(planned, Transaction):
+        raise TypeError(f"write_fragments planned a {type(planned).__name__}, not a Transaction")
+    return planned
+
+
+def _insert_unkeyed(
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    *,
+    dataset: lance.LanceDataset,
+    rows: pa.Table,
+    mode: InsertMode,
+    branch: str | None,
+    transaction_properties: dict[str, str],
+) -> int:
+    """Append or overwrite ``rows`` through Lance's own insert, which commutes with any racing append, so its rebase keeps
+    it whole; the version it committed.
+
+    Lance commits it itself, so it waits out another commit's turn here rather than at a finalize ([[LH-259]]); the wait
+    refuses a table no uuid identifies, which takes no write ([[LH-534]]), and its files are recorded under the uuid once
+    it lands.
+    """
+    table.wait_for_turn(recorded_branch(branch))
+    table.file_pending_commit()
+    dataset.insert(rows, mode=mode.value, transaction_properties=transaction_properties)
+    version = int(dataset.version)
+    transaction = committed_files.record_landed(table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(branch), so=so)
+    author = transaction_properties.get(AUTHOR_PROPERTY)
+    if author is not None:
+        # The ref's key is read inside the recorder, so a store that does not answer it is a counted miss: the version has
+        # landed, and an error would have the caller append it again.
+        commit_authors.record_landed(
+            lambda transaction_uuid, landed: table.record_author(
+                transaction_uuid,
+                version=landed,
+                ref=commit_ref_key(table.location, so, table.segments, branch=recorded_branch(branch)),
+                author=author,
+                manifest=None,
+            ),
+            transaction,
+            version=version,
+            table_location=table.location,
+        )
+    return version
 
 
 def merge_insert_into_table(
@@ -374,6 +369,7 @@ def merge_insert_into_table(
     data: bytes,
     max_bytes: int,
     transaction_properties: dict[str, str],
+    fence: KeyFence | None = None,
 ) -> MergeInsertIntoTableResponse:
     """Run the spec's merge-insert against the ref the request NAMES, on the handle opened at the door's location.
 
@@ -417,6 +413,7 @@ def merge_insert_into_table(
             transaction_properties,
             plan=_answering(transaction_properties, lambda latest: _merge_builder(latest, req).execute_uncommitted(rows), _merge_counts),
             branch=req.branch,
+            fence=fence,
         )
     return MergeInsertIntoTableResponse.model_validate({**_merge_counts(stats), "version": version})
 

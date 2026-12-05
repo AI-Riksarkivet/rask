@@ -25,7 +25,6 @@ __all__ = [
     "CONTROL_PREFIXES",
     "FILE_IDENTITIES",
     "HISTORY_FENCES",
-    "IDEMPOTENCY",
     "LEASE_PREFIXES",
     "MAINTENANCE_DUE",
     "MAINTENANCE_FILES",
@@ -50,7 +49,6 @@ COMMIT_TURNS: Final = "_commit_turns"
 #: The commits a door was about to make, one entry a request, which the commit reconciler reads its tables from ([[XC-204]]).
 COMMIT_PENDING: Final = "_commit_pending"
 HISTORY_FENCES: Final = "_history_fences"
-IDEMPOTENCY: Final = "_idempotency"
 
 #: The namespace backend's own index of a root: a Lance dataset, not a record (``lance-dir.md``).
 NAMESPACE_INDEX: Final = "__manifest"
@@ -72,9 +70,8 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
 )
 """The records a control-root backup copies and a restore brings back."""
 
-LEASE_PREFIXES: Final[frozenset[str]] = frozenset({COMMIT_TURNS, COMMIT_PENDING, HISTORY_FENCES, IDEMPOTENCY})
-"""The records that lapse: a restored one would hold a turn, a pending commit, a fence or an answer whose time has
-passed."""
+LEASE_PREFIXES: Final[frozenset[str]] = frozenset({COMMIT_TURNS, COMMIT_PENDING, HISTORY_FENCES})
+"""The records that lapse: a restored one would hold a turn, a pending commit or a fence whose time has passed."""
 
 CONTROL_PREFIXES: Final[frozenset[str]] = RECORD_PREFIXES | LEASE_PREFIXES | {NAMESPACE_INDEX, STAGING, BACKUPS}
 """Every segment that holds the estate's own state, which no table's location crosses."""

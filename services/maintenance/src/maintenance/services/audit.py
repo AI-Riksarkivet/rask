@@ -30,16 +30,12 @@ from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.records import table_rows, trash
 from lakehouse.records.commit_records import is_canonical_uuid
-from maintenance.core.config import MaintenanceCatalogDoor, MaintenanceSettings, MaintenanceStore
+from maintenance.core.config import MaintenanceSettings, MaintenanceStore
 from maintenance.services.bucket_events import report_bucket_events
 from maintenance.services.clone_endings import finish_clone_endings
 from maintenance.services.credentials import (
-    MaintenanceDenied,
-    TableNotGoverned,
-    VendUndecided,
     end_trash,
     grant_census,
-    reclaim_idempotency_keys,
 )
 from maintenance.services.naming import claimed_location
 from maintenance.services.orphan_check import FLOOR
@@ -84,7 +80,7 @@ async def run_audit(settings: MaintenanceSettings, *, queue: TaskQueue | None, d
 
 async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter, database: Database) -> dict[str, Any]:
     """The daily scan: the drift report WITH the storage walk, its repairs and the release, then the #79 expired-trash
-    purge, then the catalog's reclaim of the `Idempotency-Key` records past their lifetime.
+    purge.
 
     **The purge lives HERE, in the same run as the report.** Its gate is "the drift report ran clean"
     (:func:`maintenance.services.purge.report_is_clean`), so it must consume the report THIS run produced: a purge
@@ -114,30 +110,7 @@ async def run_scan(settings: MaintenanceSettings, *, control: ControlEmitter, da
                 "bytes_reclaimed": sum(p.bytes_deleted for p in purged.purged),
             },
         )
-    payload["idempotency_keys"] = await _reclaim_idempotency_keys(settings)
     return payload
-
-
-#: The most calls one scan makes to the catalog's reclaim door, each reclaiming up to the door's own limit, so a scan
-#: stays bounded however far the records ran ahead of it; what is left waits for the next scan.
-_KEY_RECLAIM_CALLS = 50
-
-
-async def _reclaim_idempotency_keys(settings: MaintenanceCatalogDoor) -> dict[str, Any]:
-    """Ask the catalog to reclaim the `Idempotency-Key` records past their lifetime, a batch a call while any are left
-    ([[LH-576]]). A refusal or an unanswered door is logged and asked again by the next scan, never fatal to this one:
-    the records it would remove answer nothing past their lifetime."""
-    reclaimed = kept = unreadable = left = 0
-    for _ in range(_KEY_RECLAIM_CALLS):
-        try:
-            done = await run_in_threadpool(reclaim_idempotency_keys, settings)
-        except (MaintenanceDenied, VendUndecided, TableNotGoverned) as exc:
-            log.warning("idempotency_keys_unreclaimed", extra={"reason": str(exc)})
-            return {"reclaimed": reclaimed, "kept": kept, "left": left, "unreadable": unreadable, "reason": str(exc)}
-        reclaimed, kept, unreadable, left = reclaimed + done.reclaimed, kept + done.kept, unreadable + done.unreadable, done.left
-        if not left:
-            break
-    return {"reclaimed": reclaimed, "kept": kept, "left": left, "unreadable": unreadable}
 
 
 async def _report_and_repair(settings: MaintenanceSettings, reconciling: Reconciling, *, database: Database) -> tuple[dict[str, Any], Reconciled]:

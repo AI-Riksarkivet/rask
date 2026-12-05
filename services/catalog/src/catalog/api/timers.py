@@ -13,7 +13,16 @@ from functools import partial
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 
-from catalog.api import branch_trash, commit_reconcile, declaration_converge, erasure_release, events_relay, manifest_reclaim, owed_steps
+from catalog.api import (
+    branch_trash,
+    commit_reconcile,
+    declaration_converge,
+    erasure_release,
+    events_relay,
+    idempotency_expiry,
+    manifest_reclaim,
+    owed_steps,
+)
 from catalog.api.ticks import Tick
 from catalog.core.config import Settings
 from catalog.services.timer_windows import Timer
@@ -28,6 +37,8 @@ TIMERS_STATE = "timers"
 EVENTS_RELAY_TIMER = "catalog-events-relay"
 #: The settling of each step a request claimed on a trashed object and never finished, which every catalog runs.
 OWED_STEPS_TIMER = "catalog-owed-steps"
+#: The deletion of the `Idempotency-Key` rows past their lifetime, which every catalog runs.
+IDEMPOTENCY_EXPIRY_TIMER = "catalog-idempotency-expiry"
 
 
 def _nothing() -> None:
@@ -51,6 +62,7 @@ def catalog_timers(settings: Settings) -> dict[str, CatalogTimer]:
         # The relay measures what the catalog owes on each tick, so a replica another ran the window of drops its own reading.
         EVENTS_RELAY_TIMER: CatalogTimer(period=settings.events_relay_period_seconds, tick=events_relay.tick, elsewhere=events_relay.forget_backlog),
         OWED_STEPS_TIMER: CatalogTimer(period=settings.owed_steps_period_seconds, tick=owed_steps.tick),
+        IDEMPOTENCY_EXPIRY_TIMER: CatalogTimer(period=settings.idempotency_expiry_period_seconds, tick=idempotency_expiry.tick),
         "catalog-erasure-release": CatalogTimer(period=settings.erasure_release_period_seconds, tick=erasure_release.tick),
         "catalog-commit-reconcile": CatalogTimer(period=settings.commit_reconcile_period_seconds, tick=commit_reconcile.tick),
         "catalog-commit-walk": CatalogTimer(period=settings.commit_walk_period_seconds, tick=commit_reconcile.walk),

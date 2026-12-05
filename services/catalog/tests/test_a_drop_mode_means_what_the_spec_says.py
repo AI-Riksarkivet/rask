@@ -98,7 +98,7 @@ async def _drop(
             context=AuthzContext(client=None, settings=settings, token=None),
             database=database,
             id="ghost",
-            keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+            keyed=KeyedDoor(scope="anonymous", key=None),
             ns=ns,
             resolver=door_resolver(settings),
             announcer=unfiled(_Announced()),

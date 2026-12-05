@@ -83,7 +83,7 @@ def test_create_handler_keeps_both_name_axes_identical(monkeypatch: pytest.Monke
                     token=person("alice"),
                 ),
                 id="alpha$bronze$images",
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 ns=cast(Any, object()),
                 root="s3://root",
                 emitter=cast(Any, emitter),

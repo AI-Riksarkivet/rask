@@ -7898,35 +7898,6 @@
         "title": "HistoryRow",
         "type": "object"
       },
-      "IdempotencyKeysReclaimResponse": {
-        "description": "What one reclaim of expired `Idempotency-Key` records did ([[LH-576]]).",
-        "properties": {
-          "kept": {
-            "title": "Kept",
-            "type": "integer"
-          },
-          "left": {
-            "title": "Left",
-            "type": "integer"
-          },
-          "reclaimed": {
-            "title": "Reclaimed",
-            "type": "integer"
-          },
-          "unreadable": {
-            "title": "Unreadable",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "reclaimed",
-          "kept",
-          "left",
-          "unreadable"
-        ],
-        "title": "IdempotencyKeysReclaimResponse",
-        "type": "object"
-      },
       "Identity": {
         "description": "Identity information of a request. ",
         "properties": {
@@ -16301,91 +16272,6 @@
         "summary": "Rebuild Warehouse Tenancy",
         "tags": [
           "grant-reconcile"
-        ]
-      }
-    },
-    "/management/v1/idempotency-keys/reclaim": {
-      "post": {
-        "description": "Delete the `Idempotency-Key` records nothing has written for their lifetime, at most a thousand, oldest first.\n\nA record a retry wrote again after the listing is kept for another lifetime. ``left`` counts the expired records\npast this call's limit, for the caller to ask again.",
-        "operationId": "reclaim_idempotency_keys_management_v1_idempotency_keys_reclaim_post",
-        "parameters": [
-          {
-            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
-            "in": "query",
-            "name": "delimiter",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
-              "title": "Delimiter"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IdempotencyKeysReclaimResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Service Unavailable",
-            "headers": {
-              "Retry-After": {
-                "description": "How many seconds to wait before retrying.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Reclaim Idempotency Keys",
-        "tags": [
-          "idempotency-keys"
         ]
       }
     },

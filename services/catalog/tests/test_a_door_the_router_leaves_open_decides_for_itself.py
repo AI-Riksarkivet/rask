@@ -222,8 +222,6 @@ _DOORS: list[_Door] = [
     # Maintenance's finish of a clone's ending, on the same rung, asked before any ending is read.
     _Refusing(method="GET", route="/management/v1/clone-endings"),
     _Refusing(method="POST", route="/management/v1/clone-endings/{digest}/{filing}/finish", params={"digest": "c" * 64, "filing": "d" * 32}),
-    # Maintenance's reclaim of expired idempotency records, on the same rung ([[LH-576]]).
-    _Refusing(method="POST", route="/management/v1/idempotency-keys/reclaim"),
     # Maintenance's finish of what a failed door left to announce, on the same rung ([[LH-576]]).
     # The events the bus refused, the estate admin's to read and ask for again, each asked before any row is read.
     _Refusing(method="GET", route="/management/v1/events-owed/refused"),

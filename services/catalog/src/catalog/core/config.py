@@ -315,6 +315,9 @@ class CatalogControlBusSettings(BaseSettings):
     #: finished (`catalog/api/owed_steps.py`, ADR 0230 §10). Always on: with none, a drop cut after its mark is never
     #: detached, and its object answers 409 to every undrop and release for good.
     owed_steps_period_seconds: float = Field(default=30, gt=0, alias="LANCE_OWED_STEPS_PERIOD_SECONDS")
+    #: Seconds between two ticks of the timer that deletes the `Idempotency-Key` rows past their lifetime
+    #: (`catalog/api/idempotency_expiry.py`). Always on: with none, every key ever sent keeps its row for good.
+    idempotency_expiry_period_seconds: float = Field(default=300, gt=0, alias="LANCE_IDEMPOTENCY_EXPIRY_PERIOD_SECONDS")
 
 
 class CatalogLineageSettings(BaseSettings):
@@ -658,10 +661,10 @@ class Settings(
     #: (:meth:`_writers_leave_threads_for_readers`).
     request_threads: int | None = Field(default=None, ge=1, le=256, alias="LANCE_REQUEST_THREADS")
 
-    #: How long an `Idempotency-Key`'s record outlives its last write before maintenance's daily scan asks for it to go
-    #: (`catalog.services.idempotency_records.reclaim`, [[LH-576]]): a retry inside it is answered from the record, one after it runs as
-    #: a new request. At least an hour, far above a claim's lease and the request deadline, so no record a door may still
-    #: be acting on goes.
+    #: How long an `Idempotency-Key`'s row outlives its last write before the catalog's expiry timer deletes it
+    #: (`catalog.services.idempotency_records.expire`, [[LH-576]]): a retry inside it is answered from the row, one after it
+    #: runs as a new request. At least an hour, far above a claim's lease and the request deadline; the expiry never deletes
+    #: a row an attempt holds.
     idempotency_lifetime_seconds: int = Field(default=86_400, ge=3_600, alias="LANCE_IDEMPOTENCY_LIFETIME_SECONDS")
 
     @property

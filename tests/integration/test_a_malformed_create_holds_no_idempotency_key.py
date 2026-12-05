@@ -1,8 +1,8 @@
 """A create refused for its SHAPE holds no idempotency key, so the corrected retry under that key runs.
 
-The create door's claim is an object-store record with a 300 s lease. A refusal raised after the claim
-leaves it in flight, and the caller who fixes the request and retries under the same key is answered
-409 `ConcurrentModification` for an attempt that never ran. So every refusal that needs nothing but the
+The create door's claim holds its key's row until the claim is settled. A refusal that left it held would answer the
+caller who fixes the request and retries under the same key 409 `ConcurrentModification` for an attempt that never
+ran. So every refusal that needs nothing but the
 request runs ahead of the claim: the mode, an off-allowlist `data_base`, `properties`
 that are not a JSON map of strings (spec.yaml:3769-3775), a non-Lance format, a malformed run in the
 request's Context, and a body that is not a valid Arrow IPC stream, in its framing or in its buffers.
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Final
 
 import pyarrow as pa
 import pytest
+from lance_namespace import ServiceUnavailableError
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
@@ -133,11 +134,11 @@ def test_a_keyed_create_refused_after_its_claim_lets_the_corrected_retry_run(rea
     assert retried.status_code == 200, f"the corrected retry under the same key was refused: {retried.status_code} {retried.text[:300]}"
 
 
-def test_a_release_the_store_fails_never_answers_over_the_refusal(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The refusal is what the caller is told; a claim the store would not give back is left to its lease."""
+def test_a_release_the_database_fails_never_answers_over_the_refusal(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal is what the caller is told; a claim the database would not give back is left to its lease."""
 
-    def unreachable(*_args: object, **_kwargs: object) -> None:
-        raise OSError("the object store did not answer")
+    async def unreachable(*_args: object, **_kwargs: object) -> None:
+        raise ServiceUnavailableError("the database did not answer")
 
     monkeypatch.setattr("catalog.services.idempotency_records.release", unreachable)
 

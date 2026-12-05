@@ -10,16 +10,12 @@ such header and a stock client must work with no rask SDK, so a door that requir
 conformance on 54 routed operations — a worse defect than the one being fixed.
 """
 
-from datetime import timedelta
-from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-import lance
 import pyarrow as pa
 import pyarrow.ipc as ipc
 import pytest
 
-from catalog.core.run_context import IDEMPOTENCY_ANSWER_PROPERTY
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
@@ -217,8 +213,7 @@ def _table_rows(client: TestClient, tid: str) -> dict[str, list[int]]:
 
 class _TableWrite(NamedTuple):
     """One write door a blind retry would apply again: the request it is sent, another request of the door on the same
-    table and ref (other bytes), the first request's bytes with other parameters, what it answers on the seed table, and
-    what a takeover answers for its commit when the commit carries the key and no answer."""
+    table and ref (other bytes), the first request's bytes with other parameters, and what it answers on the seed table."""
 
     path: str
     json: dict[str, Any] | None
@@ -229,7 +224,6 @@ class _TableWrite(NamedTuple):
     #: the rule judges another request as well.
     reworded: tuple[str, dict[str, str], bytes | None]
     answer: dict[str, int]
-    unanswered: dict[str, int]
 
     def send(self, client: TestClient, tid: str, headers: dict[str, str], *, other: bool = False) -> Any:
         if self.content is not None:
@@ -262,7 +256,6 @@ _TABLE_WRITES = {
         _frame([11, 12], [0, 0]),
         ("insert?mode=append", _RUN, None),
         {"num_inserted_rows": 1},
-        {"num_inserted_rows": 1},
     ),
     "update": _TableWrite(
         "update",
@@ -270,7 +263,6 @@ _TABLE_WRITES = {
         None,
         {"updates": [["x", "x + 5"]]},
         ("update", {}, b'{ "updates": [ ["x", "x + 1"] ] }'),
-        {"updated_rows": 3},
         {"updated_rows": 3},
     ),
     "merge_insert": _TableWrite(
@@ -280,9 +272,8 @@ _TABLE_WRITES = {
         _frame([2], [200]),
         (f"{_MERGE}&when_not_matched_insert_all=true", {}, None),
         {"num_updated_rows": 1, "num_inserted_rows": 0, "num_deleted_rows": 2},
-        {},
     ),
-    "delete": _TableWrite("delete", {"predicate": "id >= 2"}, None, {"predicate": "id >= 3"}, ("delete", {}, b'{ "predicate": "id >= 2" }'), {}, {}),
+    "delete": _TableWrite("delete", {"predicate": "id >= 2"}, None, {"predicate": "id >= 3"}, ("delete", {}, b'{ "predicate": "id >= 2" }'), {}),
 }
 
 #: How the second request is sent: under the first one's key, with no key, or under a fresh key.
@@ -365,18 +356,15 @@ class TestARetriedTableWriteCommitsOnce:
         assert (crossed.status_code, crossed.json().get("code")) == (400, 13), crossed.text
         assert (_table_rows(real_ns_client, "lance_catalog$db$other"), _version(real_ns_client, "lance_catalog$db$other")) == untouched
 
-    @pytest.mark.parametrize("resent", ["answer-stamped", "key-only", "other-request"])
-    def test_a_write_whose_answer_was_lost_past_the_lease_is_found_in_its_commit(
+    @pytest.mark.parametrize("resent", ["same-request", "other-request"])
+    def test_a_write_whose_answer_was_lost_is_found_in_its_commit(
         self, real_ns_client: TestClient, door: str, resent: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The answer of a write can be lost after it committed (its pod ended, or a fault after the commit), and a resend
-        past the claim's lease takes the key over. Run again, the write would apply twice: the commit carries the key and
-        the answer, so the takeover finds them there and answers with them. A commit carrying the key and no answer (one
-        an image that stamped only the key made) is answered from what its transaction holds, never a fault. A takeover
-        sent with another request is refused by the claim the lost attempt left, which keeps that attempt's digest."""
+        """The answer of a write can be lost after it committed (its pod ended, or a fault after the commit). The fault ends
+        the attempt's hold on its key at once, so a resend takes the key over without waiting. Run again, the write would
+        apply twice: the commit carries the key and the answer, so the takeover finds them there and answers with them. A
+        takeover sent with another request is refused by the row the lost attempt left, which keeps that attempt's digest."""
         from catalog.api import idempotency as keyed_doors
-        from catalog.services import idempotency_records
-        from catalog.services.tables import writes
 
         write = _TABLE_WRITES[door]
         tid = "lance_catalog$db$lost"
@@ -389,25 +377,16 @@ class TestARetriedTableWriteCommitsOnce:
 
         with monkeypatch.context() as during:
             during.setattr(keyed_doors.Converge, "remember", lost)
-            if resent == "key-only":
-                during.setattr(writes, "_with_answer", lambda properties, _answer: properties)
-                during.setattr(writes, "_answering", lambda _properties, plan, _answer: plan)
             with pytest.raises(RuntimeError, match="the pod ended"):
                 write.send(real_ns_client, tid, keyed)
         landed = _table_rows(real_ns_client, tid)
-        if resent == "key-only":
-            lapsed = lance.dataset(_versions(real_ns_client, tid)["location"]).read_transaction(before + 1)
-            assert lapsed is not None
-            assert (lapsed.transaction_properties or {}).get(IDEMPOTENCY_ANSWER_PROPERTY) is None, "the commit must carry its key alone"
-        monkeypatch.setattr(keyed_doors.idempotency_records, "claim", partial(idempotency_records.claim, lease=timedelta(0)))
         again = write.send(real_ns_client, tid, keyed, other=resent == "other-request")
 
         if resent == "other-request":
             assert (again.status_code, again.json().get("code")) == (400, 13), again.text
         else:
-            answered = write.answer if resent == "answer-stamped" else write.unanswered
-            assert (again.status_code, again.json()) == (200, {**answered, "version": before + 1}), again.text
-        assert (_table_rows(real_ns_client, tid), _version(real_ns_client, tid)) == (landed, before + 1), f"the {door} ran again after its lease"
+            assert (again.status_code, again.json()) == (200, {**write.answer, "version": before + 1}), again.text
+        assert (_table_rows(real_ns_client, tid), _version(real_ns_client, tid)) == (landed, before + 1), f"the {door} ran again"
 
 
 class TestARetriedAppendNamesItsMode:

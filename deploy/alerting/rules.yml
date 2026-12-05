@@ -315,9 +315,9 @@ groups:
           description: >-
             The catalog's declaration converge tick could not make or correct {{ $labels.lance_catalog_object }} on three ticks within fifteen minutes, so the estate is not what git declares: a declared project, warehouse or service grant is missing or drifted, or the declaration itself cannot be read. Read the catalog's `declaration_converge_failed` and `declaration_unreadable` logs for the object and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-is-not-what-git-declares
 
-      # Each fixed timer of the catalog is a loop in every replica that claims each window with one
-      # conditional write under the control root (XC-199), and each replica reports when the window it last saw claimed
-      # began. A timer whose newest window began three periods ago runs on no replica. A read-only window holds every
+      # Each fixed timer of the catalog is a loop in every replica that takes the timer's lock and claims each window in
+      # the timer's row of the catalog's database (`rask.timer_windows`), and each replica reports when the window it last
+      # saw claimed began. A timer whose newest window began three periods ago runs on no replica. A read-only window holds every
       # timer on purpose, which the held turns say. A timer that has never read its claim reports no window at all, so
       # the second arm pages on one whose every turn for fifteen minutes found the claim unreadable. A turn that claimed
       # or found a claim counts from its series' first sample too, which an increase reads as nothing.

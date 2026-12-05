@@ -1,162 +1,183 @@
 """A retried write must converge on the caller's key instead of re-executing.
 
-THE DEFECT THIS CLOSES (§ Q17-32). A retrying client replays a write door's failure, and the
-catalog's 91 write routes carried no idempotency key on any of them — so a 500 raised
-AFTER the Lance write in `create_governed_table` (the schema read-back, `emit_create`, `emit_control`)
-is replayed with nothing to converge it. With `mode=Create` the replays answer AlreadyExists, so a
-fully successful create surfaces as a 409 nobody can tell from a name collision; with `mode=Overwrite`
-each replay RE-EXECUTES the destructive path — drop and rewrite the dataset, strip and re-seed the
-ACL, four `table_created` events for one logical create.
+THE DEFECT THIS CLOSES (§ Q17-32). A retrying client replays a write door's failure, and a 500 raised AFTER the write
+(the schema read-back, an announcement) is replayed with nothing to converge it: with `mode=Create` the replays answer
+AlreadyExists, a successful create surfacing as a 409 nobody can tell from a name collision; with `mode=Overwrite` each
+replay re-executes the destructive path.
 
-`python-infrastructure`'s rule offers exactly two outs — *"Always pair retry with an idempotency key
-OR mark the operation non-retryable"* — and nothing the estate runs replays a catalog call. This is the
-first out, for every client whose own retry the estate cannot see.
+THE KEY IS OPTIONAL, AND THAT IS A SPEC CONSTRAINT RATHER THAN A COMPROMISE. The Lance Namespace spec defines no
+`Idempotency-Key`, and a stock Lance client must work with no rask SDK. A caller that sends one gets convergence; one
+that does not is exactly where it was.
 
-THE KEY IS OPTIONAL, AND THAT IS A SPEC CONSTRAINT RATHER THAN A COMPROMISE. The Lance Namespace spec
-defines no `Idempotency-Key`, and `rask-lance-catalog` records that a stock Lance client must work with
-no rask SDK — so requiring it would break conformance on 54 routed operations. A caller that sends one
-gets convergence; one that does not is exactly where it was.
-
-Driven on a real local control root. A rival lands between an attempt's read of the key and its write by running
-inside that read, so the interleaving happens on every run; a claim stamped a day ago is one whose read of the store's
-clock answered a day ago, the one double here, since a lease is timed on that clock alone ([[LH-576]]).
+A key is a row of the catalog's database (``rask.idempotency_keys``). The claims run on a real Postgres, on a pool of
+four connections, so attempts racing for one key race in the database as two replicas' do; a race whose outcome turns on
+the row's lock is staged by holding that lock until both claims wait on it. A lease that ran out is one whose
+``held_until`` the test moves into the past on the database's own clock, the only clock a lease is judged by.
 """
 
+import asyncio
 import os
 import tracemalloc
-from datetime import UTC, datetime, timedelta
-from functools import partial
+import uuid
+from collections.abc import AsyncIterator, Awaitable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pyarrow as pa
 import pytest
+import pytest_asyncio
 from lance_namespace import LanceNamespace
 
-from catalog.services.idempotency_records import PREFIX, InFlightError, KeyBinding, KeyReusedError, Replay, TakenOver, claim, reclaim, record_outcome, release
+from catalog.core.config import DATABASE_APPLICATION_NAME
+from catalog.services import idempotency_records
+from catalog.services.idempotency_records import Captured, InFlightError, Intent, KeyAttempt, KeyBinding, KeyReusedError, Replay, TakenOver
+from lakehouse.database import Database, open_database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.storage import conditional_records
-from lakehouse.storage.options import StorageOptions
+from tests.catalog_sessions import until_waiting_on_a_lock
+from tests.database_credentials import IssuedCredential
+from tests.postgres_fixtures import pool_settings
+from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
-SO = StorageOptions()
 SCOPE = "acme"
-KEY = "0b6f3f0e-5c7a-4a43-9d6e-2f1c8a9b7e10"
+KEY = uuid.UUID("0b6f3f0e-5c7a-4a43-9d6e-2f1c8a9b7e10")
 CREATE = KeyBinding(endpoint="POST /v1/table/{id}/create", target="db$t")
 DIGEST = "0" * 64
 LIFETIME = timedelta(days=1)
+CAPTURED = Captured(name="db$t", object="table:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07")
 
 
-def _claimed_a_day_ago(root: str, monkeypatch: pytest.MonkeyPatch, *, attempt: str) -> None:
-    """``attempt`` claimed the key a day ago on the store's clock, and never finished."""
-    read = conditional_records.read_json_at
-    monkeypatch.setattr(conditional_records, "read_json_at", lambda *args: read(*args).model_copy(update={"at": datetime.now(UTC) - LIFETIME}))
-    claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt=attempt)
-    monkeypatch.setattr(conditional_records, "read_json_at", read)
+@pytest_asyncio.fixture
+async def keys(postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path: Path) -> AsyncIterator[Database]:
+    """The catalog's pool on this test's database, of four connections, so claims sent together race in the database."""
+    settings = pool_settings(postgres, postgres_database, tmp_path / "credential", catalog_credential, role=ROLES.catalog)
+    database = open_database(settings.model_copy(update={"database_pool_size": 4}), application_name=DATABASE_APPLICATION_NAME)
+    try:
+        yield database
+    finally:
+        await database.dispose()
 
 
-class TestTheFirstAttemptOwnsTheKey:
-    def test_two_scopes_do_not_collide_on_one_key(self, tmp_path: Path) -> None:
-        """A key is the CALLER's, so the same string from two tenants is two different operations."""
-        assert claim(str(tmp_path), SO, scope="acme", key=KEY, binding=CREATE, digest=DIGEST, attempt="a") is None
-        assert claim(str(tmp_path), SO, scope="other", key=KEY, binding=CREATE, digest=DIGEST, attempt="b") is None
+def _attempt(name: str) -> KeyAttempt:
+    return KeyAttempt(scope=SCOPE, key=KEY, attempt=name)
 
 
-class TestAnAttemptStillRunningIsNotAReplay:
-    def test_two_takeovers_of_an_expired_claim_run_the_write_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Two retries arriving after the lease both find the claim abandoned; the store lets one take the key over,
-        and the other, whose write follows a read the first one's takeover outdated, finds the key held."""
-        root = str(tmp_path)
-        _claimed_a_day_ago(root, monkeypatch, attempt="crashed")
-        read = conditional_records.read_json_at
-        rival: list[object] = []
+async def _claim(database: Database, attempt: str, *, digest: str = DIGEST) -> Replay | TakenOver | None:
+    return await idempotency_records.claim(database, _attempt(attempt), binding=CREATE, digest=digest, captured=CAPTURED, lifetime=LIFETIME)
 
-        def _read_then_take_over(root_uri: str, storage_options: StorageOptions, key: str) -> conditional_records.StoreRead:
-            found = read(root_uri, storage_options, key)
-            if not rival:
-                rival.append("taking over")
-                rival[0] = claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="rival")
-            return found
 
-        monkeypatch.setattr(conditional_records, "read_json_at", _read_then_take_over)
+async def _outcome(claim: Awaitable[object]) -> object:
+    """What ``claim`` answered, or the type of the refusal it raised for a key another attempt holds."""
+    try:
+        return await claim
+    except InFlightError as refused:
+        return type(refused)
 
+
+def _lease_runs_out(database: PostgresDatabase) -> None:
+    """The lease on the key's row ends now on the database's clock, as one an attempt stopped renewing does."""
+    with psycopg.connect(database.url, autocommit=True) as owner:
+        owner.execute("UPDATE rask.idempotency_keys SET held_until = clock_timestamp() - interval '1 second' WHERE key = %s", (KEY,))
+
+
+async def _plan(database: Database, attempt: str, version: int) -> frozenset[int]:
+    async with database.filing() as session:
+        return await idempotency_records.plan(session, _attempt(attempt), version=version)
+
+
+class TestOneAttemptHoldsAKey:
+    @pytest.mark.asyncio
+    async def test_of_attempts_sent_together_on_a_fresh_key_one_runs_and_the_others_wait(self, keys: Database) -> None:
+        claims = await asyncio.gather(*(_outcome(_claim(keys, f"attempt-{n}")) for n in range(4)))
+
+        assert sorted(map(str, claims)) == sorted(["None", *[str(InFlightError)] * 3]), claims
+
+    @pytest.mark.asyncio
+    async def test_two_takeovers_of_a_lost_attempt_run_once_and_carry_what_it_left(self, keys: Database, postgres_database: PostgresDatabase) -> None:
+        """An attempt that ended in a fault holds its key no longer, so a resend takes it over at once. Of two resends that
+        read the lost attempt's row together one takes it over, told what the lost attempt captured, intended and planned;
+        the other waits. Both are held on the row's lock until each has read it, so the race is run on every run."""
+        intent = Intent(evidence=[], answer=Replay(status=200, body={"ok": True}))
+        assert await _claim(keys, "lost") is None
+        await idempotency_records.intend(keys, _attempt("lost"), intent)
+        assert await _plan(keys, "lost", 5) == {5}
+        await idempotency_records.mark_lost(keys, _attempt("lost"))
+
+        with psycopg.connect(postgres_database.url) as holder:
+            holder.execute("SELECT 1 FROM rask.idempotency_keys WHERE key = %s FOR UPDATE", (KEY,))
+            racing = asyncio.gather(_outcome(_claim(keys, "one")), _outcome(_claim(keys, "two")))
+            await asyncio.to_thread(until_waiting_on_a_lock, postgres_database, 2)
+        claims = await racing
+
+        taken = [claim for claim in claims if isinstance(claim, TakenOver)]
+        assert taken == [TakenOver(intent=intent, captured=CAPTURED)], claims
+        assert claims.count(InFlightError) == 1, claims
+        winner = "one" if isinstance(claims[0], TakenOver) else "two"
+        assert await _plan(keys, winner, 9) == {5, 9}, "the takeover must look for the lost attempt's commit at the version it planned"
+
+    @pytest.mark.asyncio
+    async def test_a_lease_runs_until_renewed_and_its_attempt_once_taken_over_changes_nothing(
+        self, keys: Database, postgres_database: PostgresDatabase
+    ) -> None:
+        """A running attempt renews its lease, so a resend waits; once the lease ran out unrenewed (its pod died) a resend
+        takes the key over, and the first attempt can then neither renew, record an intent, plan a commit, answer nor give it
+        back."""
+        assert await _claim(keys, "first") is None
+        _lease_runs_out(postgres_database)
+        assert await idempotency_records.renew(keys, _attempt("first"))
         with pytest.raises(InFlightError):
-            claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="late")
-        assert [type(taken) for taken in rival] == [TakenOver], "the rival's takeover must run, alone, told it took over a lapsed attempt"
+            await _claim(keys, "second")
 
-    def test_reclaiming_does_not_lose_the_outcome_the_first_attempt_then_writes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The abandoned attempt may not be dead, only slow. Whichever finishes writes the outcome, and
-        a later replay must see one — never a record still marked in-flight."""
-        root = str(tmp_path)
-        _claimed_a_day_ago(root, monkeypatch, attempt="slow")
-        claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="retry")
-        record_outcome(root, SO, scope=SCOPE, key=KEY, status=200, body={"ok": True})
+        _lease_runs_out(postgres_database)
+        assert isinstance(await _claim(keys, "second"), TakenOver)
 
-        assert claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="third") == Replay(status=200, body={"ok": True})
-
-    def test_a_release_by_an_attempt_whose_claim_was_taken_over_frees_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """[[LH-487]] An attempt releases only the claim it made: once another attempt has taken the key over, the
-        first one's release leaves the key held, so a third attempt still waits."""
-        root = str(tmp_path)
-        _claimed_a_day_ago(root, monkeypatch, attempt="first")
-        claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="second")
-
-        release(root, SO, scope=SCOPE, key=KEY, attempt="first")
-
+        assert not await idempotency_records.renew(keys, _attempt("first"))
         with pytest.raises(InFlightError):
-            claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="third")
+            await idempotency_records.intend(keys, _attempt("first"), Intent(evidence=[], answer=Replay(status=200)))
+        with pytest.raises(InFlightError):
+            await _plan(keys, "first", 3)
+        assert not await idempotency_records.record_outcome(keys, _attempt("first"), status=200, body={"ok": True}, lifetime=LIFETIME)
+        await idempotency_records.release(keys, _attempt("first"))
+        with pytest.raises(InFlightError):
+            await _claim(keys, "third")
 
-    def test_a_claim_given_back_is_taken_by_the_corrected_request_and_bound_to_it(self, tmp_path: Path) -> None:
-        """[[LH-487]], XC-219. A claim given back was refused before it wrote, so the caller's corrected request, another
-        request, takes the key under its own digest; the key then refuses the request it was given back by."""
-        root = str(tmp_path)
-        assert claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="refused") is None
-        release(root, SO, scope=SCOPE, key=KEY, attempt="refused")
 
-        assert claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest="1" * 64, attempt="corrected") is None
-        record_outcome(root, SO, scope=SCOPE, key=KEY, status=200, body={"ok": True})
+class TestAKeyIsBoundToItsRequest:
+    @pytest.mark.asyncio
+    async def test_a_key_given_back_is_taken_by_the_corrected_request_and_bound_to_it(self, keys: Database) -> None:
+        """[[LH-487]], XC-219. A claim given back was refused before it wrote, so the caller's corrected request takes the
+        key under its own digest; the key then refuses the request it was given back by."""
+        corrected = "1" * 64
+        assert await _claim(keys, "refused") is None
+        await idempotency_records.release(keys, _attempt("refused"))
+
+        assert await _claim(keys, "corrected", digest=corrected) is None
+        assert await _plan(keys, "corrected", 9) == {9}
+        await idempotency_records.record_outcome(keys, _attempt("corrected"), status=200, body={"ok": True}, lifetime=LIFETIME)
+
         with pytest.raises(KeyReusedError, match="different request"):
-            claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="third")
+            await _claim(keys, "third")
+        assert await _claim(keys, "third", digest=corrected) == Replay(status=200, body={"ok": True})
 
+    @pytest.mark.asyncio
+    async def test_a_key_under_which_a_commit_was_planned_is_never_given_back(self, keys: Database, postgres_database: PostgresDatabase) -> None:
+        """An attempt refused after it planned a commit (a planned version it cannot read) may have committed, so its key
+        is not given back: another request under it is refused, and its resend takes it over to look at what was planned,
+        each version recorded once."""
+        assert await _claim(keys, "refused") is None
+        assert await _plan(keys, "refused", 5) == {5}
+        await idempotency_records.release(keys, _attempt("refused"))
 
-class TestARecordOutlivesItsLifetimeByNoReclaim:
-    def test_a_takeover_landing_inside_the_reclaim_keeps_its_record(self, tmp_path: Path) -> None:
-        """A record no attempt wrote for its lifetime is reclaimed, but a retry that takes its key over between the
-        reclaim's read and its delete writes the record again: the reclaim leaves it, so the attempt it admitted still
-        holds the key and a third retry waits rather than running the write again."""
-        root = str(tmp_path)
-        claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="released")
-        release(root, SO, scope=SCOPE, key=KEY, attempt="released")
-        record = Path(root, PREFIX, SCOPE, f"{KEY}.json")
-        a_day_ago = (datetime.now(UTC) - LIFETIME - timedelta(minutes=1)).timestamp()
-        os.utime(record, (a_day_ago, a_day_ago))
-        read = conditional_records.read_json_at
-        taken: list[object] = []
-
-        def _read_then_take_over(root_uri: str, storage_options: StorageOptions, key: str) -> conditional_records.StoreRead:
-            found = read(root_uri, storage_options, key)
-            if not taken:
-                taken.append("taking over")
-                taken[0] = claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="retry")
-            return found
-
-        with pytest.MonkeyPatch.context() as patched:
-            patched.setattr(conditional_records, "read_json_at", _read_then_take_over)
-            reclaimed = reclaim(root, SO, lifetime=LIFETIME, limit=10)
-
-        assert (reclaimed.reclaimed, reclaimed.kept, taken) == (0, 1, [None])
-        with pytest.raises(InFlightError):
-            claim(root, SO, scope=SCOPE, key=KEY, binding=CREATE, digest=DIGEST, attempt="third")
-
-
-class TestTheKeyIsNeverAPathTraversal:
-    @pytest.mark.parametrize("bad", ["..", KEY.upper()])
-    def test_a_key_that_is_not_a_canonical_uuid_is_refused(self, tmp_path: Path, bad: str) -> None:
-        """The key becomes part of an object key, so an unvalidated one writes outside its own prefix. A canonical
-        lower-case UUID is the one spelling that cannot. The doors constrain it at the header too; this refuses it
-        at the seam, because a second caller of this module must not have to remember."""
-        with pytest.raises(ValueError, match="idempotency key"):
-            claim(str(tmp_path), SO, scope=SCOPE, key=bad, binding=CREATE, digest=DIGEST, attempt="a")
+        with pytest.raises(KeyReusedError, match="different request"):
+            await _claim(keys, "other", digest="1" * 64)
+        assert isinstance(await _claim(keys, "resend"), TakenOver)
+        assert await _plan(keys, "resend", 5) == {5}
+        assert await _plan(keys, "resend", 6) == {5, 6}
+        with psycopg.connect(postgres_database.url) as owner:
+            row = owner.execute("SELECT planned_versions FROM rask.idempotency_keys WHERE key = %s", (KEY,)).fetchone()
+        assert row == ([5, 6],)
 
 
 TABLE = "/v1/table/lance_catalog$db$t"
@@ -216,8 +237,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     body: dict[str, Any] | None,
 ) -> None:
     """XC-219. A keyed drop or rename that landed leaves its name holding nothing, so its resend is authorized against the
-    object the key was first claimed on: answered with the first answer, or, for a recoverable drop whose answer was lost
-    past the lease, with the answer the mark on its table's row proves. Anyone else, or the caller once the rung no longer admits
+    object the key was first claimed on: answered with the first answer, or, for a recoverable drop whose answer was lost,
+    with the answer the mark on its table's row proves. Anyone else, or the caller once the rung no longer admits
     them, is refused exactly as on any missing name, and so is the key on another door, name or request, or one whose
     first request was refused; a destroying drop and a deregister took the grants, so their resend is refused too. A
     takeover the evidence does not prove runs again against the state it finds (a drop another request landed first
@@ -228,7 +249,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     from catalog.api.dependencies import request_settings
     from catalog.core import native
     from catalog.core.config import get_settings
-    from catalog.services import idempotency_records, trashing
+    from catalog.services import trashing
     from catalog.services.tables import creation
     from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 
@@ -277,8 +298,6 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         assert catalog.client.post(f"{TABLE}/drop", params={"force": "true"}, headers=alice).status_code == 200
     if case == "retired-by-another":
         assert catalog.client.post(f"{TABLE}/drop", headers=alice).status_code == 200
-    if first is None:
-        monkeypatch.setattr(idempotency_records, "claim", partial(idempotency_records.claim, lease=timedelta(0)))
     if case == "revoked":
         catalog.store.delete(*[held for held in catalog.store.tuples() if held[0] == catalog.person("alice")])
     who, key = {"no-record": ("alice", "0b6f3f0e-5c7a-4a43-9d6e-2f1c8a9b7e12"), "another-caller": ("bob", FIRST_KEY)}.get(case, ("alice", FIRST_KEY))
@@ -305,6 +324,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         assert catalog.client.post(f"{table}/describe", json={}, headers=alice).status_code == 200, "the resend must have created the table"
     elif case == "lost":
         assert (again.status_code, again.json().get("code")) == (409, 14), again.text
+        twice = _keyed(catalog, who, key, door, query, body, table=table)
+        assert (twice.status_code, twice.json().get("code")) == (409, 14), f"a refusal of unknown outcome gives no claim back: {twice.text}"
     else:
         assert _seen(again) == _seen(_keyed(catalog, who, None, door, query, body, table=table)), "the refusal must be the one any missing name gets"
         assert again.status_code == 403, again.text
@@ -325,3 +346,77 @@ class TestARequestIsDigestedWithoutACopy:
             tracemalloc.stop()
 
         assert peak < 1 << 20, f"digesting an 8 MiB body peaked at {peak} bytes"
+
+
+def test_the_expiry_timer_deletes_the_keys_past_their_lifetime_and_none_an_attempt_holds(
+    governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+) -> None:
+    """[[LH-576]] A key answers its resends for its lifetime; past it the catalog's expiry timer deletes its row, so a resend
+    runs as a new request. A row whose lifetime ran out while an attempt still holds its lease is kept, and one whose lease
+    ran out too goes."""
+    from catalog.api import idempotency_expiry
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+    from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+    from tests.app_state import app_of
+
+    catalog = governed_catalog
+    assert catalog.create_in_the_estate("alice", "db").status_code == 200
+    keyed = {**catalog.bearer("alice"), "Content-Type": ARROW_STREAM_MEDIA_TYPE, "Idempotency-Key": FIRST_KEY}
+    assert catalog.client.post(f"{TABLE}/create", content=_rows(1), headers=keyed).status_code == 200
+    held, lapsed, fresh = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
+        for key, held_for, lives_for in ((held, "1 hour", "-1 second"), (lapsed, "-1 second", "-1 second"), (fresh, "1 hour", "1 day")):
+            owner.execute(
+                "INSERT INTO rask.idempotency_keys (scope, key, endpoint, target, digest, state, attempt, held_until, expires_at)"
+                " VALUES ('acme', %s, 'POST /v1/table/{id}/create', 'db$t', %s, 'in_progress', 'a',"
+                " clock_timestamp() + %s::interval, clock_timestamp() + %s::interval)",
+                (key, DIGEST, held_for, lives_for),
+            )
+        owner.execute("UPDATE rask.idempotency_keys SET expires_at = clock_timestamp() - interval '1 second' WHERE key = %s", (uuid.UUID(FIRST_KEY),))
+
+    ticked = catalog.client.portal.call(idempotency_expiry.tick, Tick(app_of(catalog.client), get_settings()))
+
+    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
+        kept = {key for (key,) in owner.execute("SELECT key FROM rask.idempotency_keys").fetchall()}
+    assert (ticked.expired, kept) == (2, {held, fresh})
+    resent = catalog.client.post(f"{TABLE}/create", content=_rows(1), headers=keyed)
+    assert (resent.status_code, resent.json().get("code")) == (409, 5), "a resend past the key's lifetime runs as a new request"
+
+
+def test_a_renewal_that_fails_is_tried_again_and_never_fails_the_door_it_guards(
+    governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """[[LH-576]] A renewal can fail with an error the database seam does not translate (a login refused before the server
+    answers). It is tried again at the next turn, and the door it guards answers as it would have."""
+    import time
+
+    from catalog.services.tables import writes
+    from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+
+    catalog = governed_catalog
+    assert catalog.create_in_the_estate("alice", "db").status_code == 200
+    arrow = {**catalog.bearer("alice"), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
+    assert catalog.client.post(f"{TABLE}/create", content=_rows(1), headers=arrow).status_code == 200
+    renewals: list[str] = []
+
+    async def refused(*_args: object, **_kwargs: object) -> bool:
+        renewals.append("refused")
+        raise OSError("the database refused the login")
+
+    insert = writes.insert_into_table
+
+    def slow_insert(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the door's own insert, passed through
+        time.sleep(0.2)
+        return insert(*args, **kwargs)
+
+    monkeypatch.setattr(idempotency_records, "RENEW_SECONDS", 0.01)
+    monkeypatch.setattr(idempotency_records, "renew", refused)
+    monkeypatch.setattr(writes, "insert_into_table", slow_insert)
+
+    answered = catalog.client.post(f"{TABLE}/insert", params={"mode": "append"}, content=_rows(2), headers={**arrow, "Idempotency-Key": FIRST_KEY})
+
+    assert (answered.status_code, answered.json().get("num_inserted_rows")) == (200, 1), answered.text
+    assert len(renewals) > 1, "a renewal that failed must be tried again at the next turn"

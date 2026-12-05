@@ -24,6 +24,8 @@ __all__ = [
     "EventTopic",
     "HiddenBranchRow",
     "HiddenStep",
+    "IdempotencyKeyRow",
+    "IdempotencyState",
     "LabelDefinitionRow",
     "LabelRow",
     "PrincipalRow",
@@ -335,3 +337,29 @@ class TimerWindowRow(SQLModel, table=True):
     window_start: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     claimed_by: str = Field(sa_column=Column(Text, nullable=False))
     claimed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+#: Where an attempt left an `Idempotency-Key`: held, given back by a refusal, or answered.
+type IdempotencyState = Literal["in_progress", "released", "done"]
+
+
+class IdempotencyKeyRow(SQLModel, table=True):
+    """An `Idempotency-Key`, its binding, the attempt that holds it or the answer it keeps (`catalog.services.idempotency_records`)."""
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    scope: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    key: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    endpoint: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    target: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    digest: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    state: IdempotencyState = Field(sa_column=Column(Text, nullable=False))
+    attempt: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    held_until: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    captured: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
+    intent: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
+    status: int | None = Field(default=None, sa_column=Column(Integer, nullable=True))
+    body: Any = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    planned_versions: list[int] = Field(default_factory=list, sa_column=Column(ARRAY(BigInteger), nullable=False, server_default="{}"))
+    expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))

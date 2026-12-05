@@ -1061,13 +1061,22 @@ governing their data. The project-scoped surface is the console's project page, 
   project's or a warehouse's delete) reads none, and its digest is of its parameters. The digest is taken in
   `KeyedDoor.begin`, after the door's authorization, off the event loop, without copying the body.
   The declare door remembers its answer without the credential it vended: a replay's caller asks DescribeTable for one.
-  A claim unanswered past `LEASE` (300 s) is taken over, and the claim says so (`TakenOver`): a row write run again
-  would apply twice, so the four row writes stamp the key and their answer on the commit (`rask.idempotency_key`, by
-  the caller's scope, and `rask.idempotency_answer`, the response's fields besides the version; neither may ride a stock
-  commit; a commit carrying the key and no answer is answered from its transaction, never a 500) and a takeover reads
-  the ref's versions since that claim for it, answering from the commit it finds ([[LH-577]],
-  `tables.writes.committed_under_key`, `endpoints.data._keyed_table_write`). Each records its answer right after its commit,
-  before the lineage emit, so a failure after the commit is answered on resend rather than run again.
+  A key is a row of the catalog's database (`rask.idempotency_keys`, `catalog.services.idempotency_records`): a claim is
+  one transaction that inserts the row or locks and judges it. An attempt holds the key for a lease on the database's
+  clock (`LEASE`, 60 s) its request renews every 20 s; a fault (a 5xx or any other exception) ends the lease at once
+  (`mark_lost`) and a refusal gives the key back (`release`), except a takeover refused as of unknown outcome
+  (`Converge.outcome_unknown`) and a key whose row records a planned commit (`release` checks `planned_versions`):
+  their lease ends, so the next resend is judged the same. A claim whose lease ended unanswered is taken over, and the
+  claim says so (`TakenOver`): a row write run again would apply twice, so the four row writes stamp the key and their
+  answer on the commit (`rask.idempotency_key`, by the caller's scope, and `rask.idempotency_answer`, the response's
+  fields besides the version; neither may ride a stock commit), and land as exactly the version each attempt records
+  before it commits (`idempotency_records.plan`, through `commit_stamped(fence=KeyFence)`), which reads the committed
+  versions any attempt under the key planned before each plan and raises `CommittedUnderKey` for the one carrying the
+  key; the door answers from
+  it without announcing again ([[LH-577]], `endpoints.data._keyed_commit`). Each records its answer right after its
+  commit, before the lineage emit, so a failure after the commit is answered on resend rather than run again. The
+  catalog's timer `catalog-idempotency-expiry` deletes the rows past their lifetime (`LANCE_IDEMPOTENCY_LIFETIME_SECONDS`,
+  a day), never one an attempt holds.
   Every other keyed door claims through `KeyedDoor.begin(target=, takeover=, captured=)`, the key bound to the route
   that matched (`door_endpoint`), and `takeover` is required (`Takeover`): JUDGED (a judge, `Announcer.landed`: answered
   from what the lost attempt recorded with `Converge.intend` before it changed anything, run when its evidence is not

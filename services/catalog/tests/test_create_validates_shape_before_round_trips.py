@@ -46,7 +46,7 @@ def no_round_trips(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def _create(**over: Any) -> Any:
     kwargs: dict[str, Any] = {
         "id": "db1$t",
-        "keyed": KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+        "keyed": KeyedDoor(scope="anonymous", key=None),
         "ns": cast("LanceNamespace", object()),
         "root": "s3://root",
         "context": AuthzContext(client=None, settings=_settings(), token=None),

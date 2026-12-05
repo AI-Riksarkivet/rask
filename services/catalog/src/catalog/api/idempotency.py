@@ -16,7 +16,8 @@ row writes' is :meth:`KeyedDoor.begin_write` (`endpoints.data._keyed_table_write
 and `tests/integration/test_a_retried_create_does_not_rewrite_the_table.py` holds the roster.
 
 AN ANSWER LOST AFTER THE CHANGE (`catalog.services.idempotency_records` § what a takeover judges). The four row writes
-answer a takeover from the commit their key stamped (`tables.writes.committed_under_key`). Every other door declares to
+answer a takeover from the commit their key stamped, read at the versions the key's attempts planned, each recorded
+before its commit (`tables.commits.KeyFence`). Every other door declares to
 :meth:`KeyedDoor.begin` how a resend takes over from an attempt lost unanswered (:data:`Takeover`), and none may leave
 it out. A JUDGED door records what it intends with :meth:`Converge.intend` before it changes anything, and the takeover
 is answered from that intent where the store shows its evidence, and runs where it does not or nothing was intended. A
@@ -51,22 +52,25 @@ tell from a name collision; with `mode=Overwrite` each replay RE-EXECUTES the de
 closes those replays — a 500, a 503, a proxy timeout, a client retry.
 
 THE SCOPE IS A HASH OF THE SUBJECT, NOT THE SUBJECT. A key belongs to its caller, so two tenants using
-the string `retry-1` are two operations and must not collide. The subject itself cannot be a path
-segment: measured on this estate, a Dex `sub` is a base64 protobuf blob (`CiQwOGE4...EgVsb2NhbA`),
-which is neither bounded nor free of characters an object key would have to escape. A short digest is
-stable, bounded and opaque — and being opaque is a property rather than a cost, since the record is
-not an audit trail and the audit lane already carries the principal.
+one key are two operations and must not collide. Measured on this estate, a Dex `sub` is a base64 protobuf blob
+(`CiQwOGE4...EgVsb2NhbA`), which is not bounded. A short digest is stable, bounded and opaque — and being opaque is a
+property rather than a cost, since the row is not an audit trail and the audit lane already carries the principal.
+
+AN ATTEMPT RENEWS ITS KEY WHILE IT RUNS, AND A FAULT ENDS ITS LEASE (:func:`keyed_door`). The request deadline never
+cancels a door (ADR 0203), so the dependency sees how every attempt ended: a refusal gives the key back, a fault (a 5xx,
+or anything else) ends its lease so the resend takes it over at once, and a success has recorded its answer.
 """
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import re
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from datetime import datetime
-from functools import partial
+from datetime import timedelta
 from typing import Annotated, Literal
-from uuid import uuid4
 
 from fastapi import Depends, Header, Request
 from fastapi.concurrency import run_in_threadpool
@@ -74,21 +78,19 @@ from fastapi.routing import APIRoute
 from lance_namespace import ConcurrentModificationError, InvalidInputError, LanceNamespaceError, ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, JsonValue, PrivateAttr
 
-from catalog.api.dependencies import SettingsDep, StorageOptionsDep
+from catalog.api.dependencies import DatabaseDep, SettingsDep, app_wire
 from catalog.api.security import Caller, CurrentToken
-from catalog.core.config import Settings
 from catalog.core.run_context import INPUTS_HEADER, JOB_HEADER, JOB_NAMESPACE_HEADER, RUN_ID_HEADER
 from catalog.services import idempotency_records
 from catalog.services.announcement_intents import Evidence
+from catalog.services.tables.commits import KeyFence
+from lakehouse.database import Database
 from lakehouse.problems.ns_errors import status_for
-from lakehouse.storage.conditional_records import RecordChangedError
-from lakehouse.storage.options import StorageOptions
 
 
-#: The header: a UUID, in any case, because the key becomes part of an object key and a UUID is a segment no spelling
-#: can turn into a path that leaves its prefix. Idempotency-Key is rask's own extension (the spec defines none), so its
-#: grammar is the catalog's to choose. Anything else is refused 400 (code 13) on a spec route. `None` is the ordinary
-#: case and means "no convergence asked for".
+#: The header: a UUID, in any case. Idempotency-Key is rask's own extension (the spec defines none), so its grammar is the
+#: catalog's to choose. Anything else is refused 400 (code 13) on a spec route. `None` is the ordinary case and means "no
+#: convergence asked for".
 _KEY_PATTERN = r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 IdempotencyKeyHeader = Annotated[
     str | None,
@@ -184,9 +186,9 @@ def capture(name: str, obj: str | None) -> idempotency_records.Captured | None:
     return None if obj is None else idempotency_records.Captured(name=name, object=obj)
 
 
-async def captured_object(request: Request, settings: Settings, *, subject: str, name: str) -> str | None:
+async def captured_object(request: Request, *, subject: str, name: str) -> str | None:
     """The object ``subject``'s ``Idempotency-Key`` on ``request`` was first claimed on for ``name``, for a request whose
-    name holds nothing any more; ``None`` without a key, or for a record of another door, name or request.
+    name holds nothing any more; ``None`` without a key, or for a row of another door, name or request.
 
     Read only by the router's authorization, and only when the name holds no object: the caller is then asked the same
     rung on that object, which the catalog captured at the claim after the first attempt's authorization admitted it, so
@@ -198,17 +200,13 @@ async def captured_object(request: Request, settings: Settings, *, subject: str,
     if key is None or endpoint is None or re.match(_KEY_PATTERN, key) is None:
         return None
     try:
-        captured = await run_in_threadpool(
-            partial(
-                idempotency_records.captured_for,
-                settings.registry_root,
-                settings.storage_options(),
-                scope=scope_of(subject),
-                key=key.lower(),
-                endpoint=endpoint,
-                name=name,
-                digest=await _digest_of(request),
-            )
+        captured = await idempotency_records.captured_for(
+            app_wire(request, "database", Database),
+            scope=scope_of(subject),
+            key=uuid.UUID(key),
+            endpoint=endpoint,
+            name=name,
+            digest=await _digest_of(request),
         )
     except Exception as exc:  # noqa: BLE001 — a lookup that fails admits nothing, and the caller meets the refusal
         log.warning("idempotency_capture_unread", extra={"error": str(exc)[:300]})
@@ -220,74 +218,72 @@ class Converge(BaseModel):
     """A claimed key, or the no-op a keyless caller gets.
 
     `replay` is the first attempt's answer when there is one. `intend` records what this attempt is about to change,
-    `remember` stores this attempt's answer, and `release_if_refused` gives the claim back for a refusal; each is a no-op
+    `remember` stores this attempt's answer, and `fence` is where a row write looks for its own commit; each is a no-op
     without a key, so a door calls them unconditionally and reads the same on both paths.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    registry_root: str
-    storage_options: StorageOptions
-    scope: str
-    key: str | None
-    #: This request's attempt at the key: the claim it gives back is only its own.
-    attempt: str = ""
+    database: Database | None = None
+    #: The key and this request's attempt at it; ``None`` without a key.
+    held: idempotency_records.KeyAttempt | None = None
+    #: How long the key's row outlives its last write.
+    lifetime: timedelta = timedelta(0)
     replay: idempotency_records.Replay | None = None
-    #: Set when this attempt took the key over from one that lapsed unanswered: when that attempt claimed it, on the
-    #: store's clock. A door that must not run twice looks for that attempt's write first.
-    taken_over_since: datetime | None = None
-    #: What that attempt recorded it was about to change, if it recorded anything.
-    taken_over_intent: idempotency_records.Intent | None = None
-    #: The object the key was first claimed on, if its door captured one.
-    taken_over_captured: idempotency_records.Captured | None = None
+    #: Set when this attempt took the key over from one that lapsed or failed unanswered: what that attempt intended and
+    #: the object the key was first claimed on.
+    taken_over: idempotency_records.TakenOver | None = None
+    #: Set when this takeover was refused because whether the lost attempt's change landed cannot be told: the refusal
+    #: gives no claim back, so the next resend takes the key over again and is judged the same.
+    outcome_unknown: bool = False
 
     @property
     def mark(self) -> str | None:
         """What a door stamps on its commit under this key, so a takeover can find the commit (``None`` without a key)."""
-        return None if self.key is None else f"{self.scope}/{self.key}"
+        return None if self.held is None else f"{self.held.scope}/{self.held.key}"
+
+    def fence(self) -> KeyFence | None:
+        """Where a row write under this key looks for its own commit (``None`` without a key): at the versions its attempts
+        planned, each recorded before its commit (:func:`idempotency_records.plan`). The record is filed, not committed as the
+        request's change: the commit it precedes marks that."""
+        database, held, mark = self.database, self.held, self.mark
+        if database is None or held is None or mark is None:
+            return None
+
+        def planned(version: int) -> frozenset[int]:
+            try:
+                return database.file_blocking(lambda session: idempotency_records.plan(session, held, version=version))
+            except idempotency_records.InFlightError as exc:
+                raise ConcurrentModificationError(str(exc)) from exc
+
+        return KeyFence(mark=mark, plan=planned)
 
     async def intend(self, evidence: Sequence[Evidence], answer: BaseModel) -> None:
         """Record, before a JUDGED door changes anything, the evidence its change leaves and the answer it then gives.
 
-        One conditional write; a no-op without a key.
-
         Raises:
             ConcurrentModificationError: Another attempt took the key over since; this one changed nothing.
         """
-        if self.key is None:
+        if self.database is None or self.held is None:
             return
         replay = idempotency_records.Replay(status=200, body=answer.model_dump(mode="json", exclude_none=True))
-        intent = idempotency_records.Intent(evidence=list(evidence), answer=replay)
         try:
-            await run_in_threadpool(
-                partial(
-                    idempotency_records.intend,
-                    self.registry_root,
-                    self.storage_options,
-                    scope=self.scope,
-                    key=self.key,
-                    attempt=self.attempt,
-                    intent=intent,
-                )
-            )
-        except (idempotency_records.InFlightError, RecordChangedError) as exc:
+            await idempotency_records.intend(self.database, self.held, idempotency_records.Intent(evidence=list(evidence), answer=replay))
+        except idempotency_records.InFlightError as exc:
             raise ConcurrentModificationError(str(exc)) from exc
 
-    async def release_if_refused(self, exc: BaseException) -> None:
-        """Give the claim back when ``exc`` is a refusal (a 4xx of the spec's taxonomy), which the keyed doors raise
-        before any write: the caller's corrected retry under the key then runs rather than meeting 409 for the
-        lease ([[LH-487]]). A fault (5xx), or anything else, keeps the lease, since the write may have landed.
-        """
-        if self.key is None or not isinstance(exc, LanceNamespaceError) or status_for(int(exc.code)) >= 500:
+    async def ended(self, exc: BaseException) -> None:
+        """Settle the claim of an attempt the door ended with ``exc``: a refusal (a 4xx of the spec's taxonomy), which the
+        keyed doors raise before any write, gives it back, so the caller's corrected retry runs ([[LH-487]]); a fault, or
+        anything else, ends its lease, since the write may have landed, so a resend takes the key over at once and judges
+        what it finds. A takeover refused as of unknown outcome ends its lease too: giving the claim back would let the
+        next resend run the door as a new request."""
+        if self.database is None or self.held is None:
             return
-        await run_in_threadpool(
-            idempotency_records.release,
-            self.registry_root,
-            self.storage_options,
-            scope=self.scope,
-            key=self.key,
-            attempt=self.attempt,
-        )
+        if isinstance(exc, LanceNamespaceError) and not self.outcome_unknown and status_for(int(exc.code)) < 500:
+            await idempotency_records.release(self.database, self.held)
+        else:
+            await idempotency_records.mark_lost(self.database, self.held)
 
     async def remember(self, status: int, response: BaseModel | JsonValue) -> None:
         """Store what this attempt answered. A no-op without a key, so a door calls it unconditionally.
@@ -297,99 +293,90 @@ class Converge(BaseModel):
         a `model_dump` outside the guard would make the seam's presence change behaviour for callers
         who never asked for it — which is exactly what a door-level opt-in must not do.
         """
-        if self.key is None:
+        if self.database is None or self.held is None:
             return
         body = response.model_dump(mode="json", exclude_none=True) if isinstance(response, BaseModel) else response
-        await run_in_threadpool(
-            idempotency_records.record_outcome,
-            self.registry_root,
-            self.storage_options,
-            scope=self.scope,
-            key=self.key,
-            status=status,
-            body=body,
-        )
+        await idempotency_records.record_outcome(self.database, self.held, status=status, body=body, lifetime=self.lifetime)
 
 
-def _outcome_unknown(key: str) -> ConcurrentModificationError:
+def _outcome_unknown(key: uuid.UUID) -> ConcurrentModificationError:
     return ConcurrentModificationError(
-        f"the attempt under idempotency key {key!r} was lost before it answered, and whether its change landed cannot be told: "
+        f"the attempt under idempotency key {key} was lost before it answered, and whether its change landed cannot be told: "
         "read the object, then send a new key"
     )
 
 
 async def _claim(
-    registry_root: str,
-    storage_options: StorageOptions,
-    scope: str,
+    database: Database,
+    held: idempotency_records.KeyAttempt,
     *,
-    key: str,
     binding: idempotency_records.KeyBinding,
     digest: str,
     captured: idempotency_records.Captured | None,
+    lifetime: timedelta,
 ) -> Converge:
-    """Claim `key` for the operation `binding` names and the request `digest` names.
+    """Claim ``held``'s key for the operation ``binding`` names and the request ``digest`` names.
 
     The failures are translated to the spec's own vocabulary rather than a hand-picked status, per
     `rask-lance-catalog`: a key bound to another door or another object, or sent with another request, is the CALLER's
     mistake and correctable, so `InvalidInput` (400); an attempt still running is a conflict about the world, so
-    `ConcurrentModification` (409), which is what a retrying client should see; a record that is there and cannot be read
-    as one is that conflict too, the outcome of whatever wrote it unknown, so the request changes nothing.
+    `ConcurrentModification` (409), which is what a retrying client should see; a row whose capture or intent cannot be
+    read is that conflict too, the outcome of whatever wrote it unknown, so the request changes nothing.
     """
-    attempt = uuid4().hex
     try:
-        claimed = await run_in_threadpool(
-            partial(
-                idempotency_records.claim,
-                registry_root,
-                storage_options,
-                scope=scope,
-                key=key,
-                binding=binding,
-                digest=digest,
-                attempt=attempt,
-                captured=captured,
-            )
-        )
+        claimed = await idempotency_records.claim(database, held, binding=binding, digest=digest, captured=captured, lifetime=lifetime)
     except idempotency_records.KeyReusedError as exc:
         raise InvalidInputError(str(exc)) from exc
-    except (idempotency_records.InFlightError, RecordChangedError) as exc:
+    except idempotency_records.InFlightError as exc:
         raise ConcurrentModificationError(str(exc)) from exc
     except idempotency_records.KeyRecordUnreadableError as exc:
-        raise _outcome_unknown(key) from exc
-    taken = claimed if isinstance(claimed, idempotency_records.TakenOver) else None
+        raise _outcome_unknown(held.key) from exc
     return Converge(
-        registry_root=registry_root,
-        storage_options=storage_options,
-        scope=scope,
-        key=key,
-        attempt=attempt,
+        database=database,
+        held=held,
+        lifetime=lifetime,
         replay=claimed if isinstance(claimed, idempotency_records.Replay) else None,
-        taken_over_since=None if taken is None else taken.since,
-        taken_over_intent=None if taken is None else taken.intent,
-        taken_over_captured=None if taken is None else taken.captured,
+        taken_over=claimed if isinstance(claimed, idempotency_records.TakenOver) else None,
     )
+
+
+async def _renewing(database: Database, held: idempotency_records.KeyAttempt) -> None:
+    """Renew ``held``'s lease every :data:`idempotency_records.RENEW_SECONDS` until cancelled, or until another attempt
+    holds the key. A renewal that fails, however, is tried again at the next, and the lease outlasts two missed: the task
+    ends only by its cancel or a takeover, so it never fails the request that awaits it at its end."""
+    while True:
+        await asyncio.sleep(idempotency_records.RENEW_SECONDS)
+        try:
+            if not await idempotency_records.renew(database, held):
+                log.warning("idempotency_key_taken_over", extra={"key": str(held.key)})
+                return
+        except Exception as exc:  # noqa: BLE001 — a failed renewal is retried; the door it guards is not failed by it
+            log.warning("idempotency_key_unrenewed", extra={"key": str(held.key), "error": f"{type(exc).__name__}: {str(exc)[:300]}"})
 
 
 class KeyedDoor(BaseModel):
     """A keyed door's request: the key it was sent, and the claim :meth:`begin` makes for it.
 
-    Built per request by :func:`keyed_door`, which gives the claim back when the door is refused (:meth:`Converge.release_if_refused`).
+    Built per request by :func:`keyed_door`, which renews the claim while the door runs and settles it by how the door
+    ended (:meth:`Converge.ended`).
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    #: Where the claims are kept: the control root.
-    registry_root: str
-    storage_options: StorageOptions
+    #: Where the keys are kept; ``None`` for a door driven without a key.
+    database: Database | None = None
     #: The caller the key belongs to (:func:`_scope`).
     scope: str
     key: str | None
     #: The route the request matched (:func:`door_endpoint`), which the key is bound to.
     endpoint: str | None = None
+    #: How long a key's row outlives its last write.
+    lifetime: timedelta = timedelta(0)
     converge: Converge | None = None
     #: The request, whose body, query and run headers :meth:`begin` digests.
     _request: Request | None = PrivateAttr(default=None)
+    #: The task renewing the claim while the door runs.
+    _renewal: asyncio.Task[None] | None = PrivateAttr(default=None)
 
     def hold(self, request: Request) -> None:
         """Keep the request :meth:`begin` digests."""
@@ -407,72 +394,106 @@ class KeyedDoor(BaseModel):
         answered from what that attempt intended (:meth:`Converge.intend`) where the judge shows every piece of its
         evidence, and runs where any piece is missing or nothing was intended. A RERUN door runs again. Either is refused,
         its outcome unknown, where the name now names another object than the key was first claimed on, and so is an
-        UNKNOWN door's, and a judge whose read fails. The refusal keeps the claim, so a later resend is judged the same.
+        UNKNOWN door's, and a judge whose read fails. The refusal keeps the claim, its lease ended
+        (:attr:`Converge.outcome_unknown`), so a later resend takes the key over again and is judged the same.
         """
         converge = await self._begin(target=target, qualifier="", captured=captured)
-        if converge.taken_over_since is None or converge.key is None:
-            self.converge = converge
+        taken = converge.taken_over
+        if taken is None or converge.held is None:
             return converge
         if takeover == "unknown":
-            raise _outcome_unknown(converge.key)
-        intent = converge.taken_over_intent
+            raise self._refused_unknown(converge, converge.held.key)
+        intent = taken.intent
         if takeover != "rerun" and intent is not None:
             try:
                 landed = all([await takeover(evidence) for evidence in intent.evidence])
             except ServiceUnavailableError:
                 raise
             except Exception as exc:  # noqa: BLE001 — evidence that cannot be read shows neither outcome
-                raise _outcome_unknown(converge.key) from exc
+                raise self._refused_unknown(converge, converge.held.key) from exc
             if landed:
                 await converge.remember(intent.answer.status, intent.answer.body)
                 self.converge = converge.model_copy(update={"replay": intent.answer})
                 return self.converge
         # Run again, unless the name now names another object than the key was first claimed on: the run would act on it.
-        first = converge.taken_over_captured
+        first = taken.captured
         if first is not None and captured is not None and captured.object != first.object:
-            raise _outcome_unknown(converge.key)
-        self.converge = converge
+            raise self._refused_unknown(converge, converge.held.key)
         return converge
+
+    def _refused_unknown(self, converge: Converge, key: uuid.UUID) -> ConcurrentModificationError:
+        """The refusal of a takeover whose lost attempt's outcome cannot be told, its claim marked so (:meth:`Converge.ended`)."""
+        self.converge = converge.model_copy(update={"outcome_unknown": True})
+        return _outcome_unknown(key)
 
     async def begin_write(self, *, target: str, qualifier: str) -> Converge:
         """:meth:`begin` for a row write, whose key also binds ``qualifier`` (its mode and ref) and whose takeover finds
-        the lost attempt's commit by the key it stamps (`endpoints.data._keyed_table_write`)."""
-        self.converge = await self._begin(target=target, qualifier=qualifier, captured=None)
-        return self.converge
+        the lost attempt's commit by the key it stamps (:meth:`Converge.fence`)."""
+        return await self._begin(target=target, qualifier=qualifier, captured=None)
 
     async def _begin(self, *, target: str, qualifier: str, captured: idempotency_records.Captured | None) -> Converge:
-        if self.key is None or self.endpoint is None or self._request is None:
-            return Converge(registry_root=self.registry_root, storage_options=self.storage_options, scope=self.scope, key=None)
-        # One key, however the caller cases its hex digits.
-        key = self.key.lower()
+        if self.database is None or self.key is None or self.endpoint is None or self._request is None:
+            self.converge = Converge()
+            return self.converge
+        held = idempotency_records.KeyAttempt(scope=self.scope, key=uuid.UUID(self.key), attempt=uuid.uuid4().hex)
         binding = idempotency_records.KeyBinding(endpoint=f"{self.endpoint}{qualifier}", target=target)
-        return await _claim(
-            self.registry_root, self.storage_options, self.scope, key=key, binding=binding, digest=await _digest_of(self._request), captured=captured
-        )
+        digest = await _digest_of(self._request)
+        self.converge = await _claim(self.database, held, binding=binding, digest=digest, captured=captured, lifetime=self.lifetime)
+        if self.converge.replay is None:
+            self._renewal = asyncio.create_task(_renewing(self.database, held), name=f"idempotency-renew-{held.key}")
+        return self.converge
+
+    def stop_renewing(self) -> None:
+        """Stop renewing the claim without waiting, for a door that may not await anything more."""
+        if self._renewal is not None:
+            self._renewal.cancel()
+
+    async def settle(self, exc: BaseException | None) -> None:
+        """Stop renewing the claim, then settle it by ``exc``, the exception the door ended with (:meth:`Converge.ended`);
+        a door that answered has recorded its answer already."""
+        if self._renewal is not None:
+            self._renewal.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._renewal
+        if exc is not None and self.converge is not None and self.converge.replay is None:
+            await self.converge.ended(exc)
 
 
 async def keyed_door(
-    request: Request, settings: SettingsDep, so: StorageOptionsDep, *, token: CurrentToken, idempotency_key: IdempotencyKeyHeader = None
+    request: Request, settings: SettingsDep, database: DatabaseDep, *, token: CurrentToken, idempotency_key: IdempotencyKeyHeader = None
 ) -> AsyncIterator[KeyedDoor]:
-    """The door's :class:`KeyedDoor`; a refusal the door raises after its claim gives the claim back ([[LH-487]]).
+    """The door's :class:`KeyedDoor`, its claim renewed while the door runs and settled by how it ended ([[LH-487]]).
 
     A dependency with ``yield`` is handed the endpoint's exception at the ``yield`` (FastAPI 0.140.13), before the
-    problem handlers answer it, so every keyed door releases through this one place. FastAPI reads the body a door
-    declares before it solves the door's dependencies, and ``Request.body`` keeps what it read, so :meth:`KeyedDoor.begin`
-    digests the door's own bytes without reading the stream again; a door that declares no body has none read.
+    problem handlers answer it, so every keyed door settles its claim through this one place. FastAPI reads the body a
+    door declares before it solves the door's dependencies, and ``Request.body`` keeps what it read, so
+    :meth:`KeyedDoor.begin` digests the door's own bytes without reading the stream again; a door that declares no body
+    has none read.
     """
-    door = KeyedDoor(registry_root=settings.registry_root, storage_options=so, scope=_scope(token), key=idempotency_key, endpoint=door_endpoint(request))
+    door = KeyedDoor(
+        database=database,
+        scope=_scope(token),
+        key=idempotency_key,
+        endpoint=door_endpoint(request),
+        lifetime=timedelta(seconds=settings.idempotency_lifetime_seconds),
+    )
     door.hold(request)
     try:
         yield door
-    except Exception as exc:
-        if door.converge is not None:
-            # The door's own refusal is what the caller is told; a release the store fails leaves the claim to its lease.
-            try:
-                await door.converge.release_if_refused(exc)
-            except Exception as release_exc:  # noqa: BLE001 — never answered over the door's refusal
-                log.warning("idempotency_release_failed", extra={"key": door.key, "error": str(release_exc)[:300]})
+    except asyncio.CancelledError:
+        # A door cancelled (the shutdown drain's deadline) settles nothing it would have to await: it stops renewing, so
+        # its lease ends within one LEASE and a resend takes the key over and judges what the door left.
+        door.stop_renewing()
         raise
+    except Exception as exc:
+        # The door's own answer is what the caller is told; a claim the database does not settle is taken over past its lease.
+        try:
+            await door.settle(exc)
+        except Exception as settle_exc:  # noqa: BLE001 — never answered over the door's own
+            log.warning("idempotency_settle_failed", extra={"key": door.key, "error": str(settle_exc)[:300]})
+        raise
+    else:
+        await door.settle(None)
 
 
 KeyedDoorDep = Annotated[KeyedDoor, Depends(keyed_door)]

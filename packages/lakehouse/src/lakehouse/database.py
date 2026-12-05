@@ -547,6 +547,27 @@ class Database:
         async with self.writing() as session:
             return await change(session)
 
+    def file_blocking[R](self, change: Callable[[AsyncSession], Awaitable[R]]) -> R:
+        """What ``change`` answers in one :meth:`filing` transaction, run on the loop this pool was opened on, for code on a
+        thread of its own that records a step of a change it has still to make (a keyed write records the version it plans
+        before it commits): not the request's commit, so it marks none begun.
+
+        Raises:
+            RuntimeError: Called on a thread whose event loop runs, which would wait for itself: code on a loop awaits
+                :meth:`filing`.
+            ServiceUnavailableError: No connection was given in time, or the database did not answer, the commit included.
+            InternalError: The database refused a statement of ``change`` or the commit.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return anyio.from_thread.run(self._file, change, token=self._loop)
+        raise RuntimeError("a blocking filing in the catalog's database was asked on a thread whose event loop runs; await filing() there")
+
+    async def _file[R](self, change: Callable[[AsyncSession], Awaitable[R]]) -> R:
+        async with self.filing() as session:
+            return await change(session)
+
     @asynccontextmanager
     async def writing(self) -> AsyncGenerator[AsyncSession]:
         """One read-write transaction, committed when the block returns and rolled back when it raises.

@@ -142,7 +142,7 @@ def _delete(
                 context=AuthzContext(client=client, settings=settings, token=token),
                 database=database,
                 warehouse_id=warehouse_id,
-                keyed=KeyedDoor(registry_root="", storage_options={}, scope="anonymous", key=None),
+                keyed=KeyedDoor(scope="anonymous", key=None),
                 request=request,
                 announcer=unfiled(NoopControlEmitter()),
                 uuids=NO_OBJECT_UUIDS,

@@ -2,6 +2,7 @@
 the catalog's stamp, planned again when another writer took that version, and Lance's own operation staged through a
 capturing namespace so the catalog finalizes it."""
 
+import json
 import logging
 import tempfile
 import time
@@ -26,18 +27,19 @@ from lance_namespace import (
     InternalError,
     InvalidInputError,
     LanceNamespace,
+    LanceNamespaceError,
     ListTableVersionsRequest,
     ListTableVersionsResponse,
     ServiceUnavailableError,
     TableVersion,
     TableVersionNotFoundError,
 )
-from pydantic import BaseModel, ConfigDict, SkipValidation
+from pydantic import BaseModel, ConfigDict, JsonValue, SkipValidation
 
 from catalog.core import encoding, manifest_bytes, primary_keys
 from catalog.core.config import shared_lance_session
 from catalog.core.namespace import disarm_commit_path_cleanup
-from catalog.core.run_context import AUTHOR_PROPERTY, OPERATION_PROPERTY
+from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY, OPERATION_PROPERTY
 from catalog.core.table_objects import dataset_fs, delete_table_object, discard_detached_manifest, object_store_path
 from catalog.core.vending import classified_columns, labelled_fields
 from catalog.core.version_retention import recorded_branch
@@ -52,6 +54,8 @@ from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
+    "CommittedUnderKey",
+    "KeyFence",
     "NothingStaged",
     "captured",
     "commit_stamped",
@@ -98,6 +102,7 @@ def commit_stamped[T](
     plan: Callable[[lance.LanceDataset], tuple[Transaction, T]],
     branch: str | None = None,
     opened: lance.LanceDataset | None = None,
+    fence: KeyFence | None = None,
 ) -> tuple[int, T]:
     """Commit the transaction ``plan`` builds on the latest version of ``branch`` (``None`` = main) with ``properties``;
     return the version.
@@ -129,15 +134,22 @@ def commit_stamped[T](
     door already opened it (:meth:`table_claims.DoorTable.open`), which the first attempt plans on rather than opening it
     again.
 
+    A KEYED WRITE IS FENCED (``fence``, :class:`KeyFence`): before each plan, the attempt records the version it plans, and
+    the committed versions any attempt under its key planned are read; one carrying the key ends the commit with
+    :class:`CommittedUnderKey`. Each attempt lands as exactly the version it recorded, so an earlier attempt's commit under
+    the key either precedes the plan, and is read, or wins the race for the version, and is read when this one plans again.
+
     Raises:
-        ConcurrentModificationError: Every attempt lost its race.
+        CommittedUnderKey: A version an attempt under the key planned carries it: that attempt committed this write.
+        ConcurrentModificationError: Every attempt lost its race, another attempt took the key over, or a version an
+            attempt planned cannot be read.
         TableChangedError: The table changed since the door's resolution.
         InvalidInputError: The commit adds or changes a field's encoding knob to one Lance cannot honour ([[LH-246]]).
         InvalidInputError: The commit's new rows repeat a value of the table's primary key, within themselves or with a row it
             carries ([[LH-540]]), as ``version/create`` refuses a stock commit's.
         InvalidTableStateError: The commit breaks the data contract the table holds (ADR 0212).
     """
-    return _land(_stamped_commit(table, so, properties, branch=branch), plan, opened=opened)
+    return _land(_stamped_commit(table, so, properties, branch=branch), plan, opened=opened, fence=fence)
 
 
 def commit_stamped_keeping_labels[T](
@@ -167,20 +179,91 @@ def _stamped_commit(table: table_claims.DoorTable, so: StorageOptions, propertie
     return _StampedCommit(table=table, so=so, properties=properties, ref=recorded_branch(branch), author=properties.get(AUTHOR_PROPERTY))
 
 
-def _land[T](commit: _StampedCommit, plan: Callable[[lance.LanceDataset], tuple[Transaction, T]], *, opened: lance.LanceDataset | None) -> tuple[int, T]:
+def _land[T](
+    commit: _StampedCommit,
+    plan: Callable[[lance.LanceDataset], tuple[Transaction, T]],
+    *,
+    opened: lance.LanceDataset | None,
+    fence: KeyFence | None = None,
+) -> tuple[int, T]:
     """Attempt ``commit`` until one attempt lands: the version, and what ``plan`` measured."""
     table, ref = commit.table, commit.ref
     turn: str | None = None
+    fenced = None if fence is None else _Fenced(fence=fence)
     with ExitStack() as held:
         for attempt in range(_STAMPED_COMMIT_ATTEMPTS):
             dataset = disarm_commit_path_cleanup(opened if opened is not None else table.open(commit.so, branch=ref), table.segments)
             opened = None
+            if fenced is not None:
+                fenced.refuse_landed(dataset)
             next_turn = partial(_turn_for_the_next_attempt, table, ref, held, turn=turn, attempt=attempt)
             outcome = _attempt_once(commit, dataset, plan, turn=turn, next_turn=next_turn)
             turn = outcome.turn
             if outcome.landed is not None:
                 return outcome.landed
         raise ConcurrentModificationError(f"the commit lost the race for the next version {_STAMPED_COMMIT_ATTEMPTS} times; retry it")
+
+
+class KeyFence(BaseModel):
+    """Where a keyed write looks for its own commit (:func:`commit_stamped`): the key its commit carries, and the call that
+    records the version an attempt plans before it commits it, answering every version an attempt under the key planned."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The key's mark, as the commit carries it under ``rask.idempotency_key``.
+    mark: str
+    #: Records that this attempt plans ``version``, and answers every version an attempt under the key planned.
+    plan: Callable[[int], frozenset[int]]
+
+
+class CommittedUnderKey(Exception):  # noqa: N818 — an outcome the door answers, not a failure
+    """A version an attempt under a keyed write's key planned carries the key: that attempt committed the write, and
+    ``answer`` is what it answered, stamped beside the key."""
+
+    def __init__(self, version: int, answer: dict[str, JsonValue]) -> None:
+        super().__init__(f"version {version} carries the write's key")
+        self.version = version
+        self.answer = answer
+
+
+class _Fenced:
+    """A keyed commit's fence: the versions the attempts under its key planned, each read once it is committed."""
+
+    def __init__(self, fence: KeyFence) -> None:
+        self._fence = fence
+        self._read: set[int] = set()
+
+    def refuse_landed(self, dataset: lance.LanceDataset) -> None:
+        """Record that this attempt plans the version after ``dataset``'s, then raise :class:`CommittedUnderKey` when a
+        version an attempt under the key planned, and ``dataset``'s ref holds, carries the key.
+
+        The record comes first: an attempt records its version before it commits, so a takeover whose own commit loses a
+        version to the attempt it took over from finds that version planned on its next look, and reads no other.
+
+        Raises:
+            CommittedUnderKey: A version an attempt under the key planned carries the key.
+            ConcurrentModificationError: A version an attempt planned cannot be read, so whether it carries the key is unknown.
+        """
+        latest = int(dataset.version)
+        for version in sorted(self._fence.plan(latest + 1)):
+            if version > latest or version in self._read:
+                continue
+            try:
+                transaction = dataset.read_transaction(version)
+            except LanceNamespaceError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — any reading that is not the transaction leaves the outcome untold
+                # An ``OSError`` for a manifest gone or not one (measured on pylance 14.0.3), or an operation this binding
+                # cannot convert: either way whether the version carries the key cannot be told. A namespace error is the
+                # store's own answer (unavailable, say) and is answered as such.
+                raise ConcurrentModificationError(
+                    f"version {version} of the table cannot be read, so whether an earlier attempt under the key committed cannot be told: "
+                    "read the table, then send a new key"
+                ) from exc
+            self._read.add(version)
+            properties = {} if transaction is None else transaction.transaction_properties or {}
+            if properties.get(IDEMPOTENCY_KEY_PROPERTY) == self._fence.mark:
+                raise CommittedUnderKey(version, json.loads(properties.get(IDEMPOTENCY_ANSWER_PROPERTY, "{}")))
 
 
 class _StampedCommit(BaseModel):

@@ -62,7 +62,6 @@ from lakehouse.maintenance_doors import (
     GhostRevokeRequest,
     GhostRevokeResponse,
     GrantCensusResponse,
-    IdempotencyKeysReclaimResponse,
     TenancyRebuildRequest,
     TenancyRebuildResponse,
     TrashEndResponse,
@@ -581,25 +580,6 @@ def finish_clone_ending(ending: CloneEndingEntry, settings: MaintenanceCatalogDo
     """
     door = _clone_endings_door(settings, act=f"/{_segment(ending.digest)}/{_segment(ending.filing)}/finish", answer="the finish of a clone's ending")
     return _parsed(_answered(settings, door), CloneEndingFinishResponse, asked_for=door.asked_for)
-
-
-def reclaim_idempotency_keys(settings: MaintenanceCatalogDoor) -> IdempotencyKeysReclaimResponse:
-    """Have the catalog delete the `Idempotency-Key` records nothing has written for their lifetime ([[LH-576]]).
-
-    Maintenance's store policy writes nothing of the control root, so the delete is the catalog's, on its own reads.
-
-    Raises:
-        VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403).
-        VendUndecided: The door could not be asked or decided nothing.
-    """
-    door = Door(
-        path="/management/v1/idempotency-keys/reclaim",
-        answer="the reclaim of expired idempotency records",
-        asked_for="the expired idempotency records",
-        denial=reclaim_denial_remedy(identity=settings.catalog_service_identity),
-    )
-    return _parsed(_answered(settings, door), IdempotencyKeysReclaimResponse, asked_for=door.asked_for)
 
 
 def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | None:

@@ -20,7 +20,6 @@ from catalog.api.v1.endpoints import (
     events,
     events_owed,
     grant_reconcile,
-    idempotency_keys,
     indices,
     labels,
     maintenance,
@@ -98,7 +97,6 @@ for _router in (
     grant_reconcile.management_router,
     trash_reclaim.management_router,
     clone_endings.management_router,
-    idempotency_keys.management_router,
     events_owed.management_router,
 ):
     api_router.include_router(_router)

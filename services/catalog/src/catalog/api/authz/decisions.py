@@ -117,7 +117,7 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
         resolver.admit_trashed(rung.on.kind, segments, [])
     obj = await resolve_rung(resolver, rung)
     if obj is None and not isinstance(rung.on, str):
-        obj = await idempotency.captured_object(resolver.request, resolver.settings, subject=user, name=fga_ids.canonical_object_id(list(rung.on.segments)))
+        obj = await idempotency.captured_object(resolver.request, subject=user, name=fga_ids.canonical_object_id(list(rung.on.segments)))
     if obj is None:
         raise refusal_of_absent(user=user, relation=rung.relation, label=label)
     await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label)

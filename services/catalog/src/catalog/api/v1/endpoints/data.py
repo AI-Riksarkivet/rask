@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from functools import partial
+from collections.abc import Callable
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Body, Header, Query
@@ -60,13 +60,12 @@ from catalog.core.run_context import IDEMPOTENCY_KEY_PROPERTY
 from catalog.core.serialization import dump
 from catalog.schemas import TableChangesRequest
 from catalog.services import blob_serving
-from catalog.services.table_claims import DoorTable
 from catalog.services.tables import reads, writes
+from catalog.services.tables.commits import CommittedUnderKey, KeyFence
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import about_table, audit_read
 from lakehouse.governed.door_caller import caller_subject
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -262,18 +261,17 @@ async def insert_into_table(
     req = InsertIntoTableRequest(id=segments, mode=insert_mode.value, branch=branch)
     # After every shape refusal, so a malformed body claims no key. The claim binds the mode too, so the key on another
     # mode is refused rather than answered with this append's response ([[LH-576]]).
-    converge, answered = await _keyed_table_write(
-        keyed, mode=insert_mode.value, table=table, so=so, segments=segments, branch=branch, answer=InsertIntoTableResponse
-    )
+    converge, answered = await _keyed_table_write(keyed, mode=insert_mode.value, segments=segments, branch=branch, answer=InsertIntoTableResponse)
     if answered is not None:
         return answered
     declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
     # A held commit turn is waited out here, in the event loop, so a writer waiting on it holds no request thread
     # ([[LH-259]]); the insert asks again right before Lance commits it.
     await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch), reads=turn_reads)
-    response: InsertIntoTableResponse = await run_in_threadpool(
-        partial(
-            writes.insert_into_table,
+    response, landed_before = await _keyed_commit(
+        converge,
+        InsertIntoTableResponse,
+        lambda fence: writes.insert_into_table(
             table,
             so,
             req,
@@ -282,11 +280,11 @@ async def insert_into_table(
             transaction_properties=_keyed_stamp(
                 converge, lineage_deps.door_stamp(token, OVERWRITE_TABLE if insert_mode is InsertMode.OVERWRITE else INSERT, run)
             ),
-        )
+            fence=fence,
+        ),
     )
-    # Recorded as soon as the append has committed: a failure after this line (the lineage emit) answers the caller an
-    # error, and its resend under the key is answered with this commit rather than appending again.
-    await converge.remember(200, response)
+    if landed_before:
+        return response
     # The version THIS insert committed, off the handle that committed it: a reopen would name whichever
     # append landed last.
     await lineage_deps.emit_measured_write(
@@ -309,38 +307,41 @@ async def insert_into_table(
 
 
 async def _keyed_table_write[R: BaseModel](
-    keyed: idem.KeyedDoor,
-    *,
-    table: DoorTable,
-    so: StorageOptions,
-    segments: list[str],
-    branch: str | None,
-    answer: type[R],
-    mode: str | None = None,
+    keyed: idem.KeyedDoor, *, segments: list[str], branch: str | None, answer: type[R], mode: str | None = None
 ) -> tuple[idem.Converge, R | None]:
     """Claim the request's ``Idempotency-Key`` for the table write on ``branch`` (an insert's in ``mode``), and the answer it already has.
 
     The four table writes whose blind retry applies again (an append lands its rows again, an update's ``x = x + 1`` adds
     again, a merge's or a delete's predicate takes rows another writer committed in between) share this one claim, under
     the rule :mod:`catalog.api.idempotency` states. The claim binds the door, the ref and the table, so the key on another
-    of them is refused ([[LH-576]]), and keeps the request's digest, so the key sent with another request is refused too. The answer is the first attempt's when it recorded one, or, when this attempt took the
-    key over from one lost unanswered past its lease, the answer that attempt's commit carries beside the key
-    (:func:`tables.writes.committed_under_key`), recorded now; ``None`` means the door writes, stamping :func:`_keyed_stamp`.
+    of them is refused ([[LH-576]]), and keeps the request's digest, so the key sent with another request is refused too.
+    The answer is the first attempt's when it recorded one; ``None`` means the door writes through :func:`_keyed_commit`.
     """
     moded = "" if mode is None else f" mode={mode}"
     converge = await keyed.begin_write(
         target=fga_ids.canonical_object_id(segments), qualifier=f"{moded} branch={version_retention.recorded_branch(branch) or ''}"
     )
-    if converge.replay is not None:
-        return converge, answer.model_validate(converge.replay.body)
-    if converge.taken_over_since is None or converge.mark is None:
-        return converge, None
-    landed = await run_in_threadpool(
-        partial(writes.committed_under_key, table, so, branch=branch, mark=converge.mark, since=converge.taken_over_since, answer=answer)
-    )
-    if landed is not None:
-        await converge.remember(200, landed)
-    return converge, landed
+    return converge, None if converge.replay is None else answer.model_validate(converge.replay.body)
+
+
+async def _keyed_commit[R: BaseModel](converge: idem.Converge, answer: type[R], write: Callable[[KeyFence | None], R]) -> tuple[R, bool]:
+    """Run ``write`` fenced under the request's key (:meth:`idem.Converge.fence`) and record what it answers; the answer, and
+    whether an earlier attempt under the key had committed the write, which this one then answers from that commit's stamp
+    and does not write again.
+
+    A row write stamps its answer beside its key (``tables.writes``), so an attempt that took the key over from one lost
+    after its commit answers what that commit answered.
+    """
+    try:
+        response = await run_in_threadpool(write, converge.fence())
+    except CommittedUnderKey as landed:
+        response = answer.model_validate({**landed.answer, "version": landed.version})
+        await converge.remember(200, response)
+        return response, True
+    # Recorded as soon as the write has committed: a failure after this line (the lineage emit) answers the caller an
+    # error, and its resend under the key is answered with this commit rather than writing again.
+    await converge.remember(200, response)
+    return response, False
 
 
 def _keyed_stamp(converge: idem.Converge, stamp: dict[str, str]) -> dict[str, str]:
@@ -414,22 +415,25 @@ async def merge_insert_into_table(
         use_index=use_index,
         branch=branch,
     )
-    converge, answered = await _keyed_table_write(keyed, table=table, so=so, segments=segments, branch=branch, answer=MergeInsertIntoTableResponse)
+    converge, answered = await _keyed_table_write(keyed, segments=segments, branch=branch, answer=MergeInsertIntoTableResponse)
     if answered is not None:
         return answered
     declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
-    response: MergeInsertIntoTableResponse = await run_in_threadpool(
-        partial(
-            writes.merge_insert_into_table,
+    response, landed_before = await _keyed_commit(
+        converge,
+        MergeInsertIntoTableResponse,
+        lambda fence: writes.merge_insert_into_table(
             table,
             so,
             req,
             data=data,
             max_bytes=settings.max_body_bytes,
             transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(token, MERGE_INSERT, run)),
-        )
+            fence=fence,
+        ),
     )
-    await converge.remember(200, response)
+    if landed_before:
+        return response
     # merge can add/change columns (schema drift at this version) → record the post-write schema, read
     # PINNED at the version this merge produced so a concurrent writer can't smuggle in a later schema.
     await lineage_deps.emit_measured_write(
@@ -477,14 +481,17 @@ async def update_table(
     body.id = reconcile_body_id(segments, body.id)
     expressions = [expression for _, expression in body.updates or []]
     await door_gates.require_classifier_to_copy_a_label(context, table=table, so=so, branch=body.branch, expressions=expressions)
-    converge, answered = await _keyed_table_write(keyed, table=table, so=so, segments=segments, branch=body.branch, answer=UpdateTableResponse)
+    converge, answered = await _keyed_table_write(keyed, segments=segments, branch=body.branch, answer=UpdateTableResponse)
     if answered is not None:
         return answered
-    response: UpdateTableResponse = await run_in_threadpool(
-        partial(writes.update_table, table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(context.token, UPDATE)))
+    response, landed_before = await _keyed_commit(
+        converge,
+        UpdateTableResponse,
+        lambda fence: writes.update_table(
+            table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(context.token, UPDATE)), fence=fence
+        ),
     )
-    await converge.remember(200, response)
-    if response.updated_rows == 0:
+    if landed_before or response.updated_rows == 0:
         # An update that matched no row committed no version (`writes.update_table`), so it wrote nothing to tell of.
         return response
     await lineage_deps.emit_measured_write(
@@ -524,13 +531,18 @@ async def delete_from_table(
     table or ref is refused 400, and a request without one is served as ever."""
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    converge, answered = await _keyed_table_write(keyed, table=table, so=so, segments=segments, branch=body.branch, answer=DeleteFromTableResponse)
+    converge, answered = await _keyed_table_write(keyed, segments=segments, branch=body.branch, answer=DeleteFromTableResponse)
     if answered is not None:
         return answered
-    response: DeleteFromTableResponse = await run_in_threadpool(
-        partial(writes.delete_from_table, table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(token, DELETE)))
+    response, landed_before = await _keyed_commit(
+        converge,
+        DeleteFromTableResponse,
+        lambda fence: writes.delete_from_table(
+            table, so, body, transaction_properties=_keyed_stamp(converge, lineage_deps.door_stamp(token, DELETE)), fence=fence
+        ),
     )
-    await converge.remember(200, response)
+    if landed_before:
+        return response
     # A row-delete doesn't change columns, but the event at this new version still carries the
     # (unchanged) schema, so every version the feed records has one, not just writes.
     await lineage_deps.emit_measured_write(

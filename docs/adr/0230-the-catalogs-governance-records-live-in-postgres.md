@@ -147,6 +147,20 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    reports the window the row last recorded, so a tick that hangs ages its timer into `LakehouseTimerStopped`. A pooler
    in front of the database must hand the catalog session connections. The timer moved from the library into the catalog, its one user (ADR 0224 point 2), and
    `_timers/` is gone.
+   *Amended 2026-12-05 ([[LH-623]] change 2):* `Idempotency-Key`s are rows (revision 0021): `rask.idempotency_keys`, keyed
+   by the caller's scope and the key. A claim is one transaction: the row is inserted, or the row there is locked
+   (`FOR UPDATE`) and judged, so of two attempts of one key exactly one holds it across replicas. An attempt holds the
+   key for a lease on the database's clock (60 s) that its request renews every 20 s while it runs and ends at once when
+   it ends in a fault, so a resend after a 5xx is judged at once and one after a pod died waits a lease at most; a
+   refusal gives the key back, except a takeover refused because the lost attempt's outcome cannot be told and an attempt
+   under a key whose row records a planned commit: their lease ends instead, so the next resend is judged the same and
+   another request under the key is refused. A row write records each version it plans before it commits it
+   (`planned_versions`) and lands as exactly that version, so a takeover reads only the versions its key's attempts
+   planned for a commit carrying the key and, when an attempt it took over from commits under it, loses that version's
+   race and finds the commit on its next look; a superseded attempt can record no plan, so it commits nothing. The
+   catalog's own timer `catalog-idempotency-expiry` deletes the rows past their lifetime in bounded batches, never one an
+   attempt holds. `_idempotency/`, maintenance's call to reclaim it and the door it called
+   (`POST /management/v1/idempotency-keys/reclaim`) are gone.
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The
