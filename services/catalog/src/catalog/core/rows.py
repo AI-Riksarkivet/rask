@@ -22,6 +22,8 @@ __all__ = [
     "EventTopic",
     "HiddenBranchRow",
     "HiddenStep",
+    "LabelDefinitionRow",
+    "LabelRow",
     "PrincipalRow",
     "ProvenanceLinkRow",
     "ProvenanceRow",
@@ -229,3 +231,40 @@ class CloneEndingRow(SQLModel, table=True):
     filed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))
     finishing_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     finishing_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class LabelDefinitionRow(SQLModel, table=True):
+    """One label a project defines (ADR 0211), deleted with its project's row. Its id is minted at the first definition and
+    kept while the name stands; a name defined again is another definition, which no label attached before carries."""
+
+    __tablename__ = "label_definitions"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    id: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    project: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    scope: list[str] = Field(sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    allowed_values: list[str] | None = Field(default=None, sa_column=Column(ARRAY(Text), nullable=True))
+    defined_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    defined_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))
+
+
+class LabelRow(SQLModel, table=True):
+    """A label one table or namespace carries, under its object's row and its definition's: either's end deletes it."""
+
+    __tablename__ = "labels"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    object_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    definition: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    #: The definition's project, which the listing reads a project's labels by.
+    project: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    #: ``None`` for a marker.
+    value: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    #: The object's name when the label was set: a namespace is named by it, a table by its own row's name now.
+    object_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    set_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    set_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))

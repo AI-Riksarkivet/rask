@@ -490,10 +490,11 @@ the rule:
   `allowed_values`) whose scope and allowed values only grow and whose kind never changes. An object's owner attaches
   them at `can_label` (`POST /management/v1/{table|namespace}/{id}/labels/{set,remove}`; `labels/describe` at
   `can_get_metadata`), and `GET .../labels/objects?label=` lists the project's labelled objects the caller may see.
-  Records: `_label_definitions/<project>/<blake2s(name)>.json` and `_labels/<record_name(kind, uuid)>` on the control
-  root (`catalog.services.object_labels`, `catalog/api/v1/endpoints/labels.py`); a rename keeps them, the object's
-  ending ends them (`lakehouse.records.object_records`), a project's delete ends its definitions. No door reads a label to
-  decide. Pinned by `tests/integration/test_a_project_defines_labels_its_owners_attach.py`.
+  Rows (revision 0018): `rask.label_definitions`, a child of its project's row, unique by (project, name), and
+  `rask.labels`, a child of the object's `rask.governed_objects` row and of its definition's
+  (`catalog.services.object_labels`, `catalog/api/v1/endpoints/labels.py`); a rename keeps them, and the object's end,
+  the definition's delete and the project's delete each delete them by cascade. The listing is a keyset read of the
+  project's own rows (`labels_listing`) through `visible_pages.judged_rows`. No door reads a label to decide. Pinned by `tests/integration/test_a_project_defines_labels_its_owners_attach.py`.
 - **A table's data contract is checked on every commit, and nowhere else** (ADR 0212, [[LH-594]]). A table's owner
   sets an ODCS v3 document at `POST /management/v1/table/{id}/contract/set` (`can_set_contract`, `owner_effective`;
   `contract/describe` at `can_get_metadata`, `contract/delete` at `can_set_contract`; `catalog/api/v1/endpoints/contracts.py`,
@@ -892,7 +893,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `services/catalog/tests/test_an_undeclared_door_is_refused.py` walks every mounted route and fails
   on one that has none. **Every record kept for a table or namespace is keyed by its uuid** ([[LH-523]],
   ADR 0173 §8): in the catalog's database its protection, maintenance policy and data contract, which
-  `catalog.services.object_endings` ends with the rest; on the control root its labels, commit turns and
+  `catalog.services.object_endings` ends with the rest, and its labels, which its row's delete deletes; on the control root its commit turns and
   commit marks (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`), its history fence after its rows
   (`object_records.end_history_fence`), maintenance's due record, an erasure obligation and its release (each naming `uuid`/`table_uuid`),
   maintenance's policy cadence stamps and its copy of the table's commit records (`_maintenance_files/`, which

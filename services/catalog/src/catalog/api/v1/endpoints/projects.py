@@ -46,7 +46,6 @@ from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     ConcurrentModificationError,
     InvalidInputError,
@@ -77,7 +76,7 @@ from catalog.schemas import (
     ProtectionResponse,
     SetProtectionRequest,
 )
-from catalog.services import delete_runs, granted_creates, object_labels, role_grants, roles, warehouses
+from catalog.services import delete_runs, granted_creates, role_grants, roles, warehouses
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
@@ -769,7 +768,7 @@ async def _end_its_roles(retiring: _Retiring, announcer: Announcer) -> None:
 
 
 async def _end_its_records(retiring: _Retiring, *, owe: Callable[[AsyncSession], Awaitable[OwedEvent | None]]) -> OwedEvent | None:
-    """End the retiring project's maintenance policy, label definitions and row, in that order, while its attempt still
+    """End the retiring project's maintenance policy, then its row, whose delete deletes its label definitions, while its attempt still
     runs the delete; what ``owe`` wrote in the transaction that deletes the row, so the project's end and its announcement
     commit together.
 
@@ -783,10 +782,6 @@ async def _end_its_records(retiring: _Retiring, *, owe: Callable[[AsyncSession],
     async with retiring.database.writing() as session:
         await retiring.run.require_running_in(session)
         await kept_policies.forget_policy(session, "project", retiring.project_id)
-    # Its label definitions too, for the same reason (ADR 0211). No object of it carries one by now: every object
-    # lay in a warehouse of it, and each ended its labels as it went.
-    await retiring.run.require_running()
-    await run_in_threadpool(object_labels.end_definitions, retiring.settings.registry_root, retiring.so, retiring.project_id)
     async with retiring.database.writing() as session:
         if not await project_registry.delete_project(session, retiring.project_id, retiring.run.attempt):
             raise retiring.run.taken_over()

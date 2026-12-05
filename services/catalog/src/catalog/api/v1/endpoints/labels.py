@@ -20,22 +20,12 @@ from collections.abc import Sequence
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Query
-from fastapi.concurrency import run_in_threadpool
-from lance_namespace import (
-    ConcurrentModificationError,
-    InvalidInputError,
-    LanceNamespace,
-    NamespaceNotEmptyError,
-    NamespaceNotFoundError,
-    PermissionDeniedError,
-    TableNotFoundError,
-)
+from lance_namespace import InvalidInputError, LanceNamespace, NamespaceNotFoundError, PermissionDeniedError, TableNotFoundError
 
 from catalog.api.authz import decisions, door_gates, hierarchy, objects, visible_pages
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep, SettingsDep
+from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep
 from catalog.api.security import Caller, CurrentToken, actor_of
-from catalog.core.config import CatalogStore, Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.schemas import (
     LabelDefinition,
@@ -46,16 +36,13 @@ from catalog.schemas import (
     RemoveLabelRequest,
     SetLabelRequest,
 )
-from catalog.services import object_labels, table_claims
+from catalog.services import object_labels
 from catalog.services import projects as project_registry
-from catalog.services.object_labels import Attachment
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import ControlAction
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
-from lakehouse.records import trash
-from lakehouse.storage import conditional_records
 
 
 log = logging.getLogger(__name__)
@@ -92,22 +79,18 @@ async def _project_of(resolver: Resolver, segments: Sequence[str]) -> str:
     return project
 
 
-async def _defined(settings: CatalogStore, project: str) -> dict[str, LabelDefinition]:
-    return {
-        defined.name: defined for defined in await run_in_threadpool(object_labels.definitions, settings.registry_root, settings.storage_options(), project)
-    }
-
-
-async def _describe(settings: CatalogStore, resolver: Resolver, *, kind: LabelScope, segments: Sequence[str], uuid: str) -> ObjectLabelsResponse:
+async def _describe(database: Database, resolver: Resolver, *, kind: LabelScope, segments: Sequence[str], uuid: str) -> ObjectLabelsResponse:
     """The object's labels, and the labels its project defines for its kind, which its owner may attach."""
-    attachment = await run_in_threadpool(object_labels.attachment_of, settings.registry_root, settings.storage_options(), kind, object_uuid=uuid)
-    defined = await _defined(settings, await _project_of(resolver, segments))
+    project = await _project_of(resolver, segments)
+    async with database.reading() as session:
+        carried = await object_labels.labels_of(session, uuid)
+        defined = await object_labels.definitions(session, project)
     return ObjectLabelsResponse(
         kind=kind,
         id=fga_ids.canonical_object_id(list(segments)),
         uuid=uuid,
-        labels=object_labels.labels_shown(attachment, defined),
-        available=[d for d in defined.values() if kind in d.scope],
+        labels=carried,
+        available=[d for d in defined if kind in d.scope],
     )
 
 
@@ -121,7 +104,7 @@ async def _uuid_now(ns: LanceNamespace, resolver: Resolver, kind: LabelScope, *,
 
 async def _set(
     ns: LanceNamespace,
-    settings: Settings,
+    database: Database,
     control: ControlEmitter,
     *,
     resolver: Resolver,
@@ -130,29 +113,31 @@ async def _set(
     kind: LabelScope,
     segments: Sequence[str],
     uuid: str,
-    location: str | None,
 ) -> ObjectLabelsResponse:
     """Attach ``body``'s label to the object, judged against the definition its project holds, and announce it.
 
-    An object's ending ends its labels (`lakehouse.records.object_records`), so a label attached as its object ended would be a
-    record nothing ends: the name is resolved again after the write, and where it no longer holds this object the record
-    is taken back and the caller answered as for any object that is gone.
+    The object's end deletes its labels with its row. A table's row is held for the write, and a rename or a drop to the
+    trash keeps it, so a table's label is never one nothing ends. A namespace's attach may write its row after its end
+    deleted it, so the name is resolved again after the write, and where it no longer holds this namespace the label is
+    taken back and the caller answered as for any namespace that is gone.
     """
     project = await _project_of(resolver, segments)
-    so = settings.storage_options()
-    defined = await run_in_threadpool(object_labels.definition, settings.registry_root, so, project, name=object_labels.require_name(body.name))
-    if defined is None:
-        raise InvalidInputError(f"project {project!r} defines no label {body.name!r}; its admin defines it first")
-    value = object_labels.judged_value(defined, kind=kind, value=body.value)
     canonical = fga_ids.canonical_object_id(list(segments))
-    base = Attachment(kind=kind, uuid=uuid, id=canonical, project=project, location=location, labels={}, set_by=actor_of(token))
-    try:
-        await run_in_threadpool(object_labels.attach, settings.registry_root, so, base, defined=defined, value=value)
-    except conditional_records.RecordChangedError as exc:
-        raise ConcurrentModificationError(f"the labels of {canonical} kept changing; set the label again") from exc
-    if await _uuid_now(ns, resolver, kind, segments=segments) != uuid:
-        await run_in_threadpool(object_labels.forget, settings.registry_root, so, kind, object_uuid=uuid)
-        raise TableNotFoundError(f"{kind} not found: {canonical}")
+    async with database.writing() as session:
+        defined, value = await object_labels.set_label(
+            session,
+            project=project,
+            name=object_labels.require_name(body.name),
+            kind=kind,
+            object_uuid=uuid,
+            object_name=canonical,
+            value=body.value,
+            actor=actor_of(token),
+        )
+    if kind == "namespace" and await _uuid_now(ns, resolver, kind, segments=segments) != uuid:
+        async with database.writing() as session:
+            await object_labels.take_back(session, object_uuid=uuid, definition_uuid=defined.uuid)
+        raise TableNotFoundError(f"namespace not found: {canonical}")
     await emit_control(
         control,
         action=_LABELLED[kind][0],
@@ -162,11 +147,11 @@ async def _set(
         actor=actor_of(token),
         extra={"label": defined.name, **({"value": value} if value is not None else {})},
     )
-    return await _describe(settings, resolver, kind=kind, segments=segments, uuid=uuid)
+    return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
 
 
 async def _remove(
-    settings: Settings,
+    database: Database,
     control: ControlEmitter,
     *,
     resolver: Resolver,
@@ -178,12 +163,9 @@ async def _remove(
 ) -> ObjectLabelsResponse:
     """Remove ``body``'s label from the object (idempotent), and announce a removal that took a label off."""
     canonical = fga_ids.canonical_object_id(list(segments))
-    try:
-        removed = await run_in_threadpool(
-            object_labels.detach, settings.registry_root, settings.storage_options(), kind, object_uuid=uuid, name=body.name, actor=actor_of(token)
-        )
-    except conditional_records.RecordChangedError as exc:
-        raise ConcurrentModificationError(f"the labels of {canonical} kept changing; remove the label again") from exc
+    project = await _project_of(resolver, segments)
+    async with database.writing() as session:
+        removed = await object_labels.detach(session, project=project, object_uuid=uuid, name=body.name)
     if removed:
         await emit_control(
             control,
@@ -194,13 +176,13 @@ async def _remove(
             actor=actor_of(token),
             extra={"label": body.name},
         )
-    return await _describe(settings, resolver, kind=kind, segments=segments, uuid=uuid)
+    return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
 
 
 @table_router.post("/{id}/labels/describe", response_model_exclude_none=True)
-async def describe_table_labels(*, id: str, table: ResolvedTableDep, settings: SettingsDep, resolver: ResolverDep) -> ObjectLabelsResponse:
+async def describe_table_labels(*, id: str, table: ResolvedTableDep, database: DatabaseDep, resolver: ResolverDep) -> ObjectLabelsResponse:
     """The labels the table carries, each with its value (``None`` for a marker). Read at ``can_get_metadata``."""
-    return await _describe(settings, resolver, kind="table", segments=table.segments, uuid=table.require_uuid())
+    return await _describe(database, resolver, kind="table", segments=table.segments, uuid=table.require_uuid())
 
 
 @table_router.post("/{id}/labels/set", response_model_exclude_none=True)
@@ -210,7 +192,7 @@ async def set_table_label(
     body: SetLabelRequest,
     ns: NamespaceDep,
     table: ResolvedTableDep,
-    settings: SettingsDep,
+    database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
     resolver: ResolverDep,
@@ -219,7 +201,7 @@ async def set_table_label(
     ``can_label``, the table owner's."""
     return await _set(
         ns,
-        settings,
+        database,
         control,
         resolver=resolver,
         token=token,
@@ -227,16 +209,15 @@ async def set_table_label(
         kind="table",
         segments=table.segments,
         uuid=table.require_uuid(),
-        location=str(table.location),
     )
 
 
 @table_router.post("/{id}/labels/remove", response_model_exclude_none=True)
 async def remove_table_label(
-    *, id: str, body: RemoveLabelRequest, table: ResolvedTableDep, settings: SettingsDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
+    *, id: str, body: RemoveLabelRequest, table: ResolvedTableDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
 ) -> ObjectLabelsResponse:
     """Remove a label from the table (idempotent); the table's labels after. Asked at ``can_label``."""
-    return await _remove(settings, control, resolver=resolver, token=token, body=body, kind="table", segments=table.segments, uuid=table.require_uuid())
+    return await _remove(database, control, resolver=resolver, token=token, body=body, kind="table", segments=table.segments, uuid=table.require_uuid())
 
 
 async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects.GovernedObject:
@@ -247,32 +228,30 @@ async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects
 
 
 @namespace_router.post("/{id}/labels/describe", response_model_exclude_none=True)
-async def describe_namespace_labels(*, id: str, ns: NamespaceDep, settings: SettingsDep, resolver: ResolverDep) -> ObjectLabelsResponse:
+async def describe_namespace_labels(*, id: str, ns: NamespaceDep, database: DatabaseDep, resolver: ResolverDep) -> ObjectLabelsResponse:
     """The labels the namespace carries. Read at ``can_get_metadata``."""
     namespace = await _namespace(id, resolver, ns)
-    return await _describe(settings, resolver, kind="namespace", segments=namespace.segments, uuid=namespace.uuid)
+    return await _describe(database, resolver, kind="namespace", segments=namespace.segments, uuid=namespace.uuid)
 
 
 @namespace_router.post("/{id}/labels/set", response_model_exclude_none=True)
 async def set_namespace_label(
-    *, id: str, body: SetLabelRequest, ns: NamespaceDep, settings: SettingsDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
+    *, id: str, body: SetLabelRequest, ns: NamespaceDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
 ) -> ObjectLabelsResponse:
     """Attach a label the namespace's project defines; the namespace's labels after. Asked at ``can_label``."""
     namespace = await _namespace(id, resolver, ns)
     await hierarchy.require_namespace_as_identified(ns, namespace)
-    return await _set(
-        ns, settings, control, resolver=resolver, token=token, body=body, kind="namespace", segments=namespace.segments, uuid=namespace.uuid, location=None
-    )
+    return await _set(ns, database, control, resolver=resolver, token=token, body=body, kind="namespace", segments=namespace.segments, uuid=namespace.uuid)
 
 
 @namespace_router.post("/{id}/labels/remove", response_model_exclude_none=True)
 async def remove_namespace_label(
-    *, id: str, body: RemoveLabelRequest, ns: NamespaceDep, settings: SettingsDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
+    *, id: str, body: RemoveLabelRequest, ns: NamespaceDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
 ) -> ObjectLabelsResponse:
     """Remove a label from the namespace (idempotent). Asked at ``can_label``."""
     namespace = await _namespace(id, resolver, ns)
     await hierarchy.require_namespace_as_identified(ns, namespace)
-    return await _remove(settings, control, resolver=resolver, token=token, body=body, kind="namespace", segments=namespace.segments, uuid=namespace.uuid)
+    return await _remove(database, control, resolver=resolver, token=token, body=body, kind="namespace", segments=namespace.segments, uuid=namespace.uuid)
 
 
 def _project(id: str) -> str:
@@ -313,28 +292,12 @@ async def _administered_project(id: str, context: AuthzContextDep, database: Dat
     return await _registered(database, project)
 
 
-async def _standing(settings: CatalogStore, database: Database, found: Sequence[Attachment]) -> list[tuple[Attachment, str]]:
-    """Each of ``found`` whose object stands, with the name it holds now.
-
-    An object in the trash keeps its records for an undrop and is addressed by nobody meanwhile, so it is neither listed
-    nor counted as carrying a label; a table is named by the name its row holds, which a rename moves, and one whose row
-    no longer holds its location is gone. One read of the database for every table among ``found``.
-    """
-    async with database.reading() as session:
-        in_trash = await trash.kept_among(session, [attachment.uuid for attachment in found])
-    standing = [attachment for attachment in found if attachment.uuid not in in_trash]
-    tables = [attachment for attachment in standing if attachment.kind == "table" and attachment.location]
-    records = [table_claims.TableRecord(location=table.location, uuid=table.uuid) for table in tables if table.location]
-    table_names = dict(zip((table.uuid for table in tables), await run_in_threadpool(table_claims.names_now, database, records), strict=True))
-    named = ((attachment, table_names.get(attachment.uuid) if attachment.kind == "table" else attachment.id) for attachment in standing)
-    return [(attachment, name) for attachment, name in named if name is not None]
-
-
 @projects_router.get("/{id}/labels", response_model_exclude_none=True)
 async def list_label_definitions(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> list[LabelDefinition]:
     """Every label the project defines, by name, for a member of it or the estate admin."""
     project = await _readable_project(id, context, database)
-    return await run_in_threadpool(object_labels.definitions, context.settings.registry_root, context.settings.storage_options(), project)
+    async with database.reading() as session:
+        return await object_labels.definitions(session, project)
 
 
 @projects_router.post("/{id}/labels/define", response_model_exclude_none=True)
@@ -354,10 +317,8 @@ async def define_label(
         allowed_values=body.allowed_values,
         actor=actor_of(context.token),
     )
-    try:
-        defined, changed = await run_in_threadpool(object_labels.define, context.settings.registry_root, context.settings.storage_options(), asked)
-    except conditional_records.RecordChangedError as exc:
-        raise ConcurrentModificationError(f"label {asked.name!r} kept changing; define it again") from exc
+    async with database.writing() as session:
+        defined, changed = await object_labels.define(session, asked)
     if not changed:
         return defined
     await emit_control(
@@ -372,19 +333,22 @@ async def define_label(
 
 
 @projects_router.post("/{id}/labels/{name}/delete", response_model_exclude_none=True)
-async def delete_label_definition(*, id: str, name: str, context: AuthzContextDep, database: DatabaseDep, control: ControlEmitterDep) -> LabelDefinition:
+async def delete_label_definition(
+    *, id: str, name: str, context: AuthzContextDep, database: DatabaseDep, control: ControlEmitterDep, resolver: ResolverDep
+) -> LabelDefinition:
     """Delete a label the project defines, once no standing object of the project carries it (409 otherwise, naming
-    each as it is named now). An object in the trash does not hold the definition: restored after the delete, it shows
-    no such label. The project's admin's act."""
+    each as it is named now), with every label attached under it: an object in the trash does not hold the definition,
+    and restored after the delete, it shows no such label. The project's admin's act.
+
+    A carrying namespace its name no longer holds ended while its label was being attached, and nobody can address it to
+    remove the label, so it is not counted: each carrying namespace's name is read before the delete."""
     project = await _administered_project(id, context, database)
-    root, so = context.settings.registry_root, context.settings.storage_options()
-    deleted = await run_in_threadpool(object_labels.definition, root, so, project, name=object_labels.require_name(name))
-    if deleted is None:
-        raise TableNotFoundError(f"label not found: {name}")
-    carried = sorted(named for _, named in await _standing(context.settings, database, await run_in_threadpool(object_labels.carriers, root, so, deleted)))
-    if carried:
-        raise NamespaceNotEmptyError(f"label {name!r} is attached to {len(carried)} object(s) ({', '.join(carried[:5])}); remove it from each first")
-    await run_in_threadpool(object_labels.delete_definition, root, so, deleted)
+    label = object_labels.require_name(name)
+    async with database.reading() as session:
+        carrying = await object_labels.carrying_namespaces(session, project, name=label)
+    ended = [key for key, held_as in carrying if await resolver.namespace_uuid(parse_identifier(held_as)) != key]
+    async with database.writing() as session:
+        deleted = await object_labels.delete_definition(session, project, name=label, ended=ended)
     await emit_control(
         control,
         action="label_deleted",
@@ -407,29 +371,24 @@ async def list_labelled_objects(
     page_token: Annotated[str | None, Query(description="Continue after this object (the previous page's `page_token`).")] = None,
 ) -> LabelledObjectsResponse:
     """The project's labelled tables and namespaces the caller may see (``can_get_metadata`` on each, judged on its
-    uuid), each named as it is named now, with the labels whose definition stands. An object that is gone or in the
-    trash is listed to nobody. Paged in the order of the objects' kinds and uuids."""
+    uuid), each named as it is named now, with its labels. An object that is gone or in the trash is listed to nobody.
+    Paged in the order of the objects' kinds and uuids, a keyset read of the project's own labels."""
     project = await _readable_project(id, context, database)
-    so = context.settings.storage_options()
-    defined = await _defined(context.settings, project)
-    found = await run_in_threadpool(object_labels.attachments, context.settings.registry_root, so, project=project)
-    candidates: list[tuple[str, ObjectLabelsResponse]] = []
-    for attachment, name in await _standing(context.settings, database, found):
-        shown = object_labels.labels_shown(attachment, defined)
-        if not shown or (label is not None and label not in shown):
-            continue
-        candidates.append((f"{attachment.kind}:{attachment.uuid}", ObjectLabelsResponse(kind=attachment.kind, id=name, uuid=attachment.uuid, labels=shown)))
-    candidates.sort(key=lambda candidate: candidate[0])
+
+    async def fetch(after: str | None, size: int) -> list[tuple[str, ObjectLabelsResponse]]:
+        async with database.reading() as session:
+            found = await object_labels.labelled(session, project, label=label, after=after, size=size)
+        return [(item.key, item.labels) for item in found]
 
     async def judged_on(batch: Sequence[ObjectLabelsResponse]) -> list[str | None]:
         return [_object(item.kind, item.uuid) for item in batch]
 
-    page, next_token = await visible_pages.judged_page(
+    page, next_token = await visible_pages.judged_rows(
         decisions.authorization(context),
         relation="can_get_metadata",
-        candidates=candidates,
+        fetch=fetch,
         objects_of=judged_on,
-        page_token=page_token,
+        after=page_token or None,
         limit=limit,
     )
     return LabelledObjectsResponse(project=project, objects=list(page), page_token=next_token)

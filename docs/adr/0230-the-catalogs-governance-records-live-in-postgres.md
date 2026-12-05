@@ -117,6 +117,12 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    (its token and the instant), so of two finishes one acts and one cut part-way is taken over once a request's lease
    has passed, and deletes it last while it still holds it. Maintenance holds no grant on it: it asks the finish door.
    The `_clone_endings/` prefix and its backup are gone, and nothing is migrated (decision 13).
+   *Amended 2026-12-05 ([[LH-622]]):* labels are rows (revision 0018). `rask.label_definitions` is a child of its
+   project's row, unique by (project, name); `rask.labels` is a child of the object's row in `rask.governed_objects` and
+   of its definition's row, and names the definition's project and the object's kind, so a project's labelled objects
+   are a keyset read of its own rows (index `labels_listing`). The object's end, the definition's delete and the
+   project's delete each remove the labels by cascade in their own transaction. The `_labels/` and
+   `_label_definitions/` prefixes and their backup are gone, and nothing is migrated (decision 13).
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The

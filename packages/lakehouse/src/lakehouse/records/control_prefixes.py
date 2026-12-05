@@ -28,8 +28,6 @@ __all__ = [
     "FILE_IDENTITIES",
     "HISTORY_FENCES",
     "IDEMPOTENCY",
-    "LABELS",
-    "LABEL_DEFINITIONS",
     "LEASE_PREFIXES",
     "MAINTENANCE_DUE",
     "MAINTENANCE_FILES",
@@ -51,9 +49,6 @@ FILE_IDENTITIES: Final = "_file_identities"
 MAINTENANCE_FILES: Final = "_maintenance_files"
 ERASURE_OBLIGATIONS: Final = "_erasure_obligations"
 ERASURE_RELEASES: Final = "_erasure_releases"
-#: A project's label definitions, and the labels attached to each table or namespace (ADR 0211).
-LABEL_DEFINITIONS: Final = "_label_definitions"
-LABELS: Final = "_labels"
 
 # The leases and caches: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
@@ -82,8 +77,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         MAINTENANCE_FILES,
         ERASURE_OBLIGATIONS,
         ERASURE_RELEASES,
-        LABEL_DEFINITIONS,
-        LABELS,
     }
 )
 """The records a control-root backup copies and a restore brings back."""

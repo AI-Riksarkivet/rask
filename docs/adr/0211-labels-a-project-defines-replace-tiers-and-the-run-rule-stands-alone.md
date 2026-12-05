@@ -69,12 +69,14 @@ The reference answers:
      name). The value is judged against the definition. `labels/describe` reads them at `can_get_metadata`.
    - **Finding labelled objects.** `GET .../labels/objects?label=` lists the project's labelled objects the caller may
      see. Each is judged on its uuid and named as it is named now.
-   - **Records.** Two control-root registries:
-     - `_label_definitions/<project>/<blake2s(name)>.json`, one per name, so the store arbitrates a project's names;
-     - `_labels/<record_name(kind, uuid)>`, one per object, keyed by its uuid.
+   - **Records.** Two tables of the catalog's database (ADR 0230, revision 0018):
+     - `rask.label_definitions`, one row per name of a project, unique by (project, name), a child of the project's
+       row, so the project's delete deletes them;
+     - `rask.labels`, one row per label an object carries, a child of the object's row in `rask.governed_objects`
+       (keyed by its uuid) and of its definition's row.
 
-     A rename keeps an object's labels, and the object's ending ends them (`lakehouse.object_records`). A project's
-     delete ends its definitions, as it ends its maintenance policy.
+     A rename keeps an object's labels; the object's end and its definition's delete each delete them by cascade, in
+     their own transaction.
    - **Announcements.** Each change is announced untargeted: `label_defined`, `label_deleted`, `table_labelled`,
      `table_unlabelled`, `namespace_labelled`, `namespace_unlabelled`.
    - **Labels grant and refuse nothing.** No door reads one to decide.
@@ -89,16 +91,14 @@ The reference answers:
   object carries directly. A completeness sweep reads the namespaces too.
 - **Per-definition delegation of who may apply a label.** The object's owner applies any label of its project.
 - **A label read by a policy.** Labels authorize nothing. Contracts (LH-594, #832) are the governed rules a table carries.
-- **A listing scoped by its key.** Every project's attachments share `_labels/`, keyed by the object's uuid alone so an
-  object's ending finds them without knowing its project; a project's listing and a definition's delete therefore read
-  every project's attachment records. Labels change at admin frequency, so the read is bounded by the estate's labelled
-  objects, not its tables.
-- **An attachment names the definition it was judged against.** Each label on an object records its definition's uuid.
-  A read shows a label only while that definition stands, and only a standing object (not gone, not in the trash) holds
-  a definition against its delete. So an attachment that outlives its definition, made while the delete read them or
-  kept by a trashed object, classifies nothing, never blocks a delete, and is not revived when the name is defined
-  again. An attach re-resolves its object's name after the write and takes the record back where the object ended
-  meanwhile; a window of one read remains, in which an ended object's record stays, shown by no read.
+- **A label kept past its definition.** A definition's delete deletes every label attached under it, after refusing
+  while a standing object carries it; an object in the trash does not hold it, and comes back from an undrop without
+  that label. A name defined again is another definition, which no label attached before carries. An attach holds the
+  definition's row and a table's row under a key-share lock, so neither is deleted while the label is written; a
+  namespace may hold no row until a label is attached, so its attach writes one, and re-resolves its name after the
+  write, taking the label (and the bare row) back where the namespace ended meanwhile; a namespace in the trash keeps
+  it. An attach that stopped before that read leaves the label on a namespace nobody can address, so a definition's
+  delete reads each carrying namespace's name first and takes back the label of every one its name no longer holds.
 
 ## Consequences
 

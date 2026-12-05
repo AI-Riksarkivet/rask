@@ -372,6 +372,12 @@ def end_trash(database_url: str, object_uuid: str) -> None:
         connection.execute(f"DELETE FROM {SCHEMA}.governed_objects WHERE object_uuid = %s", (object_uuid,))  # noqa: S608 — the schema is a constant
 
 
+def object_row(database_url: str, object_uuid: str) -> dict[str, Any] | None:
+    """The row the catalog's database at ``database_url`` keeps for the object ``object_uuid`` names, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s", (object_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
+
+
 def read_trash(database_url: str, object_uuid: str) -> dict[str, Any] | None:
     """The row the catalog's database at ``database_url`` keeps for the object ``object_uuid`` names while the trash holds
     it, or ``None``."""
@@ -412,6 +418,42 @@ def age_clone_ending(database_url: str, *, by: timedelta) -> None:
             f"UPDATE {SCHEMA}.clone_endings SET filed_at = filed_at - %s, finishing_since = finishing_since - %s",  # noqa: S608 — the schema is a constant
             (by, by),
         )
+
+
+def label_definitions(database_url: str, project: str) -> list[str]:
+    """The names of the labels ``project`` defines in the catalog's database at ``database_url``, ordered."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(f"SELECT name FROM {SCHEMA}.label_definitions WHERE project = %s ORDER BY name", (project,)).fetchall()  # noqa: S608 — the schema is a constant
+    return [name for (name,) in found]
+
+
+def put_label(database_url: str, object_uuid: str, *, project: str, name: str, kind: Literal["table", "namespace"], object_name: str) -> None:
+    """Attach the marker ``name`` of ``project`` to the object ``object_uuid`` in the catalog's database at
+    ``database_url``, as no door would: the definition is written where the project defines none, and a namespace's row
+    where it holds none, as a bare one; a table's row stands already."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.label_definitions (id, project, name, scope, kind) VALUES (gen_random_uuid(), %s, %s, ARRAY['namespace', 'table'], 'marker') "  # noqa: S608 — the schema is a constant
+            "ON CONFLICT (project, name) DO NOTHING",
+            (project, name),
+        )
+        if kind == "namespace":
+            connection.execute(f"INSERT INTO {SCHEMA}.governed_objects (object_uuid, kind) VALUES (%s, 'namespace') ON CONFLICT DO NOTHING", (object_uuid,))  # noqa: S608 — the schema is a constant
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.labels (object_uuid, definition, project, kind, object_name) "  # noqa: S608 — the schema is a constant
+            f"SELECT %s, id, project, %s, %s FROM {SCHEMA}.label_definitions WHERE project = %s AND name = %s",
+            (object_uuid, kind, object_name, project, name),
+        )
+
+
+def labels(database_url: str) -> list[tuple[str, str | None, str | None]]:
+    """Every label row in the catalog's database at ``database_url``: its object's uuid, its definition's name (``None``
+    for a row no definition holds) and its value, ordered."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT l.object_uuid::text, d.name, l.value FROM {SCHEMA}.labels l LEFT JOIN {SCHEMA}.label_definitions d ON d.id = l.definition ORDER BY 1, 2"  # noqa: S608 — the schema is a constant
+        ).fetchall()
+    return [(object_uuid, name, value) for object_uuid, name, value in found]
 
 
 def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> DueRecord | None:

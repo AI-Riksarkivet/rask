@@ -29,7 +29,7 @@ Every function is BLOCKING IO; callers threadpool it.
 import logging
 from typing import Final
 
-from lakehouse.records import commit_records, commit_turns, control_prefixes, file_identities, history_fences, maintenance_policies
+from lakehouse.records import commit_records, commit_turns, file_identities, history_fences, maintenance_policies
 from lakehouse.records.record_store import delete_record, record_key
 from lakehouse.storage.options import StorageOptions
 
@@ -48,7 +48,6 @@ __all__ = [
 OBJECT_RECORD_PREFIXES: Final = (
     commit_turns.PREFIX,
     commit_records.MARKS_PREFIX,
-    control_prefixes.LABELS,
 )
 
 

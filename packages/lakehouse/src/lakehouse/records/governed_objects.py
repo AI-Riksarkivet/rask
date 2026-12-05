@@ -4,8 +4,8 @@ One row an object, keyed by the uuid the catalog minted for it (ADR 0173 §8): a
 ending deletes it. EVERY TABLE HAS ONE from the door that brings it into being until its ending, and the row is the
 table's location claim: the path it is the one table at, the name ``__manifest`` holds it under, and the step a request
 owes while a change of that name is under way (``rask.data_directories`` rows are the claims on its data directories,
-deleted with it). A NAMESPACE'S ROW IS WRITTEN by the first change that needs one (an arm of the protection, a drop),
-and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
+deleted with it). A NAMESPACE'S ROW IS WRITTEN by the first change that needs one (an arm of the protection, a drop, a
+label's attach), and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
 than deleting it. ``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name
 finds it by. The catalog writes the row and maintenance reads it.
 """

@@ -13,22 +13,17 @@ own ([[LH-235]]).
 """
 
 import logging
-from hashlib import blake2s
 from typing import Any, Final
 
-import pyarrow.fs as pafs
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import get_control_emitter
-from catalog.core.config import get_settings
 from catalog.schemas import RoleRecord
 from catalog.services import roles
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditOutcome
 from lakehouse.naming import CONTROL_ID_RE
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
-from lakehouse.records import control_prefixes
-from lakehouse.storage.objectfs import fs_and_base
 from tests import seeding
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.postgres_server import PostgresDatabase
@@ -141,17 +136,13 @@ def test_a_protected_projects_delete_is_refused_unless_forced(
 ) -> None:
     """A delete that retires the project ends its maintenance policy and its label definitions too ([[LH-562]], ADR 0211): a
     project created again under the id is another tenant, which a policy kept for the id would govern as soon as it named a
-    bucket, and which a definition kept for the id would answer for. A definition record that cannot be read goes with the
-    project as well: it is the project's, whatever it holds, so the re-created project answers its name as one never
-    defined."""
-    settings = get_settings()
-    root, so = settings.registry_root, settings.storage_options()
+    bucket, and which a definition kept for the id would answer for, so the re-created project answers its name as one
+    never defined."""
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": PROJECT, "buckets": ["acme-lake"], "retain_versions": 1})
-    fs, base = fs_and_base(root, so)
-    definitions = f"{base}/{control_prefixes.LABEL_DEFINITIONS}/{PROJECT}"
-    fs.create_dir(definitions)
-    with fs.open_output_stream(f"{definitions}/{blake2s(b'pii').hexdigest()}.json") as unreadable:
-        unreadable.write(b"\xff not json")
+    defined = estate.client.post(
+        f"/management/v1/projects/{PROJECT}/labels/define", json={"name": "pii", "scope": ["table"], "kind": "marker"}, headers=estate.bearer(ADMIN)
+    )
+    assert defined.status_code == 200, defined.text
     armed = estate.client.post(f"/management/v1/projects/{PROJECT}/protection", json={"protected": True}, headers=estate.bearer(CO_ADMIN))
     assert armed.status_code == 200, armed.text
 
@@ -164,8 +155,7 @@ def test_a_protected_projects_delete_is_refused_unless_forced(
         assert (answer.status_code, answer.headers["content-type"], problem["code"], problem["detail"], problem["type"]) == (*answered, PROTECTED)
     assert estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN)).status_code == read_after
     assert (seeding.read_policy(catalog_database.url, "project", PROJECT) is not None) is left_behind
-    stored = [info for info in fs.get_file_info(pafs.FileSelector(definitions, allow_not_found=True)) if info.type == pafs.FileType.File]
-    assert bool(stored) is left_behind
+    assert seeding.label_definitions(catalog_database.url, PROJECT) == (["pii"] if left_behind else [])
     if not left_behind:
         assert estate.client.post("/management/v1/projects", json={"id": PROJECT}, headers=estate.bearer(ADMIN)).status_code == 200
         assert estate.client.get(f"/management/v1/projects/{PROJECT}/labels", headers=estate.bearer(ADMIN)).json() == []

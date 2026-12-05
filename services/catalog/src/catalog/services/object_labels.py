@@ -1,91 +1,89 @@
-"""Labels a project defines and attaches to its tables and namespaces, kept under the control root (ADR 0211).
+"""Labels a project defines and attaches to its tables and namespaces, rows of the catalog's database (ADR 0211, ADR 0230).
 
 A label classifies an object for the people who find and govern it (`pii`, `domain=finance`, `deprecated`). It grants
 nothing, refuses no write and changes no decision any door takes: lance-namespace keeps a namespace's and a table's
 free-form properties, and a label is the project's controlled vocabulary over them, held beside the object.
 
-Two records:
+Two tables:
 
-- A **definition** per label name of a project, at ``_label_definitions/<project>/<blake2s(name)>.json``: its name, the
-  object kinds it applies to (``scope``), how a value is constrained (``kind``: a ``marker`` carries none, ``free_text``
-  any string, ``enumerated`` one of ``allowed_values``) and who defined it. Keyed by the name, so the store arbitrates a
-  project's names. A definition evolves only in ways that keep every attached label valid: its scope and its allowed
-  values only grow, and its kind never changes.
-- An **attachment** record per labelled object, at ``record_key("_labels", kind, uuid)``: every label the object carries
-  with its value, keyed by the object's uuid as every record kept for an object is (ADR 0173 §8), so a rename keeps its
-  labels, the object's ending ends them (`lakehouse.records.object_records`), and an object made again under the name carries
-  none.
+- ``rask.label_definitions``: one row per label name of a project, holding the object kinds it applies to (``scope``),
+  how a value is constrained (``kind``: a ``marker`` carries none, ``free_text`` any string, ``enumerated`` one of
+  ``allowed_values``) and who defined it. A child of its project's row, so the project's end deletes it. A definition
+  evolves only in ways that keep every attached label valid: its scope and its allowed values only grow, and its kind
+  never changes.
+- ``rask.labels``: one row per label an object carries, with its value, a child of the object's row in
+  ``rask.governed_objects`` (keyed by the uuid the catalog minted, so a rename keeps its labels) and of its definition's
+  row. The object's end deletes its labels in the transaction that deletes its row, and a definition's delete deletes the
+  labels attached under it, so a name defined again starts with none.
 
-An attachment records the uuid of the definition it was judged against. A definition is deleted only while no standing
-object of its project carries it; an attachment that outlives its definition (made while the delete read them, or kept
-by an object in the trash) names a uuid no definition holds, so no read shows it (:func:`labels_shown`), a name defined
-again never revives it, and it never blocks a delete.
+A table's row stands from its create, so a label is attached only while that row stands, read under a key-share lock
+for the attaching transaction; a rename or a drop to the trash keeps the row, and its labels with it. A namespace may hold
+no row until something is kept for it, so the attach writes a bare one, and a namespace that ended while its label was
+being attached would leave that row behind its end. Its door takes the label back when the name no longer holds the
+namespace after the write (:func:`take_back`), and a definition's delete takes back the label of every carrying
+namespace its name no longer holds, the trace of an attach that stopped before it could (:func:`delete_definition`).
 
-All IO here is blocking; callers threadpool it.
+Every function runs in the session its caller's one transaction holds.
 """
 
-import logging
 import re
 import uuid
-from collections.abc import Mapping
-from datetime import UTC, datetime
-from hashlib import blake2s
-from typing import Any, Final, Protocol
+from collections.abc import Sequence
+from typing import Final
 
-from lance_namespace import InternalError, InvalidInputError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from lance_namespace import InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import ColumnElement, and_, exists, func, tuple_
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel import col, delete, select, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.schemas import LabelDefinition, LabelKind, LabelScope
+from catalog.core.rows import LabelDefinitionRow, LabelRow
+from catalog.schemas import LabelDefinition, LabelKind, LabelScope, ObjectLabelsResponse
 from lakehouse.naming import PLATFORM_PREFIX
-from lakehouse.problems.outage import store_refusal
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import delete_record, get_record, list_every_record, list_records, record_key
-from lakehouse.storage.conditional_records import RecordChangedError, RecordExistsError, RecordMissingError, create_json, exchange_json, mutate_json
-from lakehouse.storage.options import StorageOptions
-from lakehouse.storage.stored_objects import list_under
+from lakehouse.records.governed_objects import GovernedObjectRow
 
 
-log = logging.getLogger(__name__)
+__all__ = [
+    "NAME_RE",
+    "VALUE_MAX",
+    "LabelledObject",
+    "carrying_namespaces",
+    "define",
+    "definitions",
+    "delete_definition",
+    "detach",
+    "judged_value",
+    "label_object",
+    "labelled",
+    "labels_of",
+    "proposed",
+    "require_name",
+    "set_label",
+    "take_back",
+]
 
 #: A label's name: lower case, so two spellings of one name cannot both be defined; a `.` may group names
 #: (`pii.contact`). `rask` and names under it are the platform's.
 NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}$")
 #: The longest value a free-text or enumerated label holds.
 VALUE_MAX: Final = 256
-#: How often a write is tried again when the record it found went missing under it.
-_ROUNDS: Final = 3
+#: The most carriers a definition's refused delete names.
+_CARRIERS_NAMED: Final = 5
 
 
-class Attachment(BaseModel):
-    """The labels one object carries, keyed by the object's uuid."""
+class LabelledObject(BaseModel):
+    """One labelled object a listing found: its key (``<kind>:<uuid>``) and the labels it carries."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(frozen=True)
 
-    kind: LabelScope
-    uuid: str
-    #: The object's name when its labels last changed, for display; a table's is read again from its claim.
-    id: str
-    project: str
-    #: A table's location, so a listing names the table as it is named now (`table_claims.names_now`).
-    location: str | None = None
-    #: Each label's value, ``None`` for a marker.
-    labels: dict[str, str | None]
-    #: The uuid of the definition each label was judged against.
-    definitions: dict[str, str] = Field(default_factory=dict)
-    set_by: str | None = None
+    key: str
+    labels: ObjectLabelsResponse
 
 
 def label_object(definition_uuid: str) -> str:
     """The object a definition's control events name."""
     return f"label:{definition_uuid}"
-
-
-def _definition_key(project: str, name: str) -> str:
-    return f"{control_prefixes.LABEL_DEFINITIONS}/{project}/{blake2s(name.encode('utf-8')).hexdigest()}.json"
-
-
-def _attachment_key(kind: str, object_uuid: str) -> str:
-    return record_key(control_prefixes.LABELS, kind, object_uuid)
 
 
 def require_name(name: str) -> str:
@@ -110,7 +108,7 @@ def proposed(
     kind: LabelKind,
     allowed_values: list[str] | None,
     actor: str | None,
-) -> LabelDefinition:
+) -> LabelDefinitionRow:
     """The definition a caller asks for, judged on its own (its name, its scope, its values against its kind).
 
     Raises:
@@ -128,8 +126,8 @@ def proposed(
             raise InvalidInputError(f"an allowed value holds 1 to {VALUE_MAX} characters")
     elif allowed_values is not None:
         raise InvalidInputError(f"a {kind} label names no allowed values")
-    return LabelDefinition(
-        uuid=str(uuid.uuid4()),
+    return LabelDefinitionRow(
+        id=uuid.uuid4(),
         project=project,
         name=name,
         description=description,
@@ -137,12 +135,27 @@ def proposed(
         kind=kind,
         allowed_values=allowed_values,
         defined_by=actor,
-        defined_at=datetime.now(UTC),
     )
 
 
-def _evolved(stored: LabelDefinition, asked: LabelDefinition) -> LabelDefinition:
-    """``stored`` as ``asked`` changes it, in the ways that keep every label already attached valid.
+def _shown(row: LabelDefinitionRow) -> LabelDefinition:
+    return LabelDefinition.model_validate(
+        {
+            "uuid": str(row.id),
+            "project": row.project,
+            "name": row.name,
+            "description": row.description,
+            "scope": row.scope,
+            "kind": row.kind,
+            "allowed_values": row.allowed_values,
+            "defined_by": row.defined_by,
+            "defined_at": row.defined_at,
+        }
+    )
+
+
+def _evolution(stored: LabelDefinitionRow, asked: LabelDefinitionRow) -> dict[str, object]:
+    """The columns ``asked`` changes on ``stored``, in the ways that keep every label already attached valid.
 
     Raises:
         InvalidInputError: ``asked`` changes the kind, drops a kind from the scope, or drops an allowed value.
@@ -153,177 +166,44 @@ def _evolved(stored: LabelDefinition, asked: LabelDefinition) -> LabelDefinition
         raise InvalidInputError(f"label {stored.name!r} applies to {', '.join(dropped)}: a label's scope only grows")
     if dropped_values := sorted(set(stored.allowed_values or []) - set(asked.allowed_values or [])):
         raise InvalidInputError(f"label {stored.name!r} allows {', '.join(dropped_values)}: a label's allowed values only grow")
-    return stored.model_copy(update={"description": asked.description, "scope": asked.scope, "allowed_values": asked.allowed_values})
+    asked_columns = {"description": asked.description, "scope": asked.scope, "allowed_values": asked.allowed_values}
+    return {name: value for name, value in asked_columns.items() if getattr(stored, name) != value}
 
 
-def define(control_root: str, storage_options: StorageOptions, asked: LabelDefinition) -> tuple[LabelDefinition, bool]:
+async def define(session: AsyncSession, asked: LabelDefinitionRow) -> tuple[LabelDefinition, bool]:
     """Define ``asked``, or evolve the definition its name holds; the definition that stands and whether this changed it.
 
     A definition applied again as it stands changes nothing, so a producer that declares its labels on every reconcile
-    announces only what moved.
+    announces only what moved. Two defines of one name at once are ordered by the name's unique key: the second evolves
+    what the first wrote.
 
     Raises:
-        InvalidInputError: The evolution would leave an attached label invalid (:func:`_evolved`).
-        lakehouse.storage.conditional_records.RecordChangedError: The definition kept changing under the evolution.
+        InvalidInputError: The evolution would leave an attached label invalid.
     """
-    key = _definition_key(asked.project, asked.name)
-    # A definition deleted between the refused create and the evolution is created on the next round.
-    for _ in range(_ROUNDS):
-        try:
-            create_json(control_root, storage_options, key, record=asked.model_dump(mode="json"))
-        except RecordExistsError:
-            pass
-        else:
-            return asked, True
-        try:
-            replaced, written = exchange_json(
-                control_root, storage_options, key, mutate=lambda current: _evolved(_parsed(current, key=key), asked).model_dump(mode="json")
-            )
-        except RecordMissingError:
-            continue
-        return _parsed(written, key=key), written != replaced
-    raise RecordChangedError(key)
+    created = await session.exec(
+        insert(LabelDefinitionRow).values(**asked.model_dump(exclude={"defined_at"})).on_conflict_do_nothing().returning(LabelDefinitionRow)
+    )
+    if (row := created.scalars().first()) is not None:
+        return _shown(row), True
+    stored = await _definition_row(session, asked.project, asked.name, for_update=True)
+    if stored is None:
+        raise InvalidInputError(f"label {asked.name!r} was deleted while it was defined; define it again")
+    if not (changed := _evolution(stored, asked)):
+        return _shown(stored), False
+    evolved = await session.exec(update(LabelDefinitionRow).where(col(LabelDefinitionRow.id) == stored.id).values(**changed).returning(LabelDefinitionRow))
+    return _shown(evolved.scalars().one()), True
 
 
-def _parsed(record: Mapping[str, Any], *, key: str) -> LabelDefinition:
-    try:
-        return LabelDefinition.model_validate(record)
-    except ValidationError as exc:
-        raise InternalError(f"the label definition at {key} cannot be read as one; write it again") from exc
+async def _definition_row(session: AsyncSession, project: str, name: str, *, for_update: bool = False) -> LabelDefinitionRow | None:
+    read = select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name)
+    found = await session.exec(read.with_for_update() if for_update else read)
+    return found.first()
 
 
-def definition(control_root: str, storage_options: StorageOptions, project: str, *, name: str) -> LabelDefinition | None:
-    """The definition ``project`` holds under ``name``, or ``None``.
-
-    Raises:
-        InternalError: A record is there and cannot be read as one.
-    """
-    key = _definition_key(project, name)
-    record = get_record(control_root, storage_options, key, event="label_definition")
-    return None if record is None else _parsed(record, key=key)
-
-
-def definitions(control_root: str, storage_options: StorageOptions, project: str) -> list[LabelDefinition]:
-    """Every label ``project`` defines, by name. A record that cannot be read is skipped and logged by the listing."""
-    found = []
-    for record in list_records(control_root, storage_options, f"{control_prefixes.LABEL_DEFINITIONS}/{project}", event="label_definition"):
-        try:
-            found.append(LabelDefinition.model_validate(record))
-        except ValidationError:
-            log.warning("label_definition_unreadable", extra={"project": project, "name": record.get("name")})
-    return sorted(found, key=lambda defined: defined.name)
-
-
-def attachments(control_root: str, storage_options: StorageOptions, *, project: str) -> list[Attachment]:
-    """Every attachment record of ``project``'s objects, unordered.
-
-    A record that cannot be read is skipped and logged, which a listing of what is labelled may do; a caller deciding on
-    a label's ABSENCE reads :func:`carriers`, which refuses one instead.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer the listing.
-        InternalError: The store answered and the listing failed.
-    """
-    found: list[Attachment] = []
-    for record in _labels_records(list_records, control_root, storage_options):
-        try:
-            attachment = Attachment.model_validate(record)
-        except ValidationError:
-            log.warning("labels_record_unreadable", extra={"uuid": record.get("uuid")})
-            continue
-        if attachment.project == project:
-            found.append(attachment)
-    return found
-
-
-def carriers(control_root: str, storage_options: StorageOptions, defined: LabelDefinition) -> list[Attachment]:
-    """Every attachment record of the project that carries the label ``defined``, judged against that definition.
-
-    Read strictly, since its caller deletes the definition when this answers none: an unreadable record names no project
-    it can be left out of, and may carry the label, so it is refused.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer the listing.
-        InternalError: A record is there and cannot be read as one.
-    """
-    found: list[Attachment] = []
-    for record in _labels_records(list_every_record, control_root, storage_options):
-        try:
-            attachment = Attachment.model_validate(record)
-        except ValidationError as exc:
-            log.warning("labels_record_unreadable", extra={"uuid": record.get("uuid")})
-            raise InternalError(f"the labels record of {record.get('uuid')!r} cannot be read as one; write the labels again") from exc
-        if attachment.project == defined.project and carries(attachment, defined):
-            found.append(attachment)
-    return found
-
-
-class _RecordListing(Protocol):
-    """A reader of a control-root prefix's records: :func:`list_records` or :func:`list_every_record`."""
-
-    def __call__(self, control_root: str, storage_options: StorageOptions, prefix: str, /, *, event: str) -> list[dict[str, Any]]: ...
-
-
-def _labels_records(read: _RecordListing, control_root: str, storage_options: StorageOptions) -> list[dict[str, Any]]:
-    """The labels records ``read`` finds on the control root.
-
-    Raises:
-        ServiceUnavailableError: The store did not answer the listing.
-        InternalError: The store answered and the listing failed, a record that is not a JSON object among them.
-    """
-    try:
-        return read(control_root, storage_options, control_prefixes.LABELS, event="labels")
-    except (OSError, ValueError) as exc:
-        raise store_refusal(exc, reading="the labels records", so="which objects carry a label is not known") from exc
-
-
-def carries(attachment: Attachment, defined: LabelDefinition) -> bool:
-    """Whether ``attachment`` carries the label ``defined``, attached under that very definition."""
-    return defined.name in attachment.labels and attachment.definitions.get(defined.name) == defined.uuid
-
-
-def delete_definition(control_root: str, storage_options: StorageOptions, defined: LabelDefinition) -> None:
-    """Delete the definition ``defined``. Its caller has found no standing object carrying it (:func:`carriers`)."""
-    delete_record(control_root, storage_options, _definition_key(defined.project, defined.name))
-
-
-def end_definitions(control_root: str, storage_options: StorageOptions, project: str) -> int:
-    """Delete every definition record ``project`` holds, once the project goes; how many went.
-
-    By key, never by what a record says: every key under ``_label_definitions/<project>/`` is the project's, so a record
-    that cannot be read goes with it, and a project created again under the id finds none.
-
-    Raises:
-        OSError: The store refused the listing or a delete; the project's delete stays recorded for its retry.
-    """
-    prefix = f"{control_prefixes.LABEL_DEFINITIONS}/{project}"
-    names = [
-        name for stored in list_under(f"{control_root.rstrip('/')}/{prefix}", storage_options) if (name := stored.path.rsplit("/", 1)[-1]).endswith(".json")
-    ]
-    return sum(delete_record(control_root, storage_options, f"{prefix}/{name}") for name in names)
-
-
-def _attachment(record: Mapping[str, Any], *, key: str) -> Attachment:
-    """``record`` read as an attachment.
-
-    Raises:
-        InternalError: It cannot be read as one, which only writing the labels again mends.
-    """
-    try:
-        return Attachment.model_validate(record)
-    except ValidationError as exc:
-        raise InternalError(f"the labels record at {key} cannot be read as one; write the labels again") from exc
-
-
-def attachment_of(control_root: str, storage_options: StorageOptions, kind: LabelScope, *, object_uuid: str) -> Attachment | None:
-    """The attachment record of the object ``object_uuid``, or ``None`` when it was never labelled.
-
-    Raises:
-        InternalError: Its record cannot be read as one.
-    """
-    key = _attachment_key(kind, object_uuid)
-    record = get_record(control_root, storage_options, key, event="labels")
-    return None if record is None else _attachment(record, key=key)
+async def definitions(session: AsyncSession, project: str) -> list[LabelDefinition]:
+    """Every label ``project`` defines, by name."""
+    found = await session.exec(select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project).order_by(col(LabelDefinitionRow.name)))
+    return [_shown(row) for row in found.all()]
 
 
 def judged_value(defined: LabelDefinition, *, kind: LabelScope, value: str | None) -> str | None:
@@ -345,77 +225,226 @@ def judged_value(defined: LabelDefinition, *, kind: LabelScope, value: str | Non
     return value
 
 
-def attach(
-    control_root: str,
-    storage_options: StorageOptions,
-    base: Attachment,
+async def set_label(
+    session: AsyncSession,
     *,
-    defined: LabelDefinition,
+    project: str,
+    name: str,
+    kind: LabelScope,
+    object_uuid: str,
+    object_name: str,
     value: str | None,
-) -> None:
-    """Attach the label ``defined`` with ``value`` to the object ``base`` names, replacing the value it carried.
+    actor: str | None,
+) -> tuple[LabelDefinition, str | None]:
+    """Attach the label ``name`` of ``project`` with ``value`` to the object, replacing the value it carried; the
+    definition it was judged against and the value it carries.
 
-    ``base`` names the object (its kind, uuid, name, project and a table's location), as the door resolved it now.
+    The definition is read under a key-share lock, so a delete of it waits for this transaction and then deletes the
+    label with it. A table's row is read under the same lock, so its end waits too; a namespace's row is written if it
+    holds none.
 
     Raises:
-        lakehouse.storage.conditional_records.RecordChangedError: The record kept changing under the write.
+        InvalidInputError: The project defines no such label, or the value does not suit it (:func:`judged_value`).
+        TableNotFoundError: The table's row is gone: the table ended.
     """
-    key = _attachment_key(base.kind, base.uuid)
+    held = await session.exec(
+        select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name).with_for_update(key_share=True)
+    )
+    if (defined_row := held.first()) is None:
+        raise InvalidInputError(f"project {project!r} defines no label {name!r}; its admin defines it first")
+    defined = _shown(defined_row)
+    judged = judged_value(defined, kind=kind, value=value)
+    key = uuid.UUID(object_uuid)
+    if kind == "namespace":
+        await session.exec(insert(GovernedObjectRow).values(object_uuid=key, kind="namespace").on_conflict_do_nothing())
+    standing = await session.exec(
+        select(GovernedObjectRow.object_uuid)
+        .where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == kind)
+        .with_for_update(key_share=True)
+    )
+    if standing.first() is None:
+        raise TableNotFoundError(f"{kind} not found: {object_name}")
+    values = {
+        "object_uuid": key,
+        "definition": defined_row.id,
+        "project": project,
+        "kind": kind,
+        "value": judged,
+        "object_name": object_name,
+        "set_by": actor,
+    }
+    written = insert(LabelRow).values(**values)
+    replaced = {column: written.excluded[column] for column in ("value", "object_name", "set_by")} | {"set_at": func.clock_timestamp()}
+    await session.exec(written.on_conflict_do_update(index_elements=["object_uuid", "definition"], set_=replaced))
+    return defined, judged
 
-    def _with(current: dict[str, Any]) -> dict[str, Any]:
-        stored = _attachment(current, key=key) if current else None
-        labels = {**(stored.labels if stored else {}), defined.name: value}
-        judged = {**(stored.definitions if stored else {}), defined.name: defined.uuid}
-        return base.model_copy(update={"labels": dict(sorted(labels.items())), "definitions": dict(sorted(judged.items()))}).model_dump(mode="json")
 
-    # A record ended between the refused create and the write is created on the next round.
-    for _ in range(_ROUNDS):
-        try:
-            create_json(control_root, storage_options, key, record=_with({}))
-            return
-        except RecordExistsError:
-            pass
-        try:
-            mutate_json(control_root, storage_options, key, mutate=_with)
-            return
-        except RecordMissingError:
-            continue
-    raise RecordChangedError(key)
-
-
-def forget(control_root: str, storage_options: StorageOptions, kind: LabelScope, *, object_uuid: str) -> None:
-    """Delete the attachment record of an object that ended while a label was being attached to it."""
-    delete_record(control_root, storage_options, _attachment_key(kind, object_uuid))
+async def take_back(session: AsyncSession, *, object_uuid: str, definition_uuid: str) -> None:
+    """Take back the label of the definition ``definition_uuid`` from the namespace ``object_uuid``, which its name no
+    longer holds, and the bare row the attach wrote for it, which holds nothing else: no protection, no drop and no step
+    owed. A namespace a drop has marked is in the trash, where it keeps its labels for an undrop, so its label stays."""
+    key = uuid.UUID(object_uuid)
+    standing = exists().where(
+        col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == "namespace", col(GovernedObjectRow.dropped_at).is_(None)
+    )
+    await session.exec(delete(LabelRow).where(col(LabelRow.object_uuid) == key, col(LabelRow.definition) == uuid.UUID(definition_uuid), standing))
+    bare = and_(
+        col(GovernedObjectRow.object_uuid) == key,
+        col(GovernedObjectRow.kind) == "namespace",
+        ~col(GovernedObjectRow.protected),
+        col(GovernedObjectRow.dropped_at).is_(None),
+        col(GovernedObjectRow.owed_step).is_(None),
+        ~exists().where(col(LabelRow.object_uuid) == key),
+    )
+    await session.exec(delete(GovernedObjectRow).where(bare))
 
 
-def detach(control_root: str, storage_options: StorageOptions, kind: LabelScope, *, object_uuid: str, name: str, actor: str | None) -> bool:
-    """Remove the label ``name`` from the object ``object_uuid``; whether it carried it.
+async def detach(session: AsyncSession, *, project: str, object_uuid: str, name: str) -> bool:
+    """Remove the label ``name`` of ``project`` from the object; whether it carried it."""
+    defined = select(LabelDefinitionRow.id).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name).scalar_subquery()
+    removed = await session.exec(
+        delete(LabelRow).where(col(LabelRow.object_uuid) == uuid.UUID(object_uuid), col(LabelRow.definition) == defined).returning(col(LabelRow.definition))
+    )
+    return removed.first() is not None
 
-    The record stays when its last label goes, holding none: deleting it could remove a label another request attached
-    between this write and the delete. The object's ending deletes it.
+
+async def labels_of(session: AsyncSession, object_uuid: str) -> dict[str, str | None]:
+    """The labels the object carries, by name, each with its value (``None`` for a marker)."""
+    found = await session.exec(
+        select(LabelDefinitionRow.name, LabelRow.value)
+        .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
+        .where(col(LabelRow.object_uuid) == uuid.UUID(object_uuid))
+        .order_by(col(LabelDefinitionRow.name))
+    )
+    return dict(found.all())
+
+
+def _scope(kind: str) -> LabelScope:
+    """A label row's kind, which its CHECK holds to the two a label applies to.
+
+    Raises:
+        TypeError: It holds neither.
     """
-    key = _attachment_key(kind, object_uuid)
-    current = get_record(control_root, storage_options, key, event="labels")
-    if current is None or name not in _attachment(current, key=key).labels:
-        return False
+    match kind:
+        case "table" | "namespace":
+            return kind
+        case _:
+            raise TypeError(f"a label row names the kind {kind!r}, which no label applies to")
 
-    def _without(stored: dict[str, Any]) -> dict[str, Any]:
-        attachment = _attachment(stored, key=key)
-        kept = {
-            "labels": {k: v for k, v in attachment.labels.items() if k != name},
-            "definitions": {k: v for k, v in attachment.definitions.items() if k != name},
-        }
-        return attachment.model_copy(update={**kept, "set_by": actor}).model_dump(mode="json")
 
+def _named_now() -> ColumnElement[str]:
+    """A labelled object's name now: a table's row holds it, and a namespace is named by what its label recorded."""
+    return func.coalesce(col(GovernedObjectRow.name), col(LabelRow.object_name))
+
+
+async def carrying_namespaces(session: AsyncSession, project: str, *, name: str) -> list[tuple[str, str]]:
+    """The uuid and name of each standing namespace that carries the label ``name`` of ``project``, for its definition's
+    delete to ask whether the name still holds it."""
+    found = await session.exec(
+        select(LabelRow.object_uuid, LabelRow.object_name)
+        .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
+        .join(GovernedObjectRow, col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid))
+        .where(
+            col(LabelDefinitionRow.project) == project,
+            col(LabelDefinitionRow.name) == name,
+            col(LabelRow.kind) == "namespace",
+            col(GovernedObjectRow.dropped_at).is_(None),
+        )
+        .order_by(col(LabelRow.object_uuid))
+    )
+    return [(str(object_uuid), object_name) for object_uuid, object_name in found.all()]
+
+
+async def _carriers(session: AsyncSession, defined: LabelDefinition) -> list[str]:
+    """The names, as they are now, of the standing objects that carry the label ``defined``, ordered. An object in the
+    trash keeps its labels for an undrop and is addressed by nobody meanwhile, so it does not hold the definition."""
+    found = await session.exec(
+        select(_named_now())
+        .select_from(LabelRow)
+        .join(GovernedObjectRow, col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid))
+        .where(col(LabelRow.definition) == uuid.UUID(defined.uuid), col(GovernedObjectRow.dropped_at).is_(None))
+        .order_by(_named_now())
+    )
+    return [str(name) for name in found.all()]
+
+
+async def delete_definition(session: AsyncSession, project: str, *, name: str, ended: Sequence[str] = ()) -> LabelDefinition:
+    """Delete the label ``name`` of ``project`` with every label attached under it, once no standing object carries it;
+    the definition deleted. Its row is locked first, so a label attached at the same time is either counted or refused.
+
+    ``ended`` names the namespaces among its carriers (:func:`carrying_namespaces`) that their names no longer hold: an
+    attach that stopped before it could take its label back left it on a namespace that ended, which nobody can address to
+    remove it, so it is taken back here before the carriers are counted.
+
+    Raises:
+        TableNotFoundError: The project defines no such label.
+        NamespaceNotEmptyError: A standing object carries it, each named as it is named now.
+    """
+    row = await _definition_row(session, project, name, for_update=True)
+    if row is None:
+        raise TableNotFoundError(f"label not found: {name}")
+    deleted = _shown(row)
+    for object_uuid in ended:
+        await take_back(session, object_uuid=object_uuid, definition_uuid=deleted.uuid)
+    if carried := await _carriers(session, deleted):
+        named = ", ".join(carried[:_CARRIERS_NAMED])
+        raise NamespaceNotEmptyError(f"label {name!r} is attached to {len(carried)} object(s) ({named}); remove it from each first")
+    await session.exec(delete(LabelDefinitionRow).where(col(LabelDefinitionRow.id) == row.id))
+    return deleted
+
+
+def _listing_key(token: str) -> tuple[LabelScope, uuid.UUID]:
+    """The kind and uuid a listing's page token names (``<kind>:<uuid>``).
+
+    Raises:
+        InvalidInputError: It names no labelled object's key.
+    """
+    kind, _, object_uuid = token.partition(":")
     try:
-        mutate_json(control_root, storage_options, key, mutate=_without)
-    except RecordMissingError:
-        return False
-    return True
+        return _scope(kind), uuid.UUID(object_uuid)
+    except (TypeError, ValueError) as exc:
+        raise InvalidInputError(f"page token {token!r} names no labelled object") from exc
 
 
-def labels_shown(attachment: Attachment | None, defined: Mapping[str, LabelDefinition]) -> dict[str, str | None]:
-    """The labels a read shows: those attached under the definition that stands under their name."""
-    if attachment is None:
-        return {}
-    return {name: value for name, value in attachment.labels.items() if name in defined and carries(attachment, defined[name])}
+async def labelled(session: AsyncSession, project: str, *, label: str | None, after: str | None, size: int) -> Sequence[LabelledObject]:
+    """Up to ``size`` of ``project``'s standing labelled objects after the key ``after``, in the order of their kinds and
+    uuids, each with every label it carries; with ``label``, only those carrying it. A keyset read on the project's own
+    rows (``labels_listing``)."""
+    standing = and_(col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid), col(GovernedObjectRow.dropped_at).is_(None))
+    objects = (
+        select(LabelRow.kind, LabelRow.object_uuid, func.max(_named_now()))
+        .join(GovernedObjectRow, standing)
+        .where(col(LabelRow.project) == project)
+        .group_by(col(LabelRow.kind), col(LabelRow.object_uuid))
+        .order_by(col(LabelRow.kind), col(LabelRow.object_uuid))
+        .limit(size)
+    )
+    if after is not None:
+        kind, after_uuid = _listing_key(after)
+        objects = objects.where(tuple_(col(LabelRow.kind), col(LabelRow.object_uuid)) > tuple_(kind, after_uuid))
+    if label is not None:
+        carrying = (
+            select(LabelRow.object_uuid)
+            .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
+            .where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == label)
+        )
+        objects = objects.where(col(LabelRow.object_uuid).in_(carrying))
+    page = (await session.exec(objects)).all()
+    if not page:
+        return []
+    labels = await session.exec(
+        select(LabelRow.object_uuid, LabelDefinitionRow.name, LabelRow.value)
+        .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
+        .where(col(LabelRow.project) == project, col(LabelRow.object_uuid).in_([object_uuid for _, object_uuid, _ in page]))
+        .order_by(col(LabelDefinitionRow.name))
+    )
+    carried: dict[uuid.UUID, dict[str, str | None]] = {}
+    for object_uuid, name, value in labels.all():
+        carried.setdefault(object_uuid, {})[name] = value
+    return [
+        LabelledObject(
+            key=f"{kind}:{object_uuid}",
+            labels=ObjectLabelsResponse(kind=_scope(kind), id=str(name), uuid=str(object_uuid), labels=carried.get(object_uuid, {})),
+        )
+        for kind, object_uuid, name in page
+    ]

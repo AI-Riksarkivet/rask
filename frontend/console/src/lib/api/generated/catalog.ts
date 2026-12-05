@@ -1359,8 +1359,8 @@ export interface paths {
         /**
          * List Labelled Objects
          * @description The project's labelled tables and namespaces the caller may see (``can_get_metadata`` on each, judged on its
-         *     uuid), each named as it is named now, with the labels whose definition stands. An object that is gone or in the
-         *     trash is listed to nobody. Paged in the order of the objects' kinds and uuids.
+         *     uuid), each named as it is named now, with its labels. An object that is gone or in the trash is listed to nobody.
+         *     Paged in the order of the objects' kinds and uuids, a keyset read of the project's own labels.
          */
         get: operations["list_labelled_objects_management_v1_projects__id__labels_objects_get"];
         put?: never;
@@ -1383,8 +1383,11 @@ export interface paths {
         /**
          * Delete Label Definition
          * @description Delete a label the project defines, once no standing object of the project carries it (409 otherwise, naming
-         *     each as it is named now). An object in the trash does not hold the definition: restored after the delete, it shows
-         *     no such label. The project's admin's act.
+         *     each as it is named now), with every label attached under it: an object in the trash does not hold the definition,
+         *     and restored after the delete, it shows no such label. The project's admin's act.
+         *
+         *     A carrying namespace its name no longer holds ended while its label was being attached, and nobody can address it to
+         *     remove the label, so it is not counted: each carrying namespace's name is read before the delete.
          */
         post: operations["delete_label_definition_management_v1_projects__id__labels__name__delete_post"];
         delete?: never;
