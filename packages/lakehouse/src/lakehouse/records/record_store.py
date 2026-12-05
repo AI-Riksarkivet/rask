@@ -1,29 +1,20 @@
-"""One primitive under every control-root record registry — the shape four registries hand-rolled.
+"""The unconditional half of a control-root record: one JSON document per key, written, read and deleted.
 
-`protection`, `maintenance_policies`, `trash` and `warehouse_records` all store the same thing the same
-way: one JSON document per object, under the registry's own prefix on the control root, addressed by a
-hash of ``kind:canonical_id`` because ids are user-shaped and contain ``$``. Each of them wrote that out
-in full — its own ``_key`` helper (byte-identical but for the prefix constant), its own
-open/decode/FileNotFoundError body, its own listing loop with a broad ``except`` around the read.
+The records about a table's commits keep it (:mod:`lakehouse.records.commit_records`,
+:mod:`lakehouse.records.file_identities`, and the turns and fences that key their records by :func:`record_key`); every
+governance record is a row of the catalog's database (ADR 0230). A record a caller addresses by object is keyed by a hash
+of ``kind:canonical_id``, because ids are user-shaped and contain ``$``.
 
-The copies had already drifted, which is why this module exists rather than being a tidiness pass:
-``get_policy`` never grew the ``isinstance(loaded, dict)`` guard both its twins carry, so a malformed
-policy record was returned verbatim and reached ``resolve_policy`` as whatever JSON was on disk. The
-two key helpers had even swapped their parameter order (``protection._key(kind, id)`` against
-``trash._key(id, kind)``) while hashing the same string.
+**The key bytes are a persistence contract.** Records already written to control roots are addressed by these digests:
+24 hex characters of ``sha256("<kind>:<canonical_id>")``, under ``<prefix>/<kind>-<digest>.json``. Changing it orphans
+every stored record; ``packages/lakehouse/tests/test_lakehouse_kernel_drain.py`` pins the shape.
 
-**The key bytes are a persistence contract.** Records already written to control roots are addressed by
-these digests, so :func:`record_key` reproduces the old composition exactly — 24 hex characters of
-``sha256("<kind>:<canonical_id>")``, under ``<prefix>/<kind>-<digest>.json``. Changing it orphans every
-stored record; ``packages/lakehouse/tests/test_lakehouse_kernel_drain.py`` pins the shape.
+**Not the conditional seam.** :mod:`lakehouse.storage.conditional_records` arbitrates contended writes through the store
+(put-if-not-exists, ETag-guarded read-modify-write) on caller-supplied plain keys; reach for that where a lost race would
+corrupt a record. This module is the overwrite-is-idempotent set, the absent-or-malformed-reads-as-``None`` get, and the
+delete.
 
-**Not the conditional seam.** :mod:`lakehouse.storage.conditional_records` arbitrates contended writes through
-the STORE (put-if-not-exists, ETag-guarded RMW) on caller-supplied plain keys — reach for that where a
-lost race would corrupt a registry. This module is the UNCONDITIONAL hashed-key half the four
-per-object registries need: overwrite-is-idempotent set, absent-or-malformed-reads-as-None get, and a
-tolerant listing. Neither is a substitute for the other.
-
-Every function is BLOCKING IO — callers threadpool it, exactly as they did when the bodies were inline.
+Every function is blocking IO: callers run it on a thread.
 """
 
 import hashlib
@@ -31,26 +22,18 @@ import json
 import logging
 from typing import Any
 
-import pyarrow.fs as pafs
-from pydantic import BaseModel, Field
-
 from lakehouse.storage import stored_objects
 from lakehouse.storage.errors import store_call
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
-from lakehouse.storage.outage import reads_as_store_outage
 from lakehouse.storage.uri import s3_object
 
 
 __all__ = [
-    "Listing",
     "UnreadableRecordError",
     "delete_record",
     "get_record",
-    "list_every_record",
-    "list_records",
     "put_record",
-    "read_listing",
     "read_record",
     "record_key",
     "record_name",
@@ -166,76 +149,3 @@ def delete_record(control_root: str, storage_options: StorageOptions, key: str) 
         OSError: The store refused the delete.
     """
     return stored_objects.delete_object(control_root, storage_options, key)
-
-
-class Listing(BaseModel):
-    """What a read of a prefix's records found: each record, by the path it sits at, and the path of each record that is
-    there and cannot be read as a JSON object."""
-
-    records: list[tuple[str, dict[str, Any]]] = Field(default_factory=list)
-    unreadable: list[str] = Field(default_factory=list)
-
-
-def read_listing(control_root: str, storage_options: StorageOptions, prefix: str, *, event: str) -> Listing:
-    """Every record under ``prefix`` (unordered), and every record there that cannot be read as one, logged
-    ``<event>_unreadable`` or ``<event>_malformed``. An absent prefix reads as empty.
-
-    NON-RECURSIVE on purpose: what a registry keeps under a child prefix is no record of its kind.
-
-    A record deleted since the listing named it is no record. A read the store did not answer raises: skipped as
-    unreadable, it would read as a corrupt record, which no retry mends, and leave a tolerant caller deciding on a
-    listing one record short ([[LH-572]]).
-
-    Raises:
-        OSError: The store did not answer the listing or a record's read (`lakehouse.storage.outage`).
-    """
-    fs, base = fs_and_base(control_root, storage_options)
-    listing = Listing()
-    for info in fs.get_file_info(pafs.FileSelector(f"{base}/{prefix}", allow_not_found=True, recursive=False)):
-        if info.type != pafs.FileType.File or not info.path.endswith(".json"):
-            continue
-        try:
-            with fs.open_input_stream(info.path) as stream:
-                loaded: Any = json.loads(stream.readall().decode())
-        except FileNotFoundError:
-            continue
-        except Exception as exc:
-            if reads_as_store_outage(exc):
-                raise
-            log.warning(f"{event}_unreadable", extra={"path": info.path, "error": str(exc)})
-            listing.unreadable.append(info.path)
-            continue
-        if isinstance(loaded, dict):
-            listing.records.append((info.path, loaded))
-        else:
-            log.warning(f"{event}_malformed", extra={"path": info.path})
-            listing.unreadable.append(info.path)
-    return listing
-
-
-def list_records(control_root: str, storage_options: StorageOptions, prefix: str, *, event: str) -> list[dict[str, Any]]:
-    """Every readable record under ``prefix`` (unordered), as :func:`read_listing` reads them.
-
-    One record that is there and cannot be read is SKIPPED with a warning rather than voiding the listing. That is the
-    tolerance every caller was written for (these feed maintenance sweeps, where one bad record must not stop every
-    other tenant being maintained), and it is also why a caller making a DESTRUCTIVE decision must not use this: a record
-    it cannot read is not in the answer. Such a caller reads :func:`list_every_record`.
-
-    Raises:
-        OSError: The store did not answer the listing or a record's read.
-    """
-    return [raw for _, raw in read_listing(control_root, storage_options, prefix, event=event).records]
-
-
-def list_every_record(control_root: str, storage_options: StorageOptions, prefix: str, *, event: str) -> list[dict[str, Any]]:
-    """Every record under ``prefix`` (unordered), as :func:`read_listing` reads them, deciding on the whole listing or
-    none.
-
-    Raises:
-        UnreadableRecordError: A record is there and cannot be read as one.
-        OSError: The store did not answer the listing or a record's read.
-    """
-    listing = read_listing(control_root, storage_options, prefix, event=event)
-    if listing.unreadable:
-        raise UnreadableRecordError(f"the records at {', '.join(listing.unreadable)} cannot be read")
-    return [raw for _, raw in listing.records]

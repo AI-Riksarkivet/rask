@@ -26,7 +26,6 @@ __all__ = [
     "LabelDefinitionRow",
     "LabelRow",
     "PrincipalRow",
-    "ProvenanceLinkRow",
     "ProvenanceRow",
     "ProvenanceTableRow",
     "RoleRow",
@@ -119,23 +118,6 @@ class ProvenanceRow(SQLModel, table=True):
     #: ``[{uuid, version, branch?}]``, at most `catalog.core.run_context.MAX_INPUTS`.
     inputs: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
     recorded_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
-
-
-class ProvenanceLinkRow(SQLModel, table=True):
-    """That one table was written from another, confirmed by a commit or a clone's registration and never deleted: what a
-    walk upstream or downstream reads. ``last_*`` name the newest commit that declared it, the key of its
-    :class:`ProvenanceRow`; all four are ``None`` for a clone's link."""
-
-    __tablename__ = "provenance_links"
-    __table_args__ = ({"schema": SCHEMA},)
-
-    out_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    in_table: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    first_declared_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
-    last_ref: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    last_incarnation: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    last_version: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
-    last_committed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class ProvenanceTableRow(SQLModel, table=True):

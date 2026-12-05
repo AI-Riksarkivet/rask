@@ -287,8 +287,7 @@ async def create_table_version(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=context.token,
         operation=managed_versions.lineage_operation(staged),

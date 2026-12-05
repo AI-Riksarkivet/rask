@@ -274,31 +274,11 @@ class Vended(BaseModel):
     location: str | None
 
 
-def write_options_for(uri: str, settings: MaintenanceSettings, *, table_id: str) -> StorageOptions:
-    """The storage options this dataset's REWRITE is signed with: the catalog's vend for its table, and nothing else.
-
-    ``table_id`` is the table the catalog's ``__manifest`` names the dataset as, or whose branch it is: maintenance names
-    a dataset through nothing else ([[LH-520]]), and a dataset no row names is never handed here.
-
-    One more condition is checked on the way OUT, because it needs the catalog's answer: the vended
-    credential must COVER the dataset being maintained. See
-    :func:`_refuse_a_credential_that_does_not_cover` — a credential scoped to another table's location
-    is not a weaker credential, it is a credential for a different tenant's data.
-
-    Raises:
-        VendingNotDirect: The deployment has no vending door, or the door vends no direct credential.
-        MaintenanceDenied: The door refused (with its ``MaintenanceUnauthenticated`` and ``GovernedElsewhere``).
-        TableNotGoverned: The door names no such table or namespace.
-        VendUndecided: The door could not be asked or decided nothing; the next tick retries the dataset.
-    """
-    return _handed_over(_maintain_vend(table_id, settings), uri=uri, table_id=table_id, settings=settings)
-
-
 def _maintain_vend(table_id: str, settings: MaintenanceCatalogDoor) -> Vended:
     """The catalog's maintain-tier vend for ``table_id``, asked now.
 
     Raises:
-        VendingNotDirect, MaintenanceDenied, TableNotGoverned, VendUndecided: As :func:`write_options_for`.
+        VendingNotDirect, MaintenanceDenied, TableNotGoverned, VendUndecided: As :meth:`PassVends.write_options_for`.
     """
     return _vended_from(_answered(settings, _maintain_door(table_id, settings)), asked_for=table_id)
 
@@ -340,10 +320,21 @@ class PassVends(BaseModel):
     held: dict[str, _HeldVend] = Field(default_factory=dict)
 
     def write_options_for(self, uri: str, settings: MaintenanceSettings, *, table_id: str) -> StorageOptions:
-        """:func:`write_options_for`, answered from a vend this pass holds for ``table_id`` while it is young enough.
+        """The storage options this dataset's REWRITE is signed with: the catalog's vend for its table, and nothing else,
+        answered from a vend this pass holds for ``table_id`` while it is young enough.
+
+        ``table_id`` is the table the catalog's ``__manifest`` names the dataset as, or whose branch it is: maintenance
+        names a dataset through nothing else ([[LH-520]]), and a dataset no row names is never handed here.
+
+        One more condition is checked on the way OUT, because it needs the catalog's answer: the vended credential must
+        COVER the dataset being maintained (:func:`_refuse_a_credential_that_does_not_cover`). A credential scoped to
+        another table's location is not a weaker credential, it is a credential for a different tenant's data.
 
         Raises:
-            VendingNotDirect, MaintenanceDenied, TableNotGoverned, VendUndecided: As :func:`write_options_for`.
+            VendingNotDirect: The deployment has no vending door, or the door vends no direct credential.
+            MaintenanceDenied: The door refused (with its ``MaintenanceUnauthenticated`` and ``GovernedElsewhere``).
+            TableNotGoverned: The door names no such table or namespace.
+            VendUndecided: The door could not be asked or decided nothing; the next tick retries the dataset.
         """
         kept = self.held.get(table_id)
         if kept is None or monotonic() - kept.answered_at >= VEND_REUSE_SECONDS:

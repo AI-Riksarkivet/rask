@@ -1,9 +1,9 @@
 """A maintainer may obtain the credential its own rewrite needs, and each writing tier opens to its own rung only.
 
 the lakehouse register, row H13 (drained 2026-09-10; in git history). MEASURED LIVE 2026-09-08: of 285 rewrite attempts in one sweep
-tick, 207 were refused a vended credential and fell back to the deployment's ROOT key —
-`credentials.write_options_for` treats a refused vend as a reason to reach for the ambient credential,
-and the pod says so itself ("this rewrite is signed by the root key"). Checking the live store
+tick, 207 were refused a vended credential and fell back to the deployment's ROOT key, as that build's maintenance
+read a refused vend as a reason to reach for the ambient credential, and the pod said so itself ("this rewrite is
+signed by the root key"). Checking the live store
 explained the split exactly: `user:service-maintenance` holds `can_write_data` on some tables ad hoc
 and none on the rest, while `can_maintain` was false everywhere because no `maintainer` tuple had ever
 been written.

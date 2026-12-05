@@ -67,12 +67,8 @@ def _open(ns, segments: list[str]) -> lance.LanceDataset:
 # --- detection helpers ----------------------------------------------------- #
 
 
-def test_schema_has_blob_and_blob_field_names() -> None:
-    assert blobs.schema_has_blob(_blob_schema())
-    assert blobs.blob_field_names(_blob_schema()) == ["payload"]
-    plain = pa.schema([pa.field("id", pa.int64())])
-    assert not blobs.schema_has_blob(plain)
-    assert blobs.blob_field_names(plain) == []
+def test_schema_has_blob_tells_a_blob_column_from_none() -> None:
+    assert (blobs.schema_has_blob(_blob_schema()), blobs.schema_has_blob(pa.schema([pa.field("id", pa.int64())]))) == (True, False)
 
 
 # --- the create_table facade (real dir namespace + real pylance) ----------- #

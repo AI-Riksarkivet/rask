@@ -180,8 +180,7 @@ async def drop_table_index(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=DROP_INDEX,

@@ -22,7 +22,6 @@ from openfga_sdk.client.models import (
     ClientTuple,
 )
 from openfga_sdk.client.models.list_users_request import ClientListUsersRequest
-from openfga_sdk.client.models.read_changes_request import ClientReadChangesRequest
 from openfga_sdk.constants import CLIENT_MAX_BATCH_SIZE
 from openfga_sdk.models.consistency_preference import ConsistencyPreference
 from openfga_sdk.models.fga_object import FgaObject
@@ -746,86 +745,6 @@ async def expand_tree(
     return await _ExpandWalk(client, retry=retry, depth_budget=depth_budget).walk(relation, obj, depth=1, path=frozenset())
 
 
-async def read_changes(
-    client: OpenFgaClient,
-    *,
-    object_type: str,
-    page_size: int | None = None,
-    continuation_token: str | None = None,
-    start_time: str | None = None,
-    retry: RetryPolicy = DEFAULT_RETRY,
-) -> tuple[list[dict[str, Any]], str | None]:
-    """The tuple CHANGELOG for one object type — every write and delete, in order, with timestamps.
-
-    This is the only "when" the estate has. A Read shows what is true NOW; it cannot say when a grant
-    landed, and it cannot show a grant that was later revoked. The changelog shows both, which makes it
-    the difference between an access review and an access snapshot.
-
-    What it deliberately does NOT carry is WHO. An OpenFGA change record is
-    ``{tuple_key, operation, timestamp}`` and nothing else — the store has no notion of an actor, and
-    no amount of reading it will produce one. The acting principal exists only in this estate's own
-    audit stream (``access_tuple_write`` / ``access_tuple_delete``, which record ``subject``), and
-    joining the two is a correlation by (resource, relation, grantee, time) rather than a lookup.
-    Callers must not present a timestamp as attribution.
-
-    ``object_type`` is REQUIRED by the API — the changelog is filterable by type and by nothing else,
-    so "the history of THIS tuple" is a scan of its type's changes, not a query. Bounded by the caller.
-
-    **Termination is the caller's, and it is not the token.** ReadChanges returns the same non-empty
-    continuation token forever once the stream is exhausted, because it is a resumable cursor rather
-    than an end-of-list sentinel. Loop on the PAGE, never the token::
-
-        changes, token = await read_changes(client, object_type="table")
-        while changes:
-            ...
-            changes, token = await read_changes(client, object_type="table", continuation_token=token)
-
-    Read-only/idempotent, so it gets the same bounded retry + fail-closed treatment as :func:`check`:
-    an outage is a 503, never an empty history that reads as "nothing ever happened here".
-    """
-
-    async def _do_read_changes() -> tuple[list[dict[str, Any]], str | None]:
-        # Built INSIDE the retry closure for the same reason read_tuples does it: the SDK pops
-        # pagination out of the options dict it is handed, so a shared dict loses it on attempt two.
-        options: dict[str, int | str | dict[str, int | str]] = {}
-        if page_size is not None:
-            options["page_size"] = page_size
-        if continuation_token:
-            options["continuation_token"] = continuation_token
-        response = await client.read_changes(
-            ClientReadChangesRequest(type=object_type, start_time=start_time),
-            options=options or None,
-        )
-        changes: list[dict[str, Any]] = []
-        for c in response.changes or []:
-            key = c.tuple_key
-            stamp = getattr(c, "timestamp", None)
-            changes.append(
-                {
-                    "user": key.user,
-                    "relation": key.relation,
-                    "object": key.object,
-                    # "TUPLE_OPERATION_WRITE" / "…_DELETE" → "write" / "delete".
-                    "operation": str(c.operation).rsplit("_", 1)[-1].lower(),
-                    "timestamp": stamp.isoformat() if hasattr(stamp, "isoformat") else (str(stamp) if stamp else None),
-                }
-            )
-        # The token is returned RAW, and callers must stop on an empty page rather than on a falsy
-        # token. OpenFGA's ReadChanges keeps handing back the SAME non-empty continuation token once the
-        # stream is exhausted — it is a resumable cursor, not an end-of-list sentinel — so the usual
-        # `while token:` loop never terminates. Normalising it to None here would be worse: it would
-        # discard a cursor a caller may legitimately persist to resume later.
-        return changes, response.continuation_token
-
-    return await guarded(
-        client,
-        _do_read_changes,
-        event="openfga_read_changes_unavailable",
-        extra={"object_type": object_type},
-        retry=retry,
-    )
-
-
 async def read_object_tuples(client: OpenFgaClient, obj: str, *, retry: RetryPolicy = DEFAULT_RETRY) -> list[ClientTuple]:
     """Every tuple whose object is ``obj`` (all grants on ``table:<uuid>``), paged to the end (:func:`read_all_tuples`).
 
@@ -981,7 +900,6 @@ __all__ = [
     "list_objects",
     "list_users",
     "read_all_tuples",
-    "read_changes",
     "read_object_tuples",
     "read_subject_tuples",
     "read_tuples",

@@ -40,9 +40,9 @@ def test_each_vend_presents_the_token_the_kubelet_last_wrote_and_no_claimed_name
     settings = _settings()
     door = _vend_door()
 
-    credentials.write_options_for(_URI, settings, table_id="db$t")
+    credentials.PassVends().write_options_for(_URI, settings, table_id="db$t")
     catalog_identity_token.write_text("sa-token-two\n")
-    credentials.write_options_for(_URI, settings, table_id="db$t")
+    credentials.PassVends().write_options_for(_URI, settings, table_id="db$t")
 
     sent = [call.request.headers for call in door.calls]
     assert [headers.get("authorization") for headers in sent] == ["Bearer sa-token-one", "Bearer sa-token-two"]
@@ -56,6 +56,6 @@ def test_an_unreadable_token_stops_the_pass_as_unauthenticated_and_sends_nothing
     catalog_identity_token.unlink()
 
     with pytest.raises(MaintenanceUnauthenticated, match="cannot present its catalog credential"):
-        credentials.write_options_for(_URI, _settings(), table_id="db$t")
+        credentials.PassVends().write_options_for(_URI, _settings(), table_id="db$t")
 
     assert not door.called

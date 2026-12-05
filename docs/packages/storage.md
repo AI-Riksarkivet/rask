@@ -45,8 +45,8 @@ its cause; `no_answer` is the one rule for which botocore failure is an outage, 
 beside the Lance and pyarrow dialects (`reads_as_store_outage`, the one answer every reader asks): no response, a 5xx other than 501, a 429, or a code by which S3 says it did not get to what was asked
 (`unanswered_code`: `InternalError`, `SlowDown`, `ServiceUnavailable`, and `RequestTimeout`, which it answers as a 400).
 No module outside this seam names the S3 client's own exception types: ruff bans `botocore.exceptions` (TID251), and
-the two exchanges with STS and maintenance's bucket audit hold the reasoned exemptions. A lost race (`RecordExistsError`, `RecordChangedError`) and an absent
-record (`RecordMissingError`) are not in the family: as `OSError`s every `except OSError` would answer them as an outage.
+the two exchanges with STS and maintenance's bucket audit hold the reasoned exemptions. A lost race (`RecordExistsError`, `RecordChangedError`) is not in the
+family: as an `OSError` every `except OSError` would answer it as an outage.
 A defect is not in the family either: a missing key pair (`MissingStoreCredentialError`) is no `OSError`, and a failure
 of the client's that is no answer of the store's (a parameter it refuses) passes through `store_call` as itself. The
 backups' key listing and their retention walk (`prune_timestamped_prefixes`, which keeps the newest N timestamped

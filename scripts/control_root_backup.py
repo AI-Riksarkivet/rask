@@ -1,10 +1,9 @@
-"""Back up and RESTORE the catalog's control root — the records that define who owns what.
+"""Back up and RESTORE the catalog's control root — the records about each table's commits.
 
-[[LH-110]]. The control root holds the estate's governance as small JSON objects, the records
-`lakehouse.records.control_prefixes` names: the project and warehouse registries, every table's location claim (which holds
-its uuid, and so every grant), protection, maintenance policies, data contracts, erasure obligations, roles, and the
-trash records that make a drop recoverable. Lose them and the Lance data survives while every statement about who may
-touch it does not.
+[[LH-110]]. The catalog's governance is rows of its own database (ADR 0230), which the platform backs up. What stays on the
+control root as small JSON objects are the records `lakehouse.records.control_prefixes.RECORD_PREFIXES` names: each
+stock commit's author and mark, and the identity of every file a commit added, with maintenance's own copy of them. Lose
+them and the tables survive while who wrote each commit, and which files the catalog admitted, does not.
 
 WHAT ELSE THE CHART OFFERS DOES NOT COVER THIS, measured 2026-09-14. `backups.volumeSnapshot` takes a CSI
 VolumeSnapshot of the object store's PVCs. It defaults
@@ -12,12 +11,13 @@ OFF, is not enabled in the live release, and this cluster has no `volumesnapshot
 type at all — the snapshot path could not run here even if it were switched on. So the control root's
 recoverability was untested because nothing was capable of testing it.
 
-A LOGICAL BACKUP IS THE RIGHT SHAPE HERE, not a second PVC snapshot. The whole record set measured
-1,460-odd objects of a few hundred bytes each, and a volume snapshot restores a whole store — which is
-the wrong granularity for "somebody deleted the warehouse records". This restores the RECORDS.
+A LOGICAL BACKUP IS THE RIGHT SHAPE HERE, not a second PVC snapshot. Each record is a few hundred bytes,
+and a volume snapshot restores a whole store — which is the wrong granularity for "somebody deleted a
+table's file records". This restores the RECORDS.
 
 THE LEASES ARE DELIBERATELY NOT IN THE SET, and that is the one judgement in this file worth reading. A restored lease
-would hold a turn, a fence or a timer's window whose time has passed. See :data:`SKIPPED_PREFIXES`.
+would hold a commit turn, a pending commit's lease or a history fence whose time has passed
+(:data:`lakehouse.records.control_prefixes.LEASE_PREFIXES`). See :data:`SKIPPED_PREFIXES`.
 
 SAME-BUCKET IS NOT DISASTER RECOVERY. The default destination lives under the control root itself,
 which protects against the failure that actually happens — a bad write, an accidental delete, a

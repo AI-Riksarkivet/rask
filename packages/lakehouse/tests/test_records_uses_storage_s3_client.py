@@ -79,16 +79,6 @@ def test_create_json_builds_its_client_through_the_storage_seam(seam: tuple[_Rec
     assert client.calls[0][1]["IfNoneMatch"] == "*"
 
 
-def test_mutate_json_builds_its_client_through_the_storage_seam(seam: tuple[_RecordingClient, list[tuple[Any, dict[str, Any]]]]) -> None:
-    client, built = seam
-
-    conditional_records.mutate_json("s3://ctrl/prefix", _SO, "_locations/abc.json", mutate=lambda r: {**r, "released_at": "t"}, attempts=1)
-
-    assert built, "mutate_json did not build its client via storage.client.s3_client"
-    assert all(kwargs == {"key_pair": _SO.key_pair, "region": "eu-north-1"} for _endpoint, kwargs in built)
-    assert client.calls[-1][1]["IfMatch"] == "abc123"
-
-
 def test_a_storage_options_without_a_region_still_reaches_the_seam(seam: tuple[_RecordingClient, list[tuple[Any, dict[str, Any]]]]) -> None:
     """`us-east-1` is the registry's own default for a root that names no region — the seam must be
     handed it explicitly rather than left to resolve `AWS_REGION`, which is a different value."""

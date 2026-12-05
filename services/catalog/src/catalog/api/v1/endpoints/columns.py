@@ -164,8 +164,7 @@ async def add_columns(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=context.token,
         operation=ADD_COLUMNS,
@@ -196,8 +195,7 @@ async def alter_columns(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=ALTER_COLUMNS,
@@ -228,8 +226,7 @@ async def drop_columns(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=DROP_COLUMNS,
@@ -300,8 +297,7 @@ async def update_field_metadata(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=context.token,
         operation=UPDATE_FIELD_METADATA,
@@ -386,8 +382,7 @@ async def update_table_schema_metadata(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=UPDATE_SCHEMA_METADATA,

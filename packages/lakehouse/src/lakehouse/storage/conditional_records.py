@@ -1,36 +1,16 @@
-"""Conditional-create for control-root JSON records — the STORE arbitrates, never a prior read.
+"""Conditional create and replace of JSON records on the object store: the STORE arbitrates, never a prior read.
 
-Every registry write used to be a plain ``open_output_stream`` overwrite, which made each guard in
-front of one check-then-act: two concurrent creates of one warehouse id under different projects
-both read "absent" and the last writer won — on exactly the tenant-isolation guards
-(the same defect class as `docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md "The Python estate audit"` CAT-CORE-05).
-The store demonstrably honors put-if-not-exists (``tests/e2e-py/test_object_store_cas_e2e.py``
-drives ``If-None-Match: *`` against RustFS with contended writers — it is the primitive Lance's own
-manifest commits stand on), so the id-minting doors route through this ONE seam instead of relying
-on a read that can go stale between the check and the write.
+The records still kept under a control root (a commit's records and turns, a table's file identities, its history
+fences) are written here, because a write that read "absent" or "unchanged" first could be overtaken between the read
+and the write. The store honors put-if-not-exists (``tests/e2e-py/test_object_store_cas_e2e.py`` drives
+``If-None-Match: *`` against RustFS with contended writers; it is the primitive Lance's own manifest commits stand on).
 
-Two branches, one contract:
-
-- ``s3://`` roots: ``put_object(..., IfNoneMatch="*")`` on a ``lakehouse.storage.client.s3_client`` — the store rejects
-  the second create with 412 ``PreconditionFailed``. pyarrow's ``S3FileSystem`` cannot express a
-  conditional PUT, which is why this write (alone among the registry IO) goes through an S3 client.
-- local roots (dev/tests): ``open(path, "xb")`` — ``O_CREAT|O_EXCL``, the OS arbitrates. Same
-  exactly-one-winner semantics, so the unit suite proves the door logic without object storage.
-
-A refused create raises :class:`RecordExistsError`; the caller decides what a lost race means
-(idempotent convergence on an identical record, or the spec's AlreadyExists/ConcurrentModification).
-
-The MUTATION half (F4) lives here too, as :func:`mutate_json` — this module used to say a
-read-modify-write "needs a separate seam", and it does need different mechanics, but not a different
-home: splitting them invited exactly the mistake the create branch was written to prevent, a caller
-reaching for the create primitive because it was the only conditional thing on offer.
-
-An RMW cannot be arbitrated by put-if-not-exists — the key exists, that is the point — so it is
-conditioned on the record's ETag instead: read it, apply the mutation to the record you actually
-read, and write back only if nobody else has written since. A lost race re-reads and re-applies
-rather than failing, because the mutations here are field-level (flip ``status``, toggle
-``protected``) and almost always commute; what must never happen is a whole stale record landing on
-top of a fresh one and silently reverting a field the caller never looked at.
+- A create (:func:`create_json`) is ``put_object(..., IfNoneMatch="*")`` on an ``s3://`` root, which the store refuses
+  with 412 ``PreconditionFailed`` when the key exists, and ``open(path, "xb")`` (``O_CREAT|O_EXCL``) on a local root. A
+  refused create raises :class:`RecordExistsError`; the caller decides what a lost race means. pyarrow's
+  ``S3FileSystem`` cannot express a conditional PUT, which is why these writes go through an S3 client.
+- A replace (:func:`replace_json`) is conditioned on the ETag the caller read (:func:`read_json`, :func:`read_json_at`)
+  and raises :class:`RecordChangedError` when another write landed since, so a stale record never lands on a fresh one.
 """
 
 import fcntl
@@ -38,7 +18,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -109,20 +89,6 @@ class RecordChangedError(Exception):
     """Raised when a conditional replace is refused because the record moved between the read and the write."""
 
 
-class RecordMissingError(Exception):
-    """Raised when a mutation asks for a record that does not exist.
-
-    Distinct from a lost race on purpose: one means "somebody else wrote", the other "there is nothing here to mutate".
-    """
-
-
-# How many read→apply→write rounds `mutate_json` will run before giving up. Contention here is two
-# admins (or an admin and a GitOps reconcile) touching ONE warehouse record, so rounds are cheap and
-# collisions are rare; the bound exists to turn a pathological livelock into an honest error rather
-# than to absorb sustained load.
-_MUTATE_ATTEMPTS = 5
-
-
 class Stored(BaseModel):
     """A record as the store holds it: its body, and the ETag a write acting on it must still match."""
 
@@ -159,7 +125,7 @@ def store_clock(response: Mapping[str, Any]) -> datetime:
 def read_json_at(root_uri: str, storage_options: StorageOptions, key: str) -> StoreRead:
     """The record at ``key`` with its ETag, or none, and the store's clock at the read: what a lease is timed by.
 
-    The ETag is the concurrency token :func:`mutate_json` writes back under. On S3 it is the store's
+    The ETag is the concurrency token :func:`replace_json` writes back under. On S3 it is the store's
     own; on a local root it is a content hash, which has the same meaning ("the bytes I read") and
     the same failure behaviour, without needing the filesystem to invent one.
 
@@ -203,85 +169,12 @@ def read_json(root_uri: str, storage_options: StorageOptions, key: str) -> tuple
     return None if stored is None else (stored.record, stored.etag)
 
 
-def mutate_json(
-    root_uri: str,
-    storage_options: StorageOptions,
-    key: str,
-    *,
-    mutate: Callable[[dict[str, Any]], dict[str, Any]],
-    attempts: int = _MUTATE_ATTEMPTS,
-) -> dict[str, Any]:
-    """Read ``key``, apply ``mutate``, write it back only if nobody else wrote in between.
-
-    THE BUG THIS CLOSES (diff2 F4). Every mutable registry write was
-    ``get → mutate a dict → put`` with no precondition, so a quarantine could be silently lifted by
-    interleaving rather than by anyone calling ``/activate``: a GitOps re-POST reads the record at
-    t0 (status=active), an operator deactivates at t1, and the re-POST's put lands at t2 carrying
-    the status it read at t0. The record it writes is not wrong in any field it *meant* to change —
-    it is stale in a field it merely carried forward. That is why the existing carry-forward comment
-    ("a GitOps reconcile would otherwise silently lift a quarantine") reads as a defence and is one,
-    but only against the SEQUENTIAL case.
-
-    ``mutate`` receives the record as it was actually read and returns the record to write; it may
-    be called more than once, so it must be a pure function of its argument and must not carry state
-    in from an earlier read. That signature is the guard rail: a caller cannot accidentally write a
-    record it fetched somewhere else, because it never supplies one.
-
-    Raises :class:`RecordMissingError` if the key is absent, and :class:`RecordChangedError` if
-    ``attempts`` rounds all lose the race.
-    """
-    return exchange_json(root_uri, storage_options, key, mutate=mutate, attempts=attempts)[1]
-
-
-def exchange_json(
-    root_uri: str,
-    storage_options: StorageOptions,
-    key: str,
-    *,
-    mutate: Callable[[dict[str, Any]], dict[str, Any]],
-    attempts: int = _MUTATE_ATTEMPTS,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Apply ``mutate`` to ``key`` as :func:`mutate_json` does, and also return the record the write replaced.
-
-    A caller that reports what its write changed compares the two, never a record it read earlier,
-    which another writer may have changed before the write landed.
-
-    Args:
-        root_uri: The control root the record lives under.
-        storage_options: How to reach that root.
-        key: The record's key under the root.
-        mutate: A pure function from the record as read to the record to write; it may run once per attempt.
-        attempts: How many read, apply and write rounds to run before giving up.
-
-    Returns:
-        The record the landed write replaced, and the record it wrote.
-
-    Raises:
-        RecordMissingError: The key is absent.
-        RecordChangedError: Every attempt lost the race.
-        StorageError: The store refused a read or the write, or did not answer it.
-    """
-    for _ in range(attempts):
-        current = read_json(root_uri, storage_options, key)
-        if current is None:
-            raise RecordMissingError(f"record {key!r} does not exist under {root_uri!r}")
-        record, etag = current
-        updated = mutate(dict(record))
-        try:
-            _replace_json(root_uri, storage_options, key, record=updated, etag=etag)
-        except RecordChangedError:
-            continue  # somebody else wrote; re-read and re-apply to THEIR record
-        return record, updated
-    raise RecordChangedError(f"record {key!r} under {root_uri!r} kept changing across {attempts} attempts")
-
-
 def replace_json(root_uri: str, storage_options: StorageOptions, key: str, *, record: dict[str, Any], etag: str) -> None:
     """Overwrite ``key`` with ``record`` iff the record there is still the one read with ``etag``, once and never retried.
 
     For a writer that judged the record at an EARLIER read and must act on that judgement or not at all (a door
     acting on the claim it resolved when the request reached it, ADR 0173 §7): ``record`` is computed from the read
-    whose ``etag`` it names, so a write landing since that read refuses this one rather than being re-judged. A
-    writer that may re-judge the current record goes through :func:`mutate_json`.
+    whose ``etag`` it names, so a write landing since that read refuses this one rather than being re-judged.
 
     Raises:
         RecordChangedError: The record changed since that read.
@@ -294,8 +187,8 @@ def _replace_json(root_uri: str, storage_options: StorageOptions, key: str, *, r
     """Overwrite ``key`` iff its current ETag is ``etag``. Raises :class:`RecordChangedError` if not.
 
     Private because the read and the write must not be separable by a caller: handing out a bare
-    conditional put invites the read to drift from the write, which is the F4 shape all over again.
-    Go through :func:`mutate_json`, or :func:`replace_json` with the ETag of the read the record was computed from.
+    conditional put invites the read to drift from the write. Go through :func:`replace_json` with the ETag of the read
+    the record was computed from.
     """
     body = json.dumps(record).encode("utf-8")
 
@@ -355,12 +248,9 @@ def _replace_local_json(root_uri: str, key: str, *, body: bytes, etag: str) -> N
 __all__ = [
     "RecordChangedError",
     "RecordExistsError",
-    "RecordMissingError",
     "StoreRead",
     "Stored",
     "create_json",
-    "exchange_json",
-    "mutate_json",
     "read_json",
     "read_json_at",
     "replace_json",

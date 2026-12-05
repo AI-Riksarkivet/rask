@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient
 from lance.blob import Blob, blob_array
 from pydantic import SecretStr
 
-from catalog.core import blobs
+from catalog.core.blobs import EXTERNAL_KIND
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
@@ -159,6 +159,21 @@ def test_a_create_pointing_at_another_tenants_object_is_refused(estate: _Estate,
     assert estate.client.post("/v1/table/lance_catalog$db$thief/describe", json={}).status_code == 404
 
 
+def _carried(descriptor: object, base: str) -> Blob:
+    """A scanned external descriptor in the shape a write takes, as a pipeline forwards it.
+
+    A scan returns ``struct<kind, position, size, blob_id, blob_uri>`` and a write takes a ``Blob``. ``blob_uri`` is
+    relative to the base, and a ``size`` of 0 means the whole object: passed back as a slice length it reads no bytes
+    and raises nothing.
+    """
+    assert isinstance(descriptor, dict), descriptor
+    assert descriptor["kind"] == EXTERNAL_KIND, descriptor
+    absolute = f"{base.rstrip('/')}/{descriptor['blob_uri']}"
+    if size := descriptor.get("size"):
+        return Blob(uri=absolute, position=descriptor.get("position") or 0, size=size)
+    return Blob.from_uri(absolute)
+
+
 def test_a_derived_tier_takes_its_upstreams_carried_pointers(estate: _Estate) -> None:
     """A pipeline forwards an external upstream's pointers into the tier it creates through the catalog: it asks the
     create for the upstream's base, and a carried pointer then merges into the new tier and reads back."""
@@ -175,7 +190,7 @@ def test_a_derived_tier_takes_its_upstreams_carried_pointers(estate: _Estate) ->
     cleaned_uri = str(cleaned.json()["location"])
 
     [descriptor] = lance.dataset(raw_uri, storage_options=estate.key.in_clear()).to_table(columns=["payload"]).column("payload").to_pylist()
-    carried = pa.table({"id": pa.array([1], pa.int64()), "payload": blob_array([blobs.carry_external_descriptor(descriptor, base)])})
+    carried = pa.table({"id": pa.array([1], pa.int64()), "payload": blob_array([_carried(descriptor, base)])})
     lance.dataset(cleaned_uri, storage_options=estate.key.in_clear()).merge_insert("id").when_matched_update_all().when_not_matched_insert_all().execute(
         carried
     )

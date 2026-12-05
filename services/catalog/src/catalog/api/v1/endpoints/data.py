@@ -290,8 +290,7 @@ async def insert_into_table(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=OVERWRITE_TABLE if insert_mode is InsertMode.OVERWRITE else INSERT,
@@ -439,8 +438,7 @@ async def merge_insert_into_table(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=MERGE_INSERT,
@@ -497,8 +495,7 @@ async def update_table(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=context.token,
         operation=UPDATE,
@@ -548,8 +545,7 @@ async def delete_from_table(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=DELETE,

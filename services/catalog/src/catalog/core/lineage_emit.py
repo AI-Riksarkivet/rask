@@ -954,9 +954,11 @@ async def emit_write_event(
     Names come from ``fga_ids.canonical_object_id``, so the lineage Dataset is named as the catalog names the table.
 
     ``uuids`` reads the table's uuid and its namespace's, which the event names beside the names (ADR 0173 §10), and each
-    input's. A door whose act ends the table read them before acting and passes them as ``known``. Otherwise the claim at
-    ``source_uri``, the location the door acted on, names the table, so a rename landing since cannot lend the event
-    another table's uuid; a door that names no location reads the claim of the table its name names now.
+    input's. A door that proved its table's row before acting passes the uuid it proved as ``known``: a door whose act ends
+    the table, and every write through ``lineage_deps.emit_measured_write``, whose row a deregister or a register at the
+    location may have replaced since. Otherwise the claim at ``source_uri``, the location the door acted on, names the
+    table, so a rename landing since cannot lend the event another table's uuid; a door that names no location reads the
+    claim of the table its name names now.
     """
     written = WrittenCommit(
         segments=segments,

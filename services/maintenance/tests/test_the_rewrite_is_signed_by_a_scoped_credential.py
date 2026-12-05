@@ -83,7 +83,7 @@ def test_the_pass_is_signed_by_the_vended_credential_at_maintenances_own_store_a
     _door(router).mock(return_value=httpx.Response(200, json=_VEND))
     settings = _settings()
 
-    options = credentials.write_options_for(_URI, settings, table_id=_TABLE)
+    options = credentials.PassVends().write_options_for(_URI, settings, table_id=_TABLE)
 
     assert settings.s3_endpoint.startswith("http://")
     assert options.in_clear() == {
@@ -105,7 +105,7 @@ def test_the_credential_maintenance_holds_renders_neither_its_secret_nor_its_ses
     """[[LH-072]] Maintenance holds the vend from the door's answer to the call that signs, and nothing that turns it into
     text in between shows its secret or session token."""
     _door(router).mock(return_value=httpx.Response(200, json=_VEND))
-    held = credentials.write_options_for(_URI, _settings(), table_id=_TABLE)
+    held = credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
     refused = RuntimeError("the store refused the vend", held)
     with caplog.at_level(logging.WARNING, logger=credentials.logger.name):
@@ -127,7 +127,7 @@ def test_the_credential_maintenance_holds_renders_neither_its_secret_nor_its_ses
 
 def test_a_deployment_with_no_vending_door_refuses_every_rewrite_before_asking(router: respx.MockRouter) -> None:
     with pytest.raises(VendingNotDirect, match="no catalog door is configured"):
-        credentials.write_options_for(_URI, _settings(catalog_url=""), table_id=_TABLE)
+        credentials.PassVends().write_options_for(_URI, _settings(catalog_url=""), table_id=_TABLE)
 
     assert router.calls.call_count == 0
 
@@ -165,7 +165,7 @@ def test_an_answer_that_is_not_a_vend_stops_the_dataset(router: respx.MockRouter
     _door(router).mock(return_value=answer)
 
     with pytest.raises(stopped_by) as caught:
-        credentials.write_options_for(_URI, _settings(), table_id=_TABLE)
+        credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
     assert type(caught.value) is stopped_by
 
@@ -190,7 +190,7 @@ def test_a_door_that_said_no_refuses_the_dataset_and_names_the_remedy(
     _door(router).mock(return_value=httpx.Response(status, json={}))
 
     with pytest.raises(MaintenanceDenied) as caught:
-        credentials.write_options_for(_URI, _settings(), table_id=_TABLE)
+        credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
     assert type(caught.value) is refused_as
     assert remedy in str(caught.value) and _TABLE in str(caught.value), str(caught.value)
@@ -206,7 +206,7 @@ def test_a_door_that_found_no_such_table_refuses_the_dataset(router: respx.MockR
     _door(router).mock(return_value=httpx.Response(404, json={"code": code, "detail": "absent"}))
 
     with pytest.raises(TableNotGoverned) as caught:
-        credentials.write_options_for(_URI, _settings(), table_id=_TABLE)
+        credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
     assert name in str(caught.value) and _TABLE in str(caught.value), str(caught.value)
 
@@ -215,7 +215,7 @@ def test_an_unreachable_catalog_stops_the_dataset_for_the_next_tick(router: resp
     _door(router).mock(side_effect=httpx.ConnectError("no route to host"))
 
     with pytest.raises(VendUndecided, match="could not be asked"):
-        credentials.write_options_for(_URI, _settings(), table_id=_TABLE)
+        credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
 
 def test_a_pass_holding_no_vend_writes_nothing_whatever_it_finds(tmp_path: Path) -> None:

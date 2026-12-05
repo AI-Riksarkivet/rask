@@ -109,11 +109,11 @@ def test_a_pod_that_cannot_open_the_table_counts_the_mix_on_the_vend_denied_path
         raise credentials.MaintenanceDenied("no write grant on this table")
 
     monkeypatch.setattr(table_pass.lance, "dataset", _refuse)
-    monkeypatch.setattr(table_pass.credentials, "write_options_for", _deny)
+    monkeypatch.setattr(table_pass.credentials.PassVends, "write_options_for", _deny)
 
-    maintain_one("/nowhere/t.lance", _settings())
+    result = maintain_one("/nowhere/t.lance", _settings())
 
-    assert mixed_added == [(1, None)], f"a mixed table this pod cannot open went uncounted: {mixed_added}"
+    assert (mixed_added, result.refused_by) == ([(1, None)], "vend_denied")
 
 
 def test_the_outcome_record_carries_the_census_fields(mixed_table: str, maintain_one: Callable[..., DatasetResult], caplog: pytest.LogCaptureFixture) -> None:

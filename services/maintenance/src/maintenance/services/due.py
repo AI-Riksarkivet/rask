@@ -50,7 +50,7 @@ from maintenance.core.config import MaintenanceStore, shared_lance_session
 from maintenance.services.expiry import DueVerdict
 from maintenance.services.index_health import optimize_due, segments_to_merge, user_indices
 from maintenance.services.naming import TableIds, manifest_uuid
-from maintenance.services.purge import manifest_rows, manifest_rows_named, table_location
+from maintenance.services.purge import manifest_rows_named, table_location
 
 
 if TYPE_CHECKING:
@@ -58,19 +58,6 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
-
-
-def table_ids(roots: set[str], storage_options: StorageOptions) -> TableIds:
-    """Every table each root's ``__manifest`` names, by location, and every namespace's uuid. A root that cannot be read
-    leaves the answer incomplete."""
-    found = TableIds()
-    for root in sorted(roots):
-        rows = manifest_rows(root, storage_options)
-        if rows is None:
-            found.complete = False
-            continue
-        _add_rows(found, root, rows)
-    return found
 
 
 def table_ids_of(root: str, storage_options: StorageOptions, *, segments: list[str]) -> TableIds | None:

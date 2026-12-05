@@ -21,9 +21,9 @@ not drilled: validate it on your cluster's CSI driver before trusting it in an i
 
 > **The VolumeSnapshot row needs a cluster that can take one.** Measured 2026-09-14 on the k3s dev
 > cluster: `kubectl get volumesnapshotclass` answers *"the server doesn't have a resource type"*, and
-> `backups.volumeSnapshot` is off in the live release — so on this cluster the registry data in that row
+> `backups.volumeSnapshot` is off in the live release — so on this cluster the data in that row
 > is covered by **nothing**. That is why the control-root row exists: it needs no CSI, and it restores
-> RECORDS rather than a whole store, which is the right granularity for "somebody deleted the trash
+> RECORDS rather than a whole store, which is the right granularity for "somebody deleted a table's file
 > records".
 
 **Not backed up** (accept the loss window or externalize — see [docs/adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md "P4/P7"](../adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md) and

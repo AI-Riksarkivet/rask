@@ -25,8 +25,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   branches, and a unit test covering what an integration test covers is deleted, not kept. A change adds at most
   one test per closes-when clause and replaces the test of the same seam rather than adding beside it; state the
   net test delta in the commit. No test reads source text, an AST, prose or file names: a code-shape rule belongs in
-  ruff or an import-linter contract, or nowhere. Measured 2026-11-09 (`pytest --collect-only`): 3,844 tests in
-  557 files (98k test lines against 77k production lines); measured 2026-09-28, before XC-192, 2,743 of the 12,066
+  ruff or an import-linter contract, or nowhere. Measured 2026-12-05 (`pytest --collect-only`): 4,618 tests in
+  535 files (108k test lines against 94k production lines); measured 2026-09-28, before XC-192, 2,743 of the 12,066
   tests then collected (22.7%) executed no production line at all.
 - **No silent scope-cuts.** If you bound coverage, sample, or defer something, say so
   explicitly. Don't let "partially done" read as "done".

@@ -17,14 +17,20 @@ no gate. `sum(rate(...))` is unaffected; `sum by (lance_maintenance_refused_by)`
 """
 
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import lance
 import pyarrow as pa
+import pytest
 
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.expiry import DatasetResult
+from maintenance.services.plan import DatasetPlan
+
+
+RECLAIM_ALL_BUT_THE_LATEST = DatasetPlan(older_than=timedelta(0), retain_versions=1)
 
 
 def _ids(start: int, stop: int) -> pa.Table:
@@ -39,19 +45,36 @@ def _mixed_table(root: Path) -> str:
     return uri
 
 
-def test_a_refusal_carries_the_gate(
+def _table_with_old_versions(root: Path) -> str:
+    """A 2.2 table of three versions: under a plan reclaiming all but the latest, the pass asks for a credential to write."""
+    uri = str(root / "versioned.lance")
+    lance.write_dataset(_ids(0, 2), uri, data_storage_version="2.2", enable_stable_row_ids=True)
+    for start in (2, 4):
+        lance.write_dataset(_ids(start, start + 2), uri, mode="append")
+    return uri
+
+
+@pytest.mark.parametrize(
+    ("table", "plan", "gate"),
+    [
+        pytest.param(_mixed_table, None, "manifest_flags", id="a-layout-the-pass-cannot-rewrite"),
+        pytest.param(_table_with_old_versions, RECLAIM_ALL_BUT_THE_LATEST, "vending_not_direct", id="a-deployment-with-no-door-to-vend-a-write"),
+    ],
+)
+def test_a_refusal_carries_the_gate(  # noqa: PLR0913 — the case and the fixtures the pass is read through
     *,
     tmp_path: Path,
     maintain_one: Callable[..., DatasetResult],
     refused_added: list[tuple[int, dict[str, Any] | None]],
     parked_added: list[tuple[int, dict[str, Any] | None]],
+    table: Callable[[Path], str],
+    plan: DatasetPlan | None,
+    gate: str,
 ) -> None:
-    """A layout gate is the dataset's, not the catalog's answer about its table, so it parks no table: only the catalog's
-    refusals reach `maintenance.tables.parked`."""
-    uri = _mixed_table(tmp_path)
+    """A gate that says nothing about the table's grants parks no table: only the catalog's refusals of a vend reach
+    `maintenance.tables.parked`. A deployment that names no catalog door to vend through signs no rewrite, by design."""
+    result = maintain_one(table(tmp_path), MaintenanceSettings.model_validate({"s3_bucket": "b", "min_versions_to_expire": 1}), plan=plan)
 
-    result = maintain_one(uri, MaintenanceSettings.model_validate({"s3_bucket": "b"}))
-
-    assert result.refused_by == "manifest_flags", f"the dataset was not refused by manifest_flags: {result}"
-    assert refused_added == [(1, {"lance.maintenance.refused_by": "manifest_flags"})], f"the gate did not reach the series: {refused_added}"
-    assert parked_added == [], f"a layout refusal was counted as a parked table: {parked_added}"
+    assert result.refused_by == gate, f"the dataset was not refused by {gate}: {result}"
+    assert refused_added == [(1, {"lance.maintenance.refused_by": gate})], f"the gate did not reach the series: {refused_added}"
+    assert parked_added == [], f"a refusal that is no answer about the table's grants was counted as a parked table: {parked_added}"

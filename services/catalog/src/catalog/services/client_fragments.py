@@ -50,10 +50,6 @@ if TYPE_CHECKING:
 #: measured, a ``../`` path and a ``sub/`` path each passed the existence check and committed.
 _BARE_DATA_FILE: Final = re.compile(r"[A-Za-z0-9_-]+\.lance")
 
-#: The ``FragmentMetadata`` fields a fresh append leaves unset. Lance assigns row ids and both version
-#: metas at commit; a deletion file or an overlay describes an edit to a committed fragment, which an
-#: append has none of.
-_UNSET_ON_APPEND: Final = ("row_id_meta", "created_at_version_meta", "last_updated_at_version_meta", "deletion_file")
 
 #: The descriptor ``kind`` values whose bytes live in a ``.blob`` sidecar under ``data/<data-file-stem>/``.
 #: Measured on pylance 12.0.0 with the ingest thresholds: a 1 KiB payload is kind 0 (inline in the data

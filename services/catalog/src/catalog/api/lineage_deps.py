@@ -25,7 +25,6 @@ from catalog.api.authz import write_doors
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
 from catalog.core import run_context, version_retention
-from catalog.core.base_judge import BaseJudge
 from catalog.core.lineage_emit import LineageEmitter, UuidReader, emit_write_event, run_inputs
 from catalog.core.run_context import RunContext, RunInput
 from catalog.services import provenance
@@ -70,8 +69,7 @@ async def emit_measured_write(
     emitter: LineageEmitter,
     segments: list[str],
     *,
-    location: str,
-    judge: BaseJudge,
+    table: DoorTable,
     so: StorageOptions,
     token: Caller | None,
     operation: str,
@@ -82,7 +80,7 @@ async def emit_measured_write(
     declared: Mapping[str, RunInput] | None = None,
     commits_rows: bool = False,
 ) -> None:
-    """Read back ``(version, schema)`` in one pinned open, whose bases ``judge`` judges (the door's table's), then emit the
+    """Read back ``(version, schema)`` in one pinned open at ``table``'s location, whose bases its judge judges, then emit the
     best-effort write event.
 
     ``pin_version`` is the version the write COMMITTED. REQUIRED, with no default, so every door states
@@ -105,14 +103,15 @@ async def emit_measured_write(
     ``commits_rows`` says the commit added rows, which makes a table's first version a write rather than a
     dataset change ([[LH-492]]).
 
-    ``location`` is where the write committed: the location its door resolved ([[LH-530]]), or the one a create made.
-
-    ``uuids`` reads the table's uuid from the claim at the location the read-back opened, the table the write landed in.
+    ``table`` is the door's: the write committed at the location it resolved ([[LH-530]]), and the event names the uuid its
+    row held when the door last proved, right before the commit, that the location still held the table authorized. A
+    read of the location after the commit would name another table, or none, once a deregister or a register landed there
+    since. ``uuids`` reads the uuid of the table's namespace.
     """
     # A request may spell main by name; the event records main as no ref at all, as Lance does.
     ref = version_retention.recorded_branch(branch)
-    readback = await run_in_threadpool(versions.read_version_and_schema, location, so, segments, judge=judge, pin_version=pin_version, branch=ref)
-    identifier = await run_in_threadpool(versions.branch_identifier, location, so, segments, branch=ref) if ref is not None else None
+    readback = await run_in_threadpool(versions.read_version_and_schema, table.location, so, segments, judge=table.judge, pin_version=pin_version, branch=ref)
+    identifier = await run_in_threadpool(versions.branch_identifier, table.location, so, segments, branch=ref) if ref is not None else None
     await emit_write_event(
         emitter,
         segments,
@@ -120,6 +119,7 @@ async def emit_measured_write(
         version=readback.version,
         operation=operation,
         uuids=uuids,
+        known=await uuids.table(segments, location=table.location, uuid=table.resolved.uuid),
         schema_fields=readback.schema_fields,
         # The standard `dataSource` facet. Every write door reaches lineage through this trailer, so
         # omitting it here withheld the URI from ALL of them — the facet was plumbed end to end and

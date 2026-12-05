@@ -1777,8 +1777,7 @@ async def restore_table(
     await lineage_deps.emit_measured_write(
         emitter,
         segments,
-        location=table.location,
-        judge=table.judge,
+        table=table,
         so=so,
         token=token,
         operation=RESTORE_TABLE,

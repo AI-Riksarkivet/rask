@@ -45,7 +45,7 @@ def test_a_vend_is_asked_for_the_table_its_id_names(table_id: str, on_the_wire: 
     scoped = {"aws_access_key_id": "VENDEDKEY", "aws_secret_access_key": "vended-secret"}
     door = respx.post(host="catalog.test").mock(return_value=httpx.Response(200, json=vended(scoped, location=uri)))
 
-    credentials.write_options_for(uri, SETTINGS, table_id=table_id)
+    credentials.PassVends().write_options_for(uri, SETTINGS, table_id=table_id)
 
     assert [call.request.url.raw_path for call in door.calls] == [f"/management/v1/table/{on_the_wire}/credentials?tier=maintain".encode()]
 

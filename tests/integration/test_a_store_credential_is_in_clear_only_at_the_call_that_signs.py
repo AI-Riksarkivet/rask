@@ -136,7 +136,7 @@ def _expiry_target(rig: _Rig) -> BaseModel:
     options = rig.maintenance.storage_options()
     history = TableHistory(control_root=rig.maintenance.resolved_control_root, storage_options=options, table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
     target = ExpiryTarget(uri=_URI, storage_options=options, table_id=_TABLE, history=history)
-    target.storage_options = credentials.write_options_for(_URI, rig.maintenance, table_id=_TABLE)
+    target.storage_options = credentials.PassVends().write_options_for(_URI, rig.maintenance, table_id=_TABLE)
     return target
 
 

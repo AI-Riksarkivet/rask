@@ -5,10 +5,9 @@
 > described at the bottom.
 >
 > **UPDATED 2026-08-16 for pylance 10.0.0 — the landmine below is FIXED upstream, and the API changed
-> shape in the same release.** The section is kept rather than deleted: the guard built for it is still
-> the right code, the estate still holds data written under 8/9, and a reader who finds
-> `read_aligned_table` without this history would reasonably think it superstition. What is no longer
-> true is marked inline.
+> shape in the same release.** The section is kept rather than deleted: the read it recommends (one
+> `all_binary` scan) is still the right code, and the estate still holds data written under 8/9. What is
+> no longer true is marked inline.
 
 ## The three placement tiers (what `packed` vs `dedicated` actually means)
 
@@ -60,8 +59,8 @@ be changed for new datasets without touching a single reader.
 >   blob-serving path answered 500 for a null payload it is supposed to serve as an empty body, and how
 >   the promotion health probe reported a healthy column as dangling.
 >
-> `blobs.read_aligned_table` is UNAFFECTED — it goes through `scanner(blob_handling="all_binary")`,
-> which was cardinality-preserving in both majors. The guard was built on the right seam.
+> A read through `scanner(blob_handling="all_binary")` is UNAFFECTED: it was cardinality-preserving in
+> both majors, and it is how the catalog reads a blob column (`catalog.services.row_digests`).
 
 The documentation states:
 
@@ -91,8 +90,8 @@ class, exactly the kind this estate's gates exist to catch.
 
 1. Use `scanner(columns=[…], blob_handling="all_binary")` — it preserves cardinality correctly, nulls
    included, and it returns the tabular columns in the SAME scan, so alignment holds by construction with
-   no mask to maintain. Inside the lakehouse that is `catalog.core.blobs.read_aligned_table`; a client, which
-   imports nothing of the lakehouse's, makes the same scanner call itself.
+   no mask to maintain. Inside the lakehouse, `catalog.services.row_digests` reads a blob column this way; a
+   client, which imports nothing of the lakehouse's, makes the same scanner call itself.
 2. Key off the row address the API already returns — `read_blobs` yields `(row_address, payload)` and
    `read_blob_ranges` yields `(request_index, row_address, payload)`; map results back by that
    identifier rather than by position.

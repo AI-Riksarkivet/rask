@@ -905,10 +905,10 @@ maintenance:
 
 # === Backups: the control root's, OFF by default. A platform backs up its own Postgres and S3. ================
 backups:
-  # THE CONTROL ROOT — the governance records still on the object store: trash, protection, location
-  # claims, base records and the records about each table's commits. Lose it and the Lance data
-  # survives while what keeps, protects and claims it is gone. Projects, warehouses and the grants git
-  # declares are rows of the catalog's database, which its platform backs up.
+  # THE CONTROL ROOT — the records about each table's commits still on the object store: each stock
+  # commit's author and mark, and the identity of every file a commit added. The catalog's governance
+  # (trash, protection, locations, contracts, projects, warehouses, the grants git declares) is rows of
+  # its database, which its platform backs up (ADR 0230).
   # `scripts/control_root_backup.py` ships backup/verify/restore/prune and
   # `docs/runbooks/RUNBOOK-restore.md` documents the drill; this is the scheduled lane.
   controlRoot:

@@ -1,31 +1,20 @@
-"""Every catalog write must stamp the physical Lance URI, and none of them did.
+"""A write's event stamps the physical Lance URI its read-back opened, and only one it opened.
 
-`build_write_event` takes `source_uri` and turns it into the standard OpenLineage `dataSource` facet.
-`emit_write_event` accepts it. `EmitFields` declares it. The whole channel is plumbed — and
-`emit_measured_write`, the trailer EVERY catalog write door goes through (insert, merge_insert, update,
-delete, add/alter/drop columns, restore, compact_table), never passed one. So the facet was reachable
-from no door, exactly the shape `test_originator_reaches_the_event.py` pins for `rask_lance.originator`.
-
-The cost is already written down at the facet's own declaration
-(`lineage_emit.py`, `_DATASOURCE_FACET_SCHEMA`): "Without it, reconcile has no URI to read → every real
-table looks `missing_on_storage` (the moat was broken)." That is #23 reconcile mis-reporting live
-tables as absent from storage, on every write op the catalog serves.
-
-It is also what the event-driven maintenance lane needs. `services/maintenance` has NO catalog client
-BY DESIGN (`maintenance_policies.py`: "read directly off the bucket by the compaction service on every
-sweep tick"), so an event naming only a table id gives it nothing it can open — it would have to walk
-the buckets to resolve the id, which is the walk the event lane exists to replace.
-
-The URI costs nothing to include: `read_version_and_schema` already opens the dataset to read the
-version and the schema in ONE open, and the location is an attribute of that same handle.
+`emit_measured_write`, the trailer every catalog write door goes through, reads the committed version and schema back in
+one open, and the location is an attribute of that same handle, so the `dataSource` facet cannot disagree with the
+version stamped beside it. A reader of the event (reconcile, maintenance's event lane) resolves the table by that URI.
+What the insert door stamps is pinned end to end by
+`tests/integration/test_a_write_event_names_the_table_its_request_proved.py`; this module holds the trailer's other branch.
 """
 
 import asyncio
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import create_autospec
 
-import pytest
+from lance_namespace import LanceNamespace
 
+from catalog.services.table_claims import DoorTable, ResolvedTable, TableClaims
 from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.storage.options import StorageOptions
@@ -43,64 +32,28 @@ class _NoUuids:
         return None
 
 
-def test_the_measured_write_trailer_stamps_the_uri_it_read_back(catalog_pool: Database) -> None:
-    """The door every write goes through must stamp the URI, and it must DERIVE it rather than be told.
-
-    Taking it as a parameter would put the burden on each of the dozen call sites and let any one of
-    them forget — which is the failure this fixes, one level up. `read_version_and_schema` already
-    opens the dataset for version and schema in ONE open, so the location comes off that same handle
-    and cannot disagree with the version it is stamped beside.
-    """
-
-    from catalog.api import lineage_deps
-
-    recorder = LineageEmitterDouble()
-    monkey = pytest.MonkeyPatch()
-    try:
-        monkey.setattr(
-            lineage_deps.versions,
-            "read_version_and_schema",
-            lambda *a, **k: lineage_deps.versions.CommitReadback(version=4, schema_fields=[], uri="s3://bucket/abc12345_db$t"),
-        )
-        asyncio.run(
-            lineage_deps.emit_measured_write(
-                cast(Any, recorder),
-                ["db", "t"],
-                location="s3://bucket/abc12345_db$t",
-                judge=record_judge(catalog_pool),
-                so=StorageOptions(),
-                token=None,
-                operation="insert",
-                pin_version=4,
-                branch=None,
-                uuids=_NoUuids(),
-            )
-        )
-    finally:
-        monkey.undo()
-
-    assert recorder.writes, "the trailer emitted nothing"
-    assert recorder.writes[0].get("source_uri") == "s3://bucket/abc12345_db$t"
-
-
 def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path, catalog_pool: Database) -> None:
-    """Degrading to no facet is correct; inventing a URI is not.
-
-    The write is already committed when this runs, so a failed readback must weaken the lineage
-    enrichment rather than fail the request — and a `dataSource` facet pointing at a path nobody
-    confirmed would send #23 reconcile to the wrong object. The location holds no dataset, so the real
-    readback's open fails.
-    """
+    """The write is already committed when the trailer runs, so a failed read-back weakens the event rather than failing
+    the request, and a `dataSource` facet naming a path nobody opened would send a reader to the wrong object. The
+    location holds no dataset, so the real read-back's open fails."""
 
     from catalog.api import lineage_deps
 
+    segments = ["db", "t"]
+    table = DoorTable(
+        create_autospec(LanceNamespace, instance=True),
+        TableClaims(control_root=str(tmp_path), database=catalog_pool),
+        ResolvedTable(segments=segments, location=str(tmp_path / "abc12345_db$t")),
+        judge=record_judge(catalog_pool),
+        file_commit=None,
+        database=catalog_pool,
+    )
     recorder = LineageEmitterDouble()
     asyncio.run(
         lineage_deps.emit_measured_write(
             cast(Any, recorder),
-            ["db", "t"],
-            location=str(tmp_path / "abc12345_db$t"),
-            judge=record_judge(catalog_pool),
+            segments,
+            table=table,
             so=StorageOptions(),
             token=None,
             operation="insert",
@@ -110,4 +63,4 @@ def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path
         )
     )
 
-    assert recorder.writes and recorder.writes[0].get("source_uri") is None
+    assert [write["source_uri"] for write in recorder.writes] == [None]

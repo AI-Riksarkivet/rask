@@ -6,19 +6,12 @@ A filter is written as a template (`lance_filter`), whose every interpolation is
 so a value cannot reach the filter as SQL by being left unquoted.
 """
 
-from collections.abc import Iterable, Iterator
 from string.templatelib import Interpolation, Template
-from typing import Final
 
 
 __all__ = [
-    "in_lists",
     "lance_filter",
 ]
-
-
-#: Values per ``IN`` list, so a wide set is read in bounded filters.
-_IN_LIST_SIZE: Final = 500
 
 
 def lance_filter(template: Template) -> str:
@@ -35,14 +28,6 @@ def lance_filter(template: Template) -> str:
             quoted, or an empty list, which no ``IN`` takes.
     """
     return "".join(part if isinstance(part, str) else _literal(part) for part in template)
-
-
-def in_lists(column: str, values: Iterable[str]) -> Iterator[str]:
-    """``<column> IN (...)`` filters over ``values`` in sorted order, at most :data:`_IN_LIST_SIZE` values each, each
-    rendered by `lance_filter` with the list as its one value; ``column`` is the caller's text, never a value."""
-    keys = sorted(values)
-    for start in range(0, len(keys), _IN_LIST_SIZE):
-        yield lance_filter(Template(f"{column} IN (", Interpolation(keys[start : start + _IN_LIST_SIZE], "keys"), ")"))
 
 
 def _literal(part: Interpolation) -> str:

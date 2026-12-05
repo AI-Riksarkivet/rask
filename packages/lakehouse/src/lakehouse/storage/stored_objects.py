@@ -262,26 +262,6 @@ def delete_object(uri: str, storage_options: StorageOptions, key: str) -> bool:
     return True
 
 
-def remove_object(uri: str, storage_options: StorageOptions, key: str) -> None:
-    """Delete the object at ``<uri>/<key>`` in one request, whether or not it is there: S3 answers a DELETE of an absent key
-    as one of a present one, so a caller that needs no answer to "was it there" spends no read on it (:func:`delete_object`
-    spends a HEAD).
-
-    Raises:
-        StorageError: The store refused the delete, or did not answer it.
-    """
-    if not on_s3(uri):
-        fs, base = fs_and_base(uri, storage_options)
-        try:
-            fs.delete_file(f"{base}/{key}")
-        except FileNotFoundError:
-            return
-        return
-    bucket, full_key = s3_object(uri, key)
-    with store_call(f"deleting {bucket}/{full_key}"):
-        object_client(storage_options).delete_object(Bucket=bucket, Key=full_key)
-
-
 def _file_kind(path: str) -> str:
     """What a store path is in a Lance table's layout, as Lance's own ``file_audit`` line names it: ``manifest``, ``data``,
     ``index``, ``deletion`` or ``transaction`` by the directory it lies in (``lance_docs/lance/format/table/layout.md``),
@@ -419,5 +399,4 @@ __all__ = [
     "list_under_at",
     "listed_identities",
     "recording_removed_transactions",
-    "remove_object",
 ]

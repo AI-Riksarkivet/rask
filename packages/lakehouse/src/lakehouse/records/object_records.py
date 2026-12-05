@@ -12,16 +12,12 @@ Not listed, each for its own reason:
   (:func:`end_history_fence`): an ending that holds it keeps every branch step on the table out until those rows are
   gone, and a branch step taking it once the record went would write its row under a table about to lose its own.
 
-- The trash record (:mod:`lakehouse.records.trash`) is the record of an object that is not live, and a drop files it
-  rather than ending it.
 - Grants live in OpenFGA; the catalog's ``authz.object_grants`` revokes them.
-- An object's deletion protection, a table's data contract and a table's or namespace's maintenance policy are rows of
-  the catalog's database (ADR 0230), which the catalog's ``services.object_endings`` ends with these, under the same uuid.
-- Location claims and base records are keyed by the table's location, and the claim records the uuid.
-- A clone's ending (:mod:`catalog.services.clone_ending_records`) is keyed by its location too, and is filed BY the ending of the
-  object, to outlive it until the clone's holds are released: ending it here would end it before its work is done.
-- A due record ends on its own terms: the sweep clears one no table holds. An erasure obligation is a row of the
-  catalog's database that stays as the record of a request (ADR 0230).
+- Everything else an object holds is a row of the catalog's database (ADR 0230): its trash, protection and location
+  (``rask.governed_objects``), its contract and policy, its data directories and base record, which the catalog's
+  ``services.object_endings`` ends with these, under the same uuid; its due row and cadence stamps go by their foreign
+  key's cascade. A clone's ending (:mod:`catalog.services.clone_ending_records`) is filed BY the ending of the object, to
+  outlive it until the clone's holds are released, and an erasure obligation stays as the record of a request.
 
 Every function is BLOCKING IO; callers threadpool it.
 """

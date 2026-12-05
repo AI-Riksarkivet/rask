@@ -79,6 +79,6 @@ def _vends(door: respx.MockRouter, table_id: str, location: str | None) -> None:
 def test_a_dataset_under_the_table_root_is_covered(door: respx.MockRouter, answered: str, held: str) -> None:
     _vends(door, "tracka$rd2_28877454", answered)
 
-    options = credentials.write_options_for(held, _settings(), table_id="tracka$rd2_28877454")
+    options = credentials.PassVends().write_options_for(held, _settings(), table_id="tracka$rd2_28877454")
 
     assert options == SIGNED, f"{held} was refused a credential vended for its own table root {answered}"

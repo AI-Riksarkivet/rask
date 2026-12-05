@@ -15,7 +15,7 @@ for the purge, keeps its row, so its location stays claimed. The catalog writes 
 """
 
 import uuid as uuids
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Column, ForeignKey, Text, Uuid, any_, literal
@@ -35,10 +35,8 @@ __all__ = [
     "at_keys",
     "at_path",
     "claimed_path",
-    "directories_of",
     "directory_holder",
     "every_table",
-    "of_uuid",
     "of_uuids",
     "table_row",
 ]
@@ -121,16 +119,6 @@ async def at_keys(session: AsyncSession, paths: Collection[str]) -> dict[str, Ta
     return {row.path: row for row in map(table_row, found.all())}
 
 
-async def of_uuid(session: AsyncSession, table_uuid: str) -> TableRow | None:
-    """The row of the table ``table_uuid`` names, or ``None`` when it has none: it ended, or no door made it."""
-    try:
-        key = uuids.UUID(table_uuid)
-    except ValueError:
-        return None
-    row = await session.get(GovernedObjectRow, key)
-    return table_row(row) if row is not None and row.kind == "table" else None
-
-
 async def of_uuids(session: AsyncSession, table_uuids: Collection[str]) -> dict[str, TableRow]:
     """The row of each table ``table_uuids`` names that has one, by uuid; one statement however many are asked."""
     keys = {uuids.UUID(each) for each in table_uuids if _is_uuid(each)}
@@ -161,13 +149,3 @@ async def directory_holder(session: AsyncSession, directory: str) -> str | None:
     found = await session.exec(select(DataDirectoryRow.object_uuid).where(col(DataDirectoryRow.path) == claimed_path(directory)))
     held = found.first()
     return str(held) if held is not None else None
-
-
-async def directories_of(session: AsyncSession, table_uuid: str) -> Sequence[str]:
-    """The data directories the table ``table_uuid`` holds outside its own location, decoded, in path order."""
-    try:
-        key = uuids.UUID(table_uuid)
-    except ValueError:
-        return []
-    found = await session.exec(select(DataDirectoryRow.path).where(col(DataDirectoryRow.object_uuid) == key).order_by(col(DataDirectoryRow.path)))
-    return list(found.all())

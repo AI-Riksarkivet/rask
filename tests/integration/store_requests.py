@@ -55,8 +55,6 @@ class StoreRequest(BaseModel):
 
 #: The body S3 answers a request with while it cannot serve it (its ``ServiceUnavailable`` error).
 _UNAVAILABLE = b"<?xml version='1.0' encoding='UTF-8'?><Error><Code>ServiceUnavailable</Code><Message>Service is unable to handle request.</Message></Error>"
-#: The body S3 answers a read of a key it does not hold with (its ``NoSuchKey`` error).
-_NO_SUCH_KEY = b"<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>"
 
 
 class _Answer(BaseModel):
@@ -77,7 +75,7 @@ class _Forwarding(http.server.ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.seen: list[StoreRequest] = []
         #: The requests answered in place of being forwarded, and with what: none unless a test names them
-        #: (:meth:`CountedStore.answering_unavailable`, :meth:`CountedStore.answering_absent`).
+        #: (:meth:`CountedStore.answering_unavailable`).
         self.answered_instead: _Answer | None = None
 
     def record(self, request: StoreRequest) -> None:
@@ -184,13 +182,6 @@ class CountedStore:
         """For the life of the block, answer each of ``requests`` 503 ``ServiceUnavailable`` instead of forwarding it, as a
         store that cannot serve it answers; every other request is forwarded."""
         with self._answering(_Answer(requests=requests, status=503, reason="Service Unavailable", body=_UNAVAILABLE)):
-            yield
-
-    @contextmanager
-    def answering_absent(self, requests: Callable[[StoreRequest], bool]) -> Generator[None]:
-        """For the life of the block, answer each of ``requests`` 404 ``NoSuchKey`` instead of forwarding it, as the store
-        answers a read of an object deleted since a listing named it; every other request is forwarded."""
-        with self._answering(_Answer(requests=requests, status=404, reason="Not Found", body=_NO_SUCH_KEY)):
             yield
 
     @contextmanager

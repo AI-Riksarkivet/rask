@@ -283,8 +283,8 @@ class DoorTable:
         """``native.call`` of a write that names the table, through ``via`` (the door's own connection when ``None``), made
         once the name is found still resolving to the door's location (:meth:`require_named`).
 
-        For a write Lance serves only through the namespace: the version finalize (the backend's put-if-not-exists), an
-        index drop, whose system-index refusal is the namespace's own, and a backfill. The write takes no location, so a
+        For a write Lance serves only through the namespace: the version finalize (the backend's put-if-not-exists) and a
+        backfill. The write takes no location, so a
         drop and a create landing between this check and the backend's own resolution of the name, one describe later,
         would reach the table created; a write Lance serves on a handle is made through :meth:`open` instead.
 

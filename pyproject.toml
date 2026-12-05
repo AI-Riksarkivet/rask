@@ -235,7 +235,6 @@ max-nested-blocks = 3
 "pyarrow.RecordBatchStreamReader".msg = "Decode an Arrow IPC body only through lakehouse.arrow_ipc: it bounds and validates what a caller sends."
 "pyarrow.RecordBatchFileReader".msg = "Decode an Arrow IPC body only through lakehouse.arrow_ipc: it bounds and validates what a caller sends."
 "pyarrow.feather".msg = "Decode an Arrow IPC body only through lakehouse.arrow_ipc: it bounds and validates what a caller sends."
-"lakehouse.arrow_ipc.decode_arrow_response".msg = "Only the catalog /query reader may skip the size bound."
 "lakehouse.governed.fga_writes.write_tuples".msg = "Tuple grants happen only at the registered granting sites."
 "lakehouse.governed.fga_writes.grant_on_create".msg = "Tuple grants happen only at the registered granting sites."
 "lakehouse.governed.fga_provision.provision".msg = "Only the registered bootstrap may provision an OpenFGA store/model."
