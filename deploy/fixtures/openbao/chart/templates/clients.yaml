@@ -19,6 +19,8 @@
 {{- $tokenBound := .Values.clientBounds.tokenMaxTtl }}
 {{- $leaseBound := .Values.clientBounds.leaseMaxTtl }}
 {{- $docs := dict }}
+{{- $cas := dict }}
+{{- $casClients := dict }}
 {{- range $id, $client := .Values.clients | default dict }}
 {{- $at := printf "clients.%s" $id }}
 {{- if not (and (regexMatch $name $id) (le (len $id) 40)) }}{{- fail (printf "%s: %q is no client id: lowercase letters, digits and single hyphens, starting with a letter, at most 40" $at $id) }}{{- end }}
@@ -26,6 +28,7 @@
 {{- range $key, $_ := $client }}{{- if not (has $key (list "namespace" "roles" "policies" "databases" "transitKeys")) }}{{- fail (printf "%s.%s: no such field; an entry takes namespace, roles, policies, databases and transitKeys" $at $key) }}{{- end }}{{- end }}
 {{- $ns := $client.namespace | default "" | toString }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ns) }}{{- fail (printf "%s.namespace: %q is no namespace: a client's ServiceAccounts are named in its own namespace" $at $ns) }}{{- end }}
+{{- range $other, $entry := $.Values.clients }}{{- if and (ne $other $id) (kindIs "map" $entry) (eq ($entry.namespace | default "" | toString) $ns) }}{{- fail (printf "%s.namespace: %q is client %s's too: a namespace's ServiceAccounts and Secrets are one client's" $at $ns $other) }}{{- end }}{{- end }}
 {{- if eq $ns $.Release.Namespace }}{{- fail (printf "%s.namespace: %q is this store's own namespace, whose ServiceAccounts are the lakehouse's: a client's are in its own" $at $ns) }}{{- end }}
 {{- $own := printf "clients/%s/" $id }}
 {{- $policies := $client.policies | default dict }}
@@ -64,10 +67,33 @@
 {{- range $c, $db := $client.databases | default dict }}
 {{- $ca := printf "%s.databases.%s" $at $c }}
 {{- if not (regexMatch $name $c) }}{{- fail (printf "%s.databases: %q is no connection name" $at $c) }}{{- end }}
-{{- range $key, $_ := $db }}{{- if not (has $key (list "url" "username" "roles")) }}{{- fail (printf "%s.%s: no such field; a connection takes url, username and roles" $ca $key) }}{{- end }}{{- end }}
-{{- if not (hasPrefix "postgresql://{{username}}:{{password}}@" ($db.url | default "" | toString)) }}{{- fail (printf "%s.url: a connection URL starts postgresql://{{username}}:{{password}}@, so the store logs in with the issuer's password it keeps and no password is in a values file" $ca) }}{{- end }}
-{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" ($db.username | default "" | toString)) }}{{- fail (printf "%s.username: the issuer role the store logs in as" $ca) }}{{- end }}
-{{- if not $db.roles }}{{- fail (printf "%s.roles: a connection issues logins for at least one role" $ca) }}{{- end }}
+{{- range $key, $_ := $db }}{{- if not (has $key (list "url" "username" "caFrom" "roles" "staticRoles")) }}{{- fail (printf "%s.%s: no such field; a connection takes url, username, caFrom, roles and staticRoles" $ca $key) }}{{- end }}{{- end }}
+{{- $url := $db.url | default "" | toString }}
+{{- if not (hasPrefix "postgresql://{{username}}:{{password}}@" $url) }}{{- fail (printf "%s.url: a connection URL starts postgresql://{{username}}:{{password}}@, so the store logs in with the issuer's password it keeps and no password is in a values file" $ca) }}{{- end }}
+{{- $queryKeys := list "sslmode" "connect_timeout" "application_name" "target_session_attrs" }}
+{{- if not (regexMatch "^[^?#%]*(\\?[a-z_]+=[A-Za-z0-9._-]+(&[a-z_]+=[A-Za-z0-9._-]+)*)?$" $url) }}{{- fail (printf "%s.url: after the host and database a URL carries only key=value pairs of %s, with no %%, # or second ?, so the store's server reads no file a client names (the CA is caFrom)" $ca (join ", " $queryKeys)) }}{{- end }}
+{{- $seen := list }}
+{{- range $pair := splitList "&" (index (splitList "?" $url | rest | default (list "")) 0) }}{{- if $pair }}
+{{- $k := index (splitList "=" $pair) 0 }}
+{{- if not (has $k $queryKeys) }}{{- fail (printf "%s.url: %q is not a key a client's URL carries; it carries %s, so the store's server reads no file a client names (the CA is caFrom)" $ca $k (join ", " $queryKeys)) }}{{- end }}
+{{- if has $k $seen }}{{- fail (printf "%s.url: %q is named twice; the connection would take the first" $ca $k) }}{{- end }}
+{{- $seen = append $seen $k }}
+{{- end }}{{- end }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_-]{0,62}$" ($db.username | default "" | toString)) }}{{- fail (printf "%s.username: the issuer role the store logs in as" $ca) }}{{- end }}
+{{- if not (or $db.roles $db.staticRoles) }}{{- fail (printf "%s: a connection issues logins for at least one role or static role" $ca) }}{{- end }}
+{{- with $db.caFrom }}
+{{- $ref := . }}
+{{- if not (and (kindIs "map" $ref) (eq (keys $ref | len) 1) (hasKey $ref "secretKeyRef") (kindIs "map" $ref.secretKeyRef)) }}{{- fail (printf "%s.caFrom: a CA is named as secretKeyRef: {name, key}, a Secret of the client's own namespace" $ca) }}{{- end }}
+{{- range $key, $_ := $ref.secretKeyRef }}{{- if not (has $key (list "name" "key")) }}{{- fail (printf "%s.caFrom.secretKeyRef.%s: no such field; a reference takes name and key" $ca $key) }}{{- end }}{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" ($ref.secretKeyRef.name | default "" | toString)) }}{{- fail (printf "%s.caFrom.secretKeyRef.name: the Secret in namespace %s that holds the CA" $ca $ns) }}{{- end }}
+{{- if not (regexMatch "^[-._a-zA-Z0-9]{1,253}$" ($ref.secretKeyRef.key | default "" | toString)) }}{{- fail (printf "%s.caFrom.secretKeyRef.key: the key of that Secret holding the PEM certificate" $ca) }}{{- end }}
+{{- if not (has "sslmode=verify-full" (splitList "&" (index (splitList "?" $url | rest | default (list "")) 0))) }}{{- fail (printf "%s.url: a connection with caFrom verifies its server's name against that CA, so its URL carries sslmode=verify-full" $ca) }}{{- end }}
+{{- $file := printf "%s.%s.pem" $id $c }}
+{{- $url = printf "%s&sslrootcert=%s/%s" $url (trimSuffix "/" $.Values.clientCasPath) $file }}
+{{- $_ := set $docs (printf "database-ca-%s.%s.json" $id $c) (dict "namespace" $ns "secret" ($ref.secretKeyRef.name | toString) "key" ($ref.secretKeyRef.key | toString) "file" $file | toJson) }}
+{{- $_ := set $cas $file (dict "client" $id "name" ($ref.secretKeyRef.name | toString) "key" ($ref.secretKeyRef.key | toString)) }}
+{{- $_ := set $casClients $id $ns }}
+{{- end }}
 {{- $allowed := list }}
 {{- range $dr, $spec := $db.roles }}
 {{- $da := printf "%s.roles.%s" $ca $dr }}
@@ -82,12 +108,44 @@
 {{- $allowed = append $allowed $dr }}
 {{- $_ := set $docs (printf "database-role-%s.%s.json" $id $dr) (dict "db_name" $c "creation_statements" $spec.creationStatements "revocation_statements" $spec.revocationStatements "default_ttl" $ttl "max_ttl" $maxTtl | toJson) }}
 {{- end }}
-{{- $_ := set $docs (printf "database-config-%s.%s.json" $id $c) (dict "plugin_name" "postgresql-database-plugin" "connection_url" $db.url "username" $db.username "allowed_roles" (sortAlpha $allowed) "password_authentication" "scram-sha-256" "verify_connection" false | toJson) }}
+{{- $logins := list }}
+{{- range $sr, $spec := $db.staticRoles | default dict }}
+{{- $sa := printf "%s.staticRoles.%s" $ca $sr }}
+{{- if not (regexMatch $name $sr) }}{{- fail (printf "%s.staticRoles: %q is no role name" $ca $sr) }}{{- end }}
+{{- if has $sr $engineRoles }}{{- fail (printf "%s: another role of client %s is named %q: a client's database roles and static roles are one namespace" $sa $id $sr) }}{{- end }}
+{{- $engineRoles = append $engineRoles $sr }}
+{{- if not (kindIs "map" $spec) }}{{- fail (printf "%s: a static role is a map of username and rotationPeriod" $sa) }}{{- end }}
+{{- range $key, $_ := $spec }}{{- if not (has $key (list "username" "rotationPeriod")) }}{{- fail (printf "%s.%s: no such field; a static role takes username and rotationPeriod" $sa $key) }}{{- end }}{{- end }}
+{{- $login := $spec.username | default "" | toString }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_-]{0,62}$" $login) }}{{- fail (printf "%s.username: the existing login whose password the store rotates" $sa) }}{{- end }}
+{{- if eq $login ($db.username | toString) }}{{- fail (printf "%s.username: %q is the issuer the store logs in as, whose password it keeps; a static role rotates another login" $sa $login) }}{{- end }}
+{{- if has $login $logins }}{{- fail (printf "%s.username: another static role of this connection rotates %q" $sa $login) }}{{- end }}
+{{- $logins = append $logins $login }}
+{{- $period := include "store.within" (list (printf "%s.rotationPeriod" $sa) ($spec.rotationPeriod | default $leaseBound) $leaseBound "clientBounds.leaseMaxTtl") | int }}
+{{- if lt $period 5 }}{{- fail (printf "%s.rotationPeriod: the store rotates no faster than every 5s" $sa) }}{{- end }}
+{{- $allowed = append $allowed $sr }}
+{{- $_ := set $docs (printf "database-static-role-%s.%s.json" $id $sr) (dict "db_name" $c "username" $login "rotation_period" $period | toJson) }}
+{{- end }}
+{{- $_ := set $docs (printf "database-config-%s.%s.json" $id $c) (dict "plugin_name" "postgresql-database-plugin" "connection_url" $url "username" $db.username "allowed_roles" (sortAlpha $allowed) "password_authentication" "scram-sha-256" "verify_connection" false | toJson) }}
 {{- end }}
 {{- range $k, $key := $client.transitKeys | default dict }}
+{{- $ka := printf "%s.transitKeys.%s" $at $k }}
 {{- if not (regexMatch $name $k) }}{{- fail (printf "%s.transitKeys: %q is no key name" $at $k) }}{{- end }}
-{{- if not (has (dig "type" "" $key | toString) $keyTypes) }}{{- fail (printf "%s.transitKeys.%s.type: one of %s" $at $k (join ", " $keyTypes)) }}{{- end }}
+{{- if not (kindIs "map" $key) }}{{- fail (printf "%s: a key is a map of type, autoRotatePeriod and minDecryptionVersion" $ka) }}{{- end }}
+{{- range $field, $_ := $key }}{{- if not (has $field (list "type" "autoRotatePeriod" "minDecryptionVersion")) }}{{- fail (printf "%s.%s: no such field; a key takes type, autoRotatePeriod and minDecryptionVersion" $ka $field) }}{{- end }}{{- end }}
+{{- if not (has (dig "type" "" $key | toString) $keyTypes) }}{{- fail (printf "%s.type: one of %s" $ka (join ", " $keyTypes)) }}{{- end }}
+{{- $rotate := 0 }}
+{{- with $key.autoRotatePeriod }}
+{{- $rotate = include "store.seconds" (list (printf "%s.autoRotatePeriod" $ka) .) | int }}
+{{- if lt $rotate 3600 }}{{- fail (printf "%s.autoRotatePeriod: the store rotates a key no faster than every hour" $ka) }}{{- end }}
+{{- end }}
+{{- $oldest := 1 }}
+{{- if hasKey $key "minDecryptionVersion" }}
+{{- if not (regexMatch "^[1-9][0-9]{0,8}$" ($key.minDecryptionVersion | toString)) }}{{- fail (printf "%s.minDecryptionVersion: the oldest version the store still decrypts with, a positive whole number" $ka) }}{{- end }}
+{{- $oldest = $key.minDecryptionVersion | int }}
+{{- end }}
 {{- $_ := set $docs (printf "transit-key-%s.%s.json" $id $k) (dict "type" $key.type | toJson) }}
+{{- $_ := set $docs (printf "transit-config-%s.%s.json" $id $k) (dict "auto_rotate_period" $rotate "min_decryption_version" $oldest | toJson) }}
 {{- end }}
 {{- $_ := set $docs (printf "client-%s.json" $id) (dict "namespace" $ns | toJson) }}
 {{- end }}
@@ -100,4 +158,50 @@ data:
   clients.sh: {{ .Files.Get "files/clients.sh" | quote }}
 {{- range $file := keys $docs | sortAlpha }}
   {{ $file }}: {{ index $docs $file | quote }}
+{{- end }}
+{{- $labels := merge (dict "app.kubernetes.io/name" "openbao") .Values.selector }}
+{{- range $client := keys $casClients | sortAlpha }}
+{{- $reader := printf "%s-%s" $.Values.clientCas $client }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $reader }}
+  labels: {{- toYaml $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: {{ $reader }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: {{ index $casClients $client }}
+      server:
+        url: https://kubernetes.default.svc
+        caProvider: { type: ConfigMap, name: kube-root-ca.crt, key: ca.crt }
+      auth:
+        serviceAccount: { name: {{ $reader }} }
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $reader }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  refreshInterval: {{ $.Values.clientCasRefresh }}
+  secretStoreRef: { name: {{ $reader }}, kind: SecretStore }
+  target:
+    name: {{ $reader }}
+    creationPolicy: Owner
+  data:
+    {{- range $file := keys $cas | sortAlpha }}
+    {{- $ref := index $cas $file }}
+    {{- if eq $ref.client $client }}
+    - secretKey: {{ $file }}
+      remoteRef: { key: {{ $ref.name }}, property: {{ $ref.key | quote }} }
+    {{- end }}
+    {{- end }}
 {{- end }}

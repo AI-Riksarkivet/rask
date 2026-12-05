@@ -1,14 +1,18 @@
 # Converges this store onto the clients the fixture's values declare (`clients`), from the documents its template renders
 # beside this script: for each client, its Kubernetes auth roles and policies (`client.<id>.<name>`), a database engine
 # at clients/<id>/database with one connection per declared database and its roles, the issuer's password in the client's
-# own kv at clients/<id>/kv/<connection>-issuer, and a transit engine at clients/<id>/transit with its keys. What the
-# documents no longer name is removed: a mount is disabled, which revokes every lease it issued, a database role's leases
-# are revoked before the role is deleted, and a policy, connection or key is deleted. A client whose objects cannot be
-# converged (a mount whose leases cannot be revoked, a transit key declared with another type) is reported and left as
-# it is, the others are converged, and the script exits non-zero so the seed tries again. rask's seed runs it after its
-# own identities, with the store's administrator token.
+# own kv at clients/<id>/kv/<connection>-issuer, and a transit engine at clients/<id>/transit with its keys and their
+# rotation. A connection declared with a CA names the copy ESO keeps in STORE_CLIENT_CAS as its `sslrootcert`, which the
+# store's server reads on each connection it opens; a static role rotates the password of a login the client's Postgres
+# already holds. What the documents no longer name is removed: a mount is disabled, which revokes every lease it issued, a
+# database role's leases are revoked before the role is deleted, and a policy, connection, static role or key is deleted
+# (the login a static role rotated is the client's, and stays). A client whose objects cannot be converged (a mount whose
+# leases cannot be revoked, a transit key declared with another type, a CA not yet copied, a static role whose login the
+# issuer cannot reach) is reported and left as it is, the others are converged, and the script exits non-zero so the
+# seed tries again. rask's seed runs it after its own identities, with the store's administrator token.
 #
 # STORE_CLIENTS        the directory of documents
+# STORE_CLIENT_CAS     the directory of the clients' database CAs, the same path the store's server reads them at
 # STORE_KUBERNETES_AUTH the Kubernetes auth mount the roles are written under
 # STORE_SERVICE_ADDR   the store behind the Service, read for an issuer password the outgoing pod holds (optional)
 set -eu
@@ -93,10 +97,33 @@ for n in $(declared database-config-); do
   issuer_password "$id" "$c"
   bao kv put "clients/$id/kv/$c-issuer" password=@"$KEPT/$id.$c" >/dev/null
   bao write "clients/$id/database/config/$c" @"$DOCS/database-config-$n.json" password=@"$KEPT/$id.$c" >/dev/null
+  # Written even before its CA arrives: until then the engine cannot verify the server, so it issues nothing.
+  if [ -e "$DOCS/database-ca-$n.json" ]; then
+    ca="${STORE_CLIENT_CAS:?the directory of the clients' CAs}/$n.pem"
+    if grep -q -- 'PRIVATE KEY' "$ca" 2>/dev/null; then
+      unconverged "the CA of the connection $c of $id holds a private key ($(cat "$DOCS/database-ca-$n.json")): name the key of the Secret that holds the certificate alone"
+    elif ! grep -q -- '-----BEGIN CERTIFICATE-----' "$ca" 2>/dev/null; then
+      unconverged "the CA of the connection $c of $id has not reached the store ($(cat "$DOCS/database-ca-$n.json")): ESO copies it once the client grants the read, and the engine issues nothing for $c until then"
+    fi
+  fi
 done
 for n in $(declared database-role-); do
   id=${n%%.*}; r=${n#*.}
   bao write "clients/$id/database/roles/$r" @"$DOCS/database-role-$n.json" >/dev/null
+done
+# Writing a static role sets its login's password at once, through the issuer, so it needs the client's Postgres up and
+# the login granted to the issuer; writing it again keeps the password (measured on 2.2.0).
+for n in $(declared database-static-role-); do
+  id=${n%%.*}; r=${n#*.}
+  # A static role's login cannot change in place (2.2.0: "cannot update static account username"), so a role declared
+  # with another login is deleted first; the login it rotated stays the client's.
+  want=$(sed -n 's/.*"username":"\([^"]*\)".*/\1/p' "$DOCS/database-static-role-$n.json")
+  if have=$(bao read -field=username "clients/$id/database/static-roles/$r" 2>/dev/null) && [ "$have" != "$want" ]; then
+    bao delete "clients/$id/database/static-roles/$r" >/dev/null; echo "deleted the static role $r of $id, declared again with another login"
+  fi
+  if ! bao write "clients/$id/database/static-roles/$r" @"$DOCS/database-static-role-$n.json" >/dev/null; then
+    unconverged "cannot write the static role $r of $id: its login must exist and its issuer administer it; tried again"
+  fi
 done
 for m in $(printf '%s\n' "$wanted" | grep '/database/$' || true); do
   id=${m#clients/}; id=${id%%/*}
@@ -108,6 +135,12 @@ for m in $(printf '%s\n' "$wanted" | grep '/database/$' || true); do
     if bao lease revoke -sync -prefix "${m}creds/$r" >/dev/null; then
       bao delete "${m}roles/$r" >/dev/null; echo "deleted the database role $r of $id and revoked its logins, which it no longer declares"
     else unconverged "cannot revoke the logins of the database role $r of $id, which it no longer declares: kept, and tried again"; fi
+  done
+  static=$(declared database-static-role- | sed -n "s/^$id\.//p")
+  listed=$(bao_list "${m}static-roles")
+  for r in $listed; do
+    has "$r" "$static" && continue
+    bao delete "${m}static-roles/$r" >/dev/null; echo "deleted the static role $r of $id, which it no longer declares; its login is the client's and stays"
   done
   connections=$(declared database-config- | sed -n "s/^$id\.//p")
   listed=$(bao_list "${m}config")
@@ -132,9 +165,16 @@ for n in $(declared transit-key-); do
   id=${n%%.*}; k=${n#*.}
   want=$(sed -n 's/.*"type":"\([a-z0-9-]*\)".*/\1/p' "$DOCS/transit-key-$n.json")
   if have=$(bao read -field=type "clients/$id/transit/keys/$k" 2>/dev/null); then
-    [ "$have" = "$want" ] || unconverged "transit key $k of $id is $have and declared $want: a key's type cannot change, so remove its entry, seed, and declare it again"
+    if [ "$have" != "$want" ]; then
+      unconverged "transit key $k of $id is $have and declared $want: a key's type cannot change, so remove its entry, seed, and declare it again"
+      continue
+    fi
   else
     bao write "clients/$id/transit/keys/$k" type="$want" >/dev/null; echo "transit key $k of $id: created"
+  fi
+  # Every pass, so a rotation or floor the entry stops declaring returns to the default (none, and version 1).
+  if ! bao write "clients/$id/transit/keys/$k/config" @"$DOCS/transit-config-$n.json" >/dev/null; then
+    unconverged "cannot set the rotation of transit key $k of $id (a floor above its latest version is refused): kept as it was, and tried again"
   fi
 done
 for m in $(printf '%s\n' "$wanted" | grep '/transit/$' || true); do

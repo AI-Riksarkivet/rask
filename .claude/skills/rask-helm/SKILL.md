@@ -114,9 +114,10 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   prerequisite** (XC-183), and this repository deploys none: a client's release reaches rask by reference, and what
   the lakehouse must admit for it (a bus user in `nats.auth.users`, with a `serviceAccount` to be a session user; store reads in `openbao.externalReaders`, a store
   peer in `networkPolicy.objectStoreExtraFrom`) comes from the client's own repository with `-f`. A client's OWN objects in
-  the dev secret store (its Kubernetes logins, policies, a database engine for its own Postgres, kv, transit keys, all
+  the dev secret store (its Kubernetes logins, policies, a database engine for its own Postgres with leased and static
+  logins, verified against the client's own CA that ESO copies from its namespace, kv, rotating transit keys, all
   `client.<id>.*` and `clients/<id>/`) are the `openbao` fixture's `clients` map, which its seed converges and prunes
-  (docs/OPERATORS.md § 10, XC-230). A client's roles
+  (docs/OPERATORS.md § 10, XC-230, XC-231). A client's roles
   on the catalog are grants to its own identity: made at the catalog's access doors ([[LH-563]]), or, on a project or
   warehouse, declared in `catalog.declared.grants` from the client's own values, beside any project and warehouse of its
   own in `catalog.declared.projects` and `catalog.declared.warehouses` (§ 5). Every client lives outside this repository

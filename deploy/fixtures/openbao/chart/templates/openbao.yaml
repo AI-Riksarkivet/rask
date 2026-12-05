@@ -129,6 +129,7 @@ spec:
             periodSeconds: 3
           volumeMounts:
             - { name: config, mountPath: /openbao/config, readOnly: true }
+            - { name: client-cas, mountPath: {{ .Values.clientCasPath }}, readOnly: true }
           resources: {{- toYaml .Values.resources | nindent 12 }}
         # The seed writes only to the server beside it (127.0.0.1): through the Service it would reach whichever pod the
         # Service picks, during a rollout the outgoing one, whose store goes with it.
@@ -140,6 +141,7 @@ spec:
             - { name: seed-scripts, mountPath: /seed, readOnly: true }
             - { name: store-identities, mountPath: /seed-identities, readOnly: true }
             - { name: clients, mountPath: /seed-clients, readOnly: true }
+            - { name: client-cas, mountPath: {{ .Values.clientCasPath }}, readOnly: true }
             - { name: dev-credentials, mountPath: /dev-credentials, readOnly: true }
             - { name: root-token, mountPath: /run/openbao-root, readOnly: true }
             - { name: store-keys, mountPath: /run/openbao-keys }
@@ -154,6 +156,7 @@ spec:
             - { name: SEED_DIR, value: /seed }
             - { name: STORE_IDENTITIES, value: /seed-identities }
             - { name: STORE_CLIENTS, value: /seed-clients }
+            - { name: STORE_CLIENT_CAS, value: {{ .Values.clientCasPath | quote }} }
             - { name: STORE_ROOT_TOKEN, value: /run/openbao-root/token }
             - { name: STORE_KEYS, value: /run/openbao-keys }
             - { name: DEV_CREDENTIALS, value: /dev-credentials }
@@ -177,6 +180,26 @@ spec:
         # What the clients declare (`clients`) and the converge rask's seed runs over it; a changed entry reaches the
         # mounted files with no rollout, and the seed converges again.
         - { name: clients, configMap: { name: {{ .Values.clientsConfig }}, defaultMode: 0444 } }
+        # The clients' database CAs, one Secret per client ESO copies them into (`<clientCas>-<id>`), each optional so a
+        # client whose copy has not arrived holds up no other; a changed CA reaches the mounted files with no rollout, and
+        # the engine reads its file on each connection it opens.
+        {{- $copies := list }}
+        {{- range $id, $client := .Values.clients | default dict }}
+        {{- range $_, $db := (kindIs "map" $client | ternary $client dict).databases | default dict }}
+        {{- if and (kindIs "map" $db) $db.caFrom (not (has $id $copies)) }}{{- $copies = append $copies $id }}{{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if $copies }}
+        - name: client-cas
+          projected:
+            defaultMode: 0444
+            sources:
+              {{- range $copies | sortAlpha }}
+              - secret: { name: {{ $.Values.clientCas }}-{{ . }}, optional: true }
+              {{- end }}
+        {{- else }}
+        - { name: client-cas, emptyDir: { sizeLimit: 1Mi } }
+        {{- end }}
         - name: dev-credentials
           projected:
             defaultMode: 0444

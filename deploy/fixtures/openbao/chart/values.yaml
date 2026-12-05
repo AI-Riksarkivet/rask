@@ -41,12 +41,16 @@ devCredentials:
 #       <name>: {"clients/<id>/database/creds/<role>": [read]}
 #     databases:    # a connection to the client's own Postgres, as an issuer the store keeps the password of
 #       <name>:
-#         url: postgresql://{{username}}:{{password}}@<host>:<port>/<database>?sslmode=<mode>
+#         url: postgresql://{{username}}:{{password}}@<host>:<port>/<database>?sslmode=verify-full
 #         username: <the issuer role>
+#         caFrom:   # the CA the engine verifies the client's Postgres against, a Secret of the client's namespace
+#           secretKeyRef: {name: <secret>, key: <key>}
 #         roles:    # leased logins, at clients/<id>/database/creds/<role>
 #           <role>: {creationStatements: [...], revocationStatements: [...], defaultTtl: 15m, maxTtl: 1h}
+#         staticRoles:  # an existing login whose password the store rotates, at clients/<id>/database/static-creds/<role>
+#           <role>: {username: <login>, rotationPeriod: 1h}
 #     transitKeys:
-#       <name>: {type: ed25519}
+#       <name>: {type: ed25519, autoRotatePeriod: 720h, minDecryptionVersion: 1}
 clients: {}
 # The longest lifetimes a client may declare: a role's store token (`tokenTtl`, `tokenMaxTtl`) and a database login's
 # lease (`defaultTtl`, `maxTtl`), each `<n>s`, `<n>m` or `<n>h`.
@@ -55,6 +59,15 @@ clientBounds:
   leaseMaxTtl: 1h
 # The ConfigMap holding the clients' declarations and the converge the seed runs over them.
 clientsConfig: rask-openbao-clients
+# The prefix of what copies a client's database CAs (`caFrom`), one of each per client, `<clientCas>-<id>`: the
+# ServiceAccount ESO reads the client's namespace as, the SecretStore it reads through, and the ExternalSecret and Secret
+# holding the copies, one key `<id>.<connection>.pem` each. The client's own repository grants its ServiceAccount `get`
+# on its one CA Secret (docs/OPERATORS.md § 10).
+clientCas: rask-openbao-client-cas
+# Where the store's server and its seed read the copies: a connection with `caFrom` names its file here as `sslrootcert`.
+clientCasPath: /client-cas
+# How often ESO copies a client's CA again, so a CA the client rotates reaches the engine.
+clientCasRefresh: 10m
 resources:
   requests: { cpu: 50m, memory: 128Mi }
   limits: { cpu: "1", memory: 512Mi }
