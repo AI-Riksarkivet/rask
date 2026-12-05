@@ -36,7 +36,7 @@ from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
-from lakehouse.records import object_records
+from lakehouse.records import file_identities, object_records
 from lakehouse.records.record_store import put_record, record_key
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -148,7 +148,7 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
     for key in (
         record_key("_history_fences", "table", table_uuid),
         f"_file_identities/{table_uuid}/txn.json",
-        f"_maintenance_files/{table_uuid}/txn.json",
+        f"{file_identities.COPY_PREFIX}/{table_uuid}.json",
         record_key("_history_fences", "table", other_uuid),
     ):
         put_record(control_root, own, key, record={"kept": "until the reclaim"})
