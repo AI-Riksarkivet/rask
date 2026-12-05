@@ -128,9 +128,14 @@ Two contracts stack here, and confusing them is how bugs happen:
   `rask.data_directories` rows. ONE TABLE PER PLACE: a claim takes `pg_advisory_xact_lock` on every prefix of each path
   it claims, sorted, then refuses (`catalog.services.table_rows.LocationHeldError`) a location equal to another table's
   in either spelling, containing one, or beneath one, data directories included; two overlapping claims at once hold
-  one and refuse the other, and one that waits past the bound answers 409 code 14. A create or register that stops
-  owing its step is settled by the timer: completed where its name resolves to the row's location, undone otherwise (a
-  create's `.lance-reserved` marker deleted, the table's grants revoked, the row and its data directories ended). A
+  one and refuse the other, and one that waits past the bound answers 409 code 14. A create or register whose request stopped
+  owing its step is settled by the timer (`catalog.api.name_steps`), which first takes the step over in one conditional
+  write (`table_rows.take_over`: its own token, a lease of its own) so neither the request nor another replica's tick
+  acts on the row while it judges: completed where its name resolves to the row's location (a register only once its
+  admission was recorded), undone otherwise (the name dropped or detached where it resolves, a create's
+  `.lance-reserved` marker deleted, its base record forgotten, the table's grants revoked, the row and its data
+  directories ended). A create whose failed first write withdrew it (`table_rows.withdraw`, refused by `take_declared`)
+  is undone even where its name resolves. A
   step the timer cannot settle is logged, counted (`catalog.name_steps.failed`) and left for its next tick; a settled
   one counts `catalog.name_steps.settled`. Pinned by
   `tests/integration/test_concurrent_renames_leave_one_id_per_location.py` (with a drop, a recoverable drop and a

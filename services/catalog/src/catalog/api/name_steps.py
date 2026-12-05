@@ -3,12 +3,15 @@
 A create, a register, a rename and a deregister each owe their step on the table's row before their first ``__manifest``
 call and clear it, or end the row, in a second statement after their last, so no transaction is held across a store
 call and no other change of the table's name starts while one is owed. A request that stops between the two leaves the
-step owed. Past the lease a request can run for, the catalog's timer settles it on what ``__manifest`` shows, by the
-row's uuid and path, as the request would have:
+step owed. Past the lease a request can run for, the catalog's timer takes the step over in one conditional write,
+which starts the lease again for that tick alone, after which nothing the request writes on the row lands (a retried
+create may still take a create step back, and the tick's settle then misses), and settles it on what ``__manifest``
+shows, by the row's uuid and path, as the request would have:
 
 - a **create** is completed where the name resolves to the row's location, and otherwise undone: its reservation
-  marker deleted, the grants written for the table taken back, the row ended with its data directories and what the
-  catalog keeps under its uuid;
+  marker deleted, its base record forgotten, the grants written for the table taken back, the row ended with its data
+  directories and what the catalog keeps under its uuid. One its request withdrew after a failed first write is undone
+  whatever the name resolves to, the name dropped first where it still does;
 - a **register** is completed where the request recorded its dataset admitted and the name resolves to the location,
   and otherwise undone as its door undoes one: the name detached where it resolves there, the base record and the clone
   tags its admission took released (nothing is deleted at a registered location, which is its registrar's), the grants
@@ -17,7 +20,7 @@ row's uuid and path, as the request would have:
   source does, the edges it moved put back; and where neither does, the destination is registered at the location (or,
   taken by another table since, the source again) and settled as one of the two;
 - a **deregister** detaches the name where it still resolves to the location, releases the tags the table held as a
-  clone, and ends the row.
+  clone, revokes the table's grants, and ends the row with what the catalog keeps under its uuid.
 
 A step it cannot settle (the store or OpenFGA did not answer, the warehouse is deactivated) is logged, counted and left
 behind the others for the next tick. It runs on the catalog's own timer, beside the trash's steps
@@ -25,6 +28,7 @@ behind the others for the next tick. It runs on the catalog's own timer, beside 
 """
 
 import logging
+import uuid
 from contextlib import suppress
 from datetime import timedelta
 from functools import partial
@@ -34,6 +38,7 @@ from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     DeregisterTableRequest,
+    DropTableRequest,
     LanceNamespace,
     LanceNamespaceError,
     NamespaceNotFoundError,
@@ -102,17 +107,21 @@ async def tick(ctx: Tick, *, lease: timedelta) -> NameStepsTick:
         left = await table_rows.left_owed(session, older_than=lease, limit=BATCH_LIMIT)
     settling = _Settling(request=ctx.request, settings=ctx.settings, database=database, client=await get_fga_client(ctx.request))
     done = NameStepsTick()
-    for row in left:
-        step = {"lance.catalog.step": row.owed_step or ""}
+    for read in left:
+        step = {"lance.catalog.step": read.owed_step or ""}
+        row: TableRow | None = None
         try:
+            if (row := await _take_over(database, read, lease=lease)) is None:
+                continue
             settled = await _settle(settling, row)
         except Exception as exc:  # noqa: BLE001 — one table a tick cannot settle must not stop the others; the next tick tries it again
             log.error(
-                "name_step_not_settled", extra={"uuid": row.uuid, "table": row.name, "step": row.owed_step, "error": f"{type(exc).__name__}: {exc}"[:300]}
+                "name_step_not_settled", extra={"uuid": read.uuid, "table": read.name, "step": read.owed_step, "error": f"{type(exc).__name__}: {exc}"[:300]}
             )
             _failed.add(1, step)
             done.failed += 1
-            await _postpone(database, row, lease=lease)
+            if row is not None:
+                await _postpone(database, row, lease=lease)
             continue
         if settled:
             log.warning("name_step_settled", extra={"uuid": row.uuid, "table": row.name, "step": row.owed_step})
@@ -121,8 +130,16 @@ async def tick(ctx: Tick, *, lease: timedelta) -> NameStepsTick:
     return done
 
 
+async def _take_over(database: Database, row: TableRow, *, lease: timedelta) -> TableRow | None:
+    """Take ``row``'s step from whoever left it, under a name of this tick's own and for a lease of its own; ``None``
+    where it was settled, acted on again or taken by another tick since the read."""
+    async with database.writing() as session:
+        return await table_rows.take_over(session, row, older_than=lease, by=f"{ACTOR}:{uuid.uuid4()}")
+
+
 async def _postpone(database: Database, row: TableRow, *, lease: timedelta) -> None:
-    """Leave ``row``'s step behind the others for the next tick; where the database does not answer, it stays first."""
+    """Hand the step this tick took on ``row`` back for the next tick, behind the others; where the database does not
+    answer, it stays this tick's until the lease its takeover began has passed."""
     with suppress(LanceNamespaceError):
         async with database.writing() as session:
             await table_rows.postpone(session, row, older_than=lease)
@@ -155,30 +172,41 @@ async def _resolves_here(settling: _Settling, segments: list[str], row: TableRow
 
 
 async def _settle_a_claim(settling: _Settling, owed: table_claims.Marked) -> bool:
-    """A create, completed where its name resolves to the location; a register, completed where it was also admitted;
-    either undone otherwise."""
+    """A create, completed where its name resolves to the location and its request did not withdraw it; a register,
+    completed where it was also admitted; either undone otherwise, a withdrawn create's name dropped as its request
+    would have dropped it."""
     row = owed.row
     resolves = await _resolves_here(settling, row.segments, row)
-    if resolves and (owed.step == "create" or await _admitted(settling.database, owed)):
+    kept = not await _withdrawn(settling.database, owed) if owed.step == "create" else await _admitted(settling.database, owed)
+    if resolves and kept:
         return await run_in_threadpool(table_claims.settle, settling.database, owed)
     location = key_uri(store_of(settling.settings.root), row.path)
-    if owed.step == "register":
-        if resolves:
-            ns = await namespace_for_table(settling.request, settling.settings, row.segments)
-            with suppress(TableNotFoundError):
-                await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=row.segments))
-        # The record's entries, its directories and the tags on what it clones; the bytes are the registrar's.
-        so = settling.settings.storage_options()
-        await run_in_threadpool(partial(base_registry.forget_base_record, settling.database, location, uuid=row.uuid, storage_options=so))
-    elif row.catalog_laid_out:
+    so = settling.settings.storage_options()
+    if resolves:
+        ns = await namespace_for_table(settling.request, settling.settings, row.segments)
+        undo = ("drop_table", DropTableRequest(id=row.segments)) if owed.step == "create" else ("deregister_table", DeregisterTableRequest(id=row.segments))
+        with suppress(TableNotFoundError):
+            await run_in_threadpool(native.call, ns, *undo)
+    if owed.step == "create" and row.catalog_laid_out:
         # The catalog chose the directory, so the marker in it is the catalog's.
-        await run_in_threadpool(delete_table_object, location, settling.settings.storage_options(), RESERVED_MARKER)
+        await run_in_threadpool(delete_table_object, location, so, RESERVED_MARKER)
+    # The record's entries, its directories and the tags on what it clones, a create's as a register's: a create whose
+    # first write claimed bases and whose rollback the database did not answer leaves its record for this undo.
+    await run_in_threadpool(partial(base_registry.forget_base_record, settling.database, location, uuid=row.uuid, storage_options=so))
     if settling.client is not None:
         await fga_writes.revoke_object_tuples(settling.client, fga_ids.table_object(row.uuid), actor=ACTOR, origin="create")  # noqa: TID251
     ended = await run_in_threadpool(table_claims.end, settling.database, owed)
     if ended:
         await object_endings.end_what_it_keeps(settling.settings, settling.database, "table", uuid=row.uuid)
     return ended
+
+
+async def _withdrawn(database: Database, owed: table_claims.Marked) -> bool:
+    """Whether the request that owes the create ``owed`` withdrew it after its first write failed
+    (:func:`catalog.services.table_rows.withdraw`)."""
+    async with database.reading() as session:
+        detail = await table_rows.owed_detail(session, table_uuid=owed.row.uuid, step=owed.step, by=owed.by)
+    return bool(detail and detail.get(table_rows.WITHDRAWING))
 
 
 async def _admitted(database: Database, owed: table_claims.Marked) -> bool:
@@ -242,7 +270,8 @@ async def _withdraw(settling: _Settling, owed: table_claims.Marked, detail: Rena
 
 async def _settle_a_deregister(settling: _Settling, owed: table_claims.Marked) -> bool:
     """A deregister: the name detached where it still resolves to the location, the table's tags on what it clones
-    released, and the row ended; the bytes and their base record stay, as the door leaves them."""
+    released, its grants revoked, and the row ended with what was kept for it under its uuid, as the door ends them; the
+    bytes and their base record stay, as the door leaves them."""
     row = owed.row
     if await _resolves_here(settling, row.segments, row):
         ns = await namespace_for_table(settling.request, settling.settings, row.segments)
@@ -251,7 +280,12 @@ async def _settle_a_deregister(settling: _Settling, owed: table_claims.Marked) -
     location = key_uri(store_of(settling.settings.root), row.path)
     so = settling.settings.storage_options()
     await run_in_threadpool(partial(base_registry.release_clone_sources, settling.database, location, uuid=row.uuid, storage_options=so))
-    return await run_in_threadpool(table_claims.end, settling.database, owed)
+    if settling.client is not None:
+        await fga_writes.revoke_object_tuples(settling.client, fga_ids.table_object(row.uuid), actor=ACTOR, origin="lifecycle_delete")  # noqa: TID251
+    ended = await run_in_threadpool(table_claims.end, settling.database, owed)
+    if ended:
+        await object_endings.end_what_it_keeps(settling.settings, settling.database, "table", uuid=row.uuid)
+    return ended
 
 
 async def _detail_of(database: Database, owed: table_claims.Marked) -> dict[str, object]:

@@ -218,7 +218,11 @@ class Drills:
         return int(answer.json()["version"])
 
     def serving(self, table: list[str]) -> None:
-        """Wait until the catalog describes ``table`` to the pipeline again."""
+        """Wait until the catalog is back in rotation, through one readiness probe of the kubelet's, and describes
+        ``table`` to the pipeline again. One answered request is not recovery: a replica that failed its probes during
+        the outage can still leave rotation after it answers."""
+        steady = chaos.readiness_period(chaos.CATALOG) + 2.0
+        chaos.held(chaos.catalog_in_rotation, "the catalog did not stay in rotation", steady=steady, within=RECOVERY_SECONDS)
         chaos.until(lambda: isinstance(self.describe(table), int), f"the catalog did not describe {table} again", within=RECOVERY_SECONDS)
 
     def _commit(self, table: list[str], ids: range, run: NamedRun, *, mode: Literal["create", "append"]) -> Commit:

@@ -292,6 +292,34 @@ def catalog_signs() -> bool:
     return "signing" not in components
 
 
+def held(holds: Callable[[], bool], failure: str, *, steady: float, within: float = SETTLE_SECONDS, every: float = 2.0) -> None:
+    """Poll ``holds`` until it has been true for ``steady`` seconds on end; fail with ``failure`` once ``within`` seconds
+    are spent."""
+    deadline = time.monotonic() + within
+    since: float | None = None
+    while since is None or time.monotonic() - since < steady:
+        assert time.monotonic() < deadline, f"{failure} within {within:.0f} s"
+        since = (time.monotonic() if since is None else since) if holds() else None
+        time.sleep(every)
+
+
+def readiness_period(deployment: str) -> float:
+    """How often the kubelet probes the readiness of ``deployment``'s first container (`periodSeconds`, 10 by default)."""
+    period = kubectl("get", f"deployment/{deployment}", "-o", "jsonpath={.spec.template.spec.containers[0].readinessProbe.periodSeconds}")
+    return float(period or 10)
+
+
+def catalog_in_rotation() -> bool:
+    """Whether the catalog reports itself ready at the address the suites reach it at, and its Service sends to a ready
+    pod. A replica can answer a request while the probes it failed during an outage still take it out of rotation, which
+    ends every connection through it, a forward's included, mid-request."""
+    try:
+        ready = requests.get(f"{CATALOG_URL}/readyz", timeout=5).status_code == 200
+    except requests.RequestException:
+        return False
+    return ready and bool(endpoints(CATALOG))
+
+
 def catalog_answers() -> bool:
     """Whether the catalog answers its liveness at the address the suites reach it at."""
     try:

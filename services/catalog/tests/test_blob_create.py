@@ -6,6 +6,7 @@ plain schema still takes the native 2.1 path, and that the create ``mode`` (Crea
 honoured on the blob path.
 """
 
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,6 +23,7 @@ from lance_namespace import (
     InvalidInputError,
     LanceNamespace,
     TableAlreadyExistsError,
+    TableNotFoundError,
     connect,
 )
 
@@ -340,3 +342,36 @@ def test_a_failed_source_deregister_leaves_the_rename_undone(
         )[1]
         == source
     )
+
+
+def test_a_destination_register_whose_answer_was_lost_leaves_one_name_on_the_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database, postgres_database: PostgresDatabase
+) -> None:
+    """A destination register may commit before its answer is lost. Registering the source again beside it would put two
+    names on one location; the rename stays owed instead, for the catalog to finish on what ``__manifest`` shows."""
+    from lance_namespace import RegisterTableRequest, RegisterTableResponse
+
+    from catalog.services.tables import rename
+
+    ns = connect("dir", {"root": str(tmp_path)})
+    _declare_namespace(ns, "media")
+    create_table(ns, StorageOptions(), ["media", "a"], table=_blob_table([b"x"]), root=str(tmp_path), mode="create", control=None)
+    held = held_and_resolved(ns, catalog_pool, postgres_database.url, ["media", "a"])
+    register = ns.register_table
+
+    def _answer_lost(request: RegisterTableRequest) -> RegisterTableResponse:
+        answer = register(request)
+        if request.id == ["media", "b"]:
+            raise OSError("the store's answer was lost")
+        return answer
+
+    monkeypatch.setattr(ns, "register_table", _answer_lost)
+    with pytest.raises(OSError, match="answer was lost"):
+        rename.rename_table(ns, held, "b", new_namespace_id=None, so=StorageOptions(), database=catalog_pool, root=str(tmp_path))
+    monkeypatch.undo()
+
+    named: list[str | None] = []
+    for name in ("a", "b"):
+        with suppress(TableNotFoundError):
+            named.append(ns.describe_table(DescribeTableRequest(id=["media", name])).location)
+    assert len(named) == 1, f"the location is named {len(named)} times: {named}"

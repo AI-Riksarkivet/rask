@@ -782,6 +782,16 @@ def end(database: Database, marked: Marked) -> bool:
     return database.write_blocking(partial(table_rows.end, table_uuid=marked.row.uuid, step=marked.step, by=marked.by))
 
 
+def withdraw(database: Database, marked: Marked) -> bool:
+    """Mark the create ``marked`` owes as withdrawn, so neither a retried create nor the catalog keeps the declared table
+    while its request drops the name; whether the request still owed it. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    return database.write_blocking(partial(table_rows.withdraw, table_uuid=marked.row.uuid, by=marked.by))
+
+
 def leave_to_the_catalog(database: Database, marked: Marked) -> None:
     """Hand the step ``marked`` owes to the catalog at once, a request that fails after its mark acting no further on it.
     Logged, never raised: where the database does not answer, the step's lease hands it over."""
@@ -799,19 +809,26 @@ def put_back(ns: LanceNamespace, database: Database, marked: Marked, *, undo: Ca
     ended. Otherwise the call may have landed before its answer was lost, and the step is the catalog's to settle on what
     ``__manifest`` shows (`catalog.api.owed_steps`).
     """
-    try:
-        now = native.call(ns, "describe_table", DescribeTableRequest(id=marked.row.segments)).location
-    except LanceNamespaceError as exc:
-        log.warning("table_step_left_to_the_catalog", extra={"table": marked.row.name, "step": marked.step, "error": str(exc)[:300]})
-        leave_to_the_catalog(database, marked)
-        return
-    if now is not None and rows.claimed_path(now) == marked.path:
+    if resolves_at(ns, marked.row.segments, marked.path):
         try:
             undo(database, marked)
         except LanceNamespaceError as exc:
             log.error("table_step_not_put_back", extra={"table": marked.row.name, "step": marked.step, "error": str(exc)[:300]})
         return
     leave_to_the_catalog(database, marked)
+
+
+def resolves_at(ns: LanceNamespace, segments: list[str], path: str) -> bool | None:
+    """Whether ``segments`` names, in ``__manifest`` now, the table at ``path`` (a row's claimed path); ``None``, logged,
+    where the backend did not answer, so a ``__manifest`` call that raised may have landed. Blocking."""
+    try:
+        now = native.call(ns, "describe_table", DescribeTableRequest(id=segments)).location
+    except TableNotFoundError, NamespaceNotFoundError:
+        return False
+    except LanceNamespaceError as exc:
+        log.warning("table_name_unresolved", extra={"table": CATALOG_DELIMITER.join(segments), "error": str(exc)[:300]})
+        return None
+    return now is not None and rows.claimed_path(now) == path
 
 
 def still_listed(resolved: ResolvedTable, *, listed_uuid: str) -> bool:

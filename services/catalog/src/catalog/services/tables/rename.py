@@ -244,10 +244,16 @@ def _withdraw(move: _Move, put_back: Callable[[], None] | None) -> None:
 
 
 def _register_destination(move: _Move, put_back: Callable[[], None] | None) -> None:
-    """Register the deregistered table under its new name; one that fails registers the source again and withdraws."""
+    """Register the deregistered table under its new name; one that fails registers the source again and withdraws,
+    unless the destination may have landed: then the rename stays owed, for the catalog to finish."""
     try:
         move.ns.register_table(RegisterTableRequest(id=move.new_segments, location=move.location))
     except Exception:
+        # A register that raised may have committed before its answer was lost, and the source registered again beside it
+        # would leave two names on one location. Only one known not to have landed is compensated here.
+        if table_claims.resolves_at(move.ns, move.new_segments, move.marked.path) is not False:
+            table_claims.leave_to_the_catalog(move.database, move.marked)
+            raise
         # COMPENSATE, or a rename that trips on its destination leaves the table reachable by NO id: bytes intact and
         # invisible. The same call at the same location the source already had, and the rename withdrawn with it.
         try:

@@ -99,7 +99,9 @@ def revoke(conninfo: str, credential: IssuedCredential, *, before_commit: Callab
 def render(directory: pathlib.Path, credential: IssuedCredential) -> None:
     """Write ``credential`` into ``directory`` as the kubelet writes a mounted Secret's new version: its files in a
     directory of their own (its issue time in Unix seconds, as ESO's ``unixEpoch`` writes it), the link to the current
-    version swapped to it with one rename, each file a link through that, and the old version removed."""
+    version swapped to it with one rename, each file a link through that, and the old version removed. The directory is
+    made where it is not there yet, as a mount's directory always is."""
+    directory.mkdir(parents=True, exist_ok=True)
     current = directory / _CURRENT_VERSION
     previous = current.resolve() if current.is_symlink() else None
     version = directory / f"..{time.time_ns()}"

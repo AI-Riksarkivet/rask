@@ -27,7 +27,7 @@ from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, and_, delete, func, literal, or_, update
+from sqlalchemy import ColumnElement, and_, delete, func, literal, not_, or_, update
 from sqlalchemy import select as core_select
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.types import Text
@@ -52,6 +52,8 @@ __all__ = [
     "remove_directories",
     "settle",
     "take_declared",
+    "take_over",
+    "withdraw",
 ]
 
 #: Separates the claim's lock keys from any other advisory lock the catalog's database is asked for.
@@ -63,6 +65,8 @@ type NameStep = Literal["rename", "deregister"]
 _LEASE_PASSED: Final = datetime(1970, 1, 1, tzinfo=UTC)
 #: Every step a change of a live table's name owes; the trash's steps are `catalog.services.trashing`'s.
 _NAME_STEPS: Final = ("create", "register", "rename", "deregister")
+#: The key a create's detail holds once its request is withdrawing it: dropping the declared name its first write failed in.
+WITHDRAWING: Final = "withdrawing"
 
 
 class LocationHeldError(Exception):
@@ -237,14 +241,15 @@ async def take_declared(session: AsyncSession, *, table_uuid: str, by: str) -> T
     where it is not a live table owing nothing or another create.
 
     A create step another request owes is taken over: two creates of one declared table both write into its location,
-    Lance's create commit lands one of them, and whichever comes second answers the conflict without ending the row.
+    Lance's create commit lands one of them, and whichever comes second answers the conflict without ending the row. A
+    create its request is withdrawing (:func:`withdraw`) is not: that request is dropping the declared name.
     """
     taken = (
         update(Row)
         .where(
             col(Row.object_uuid) == uuids.UUID(table_uuid),
             col(Row.dropped_at).is_(None),
-            or_(col(Row.owed_step).is_(None), col(Row.owed_step) == "create"),
+            or_(col(Row.owed_step).is_(None), and_(col(Row.owed_step) == "create", not_(_withdrawing()))),
         )
         .values(owed_step="create", owed_by=by, owed_since=func.clock_timestamp())
         .returning(Row)
@@ -270,6 +275,25 @@ async def mark(session: AsyncSession, read: TableRow, *, step: NameStep, by: str
     )
     row = (await session.exec(marked)).scalars().first()
     return table_row(row) if row is not None else None
+
+
+def _withdrawing() -> ColumnElement[bool]:
+    """Whether the create a row owes is being withdrawn; a row whose step recorded nothing is not (``NULL @> …`` is
+    ``NULL``, never false)."""
+    return and_(col(Row.owed_detail).is_not(None), col(Row.owed_detail).contains({WITHDRAWING: True}))
+
+
+async def withdraw(session: AsyncSession, *, table_uuid: str, by: str) -> bool:
+    """Mark the create the request ``by`` owes on the table ``table_uuid`` as withdrawn, its lease begun again; whether
+    ``by`` still owed it. Once marked, no retried create takes the step over (:func:`take_declared`) and the catalog
+    settles it by undoing the table, never as declared, so the request may drop the name it declared."""
+    done = await session.exec(
+        update(Row)
+        .where(_owed(table_uuid, step="create", by=by))
+        .values(owed_detail={WITHDRAWING: True}, owed_since=func.clock_timestamp())
+        .returning(col(Row.object_uuid))
+    )
+    return done.scalars().first() is not None
 
 
 def _owed(table_uuid: str, *, step: str, by: str) -> ColumnElement[bool]:
@@ -307,6 +331,26 @@ async def left_owed(session: AsyncSession, *, older_than: timedelta, limit: int)
     stale = and_(col(Row.owed_step).in_(_NAME_STEPS), col(Row.owed_since) < func.statement_timestamp() - older_than)
     found = await session.exec(select(Row).where(stale).order_by(col(Row.owed_since), col(Row.object_uuid)).limit(limit))
     return [table_row(row) for row in found.all()]
+
+
+async def take_over(session: AsyncSession, row: TableRow, *, older_than: timedelta, by: str) -> TableRow | None:
+    """Take the step ``row`` was read owed into the catalog's hands as ``by``, where the one that owes it still does and
+    its lease has passed (a step its request handed over has); the row as taken, or ``None`` where the step was settled,
+    ended, withdrawn or taken by another since the read. Once taken, nothing its request writes on the row lands (its settle, record, withdrawal and end each
+    name it), save a retried create taking a create step over (:func:`take_declared`), whose own settle then misses. The
+    step's lease begins again, so no other tick takes it while this one judges and acts; a tick that cannot settle it
+    hands it back (:func:`postpone`)."""
+    taken = await session.exec(
+        update(Row)
+        .where(
+            _owed(row.uuid, step=str(row.owed_step), by=str(row.owed_by)),
+            col(Row.owed_since) < func.statement_timestamp() - older_than,
+        )
+        .values(owed_by=by, owed_since=func.clock_timestamp())
+        .returning(Row)
+    )
+    found = taken.scalars().first()
+    return None if found is None else table_row(found)
 
 
 async def postpone(session: AsyncSession, row: TableRow, *, older_than: timedelta) -> None:

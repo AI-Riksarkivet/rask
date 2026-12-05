@@ -1197,18 +1197,28 @@ async def _register_or_take_back(
     registration: registering.Registration, body: RegisterTableRequest, owed: table_claims.Marked, *, context: AuthzContext, resolver: Resolver
 ) -> RegisterTableResponse:
     """Seed the table's grants and register ``body`` with the backend; a registration that records nothing takes the seed
-    back and ends the row it claimed."""
+    back and ends the row it claimed. One that raised and may have recorded keeps both, its step handed to the catalog,
+    which settles it on what ``__manifest`` shows."""
+    take_back = partial(
+        object_grants.undo_then_take_back,
+        context,
+        segments=registration.segments,
+        uuid=registration.table_uuid,
+        undo=partial(registering.release_the_location, registration, owed),
+        reason="not_registered",
+    )
     try:
         await object_grants.seed_before_write(context, resolver=resolver, segments=registration.segments, uuid=registration.table_uuid)
+    except Exception:
+        await take_back()
+        raise
+    try:
         response: RegisterTableResponse = await run_in_threadpool(native.call, registration.ns, "register_table", body)
     except Exception:
-        await object_grants.undo_then_take_back(
-            context,
-            segments=registration.segments,
-            uuid=registration.table_uuid,
-            undo=partial(registering.release_the_location, registration, owed),
-            reason="not_registered",
-        )
+        if await run_in_threadpool(table_claims.resolves_at, registration.ns, registration.segments, owed.path) is False:
+            await take_back()
+        else:
+            await run_in_threadpool(table_claims.leave_to_the_catalog, registration.database, owed)
         raise
     return response
 

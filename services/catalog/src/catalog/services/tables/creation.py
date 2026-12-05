@@ -250,8 +250,9 @@ def declare_table(
     The create stays owed on the row until the caller settles it (:func:`catalog.services.table_claims.settle`), once
     what it does with the declaration is done; a request that stops before then leaves it to the catalog, which clears
     it while the name resolves to the location and otherwise takes the declaration back. A failure here removes the
-    ``__manifest`` row when it was recorded, removes the marker and ends the table's row; what ``before_register`` wrote
-    is its caller's to take back. ``claims`` is ``None`` for a caller outside governance (a test building a fixture),
+    ``__manifest`` row when it was recorded, removes the marker and ends the table's row; where ``__manifest`` does not
+    say whether the row was recorded, it keeps all three and hands the create to the catalog, which settles it on what
+    ``__manifest`` shows. What ``before_register`` wrote is its caller's to take back. ``claims`` is ``None`` for a caller outside governance (a test building a fixture),
     which claims nothing.
 
     Raises:
@@ -281,6 +282,8 @@ def declare_table(
         if after_register is not None:
             after_register()
     except Exception as exc:
+        if (recorded := recorded or _registered_or_handed_over(ns, segments, claims=claims, owed=owed)) is None:
+            raise
         if recorded and not _row_removed(ns, segments):
             # The ``__manifest`` row stands, so its marker and the table's row stay with it: a table never stands at a
             # location no row holds. The create stays owed, for the catalog to settle on what ``__manifest`` shows.
@@ -301,6 +304,20 @@ def declare_table(
     return Declared(location=_described_location(ns, segments, fallback=location), owed=owed)
 
 
+def _registered_or_handed_over(
+    ns: LanceNamespace, segments: list[str], *, claims: table_claims.TableClaims | None, owed: table_claims.Marked | None
+) -> bool | None:
+    """Whether a declaration that raised recorded its name: a register may commit before its answer is lost. ``None``
+    where ``__manifest`` does not answer, the create then handed to the catalog, which settles it on what ``__manifest``
+    shows; ``False`` for a declaration outside governance, which holds no row to hand over."""
+    if claims is None or owed is None:
+        return False
+    landed = table_claims.resolves_at(ns, segments, owed.path)
+    if landed is None:
+        table_claims.leave_to_the_catalog(claims.database, owed)
+    return landed
+
+
 def _row_removed(ns: LanceNamespace, segments: list[str]) -> bool:
     """Take back the row a declaration recorded and is failing for; ``False``, logged, when the backend keeps it."""
     try:
@@ -315,9 +332,9 @@ def stands_at(ns: LanceNamespace, segments: list[str], location: str) -> bool:
     """Whether a table stands under ``segments`` at ``location``: the backend describes the name there, declared or
     written. A describe that fails otherwise than with the name or its namespace absent answers that one may stand.
 
-    For a door judging its own failed write: the write's rollback has ended the table's row, so there is no row to judge,
-    no trash keeps a table that was never written, and an unreadable answer is read on the side that keeps the table's
-    grants.
+    For a door judging its own failed write: the write's rollback has ended the table's row, or handed its withdrawn
+    create to the catalog, which revokes the grants once it has dropped the name; no trash keeps a table that was never
+    written, and an unreadable answer is read on the side that keeps the table's grants.
     """
     try:
         found = existing_location(ns, segments)
@@ -821,13 +838,15 @@ def _claim_directories(claims: table_claims.TableClaims | None, owed: table_clai
     return minted
 
 
-def _drop_the_declared_name(ns: LanceNamespace, segments: list[str], *, location: str) -> None:
-    """Drop the name a failed first write declared, logging a drop that fails."""
+def _drop_the_declared_name(ns: LanceNamespace, segments: list[str], *, location: str) -> bool:
+    """Drop the name a failed first write declared; whether it is gone, a drop that fails logged."""
     try:
         with suppress(TableNotFoundError):
-            ns.drop_table(DropTableRequest(id=segments))
+            native.call(ns, "drop_table", DropTableRequest(id=segments))
     except Exception as drop_exc:  # noqa: BLE001 — the write error is what the caller is told
         log.error("create_rollback_drop_failed", extra={"table": "$".join(segments), "location": location, "error": str(drop_exc)[:300]})
+        return False
+    return True
 
 
 def settle_the_create(database: Database, owed: table_claims.Marked | None) -> None:
@@ -856,32 +875,52 @@ def _roll_back_the_write(  # noqa: PLR0913 — what the failed write took, each 
     claims: table_claims.TableClaims | None,
     owed: table_claims.Marked | None,
 ) -> None:
-    """Undo a failed first write: its row ended first, then the name it declared dropped and its base record released. A
-    row the catalog settled meanwhile is the declared table's, which keeps its name, and only what this write minted is
-    released. A failed drop leaves the name declared with no dataset behind it: logged as each release is, while the
-    write error stays what the caller is told."""
-    if _end_the_row(claims, owed, location=location):
-        _drop_the_declared_name(ns, segments, location=location)
+    """Undo a failed first write: its create withdrawn on the row, the name it declared dropped, then the row ended and
+    its base record released. The withdrawal and the check that this write still owes the create are one write, so no
+    retried create takes the declared table over and the catalog does not keep it while the name is dropped. A create
+    another request took over, or the catalog settled, is the declared table's: it keeps its name, and only what this
+    write minted is released. A drop that fails, or a row the database does not end, leaves the withdrawn create to the
+    catalog, which drops the name where it still resolves and undoes the rest: a name never stands at a location no row
+    holds, nor a row at a location no name resolves to. Each failure is logged, while the write error stays what the
+    caller is told."""
+    if not _withdrawn(claims, owed, location=location):
         if governed is not None:
-            _release_the_base_record(governed.database, location=location, claim=claim)
-    elif governed is not None:
-        _release_what_only_this_write_took(governed, location=location, claim=claim, directories=directories, owed=owed)
+            _release_what_only_this_write_took(governed, location=location, claim=claim, directories=directories, owed=owed)
+        return
+    if not _drop_the_declared_name(ns, segments, location=location) or not _end_the_row(claims, owed, location=location):
+        if claims is not None and owed is not None:
+            table_claims.leave_to_the_catalog(claims.database, owed)
+        return
+    if governed is not None:
+        _release_the_base_record(governed.database, location=location, claim=claim)
+
+
+def _withdrawn(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, *, location: str) -> bool:
+    """Whether a failed first write withdrew the create it owes, so the name it declared is its own to drop. A create
+    outside governance owes nothing and is always its own. Where the database does not answer, nothing is dropped: the
+    create stays owed as it was, and the catalog keeps the declared table its name still resolves to."""
+    if claims is None or owed is None:
+        return True
+    try:
+        withdrawn = table_claims.withdraw(claims.database, owed)
+    except Exception as exc:  # noqa: BLE001 — the write error is what the caller is told
+        log.error("create_withdrawal_failed", extra={"location": location, "error": str(exc)[:300]})
+        return False
+    if not withdrawn:
+        log.warning("create_taken_over", extra={"table": owed.row.name, "location": location})
+    return withdrawn
 
 
 def _end_the_row(claims: table_claims.TableClaims | None, owed: table_claims.Marked | None, *, location: str) -> bool:
-    """End the row a failed first write owes its create on, its data directories with it; whether the name is this write's
-    to drop. It is not where the catalog settled the create meanwhile: the row is then the declared table's. Where the
-    database does not answer it is, and a row left standing owes a create whose name no longer resolves, which the
-    catalog ends."""
+    """End the row whose withdrawn create a failed first write owes, its data directories with it; whether it ended. No
+    other request takes a withdrawn create, so one not ended is one the database did not answer."""
     if claims is None or owed is None:
         return True
     try:
         ended = table_claims.end(claims.database, owed)
     except Exception as exc:  # noqa: BLE001 — the write error is what the caller is told
         log.error("create_row_end_failed", extra={"location": location, "error": str(exc)[:300]})
-        return True
-    if not ended:
-        log.error("create_settled_by_the_catalog", extra={"table": owed.row.name, "location": location})
+        return False
     return ended
 
 
