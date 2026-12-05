@@ -353,8 +353,8 @@ MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None = None) -> str:
     """Write ``event`` as a row owed past every door, as a writer of the table other than the catalog could, under its own
     id or the id ``under``, on the lineage lane where it is a lineage event; the row's id."""
-    from catalog.services.owed_publisher import owed_body
     from lakehouse.events.cloud_events import control_envelope, lineage_envelope
+    from lakehouse.events.owed_rows import owed_body
 
     topic = "lineage" if "eventTime" in event else "control"
     envelope = lineage_envelope(event) if topic == "lineage" else control_envelope(event)
@@ -540,3 +540,59 @@ def test_a_catalog_without_its_key_takes_no_write(  # noqa: PLR0913 — the door
     # Nothing at the door and nothing from the relay: an event the catalog could not sign is owed nowhere.
     assert bus.sent == [], f"a catalog without its key announced {len(bus.sent)} events"
     assert (readiness.status_code, sorted(readiness.json()["components"])) == (503, ["bus", "database", "namespace", "secret-store", "signing", "store"])
+
+
+def _maintenances(case: str, maintenance: Any) -> dict[str, Any]:  # noqa: ANN401 — the root conftest's EventSigner
+    """An event maintenance signed as itself, as its emitters write one owed: its purge's control event or a pass's run
+    report, each speaking for nobody; or a catalog action it signed, which is not its to sign."""
+    from datetime import UTC, datetime
+
+    from maintenance.core.lineage_emit import build_maintenance_event
+    from maintenance.services.purge import ACTOR
+
+    match case:
+        case "its-purge":
+            purged = CatalogControlEvent(action="table_purged", object_type="table", object_id=f"table:{uuid.uuid4()}", actor=ACTOR)
+            return maintenance.sign_control(purged.model_dump(mode="json"))
+        case "its-run-report":
+            report = build_maintenance_event(
+                table_id="lance_catalog$db$t",
+                namespace="lance-namespace://localhost/api/catalog",
+                job_namespace="lance",
+                run_id=str(uuid.uuid4()),
+                event_time=datetime.now(UTC).isoformat(),
+                author=MAINTENANCE,
+            )
+            return maintenance.sign(report)
+        case _:
+            created = CatalogControlEvent(action="namespace_created", object_type="namespace", object_id=f"namespace:{uuid.uuid4()}", actor=ACTOR)
+            return maintenance.sign_control(created.model_dump(mode="json"))
+
+
+@pytest.mark.parametrize(("case", "published"), [("its-purge", True), ("its-run-report", True), ("a-catalog-action", False)])
+def test_the_relay_publishes_a_row_maintenance_signed_only_for_what_its_role_may_say(  # noqa: PLR0913 — the booted catalog, its database and the case
+    boot: Boot,
+    bus: BusDouble,
+    event_signer: Any,
+    secret_store: SecretStoreDouble,
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    published: bool,
+) -> None:
+    """Maintenance publishes nothing: it writes each event it signed as an owed row, and the relay sends one whose signer
+    holds the role its action names (ADR 0230 §9), verified against the keys maintenance publishes. Its purge and its run
+    reports go out as written, under their own ids; a catalog action it signed is refused and listed, as it would be
+    refused at every door."""
+    monkeypatch.setenv("RASK_CONTROL_SIGNER_ROLES", json.dumps({"catalog": [CATALOG], "maintenance": [MAINTENANCE]}))
+    pair, maintenance = event_signer(CATALOG), event_signer(MAINTENANCE)
+    if published:  # a catalog action's signer is judged by its role before any key of maintenance's is read
+        secret_store.hold(f"signing-public-{signing_key_name(MAINTENANCE)}", SecretStoreDouble.held({"keys": maintenance.public}))
+    client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
+    owed = _arranged_row(catalog_database.url, _maintenances(case, maintenance))
+
+    tick = _relayed(client)
+
+    refused = [event["event_id"] for event in client.get("/management/v1/events-owed/refused").json()["events"]]
+    sent = [sent.message_id for sent in bus.sent]
+    assert (sent, refused, tick.sent) == (([owed], [], 1) if published else ([], [owed], 0)), tick

@@ -2,8 +2,8 @@
 
 The worker (:mod:`maintenance.worker`) runs the queue's tasks and pulls the commit lane. It reads the store under this
 service's session, its secrets under its session with the secret store and the catalog's database under its own base role
-(:func:`standing`), and signs and emits with its signing key, the connection its events are published on and the two
-emitters (:func:`collaborators`). Each is built once at the process's start and stopped at its end, and a
+(:func:`standing`), and signs and emits with its signing key and the two emitters, which write its events as rows of
+that database for the catalog's relay to publish (:func:`collaborators`). Each is built once at the process's start and stopped at its end, and a
 start that fails part-way stops what it had started.
 """
 
@@ -15,7 +15,6 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from lakehouse.database import Database, DatabaseSettings, database_dependency, open_database
-from lakehouse.events.bus import Bus, bus_session
 from lakehouse.events.control_emit import ControlEmitter, ControlSign, make_control_emitter
 from lakehouse.events.signing import SigningKey, attach_control_signature, parse_published_keys
 from lakehouse.governed.secrets import SecretStore, secret_store_session
@@ -82,14 +81,10 @@ class Collaborators(BaseModel):
     signing: SigningKeyHolder[SigningKey] | None
     lineage: MaintenanceEmitter
     control: ControlEmitter
-    #: The connection the purge's control events go out on, or ``None`` for a worker that emits none. Nothing stages a
-    #: control event here, so one emitted while that connection is away would be lost.
-    announcing_on: Bus | None
 
     def ready(self) -> bool:
-        """Whether what a pass emits can be signed, and what nothing stages can be sent: a worker waiting for its key,
-        or for the connection its control events go out on, takes no task."""
-        return (self.signing is None or self.signing.ready) and (self.announcing_on is None or self.announcing_on.connected)
+        """Whether what a pass emits can be signed: a worker waiting for its key takes no task."""
+        return self.signing is None or self.signing.ready
 
 
 def _control_sign(holder: SigningKeyHolder[SigningKey]) -> ControlSign:
@@ -129,44 +124,39 @@ async def standing(app: FastAPI, settings: MaintenanceSettings, loops: Superviso
 
 
 @asynccontextmanager
-async def collaborators(app: FastAPI, settings: MaintenanceSettings, loops: Supervisor, *, secrets: SecretStore | None) -> AsyncGenerator[Collaborators]:
-    """Build what the worker emits with (its signing key, read under ``secrets``, its connection to the bus for events
-    and the two emitters), publish the key on ``app.state`` for the readiness probe that reads it there, keep the key's
-    and the connection's loops on ``loops``, and stop it all on the way out."""
+async def collaborators(
+    app: FastAPI, settings: MaintenanceSettings, loops: Supervisor, *, secrets: SecretStore | None, database: Database
+) -> AsyncGenerator[Collaborators]:
+    """Build what the worker emits with (its signing key, read under ``secrets``, and the two emitters, which write on
+    ``database``), publish the key on ``app.state`` for the readiness probe that reads it there, keep the key's loop on
+    ``loops``, and stop it all on the way out."""
     async with AsyncExitStack() as stack:
-        # ONE CONNECTION TO THE BUS for both emitters, lineage (data) and control (governance), as this service's own
-        # bus user ([[XC-199]], `lakehouse.events.bus`), beside the work queue's (ADR 0198). Held when either emits; a loop of
-        # `loops` connects it behind the start, so a pass runs, and stages what it emits, while the bus is away.
-        emits = settings.lineage_emit_enabled or settings.control_emit_enabled
-        bus = await stack.enter_async_context(bus_session(loops)) if emits else None
         # THIS SERVICE'S OWN SIGNING KEY ([[LH-064]]), or None for a stack with no store or no identity. It is also the
         # author every event stamps, which the emitter checks at construction: a verifier refuses a signer that is not
         # its event's author.
         signing = make_signing_holder(secrets=secrets, identity=settings.signing_identity, load_key=SigningKey.from_seed, parse_published=parse_published_keys)
         attach_signing(app, signing)
+        # MAINTENANCE PUBLISHES NO EVENT (ADR 0230 §9): both emitters write rows of `rask.events_owed`, which its role may
+        # only insert, and the catalog's relay verifies and publishes them. A row outlives an outage of the bus.
         lineage = make_emitter(
             enabled=settings.lineage_emit_enabled,
-            bus=bus,
-            topic=settings.lineage_topic,
+            database=database,
             job_namespace=settings.lineage_job_namespace,
             dataset_namespace=settings.lineage_dataset_namespace,
-            timeout_seconds=settings.publish_timeout_seconds,
             # The SAME identity this service presents at the catalog's service door, so a reader of the topic and the
             # catalog cannot disagree about who maintained a dataset. A signer must sign as it: the emitter refuses to
             # be built with a key for any other identity.
             author=settings.catalog_service_identity,
             signing=signing,
         )
-        # #79: the expired-trash purge announces each reclamation on the catalog's control topic. A no-op
-        # when off, never a half-configured transport that looks like it publishes.
+        # #79: the expired-trash purge announces each reclamation on the catalog's control topic. A no-op when off.
         control = make_control_emitter(
             enabled=settings.control_emit_enabled,
-            bus=bus,
-            timeout_seconds=settings.publish_timeout_seconds,
+            database=database,
             service="maintenance",
             # SIGNED AS THIS SERVICE ([[XC-078]]) with the holder its lineage signs with; None for a stack with no store
-            # or no identity. Nothing stages a control event here, so one the purge emits while the key is unresolved is
-            # withheld and counted, never published unsigned.
+            # or no identity. One the purge emits while the key is unresolved is withheld and counted, never written
+            # unsigned.
             sign=_control_sign(signing) if signing is not None else None,
         )
         # RESOLVED LAST, so the probes answer from the moment the process starts whether or not the key resolved: a
@@ -175,4 +165,4 @@ async def collaborators(app: FastAPI, settings: MaintenanceSettings, loops: Supe
         if signing is not None:
             await signing.start(loops)
             stack.push_async_callback(signing.stop)
-        yield Collaborators(signing=signing, lineage=lineage, control=control, announcing_on=bus if settings.control_emit_enabled else None)
+        yield Collaborators(signing=signing, lineage=lineage, control=control)

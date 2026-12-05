@@ -647,7 +647,7 @@ maintenance:
     replicas: 2 # @schema type: integer; minimum: 1
     # -- Port a worker pod serves its probes on, for the kubelet.
     port: 8001 # @schema type: integer; minimum: 1
-  # -- Maintenance's app id: its secret-store role (`<release>-<id>`), the bus user its events are published as and its OTel service.
+  # -- Maintenance's app id: its secret-store role (`<release>-<id>`), the signing identity its events are verified as and its OTel service.
   appId: maintenance
   # THE WORK QUEUE (ADR 0198 §2). The chart's stream Job declares MAINTENANCE_TASKS, MAINTENANCE_SCHEDULES, STORE_EVENTS
   # (the store's change events) and their durable consumers; the worker binds to them as its own bus user
@@ -721,7 +721,8 @@ maintenance:
   # What it buys is the FAILURE surface named below. Left off, a persistently failing dataset was
   # visible only in OTel spans and the cron response body — and this estate spent 2026-08-16 proving
   # how well that hides (the sweep's own summary reached no sink at all for the life of the renamed
-  # service). Enabling it also grants maintenance's bus user its subjects (`nats.auth.flagged`), conditioned on this same value, so there is no second switch to forget.
+  # service). Each event is a signed row owed in the catalog's database, which the catalog's relay publishes once it has
+  # verified maintenance signed it (ADR 0230 §9): maintenance holds no bus grant for it.
   #
   # COVERAGE IS EVERY TABLE THE CATALOG'S `__manifest` NAMES, its branches included, and nothing else ([[LH-520]]): the
   # pass names a dataset by the row whose location it is, so the Dataset name is the catalog's table name. A dataset no
@@ -897,10 +898,9 @@ maintenance:
   # -- How deep the bucket walk descends looking for a dataset's `_versions/`; a subtree it stops inside is an IncompleteScan that blocks the purge.
   discoveryMaxDepth: 3
 
-  # Announce each reclamation on the catalog's control topic (catalog.control.v1), over the worker's own connection
-  # to the bus as `maintenance`: the flag also issues that user the topic and the read-back of its stream
-  # (`nats.auth.flagged`). Emission is best-effort by design.
-  # -- Announce each reclamation on the catalog control topic (catalog.control.v1) over the worker's own bus connection. Off by default.
+  # Announce each reclamation on the catalog's control topic (catalog.control.v1): the worker writes the signed event as
+  # a row owed in the catalog's database, and the catalog's relay publishes it (ADR 0230 §9). Best-effort by design.
+  # -- Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default.
   controlEmit: false
 
 # === Backups: the control root's, OFF by default. A platform backs up its own Postgres and S3. ================
@@ -1205,7 +1205,8 @@ nats:
   #   - only admin (the stream Job's own command set, measured) creates a stream, creates or edits a durable consumer,
   #     or deletes a consumer; no app holds $JS.API.>, and monitor reads stream and consumer state but no message and
   #     publishes nothing.
-  # catalog.control.v1 is published by the catalog and by maintenance under maintenance.controlEmit. A grant that only a
+  # catalog.control.v1 and lineage.events.v1 are published by the catalog alone: maintenance writes its events as rows the
+  # catalog's relay publishes (ADR 0230 §9), and holds no publish grant. A grant that only a
   # flag's call site uses (a consumer it declares, a connection it has a service open) sits under `flagged`, keyed by
   # that flag's value path, and is issued only while the flag is on (lance.natsTable), so with every flag at its default
   # no user holds a grant no call site uses (the broker lane fails a table broader than its call sites). A user's publish
@@ -1270,16 +1271,6 @@ nats:
             - catalog.control.v1 # its own connection publishes the topic
             - $JS.API.STREAM.MSG.GET.CATALOG_CONTROL # the read-back of a duplicate acknowledgement, and the stream's last sequence from its leader
             - $JS.API.DIRECT.GET.CATALOG_CONTROL # each replica's follow and the events poll, read in batches
-      # Maintenance's own user exists only while the worker publishes: its events go out on a connection of this user
-      # beside the queue's, and with neither flag on no call site opens one.
-      maintenance.lineageEmit:
-        maintenance:
-          publish: [lineage.events.v1, $JS.API.STREAM.MSG.GET.LINEAGE] # the worker's run reports, sent once, and the read-back of a duplicate acknowledgement
-          subscribe: [_INBOX_maintenance.>]
-      maintenance.controlEmit:
-        maintenance:
-          publish: [catalog.control.v1, $JS.API.STREAM.MSG.GET.CATALOG_CONTROL] # the topic, and the read-back of a duplicate acknowledgement
-          subscribe: [_INBOX_maintenance.>]
       maintenance.arrivalEnabled:
         maintenance-worker:
           publish:

@@ -52,11 +52,12 @@ from catalog.services.announcement_intents import (
 )
 from catalog.services.events_owed import FiledEvent, FilingCursor, OwedEvent
 from catalog.services.owed_control import CatalogControl, ControlEventUnsignedError
-from catalog.services.owed_publisher import OwedPublisher, bounded, owed_body
+from catalog.services.owed_publisher import OwedPublisher, bounded
 from lakehouse.database import Database
 from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
+from lakehouse.events.owed_rows import owed_body
 from lakehouse.events.signing import CanonError
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.signing_key import SigningKeyUnavailableError

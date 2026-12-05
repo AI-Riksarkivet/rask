@@ -28,10 +28,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import events_owed
 from catalog.services.events_owed import OwedEvent
-from catalog.services.owed_publisher import Delivery, OwedPublisher, bounded, owed_body, said
+from catalog.services.owed_publisher import Delivery, OwedPublisher, bounded, said
 from lakehouse.events.cloud_events import control_envelope
 from lakehouse.events.control_emit import ControlSign
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction, ControlObjectType
+from lakehouse.events.owed_rows import owed_body
 from lakehouse.events.undelivered import Undelivered
 from lakehouse.governed.signing_key import SigningKeyUnavailableError
 
@@ -134,7 +135,7 @@ class OwedControlEmitter:
                 "change ITSELF happened and is audited. An event no row holds is LOST if its publish failed, and an "
                 "`unsigned` one is never written."
             ),
-            owed=True,
+            publishes=True,
         )
 
     async def emit(self, event: CatalogControlEvent) -> None:

@@ -68,10 +68,11 @@ from catalog.core.config import Settings
 from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
 from catalog.services import commit_reconcile, erasure_derived, request_lease, table_claims
 from catalog.services.events_owed import OwedEvent
-from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, owed_body, said
+from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, said
 from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
+from lakehouse.events.owed_rows import owed_body
 from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of

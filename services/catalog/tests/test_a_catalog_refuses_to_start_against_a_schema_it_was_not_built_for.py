@@ -40,12 +40,12 @@ def catalog_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
     [
         pytest.param(
             "DROP SCHEMA rask CASCADE",
-            "the catalog's database schema is at revision none and this image needs 0022: the migration Job has not applied it",
+            "the catalog's database schema is at revision none and this image needs 0023: the migration Job has not applied it",
             id="behind",
         ),
         pytest.param(
             "UPDATE rask.alembic_version SET version_num = '9999'",
-            "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0022): a newer "
+            "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0023): a newer "
             "release migrated this database; run a release at least as new",
             id="ahead",
         ),

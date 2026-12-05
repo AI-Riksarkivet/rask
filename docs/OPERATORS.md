@@ -318,8 +318,8 @@ The NATS bus is a prerequisite rask never installs (ADR 0153, XC-129); developme
 its user's row of `nats.auth.users` (values.yaml) grants. There is one user per connection a service opens: `catalog` publishes and takes its deliveries on a
 connection of its own as that user (`lakehouse.events.bus`), whose
 replies arrive under `_INBOX_<user>`, a prefix the table grants to that user alone; `maintenance-worker` works the queue
-and pulls the write-event lane the same way; and `maintenance` exists only while the worker publishes
-(`maintenance.lineageEmit`, `maintenance.controlEmit`). A service that pulls binds to the durable consumer the stream Job
+and pulls the write-event lane the same way, and publishes nothing: maintenance's events are rows the catalog's relay
+publishes (ADR 0230 §9). A service that pulls binds to the durable consumer the stream Job
 declares for it, and no service may create, edit or delete one. Beside them are `admin` (the stream Job) and `monitor` (nats-box,
 read-only: stream and consumer state, no messages). A grant only a flag's call site uses sits under `nats.auth.flagged`
 and is issued only while that flag is on.

@@ -962,9 +962,9 @@ governing their data. The project-scoped surface is the console's project page, 
   `chart/templates/maintenance.yaml`), and serves nothing but its probes. Every worker replica runs a pull worker on the
   chart's durable consumers, binding to them and creating none, as its own bus user (`maintenance-worker`) through
   nats-py, so a running task tells the bus it is still in progress and a held task carries its schedule header
-  (`maintenance.services.queue`). What a pass emits, the worker publishes on a
-  second connection, as the bus user `maintenance` (`lakehouse.events.bus`, `maintenance.runtime.collaborators`), held only
-  when it emits. It takes one task at a time and heartbeats it
+  (`maintenance.services.queue`). What a pass emits, the worker signs and writes as
+  an `owed` row of the catalog's `rask.events_owed`, which the catalog's relay verifies and publishes (ADR 0230 §9;
+  `lakehouse.events.owed_rows`, `maintenance.runtime.collaborators`): maintenance holds no publishing bus user. It takes one task at a time and heartbeats it
   every `maintenance.queue.heartbeatSeconds`, so a killed replica's task goes to another after `ackWaitSeconds`; a replica
   whose heartbeats the bus stops answering ends itself before that ack wait runs out (`Worker._tell`), its telemetry
   flushed only within what the lease leaves (`Worker._end_process`), as does one whose heartbeat ends by an error nothing expected (`Worker._keep_alive`), one whose drain

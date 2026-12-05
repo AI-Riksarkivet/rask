@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Identity, Integer, Text, UniqueConstraint, Uuid, func, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, UniqueConstraint, Uuid, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Field, SQLModel
 
@@ -19,9 +19,6 @@ __all__ = [
     "DeclaredGrantRow",
     "ErasureObligationRow",
     "ErasureReleaseRow",
-    "EventOwedRow",
-    "EventState",
-    "EventTopic",
     "HiddenBranchRow",
     "HiddenStep",
     "IdempotencyKeyRow",
@@ -96,37 +93,6 @@ class DeclaredGrantRow(SQLModel, table=True):
     object: str = Field(sa_column=Column(Text, primary_key=True))
     relation: str = Field(sa_column=Column(Text, primary_key=True))
     grantee: str = Field(sa_column=Column(Text, primary_key=True))
-
-
-#: Where an event owed is published: the control topic, or the lineage topic.
-type EventTopic = Literal["control", "lineage"]
-#: Where an event owed stands: written with a change still to be made (``intended``), owed to the bus, taken by it
-#: (``sent``), or one the bus can never take (``refused``).
-type EventState = Literal["intended", "owed", "sent", "refused"]
-
-
-class EventOwedRow(SQLModel, table=True):
-    """One event the catalog owes the bus (ADR 0230 §7), written in the transaction of the change it announces and
-    relayed until the bus takes it (`catalog.services.events_owed`). Its ``body`` is the signed envelope exactly as it is
-    published, so a relay sends it verbatim and nothing that can insert a row can make it a signed event."""
-
-    __tablename__ = "events_owed"
-    __table_args__ = ({"schema": SCHEMA},)
-
-    event_id: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
-    #: The order rows were written in, which the relay reads them by; assigned by the database.
-    seq: int | None = Field(default=None, sa_column=Column(BigInteger, Identity(always=True), nullable=False))
-    topic: EventTopic = Field(sa_column=Column(Text, nullable=False))
-    body: str = Field(sa_column=Column(Text, nullable=False))
-    state: EventState = Field(sa_column=Column(Text, nullable=False))
-    #: The events one door wrote for one change it has still to make.
-    filing: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
-    #: What a judge reads to tell whether an ``intended`` change landed.
-    evidence: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
-    #: When the row became owed: when it was written, or when a refused row was asked for again.
-    owed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
-    settled_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
-    refusal: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class ProvenanceRow(SQLModel, table=True):

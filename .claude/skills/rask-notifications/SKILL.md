@@ -107,18 +107,15 @@ event = {
 # (5) SIGNED with this service's own key, through the service's one emit door
 #     (`maintenance/core/lineage_emit.py` is a worked service emitter). A bare dict is passed over by every verifying reader.
 event = attach_signature(event, key=holder.key(), identity=holder.identity)
-# Published once on this process's own connection to the bus (`bus`, the `lakehouse.events.bus.Bus` its lifespan opened)
-# in the envelope derived from the event (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's
-# identity and state, the message id the stream deduplicates on. A report the bus does not take is lost: counted on the
-# service's undelivered counter and warned of by `MaintenanceLineageEventsLost` (a warning, not a page), never resent. This is maintenance's
-# shape; in the catalog every announcement is a row it owes the bus instead (`catalog.services.owed_lineage.BusEmitter`
-# over `owed_publisher.OwedPublisher`, ADR 0230 §7), written signed right after the commit and published by the door.
-await publish_event(  # lakehouse.events.bus
-    bus,
-    lineage_envelope(event),
-    topic="lineage.events.v1",
-    timeout_seconds=5.0,
-)
+# Written as a row the catalog owes the bus, in the envelope derived from the event
+# (`lakehouse.events.cloud_events.lineage_envelope`): its `id` is the event's identity and state, the row's `event_id` and
+# the message id the stream deduplicates on. The catalog's relay verifies the signer by role and publishes it (ADR 0230
+# §9): a service other than the catalog publishes nothing itself, and its database role may only insert an `owed` row.
+# A report no row holds is lost: counted on the service's undelivered counter (`no_row`, `unsigned`) and warned of by
+# `MaintenanceLineageEventsLost` (a warning, not a page). This is maintenance's shape; in the catalog the door publishes
+# its own row once its transaction commits (`catalog.services.owed_lineage.BusEmitter` over `owed_publisher.OwedPublisher`).
+async with database.writing() as session:  # lakehouse.database
+    await owe_event(session, lineage_envelope(event), topic="lineage")  # lakehouse.events.owed_rows
 ```
 
 ## Lane 2 — control (`catalog.control.v1`)
@@ -167,9 +164,11 @@ missing subject, a bare `user:`, `*` and a service account's principal name nobo
 
 **The emitter signs, and `make_control_emitter(sign=...)` has no default** ([[XC-078]]). A producer passes
 `attach_control_signature` over its own `SigningKeyHolder` (the catalog's, `catalog/core/control_signing.py`, declares
-the `user:` actor it authenticated; maintenance signs as itself), or `None` when it holds no signing identity, which
-only a door verifying nothing acts on. A signer whose key is unresolved publishes nothing unsigned and reports itself
-not ready. In the catalog an event owed with its change (`control.owe`) it cannot sign fails that change's transaction
+the `user:` actor it authenticated; maintenance signs as itself and writes the event as a row the catalog's relay
+publishes, `OwedControlEmitter`), or `None` when it holds no signing identity, which only a door verifying nothing acts
+on. The relay verifies each control row's signer by the role its action names (`control_signer_role`): a catalog action
+only by the catalog, a purge only by an identity of `RASK_CONTROL_SIGNER_ROLES["maintenance"]`. A signer whose key is
+unresolved writes nothing unsigned and reports itself not ready. In the catalog an event owed with its change (`control.owe`) it cannot sign fails that change's transaction
 with a 503 code 17 (`ControlEventUnsignedError`), so the change is not made; one emitted after its change (`emit_control`)
 is withheld and counted under `reason="unsigned"`. The catalog also refuses every write it would announce while its key
 is unresolved, 503 code 17 before the commit (`catalog/api/signing_gate.py`, [[XC-095]]); a producer with no such gate
@@ -232,7 +231,8 @@ the action names it reads must survive a member it does not know, since the lake
    person about a run the feed does not serve. **A new lineage-lane producer is a `lance.signers`
    entry in the chart** (it mints the pair, sets `RASK_SIGNING_IDENTITY` and lists the identity in `RASK_EVENT_SIGNERS`)
    that calls `attach_signature` on every event it emits and emits nothing while its key is unresolved
-   (`SigningKeyUnavailableError`). Worked reference: `services/maintenance/src/maintenance/core/lineage_emit.py`.
+   (`SigningKeyUnavailableError`), and, since the catalog's relay publishes its rows, a role the relay verifies it by
+   (`catalog.api.events_relay._verifier`: today the catalog's own identity and the `maintenance` role). Worked reference: `services/maintenance/src/maintenance/core/lineage_emit.py`.
 
 ## The FGA prerequisite
 

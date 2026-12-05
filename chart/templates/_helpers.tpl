@@ -456,7 +456,7 @@ spec:
 
 {{- define "lance.natsOwnAccounts" -}}
 {{- $v := .Values -}}
-{{- toJson (dict $v.services.catalog.appId "catalog" $v.maintenance.appId "maintenance" "maintenance-worker" "maintenance" "admin" "jobs") -}}
+{{- toJson (dict $v.services.catalog.appId "catalog" "maintenance-worker" "maintenance" "admin" "jobs") -}}
 {{- end -}}
 
 {{- define "lance.natsSessions" -}}

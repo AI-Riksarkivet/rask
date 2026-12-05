@@ -3,12 +3,12 @@
 A maintenance pass expires each Lance dataset's superseded versions; when ``lineage_emit_enabled`` is on it reports
 each dataset whose versions it reclaimed as an OpenLineage ``RunEvent`` (output = the dataset,
 ``operation=expire_versions``) — and each ``maintain:``-FAILED dataset as a ``FAIL`` event with the standard
-``errorMessage`` facet (§4 failure visibility; deterministic per-dataset run id as the flood guard) — published on
-the bus, on the SAME topic the catalog announces its commits on, so a reader of that topic sees expiry runs (and
-failures) beside the writes. The publish goes over this process's own connection to the bus
-(``lakehouse.events.bus``), one bounded attempt, and is never tried again (owner, 2026-12-03, ADR 0231): nothing in
-the lakehouse reads these reports, the run itself is recorded on ``lance.audit``, and a report the bus does not take
-is counted lost and logged.
+``errorMessage`` facet (§4 failure visibility; deterministic per-dataset run id as the flood guard) — on the SAME
+topic the catalog announces its commits on, so a reader of that topic sees expiry runs (and failures) beside the
+writes. Maintenance publishes nothing itself: it signs each report and writes it as an ``owed`` row of
+``rask.events_owed`` (`lakehouse.events.owed_rows.owe_event`, the only write its role may make there), and the
+catalog's relay verifies the signature and publishes it (ADR 0230 §7, §9). A report whose row could not be written
+is counted lost and logged; the run itself is recorded on ``lance.audit``.
 
 Self-contained: the maintenance service never imports the catalog (zero cross-service imports — the
 mergeability invariant). The only shared code is ``lakehouse.governed.fga_ids`` for the id↔namespace derivation, so the
@@ -19,9 +19,9 @@ Two deliberate choices:
 
 * **Versionless.** Expiry is *maintenance*, not a data write, so the event asserts no data version, and with no
   inputs it asserts no derivation: the catalog's provenance records only the commits it judged.
-* **Sent once.** A bus outage loses the report, counted and logged; auditing must never fail a maintenance pass.
+* **Best-effort.** A report no row holds is lost, counted and logged; auditing must never fail a maintenance pass.
 
-This layer is **pure** (builders + emitter transports only); the per-pass orchestration that needs the
+This layer is **pure** (builders + the emitter only); the per-pass orchestration that needs the
 :class:`~maintenance.services.expiry.DatasetResult` type lives in ``maintenance.services.table_pass`` so ``core``
 never imports up into ``services``.
 """
@@ -31,7 +31,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
-from lakehouse.events.bus import Bus, publish_event  # noqa: TID251 — a run report is sent once, a registered publish site
+from lakehouse.database import Database
 from lakehouse.events.cloud_events import lineage_envelope
 from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
 from lakehouse.events.openlineage import (
@@ -43,6 +43,7 @@ from lakehouse.events.openlineage import (
     run_id_for,
     symlinks_facet,
 )
+from lakehouse.events.owed_rows import owe_event
 from lakehouse.events.signing import CanonError, SigningKey, attach_signature
 from lakehouse.events.undelivered import Undelivered
 from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailableError
@@ -206,7 +207,7 @@ def _output(namespace: str, table_id: str, location: str | None) -> dict[str, An
 
 @runtime_checkable
 class MaintenanceEmitter(Protocol):
-    """Emits expiry maintenance events (success + failure) on the commit topic, each sent once."""
+    """Emits expiry maintenance events (success + failure) on the commit topic, best-effort."""
 
     async def emit_maintenance(self, *, table_id: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None: ...
 
@@ -223,22 +224,20 @@ class NoopEmitter:
         return None
 
 
-class BusMaintenanceEmitter:
-    """Publishes maintenance events on the bus, NATS JetStream, over this process's own connection (the production path).
+class OwedMaintenanceEmitter:
+    """Writes each maintenance event, signed as this service, as an ``owed`` lineage row of ``rask.events_owed`` on
+    ``database``, for the catalog's relay to publish (the production path).
 
-    One bounded publish per event (`lakehouse.events.bus.publish_event`): the stream's acknowledgement is the delivery, and
-    an event it did not acknowledge is lost, counted on `maintenance.lineage_emit.failed` and logged with its traceback.
-    Each event rides the envelope derived from it (`lakehouse.events.cloud_events.lineage_envelope`), with the publish's
-    trace context. A bus outage never fails a maintenance pass.
+    Each event rides the envelope derived from it (`lakehouse.events.cloud_events.lineage_envelope`), with the trace of
+    the pass that wrote it. A report no row holds is lost, counted on `maintenance.lineage_emit.failed` and logged with
+    its traceback; it never fails a maintenance pass.
     """
 
     def __init__(
         self,
-        bus: Bus,
+        database: Database,
         *,
-        topic: str,
         job_namespace: str,
-        timeout_seconds: float,
         dataset_namespace: str,
         author: str = "",
         signing: SigningKeyHolder[SigningKey] | None = None,
@@ -247,26 +246,24 @@ class BusMaintenanceEmitter:
             raise ValueError(
                 f"this service signs as {signing.identity!r} but stamps {author!r} as its author: a verifier refuses a signer that is not its event's author"
             )
-        self._bus = bus
-        #: The twin of the catalog's `catalog.lineage_emit.failed`, without its rows: a report is sent once, so every one
-        #: counted here is lost, and a log line alone reaches no alert.
+        self._database = database
+        #: The twin of the catalog's `catalog.lineage_emit.failed`, without its publish: maintenance only writes rows.
         self._undelivered = Undelivered(
             "maintenance",
             "lineage",
-            description="Run reports of a maintenance pass that did not reach the bus and are lost, by `reason`: `unsigned` "
-            "(no signing key, or no canonical form) or `publish` (the bus refused or did not answer). The pass itself "
-            "completed and is recorded on the audit trail.",
+            description="Run reports of a maintenance pass that no row holds for the catalog's relay and are lost, by "
+            "`reason`: `unsigned` (no signing key, or no canonical form) or `no_row` (the catalog's database did not take "
+            "the row). The pass itself completed and is recorded on the audit trail.",
+            publishes=False,
         )
-        #: This service's OWN signing key ([[LH-064]]). None is a service with no store to sign from, which emits
-        #: unsigned as it always did. A holder without a key emits nothing at all, never an unsigned event.
+        #: This service's OWN signing key ([[LH-064]]). None is a service with no store to sign from, which writes
+        #: unsigned. A holder without a key writes nothing at all, never an unsigned event.
         self._signing = signing
         #: The service's OWN identity, stamped on every event it emits — the same string it presents at
         #: the catalog's service door, so the two stores agree about who did the work.
         self._author = author
-        self._topic = topic
         self._job_namespace = job_namespace
         self._dataset_namespace = dataset_namespace
-        self._timeout_seconds = timeout_seconds
 
     async def emit_maintenance(self, *, table_id: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None:
         # A FRESH id ON PURPOSE: each tick that reclaims versions is a distinct successful run (§4 decided —
@@ -322,40 +319,30 @@ class BusMaintenanceEmitter:
             # SIGNED INSIDE THE TRY: an emit is best-effort, so a signature that cannot be made is a withheld event,
             # logged, and never a failed pass.
             event = self._signed(event)
-            # ONE BOUNDED PUBLISH, never tried again: a bus that does not answer cannot stall maintenance, and nothing
-            # in the lakehouse reads the report, so keeping it for a later try would hold a guarantee no reader uses.
-            await publish_event(self._bus, lineage_envelope(event), topic=self._topic, timeout_seconds=self._timeout_seconds)
         except (SigningKeyUnavailableError, CanonError) as exc:
             self._undelivered.withheld("unsigned")
             log.warning("maintenance_event_withheld_unsigned", extra={"table": table_id, "error": str(exc)})
+            return
+        try:
+            async with self._database.writing() as session:
+                await owe_event(session, lineage_envelope(event), topic="lineage")
         except Exception as exc:
             # Best-effort after a committed pass: any failure is a lost report, counted and logged with its traceback,
-            # and never a failed pass.
-            self._undelivered.unpublished()
-            log.warning("maintenance_publish_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
+            # and never a failed pass. A commit that got no answer may have landed, and the relay then publishes it.
+            self._undelivered.unowed()
+            log.warning("maintenance_event_unowed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
 
 
 def make_emitter(
     *,
     enabled: bool,
-    bus: Bus | None,
-    topic: str,
+    database: Database,
     job_namespace: str,
     dataset_namespace: str,
-    timeout_seconds: float = 5.0,
     author: str = "",
     signing: SigningKeyHolder[SigningKey] | None = None,
 ) -> MaintenanceEmitter:
-    """Select the emitter: a publisher on the bus when enabled and the process holds a connection to it, else a no-op
-    (never silently publish nowhere — a half-configured transport stays a no-op rather than pretending to emit)."""
-    if enabled and bus is not None:
-        return BusMaintenanceEmitter(
-            bus,
-            topic=topic,
-            job_namespace=job_namespace,
-            dataset_namespace=dataset_namespace,
-            timeout_seconds=timeout_seconds,
-            author=author,
-            signing=signing,
-        )
+    """Select the emitter: rows on ``database`` when enabled, else a no-op."""
+    if enabled:
+        return OwedMaintenanceEmitter(database, job_namespace=job_namespace, dataset_namespace=dataset_namespace, author=author, signing=signing)
     return NoopEmitter()

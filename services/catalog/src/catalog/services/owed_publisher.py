@@ -13,7 +13,6 @@ may hold (:meth:`OwedPublisher.direct`), and the commit reconcile announces a co
 Nothing here holds a transaction across a publish, and nothing a door calls after its change raises into it.
 """
 
-import json
 import logging
 from enum import StrEnum
 from typing import Final
@@ -34,7 +33,7 @@ from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 from lakehouse.process.request_commits import LateCommitRefusedError
 
 
-__all__ = ["Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "create_series", "owed_body", "publish_owed"]
+__all__ = ["Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "create_series", "publish_owed"]
 
 log = logging.getLogger(__name__)
 
@@ -80,11 +79,6 @@ def bounded(text: str) -> str:
 def said(failure: BaseException) -> str:
     """``failure`` as one log line carries it: a bare ``TimeoutError()`` has no text, so its type leads."""
     return bounded(f"{type(failure).__name__}: {failure}")
-
-
-def owed_body(envelope: CloudEvent) -> str:
-    """``envelope`` as a row of events owed keeps it: the JSON the bus carries, with the trace it was written under."""
-    return json.dumps(envelope.as_wire())
 
 
 async def publish_owed(bus: Bus, owed: OwedEvent, *, lineage_topic: str, timeout_seconds: float) -> None:
@@ -157,7 +151,9 @@ class OwedPublisher:
         self._lineage_topic = lineage_topic
         #: The lineage lane's count of what did not reach the bus, which the lane's emitter and this publisher's sends of
         #: filed markers both count on.
-        self.lineage_undelivered = Undelivered("catalog", "lineage", description=_LINEAGE_UNDELIVERED, withheld=("unsigned", "derive", "unbuilt"), owed=True)
+        self.lineage_undelivered = Undelivered(
+            "catalog", "lineage", description=_LINEAGE_UNDELIVERED, withheld=("unsigned", "derive", "unbuilt"), publishes=True
+        )
 
     async def publish(self, owed: OwedEvent) -> Exception | None:
         """Publish the row ``owed`` once; what kept the bus from taking it, ``None`` where it took it. Never raises."""

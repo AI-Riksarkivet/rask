@@ -1,11 +1,14 @@
 """Maintenance's base role writes its own rows in the catalog's database and no governance row (ADR 0230 §9): the
 catalog's revisions grant it the due list and the cadence stamps (``rask.maintenance_due``, ``rask.cadence_stamps``) and
 ``SELECT`` on what it judges by, so a pod holding its credential can neither change a policy, which may be a legal hold,
-nor a warehouse, a table's row or its trash. The catalog's role reads the due list for its door and writes none of it.
+nor a warehouse, a table's row or its trash. Of the events owed the bus it may insert an ``owed`` row and nothing else:
+it reads, settles and deletes none, and a row in any other state is refused, so the catalog's relay alone publishes.
+The catalog's role reads the due list for its door and writes none of it.
 
 Each statement runs as the pods run theirs: logged in on a credential the store's database engine issued, acting as the
 base role from the session's start (``lakehouse.database``). A write is asked of no row (``WHERE false``), so the server
-judges the privilege and no constraint.
+judges the privilege and no constraint; an event is inserted for real, with the transaction rolled back, so the row's
+identity and constraints are judged too.
 """
 
 from typing import Final, LiteralString
@@ -30,6 +33,7 @@ _ITS_OWN: Final[tuple[LiteralString, ...]] = (
     "UPDATE rask.cadence_stamps SET maintained_at = maintained_at WHERE false",
     "DELETE FROM rask.cadence_stamps WHERE false",
     "SELECT count(*) FROM rask.maintenance_policies",
+    "INSERT INTO rask.events_owed (event_id, topic, body, state) VALUES ('e', 'lineage', '{}', 'owed')",
 )
 #: The governance rows the catalog alone writes, and records maintenance never reads.
 _NOT_ITS_OWN: Final[tuple[LiteralString, ...]] = (
@@ -42,6 +46,10 @@ _NOT_ITS_OWN: Final[tuple[LiteralString, ...]] = (
     "SELECT count(*) FROM rask.contracts",
     "SELECT count(*) FROM rask.roles",
     "SELECT count(*) FROM rask.principals",
+    "SELECT count(*) FROM rask.events_owed",
+    "UPDATE rask.events_owed SET state = state WHERE false",
+    "DELETE FROM rask.events_owed WHERE false",
+    "INSERT INTO rask.events_owed (event_id, topic, body, state, settled_at) VALUES ('e', 'lineage', '{}', 'sent', now())",
 )
 #: The catalog reads the due list for its door, and writes neither of maintenance's tables.
 _THE_CATALOG_READS: Final = "SELECT count(*) FROM rask.maintenance_due"

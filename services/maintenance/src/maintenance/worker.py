@@ -108,7 +108,7 @@ async def _work(settings: MaintenanceSettings, stop: asyncio.Event, started: asy
         # on, ended once everything below has stopped; the worker's own loops have a supervisor of their own.
         Supervisor() as loops,
         standing(app, settings, loops) as stands,
-        collaborators(app, settings, loops, secrets=stands.secrets) as held,
+        collaborators(app, settings, loops, secrets=stands.secrets, database=stands.database) as held,
         running_worker(
             settings,
             ready=lambda: held.ready() and not stop.is_set(),

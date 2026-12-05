@@ -14,13 +14,15 @@ each row holds, as it was written, under its ``event_id`` as the message id
 transaction across a bus, OpenFGA or store call. A publish twice inside the stream's duplicate window is stored once;
 past it, a reader keys on ``event_id``.
 
-**IT DELIVERS ONLY WHAT THIS CATALOG SIGNED, AND SIGNS NOTHING** ([[XC-078]]). A row proves nothing about who wrote it, so
-the relay verifies each control event, and each lineage event (a marker a door filed, a write's announcement), as
-signed by THIS catalog's own identity, against the keys that identity publishes, and publishes the row as it is. What it
-does with a row:
+**IT DELIVERS ONLY WHAT A SIGNER OF THE RIGHT ROLE SIGNED, AND SIGNS NOTHING** ([[XC-078]], ADR 0230 §9). A row proves
+nothing about who wrote it, so the relay verifies each event against the keys its signer publishes and publishes the row
+as it is: a control event as signed by the role its action names (`control_signer_role`), this catalog's own identity
+for the catalog's actions and an identity of the ``maintenance`` role for a purge, which maintenance writes as a row and
+does not publish; a lineage event (a marker a door filed, a write's announcement, a maintenance pass's run report) as
+signed by this catalog or by maintenance, only the catalog speaking for a person. What it does with a row:
 
 * verified and taken by the bus: marked sent;
-* not an envelope of a control event or a lineage event, not signed by this catalog (an unsigned lineage event too), one the bus can never carry (the publish seam's own
+* not an envelope of a control event or a lineage event, not signed by the role it needs (an unsigned lineage event too), one the bus can never carry (the publish seam's own
   size refusal, before any I/O), or one whose id the stream holds for another event: marked refused with its reason,
   kept and listed at the refused events door, and the pass goes on;
 * the published keys cannot be read, or the bus is away: the pass stops and every row stays owed.
@@ -48,13 +50,14 @@ from catalog.api.announcing import FilingsSettled, get_announcer
 from catalog.api.dependencies import Resolver, app_wire, get_fga_client
 from catalog.api.ticks import Tick
 from catalog.core.config import Settings
-from catalog.core.rows import EventTopic
 from catalog.services import announcement_intents, events_owed
 from catalog.services.events_owed import Backlog, FilingCursor, OwedEvent
 from catalog.services.owed_publisher import bounded, publish_owed
 from lakehouse.database import Database
 from lakehouse.events.bus import Bus, BusUnavailableError, MessageIdTakenError
 from lakehouse.events.cloud_events import CloudEvent, control_envelope
+from lakehouse.events.control_events import CatalogControlEvent, control_signer_role
+from lakehouse.events.owed_rows import EventTopic
 from lakehouse.events.published_keys import PublishedKeys
 from lakehouse.events.signing import (
     KeySourceUnavailableError,
@@ -153,27 +156,33 @@ def published_keys(app: FastAPI) -> PublishedKeys:
     return app.state.published_keys
 
 
-def _verifier(request: Request) -> OwedVerifier | None:
-    """The check an owed control event passes before it goes out, or ``None`` for a catalog that does not sign.
+def _verifier(request: Request, settings: Settings) -> OwedVerifier | None:
+    """The check an owed event passes before it goes out, or ``None`` for a catalog that does not sign.
 
-    Signed by THIS catalog and nobody else: the identity of the holder the lifespan attached is the only signer and the
-    only delegator, so a person actor verifies only under the delegation this catalog declares for the person it
-    authenticated. A catalog wired no holder at all fails the tick (`app_wire`), never delivers a row unverified.
+    A control event is signed by the role its action names (`control_signer_role`): this catalog's own identity, the only
+    delegator, for the catalog's actions, and an identity of the ``maintenance`` role in ``settings`` for a purge, which
+    speaks for nobody. A lineage event is signed by its author: this catalog, or for a pass's run report an identity of
+    the ``maintenance`` role, which writes its events as rows the relay alone publishes (ADR 0230 §9). A catalog wired
+    no holder at all fails the tick (`app_wire`), never delivers a row unverified.
     """
     holder = app_wire(request, SIGNING_STATE, SigningKeyHolder[SigningKey], none_is_off=True)
     if holder is None:
         return None
     keys = published_keys(request.app)
     own = frozenset({holder.identity})
+    maintenance = settings.control_signer_roles.get("maintenance", frozenset())
 
     def verify(topic: EventTopic, event: Mapping[str, Any]) -> VerifiedSignature:
         if topic == "control":
             claim = control_signature_of(event)
-            return verify_control_signature(event, source=keys.for_event(claim.kid if claim else None), signers=own, delegators=own)
-        # A lineage event is signed in its facets as the catalog signs every lineage event it emits; an unsigned one is
-        # refused, as a forged one is: the catalog leaves only an event naming no author unsigned, and owes no row of one.
+            role = control_signer_role(CatalogControlEvent.model_validate(event).action)
+            signers = own if role == "catalog" else maintenance
+            delegators = own if role == "catalog" else frozenset[str]()
+            return verify_control_signature(event, source=keys.for_event(claim.kid if claim else None), signers=signers, delegators=delegators)
+        # A lineage event is signed in its facets by its author; an unsigned one is refused, as a forged one is: no
+        # signer leaves a row of an event naming no author.
         signed = signature_of(event)
-        return verify_signature(event, source=keys.for_event(signed.kid if signed else None), signers=own, delegators=own)
+        return verify_signature(event, source=keys.for_event(signed.kid if signed else None), signers=own | maintenance, delegators=own)
 
     return verify
 
@@ -278,12 +287,12 @@ class _NotTheRowsEventError(Exception):
 
 async def _check(relay: _Relay, owed: OwedEvent) -> None:
     """Check the row ``owed`` as this catalog's before it goes out: an envelope, of a control event where its topic is the
-    control lane's, under the row's own id, signed by this catalog where the catalog signs, on either lane. Nothing of the
-    row is rewritten by the check.
+    control lane's, under the row's own id, signed by a signer of the role it needs where the catalog signs, on either
+    lane (`_verifier`). Nothing of the row is rewritten by the check.
 
     Raises:
         ValidationError: The row holds no envelope, or no control event where its topic is the control lane's.
-        SignatureError: This catalog did not sign the control event it holds.
+        SignatureError: No signer of the role the event needs signed it.
         _NotTheRowsEventError: The envelope or its event carries another id than the row's.
         KeySourceUnavailableError: The keys the catalog publishes cannot be read.
     """
@@ -395,7 +404,7 @@ async def tick(ctx: Tick) -> EventsRelayReport:
     database = app_wire(ctx.app, "database", Database)
     bus = app_wire(ctx.request, "bus", Bus, none_is_off=True)
     # Resolved before anything is read: a catalog wired no signing holder fails the tick whatever is owed.
-    verify = _verifier(ctx.request)
+    verify = _verifier(ctx.request, settings)
     try:
         async with database.writing() as session:
             pruned = await events_owed.prune_sent(session, older_than_days=settings.events_sent_retention_days)

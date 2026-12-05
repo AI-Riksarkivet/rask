@@ -82,9 +82,9 @@ groups:
 
       # A control emit that did not reach the bus when it was announced (`<service>_control_emit_failed_total`, by
       # `reason`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an event withheld
-      # unsigned is never written, maintenance sends each of its control events once and keeps no row of them (so its
-      # counter carries no `staged`, and every count on it is lost), and a catalog event whose row could not be written
-      # either is published once and no more. A catalog event a row holds (`staged="true"`) waits for the relay.
+      # unsigned is never written, maintenance publishes none and counts only a control event no row holds (`unsigned`,
+      # `no_row`; its counter carries no `staged`, and every count on it is lost), and a catalog event whose row could not
+      # be written either is published once and no more. A catalog event a row holds (`staged="true"`) waits for the relay.
       - alert: ControlEventsLost
         expr: >-
           (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false",lance_catalog_reason!="no_row"}[15m])) or vector(0))
@@ -95,11 +95,12 @@ groups:
         annotations:
           summary: "Control events were not published and nothing holds them"
           description: >-
-            In the last 15 minutes a service could not publish control events that nothing holds: it could not sign
-            them (its signing key is unresolved, or the event has no canonical form), or the bus refused them and no row
-            of events owed holds them. Each change happened and is audited, and no subscriber is told. Read the
-            `control_emit_withheld_unsigned` and `control_publish_failed` logs for the action and event id, and the
-            service's readiness, which reports its signing key.
+            In the last 15 minutes a service lost control events that nothing holds: it could not sign them (its
+            signing key is unresolved, or the event has no canonical form), the catalog's bus refused them and no row of
+            events owed holds them, or maintenance's row of events owed was not taken by the catalog's database. Each
+            change happened and is audited, and no subscriber is told. Read the `control_emit_withheld_unsigned`,
+            `control_publish_failed` (the catalog) and `control_event_unowed` (maintenance) logs for the action and
+            event id, and the service's readiness, which reports its signing key.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
 
       # Only the catalog's control events wait as rows: a failed maintenance control emit is lost (ControlEventsLost).
@@ -164,8 +165,9 @@ groups:
             `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit
             reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A MAINTENANCE RUN REPORT IS SENT ONCE (`maintenance.core.lineage_emit`): no row or relay holds it, so every count
-      # on `maintenance_lineage_emit_failed_total` is a report lost, and its counter carries `reason` alone. Any warns;
+      # A MAINTENANCE RUN REPORT IS A ROW THE CATALOG'S RELAY PUBLISHES (`maintenance.core.lineage_emit`, ADR 0230 §9), so
+      # maintenance counts only a report no row holds: every count on `maintenance_lineage_emit_failed_total` is a report
+      # lost, and its counter carries `reason` alone. A row written and not yet sent is the relay's backlog, measured there. Any warns;
       # not a page, because the pass itself is recorded on `lance.audit` and nothing in the lakehouse reads the report.
       # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first loss
       # is an increase.
@@ -175,13 +177,13 @@ groups:
           severity: warning
           service: maintenance
         annotations:
-          summary: "Maintenance run reports did not reach the bus and are lost"
+          summary: "Maintenance run reports no row holds are lost"
           description: >-
-            In the last 15 minutes a maintenance pass's run report did not reach the bus, and it is never sent again. Read
-            `lance.maintenance.reason`: `unsigned` means the worker had no signing key or no canonical form for the
-            report, `publish` that the bus refused or did not answer. The pass happened and is recorded on the
-            `lance.audit` trail; a reader of the lineage topic misses its report. Read the worker's
-            `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines for the table.
+            In the last 15 minutes a maintenance pass's run report was written as no row of events owed, and it is never
+            sent. Read `lance.maintenance.reason`: `unsigned` means the worker had no signing key or no canonical form for
+            the report, `no_row` that the catalog's database refused or did not answer the row. The pass happened and is
+            recorded on the `lance.audit` trail; a reader of the lineage topic misses its report. Read the worker's
+            `maintenance_event_withheld_unsigned` or `maintenance_event_unowed` log lines for the table.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#maintenance-run-reports-lost
 
       # LH-497: the commit is the outbox. A find is a write whose own announcement was lost between its commit and its

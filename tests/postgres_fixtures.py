@@ -133,7 +133,7 @@ def catalog_database(
     `Idempotency-Key` rows): a tick on its own clock would take a connection of the pool of one, send rows a test reads as
     owed, or delete a key a test reads. A test ticks each itself on the app's loop; a test of the timers asks for :func:`relay_on_its_timer`.
     """
-    _point_the_catalog_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
+    _point_a_service_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
     from catalog.api import timers
 
     # The catalog's own, as imported: a test's patch of it is undone at its teardown, so the first read is the module's.
@@ -236,6 +236,21 @@ def opened_maintenance_pool(
 
 
 @pytest.fixture
+def maintenance_worker_database(
+    postgres: PostgresServer,
+    postgres_database: PostgresDatabase,
+    issue_credential: CredentialIssuer,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> PostgresDatabase:
+    """This test's database as a maintenance worker's own start reaches it (`maintenance.runtime.standing`): the
+    ``RASK_DATABASE_*`` environment set to a credential the store's engine issued maintenance, acting as its base role, so
+    what the worker writes there is judged by maintenance's grants."""
+    _point_a_service_at(postgres, postgres_database, issue_credential(ROLES.maintenance), tmp_path_factory, monkeypatch, role=ROLES.maintenance)
+    return postgres_database
+
+
+@pytest.fixture
 def maintenance_database(opened_maintenance_pool: OpenedPool) -> Database:
     """Maintenance's pool on this test's database (`opened_maintenance_pool`), as a pass on a thread of its own reads
     through it."""
@@ -271,23 +286,30 @@ def stoppable_catalog_database(tmp_path_factory: pytest.TempPathFactory, monkeyp
     with _serving(tmp_path_factory) as server:
         database = server.create_database()
         credential = database_credentials.issue(database.issuer_url, base=ROLES.catalog)
-        _point_the_catalog_at(server, database, credential, tmp_path_factory, monkeypatch)
+        _point_a_service_at(server, database, credential, tmp_path_factory, monkeypatch)
         yield server
 
 
-def _point_the_catalog_at(
-    server: PostgresServer, database: PostgresDatabase, credential: IssuedCredential, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+def _point_a_service_at(
+    server: PostgresServer,
+    database: PostgresDatabase,
+    credential: IssuedCredential,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    role: str = ROLES.catalog,
 ) -> None:
-    """Set the ``RASK_DATABASE_*`` environment a catalog app reads to ``database`` on ``server``, on ``credential`` rendered
-    as the kubelet writes a mounted Secret, acting as the catalog's base role, with a pool of ONE connection."""
-    credentials = tmp_path_factory.mktemp("catalog-credential")
+    """Set the ``RASK_DATABASE_*`` environment a service's start reads to ``database`` on ``server``, on ``credential``
+    rendered as the kubelet writes a mounted Secret, acting as the base role ``role`` (the catalog's unless named), with
+    a pool of ONE connection."""
+    credentials = tmp_path_factory.mktemp(f"{role}-credential")
     database_credentials.render(credentials, credential)
     for name, value in {
         "RASK_DATABASE_HOST": "127.0.0.1",
         "RASK_DATABASE_PORT": str(server.port),
         "RASK_DATABASE_NAME": database.name,
         "RASK_DATABASE_CREDENTIALS_DIR": str(credentials),
-        "RASK_DATABASE_ROLE": ROLES.catalog,
+        "RASK_DATABASE_ROLE": role,
         "RASK_DATABASE_SSLMODE": "verify-full",
         "RASK_DATABASE_SSLROOTCERT": str(server.ca_file),
         "RASK_DATABASE_POOL_SIZE": "1",

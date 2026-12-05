@@ -14,8 +14,8 @@ GET /api/catalog/management/v1/commit-events?since=<cursor>&limit=<n>[&table=<ta
 Authorization: Bearer <token>
 ```
 
-- The feed is the commit topic's stream, read by sequence in batches: every announcement the catalog and maintenance publish of a
-  commit, oldest first. Any catalog replica answers any cursor.
+- The feed is the commit topic's stream, read by sequence in batches: every announcement the catalog publishes of a
+  commit, maintenance's run reports among them, oldest first. Any catalog replica answers any cursor.
 - `since` is the last `cursor` you stored. Omitted, the page is the newest `limit` messages: a new follower's baseline.
   `since=0` reads from the oldest message the stream still holds.
 - `limit` is 1 to 500, default 100: the most stream messages one call reads. A page serves those of them you may see,
@@ -367,14 +367,18 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   (`catalog.eventsRelay.periodSeconds`, 10 s by default) publishes what the bus did not take, in the order the rows were
   written, under each event's `event_id` as the message id, so a copy sent twice inside the stream's two-minute duplicate
   window is stored once, and a reader keys on `event_id` beyond it. A row the bus can never take (past its size, or not
-  signed by the catalog's own key) is refused and kept: the estate admin lists it at
+  signed by the identity of the role its event names: the catalog's own, or maintenance's for its purge and run reports)
+  is refused and kept: the estate admin lists it at
   `GET /management/v1/events-owed/refused` and asks for it again at `POST /management/v1/events-owed/{event_id}/retry`.
   The event's content and the targeting fields below are the same whichever sends it.
-- Maintenance publishes each of its run reports (`expire_versions`, `COMPLETE` or `FAIL`) once, signed, and keeps no
-  copy: a report the bus does not take is lost, counted on maintenance's undelivered counter and warned of by
-  `MaintenanceLineageEventsLost` (a warning, not a page), and the run itself stays recorded on the `lance.audit` trail
-  ([`docs/research/postgres-move/lh630-design.md`](research/postgres-move/lh630-design.md) § Change 2). Nothing in the
-  lakehouse reads these reports.
+- Maintenance publishes nothing itself. Each of its run reports (`expire_versions`, `COMPLETE` or `FAIL`) and each
+  purge's `table_purged` / `namespace_purged` control event is signed as maintenance and written as a row the catalog owes
+  the bus, which the catalog's relay publishes within its period, under the event's `event_id`, as it does its own
+  ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §9). A dataset that keeps failing is one
+  `FAIL` row, its run id derived from the dataset. A report no row holds (the database did not take it, or maintenance
+  could not sign it) is lost, counted on maintenance's undelivered counter by `reason` (`no_row`, `unsigned`) and warned
+  of by `MaintenanceLineageEventsLost` (a warning, not a page), and the run itself stays recorded on the `lance.audit`
+  trail. Nothing in the lakehouse reads these reports.
 - **Order.** A door publishes its own row in its request, after its commit, so while the bus takes what each door
   publishes, writes made one after another reach the bus in the order they were committed; two requests committing to
   one table at once publish in whichever order their requests finish. A row whose door's publish failed is sent later

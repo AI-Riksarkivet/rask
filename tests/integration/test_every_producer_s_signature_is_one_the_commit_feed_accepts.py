@@ -41,7 +41,7 @@ EVENT_TIME = "2026-09-24T10:00:00Z"
 
 
 def _maintenance_event(identity: str) -> dict[str, Any]:
-    """What `services/maintenance` publishes, from its own builder."""
+    """What `services/maintenance` writes for the catalog's relay to publish, from its own builder."""
     from maintenance.core.lineage_emit import build_maintenance_event
 
     return build_maintenance_event(

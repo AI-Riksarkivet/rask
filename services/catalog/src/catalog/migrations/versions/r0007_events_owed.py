@@ -53,7 +53,7 @@ def upgrade() -> None:
     op.create_index("events_owed_refused", "events_owed", ["seq"], schema=SCHEMA, postgresql_where=sa.text("state = 'refused'"))
     op.create_index("events_owed_sent", "events_owed", ["settled_at"], schema=SCHEMA, postgresql_where=sa.text("state = 'sent'"))
     # Least privilege, reviewed with the table: only the catalog writes, relays, settles and prunes the events it owes;
-    # maintenance holds no grant on it until it writes events of its own here.
+    # maintenance may only insert its own owed rows (0023).
     grant("SELECT, INSERT, UPDATE, DELETE", "events_owed", to="catalog")
 
 

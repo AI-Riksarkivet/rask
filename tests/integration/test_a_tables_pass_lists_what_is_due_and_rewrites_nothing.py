@@ -11,8 +11,8 @@ The catalog's vend door is a double here, and only the named table is asked. A t
 uuid gets no pass, and its due record goes with it.
 
 The lineage event for the expiry names the table's uuid, from the claim the catalog took on its location, and its
-namespace's, from the namespace's own `__manifest` row (ADR 0173 §6, §10). The worker's connection to the bus is a
-recording stand-in (`tests.bus_double`), and so is the queue the pass schedules its next pass on, which has
+namespace's, from the namespace's own `__manifest` row (ADR 0173 §6, §10); it is a row owed in the catalog's database,
+written under maintenance's own credential. The queue the pass schedules its next pass on is a recording stand-in, with
 `TaskQueue`'s own signatures.
 """
 
@@ -26,6 +26,7 @@ from typing import cast
 import boto3
 import httpx
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 import respx
@@ -36,6 +37,7 @@ from lance_namespace_urllib3_client.models import CreateNamespaceRequest, Regist
 from pydantic import SecretStr
 
 from lakehouse.database import Database
+from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.supervision import Supervisor
@@ -49,7 +51,6 @@ from maintenance.services.table_pass import TableTask, run_table_pass
 from maintenance.services.tasks import run_task
 from tests import seeding
 from tests.app_state import app_of
-from tests.bus_double import BusDouble, session_holding
 from tests.postgres_server import PostgresDatabase
 from tests.vend_answers import vended
 
@@ -115,13 +116,7 @@ def estate(store_url: str, postgres_database: PostgresDatabase) -> Iterator[Stor
 
 
 @pytest.fixture
-def bus() -> BusDouble:
-    """The worker's connection to the bus, keeping every event a pass publishes."""
-    return BusDouble()
-
-
-@pytest.fixture
-def maintenance(store_url: str, monkeypatch: pytest.MonkeyPatch, bus: BusDouble) -> Iterator[TestClient]:
+def maintenance(store_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_worker_database: PostgresDatabase) -> Iterator[TestClient]:
     for key, value in {
         "MAINTENANCE_LINEAGE_EMIT_ENABLED": "true",
         "MAINTENANCE_S3_ENDPOINT": store_url,
@@ -137,14 +132,12 @@ def maintenance(store_url: str, monkeypatch: pytest.MonkeyPatch, bus: BusDouble)
     get_settings.cache_clear()
     from maintenance import runtime
 
-    monkeypatch.setattr(runtime, "bus_session", session_holding(bus))
-
     @asynccontextmanager
     async def _started(app: FastAPI) -> AsyncGenerator[None]:
         async with (
             Supervisor() as loops,
             runtime.standing(app, get_settings(), loops) as stands,
-            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets) as held,
+            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets, database=stands.database) as held,
         ):
             app.state.held = held
             yield
@@ -182,7 +175,7 @@ class _RecordingQueue:
 
 
 def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and_holds_its_next(
-    estate: StorageOptions, maintenance: TestClient, bus: BusDouble, maintenance_database: Database, postgres_database: PostgresDatabase
+    estate: StorageOptions, maintenance: TestClient, maintenance_database: Database, postgres_database: PostgresDatabase
 ) -> None:
     before = lance.dataset(URI, storage_options=estate.in_clear())
     fragments = [fragment.fragment_id for fragment in before.get_fragments()]
@@ -218,8 +211,10 @@ def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and
         "tasks": 1,
         "target_rows_per_fragment": 1000,
     }
-    named = [dataset_uuids(output) for event in bus.events for output in event["outputs"] if output["name"] == TABLE]
-    assert named == [DatasetUuids(table_uuid=LOCATION, namespace_uuid=NAMESPACE_UUID)], json.dumps(bus.events)
+    with psycopg.connect(postgres_database.url) as connection:
+        owed = [CloudEvent.model_validate_json(body).data for (body,) in connection.execute("SELECT body FROM rask.events_owed ORDER BY seq").fetchall()]
+    named = [dataset_uuids(output) for event in owed for output in event["outputs"] if output["name"] == TABLE]
+    assert named == [DatasetUuids(table_uuid=LOCATION, namespace_uuid=NAMESPACE_UUID)], json.dumps(owed)
     assert [held for held, _ in queue.held] == [task], "the pass did not hold the table's next one"
 
 

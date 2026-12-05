@@ -15,8 +15,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema, model_validator
 
-from catalog.core.rows import EventTopic
 from lakehouse.events.control_events import CatalogControlEvent
+from lakehouse.events.owed_rows import EventTopic
 from lakehouse.lancekit.features import TableFileFormat
 from lakehouse.records.maintenance_due import CompactionDue, IndexDue, MaintenanceJob
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus

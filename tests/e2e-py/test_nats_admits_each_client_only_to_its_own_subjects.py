@@ -70,7 +70,6 @@ from typing import Any, Final
 
 import nats
 import pytest
-import yaml
 from nats.js.errors import APIError
 from nats_auth_rig import (
     JOB_BACKOFF,
@@ -166,7 +165,8 @@ _OUTAGE_WITHIN = 30.0
 
 #: Who may publish each data subject; every other table user must be refused on it.
 #:
-#: lineage: catalog/services/owed_publisher.py, maintenance/core/lineage_emit.py. control: the catalog's owed_control and events_relay.py, plus maintenance under its flag. maintenance's
+#: lineage and control: catalog/services/owed_publisher.py, the one publish of the catalog's doors and of its relay
+#: (events_relay.py), which also publishes the rows maintenance writes, so maintenance holds no bus user. maintenance's
 #: tasks, schedules and claims on tables: maintenance/services/queue.py, as the worker's own user. store.events: the
 #: development store's change notifications (deploy/fixtures/rustfs), as its own user. dlq.*: a subscriber outside the
 #: release parks there on its own name; nothing of the lakehouse's publishes there.
@@ -176,19 +176,10 @@ def _values() -> Path:
     return Path(os.environ.get(VALUES_ENV) or REPO / "chart" / "values.yaml")
 
 
-def _control_emitters(values: Path) -> frozenset[str]:
-    """Maintenance announces on catalog.control.v1 only while the flag that grants it is on (maintenance.controlEmit,
-    false in the chart's values)."""
-    chart = yaml.safe_load((REPO / "chart" / "values.yaml").read_text()) or {}
-    given = yaml.safe_load(values.read_text()) or {}
-    on = (given.get("maintenance") or {}).get("controlEmit", (chart.get("maintenance") or {}).get("controlEmit"))
-    return frozenset({"maintenance"}) if on else frozenset()
-
-
 PUBLISHERS: Final[frozendict[str, frozenset[str]]] = frozendict(
     {
-        LINEAGE_TOPIC: frozenset({"catalog", "maintenance"}),
-        CONTROL_TOPIC: frozenset({"catalog", *_control_emitters(_values())}),
+        LINEAGE_TOPIC: frozenset({"catalog"}),
+        CONTROL_TOPIC: frozenset({"catalog"}),
         "dlq.lineage.events": frozenset(),
         "maintenance.task.probe": frozenset({"maintenance-worker"}),
         "maintenance.schedule.probe": frozenset({"maintenance-worker"}),
@@ -201,9 +192,9 @@ PUBLISHERS: Final[frozendict[str, frozenset[str]]] = frozendict(
 OTHER_CLIENTS = frozenset({"admin", "monitor", "maintenance-worker", "object-store"})
 #: How each client the render names connects: a session user's pod presents its token, a static user its creds. The
 #: lakehouse's own pods hold no bus credential; the static users are the development fixtures' and nats-box's.
-SESSION_USERS = frozenset({"admin", "catalog", "maintenance", "maintenance-worker"})
+SESSION_USERS = frozenset({"admin", "catalog", "maintenance-worker"})
 #: The users every grant of which this module's legs exercise; the worker's queue calls are its own module's.
-DRIVEN = frozenset({"admin", "monitor", "catalog", "maintenance", "object-store"})
+DRIVEN = frozenset({"admin", "monitor", "catalog", "object-store"})
 #: Calls outside a service's row, each of which the broker must refuse: a consumer created, a durable consumer where only
 #: a connection's own may be made, and one on another stream.
 REFUSED_CALLS: Final[frozendict[str, tuple[str, ...]]] = frozendict(
@@ -710,13 +701,13 @@ async def _a_pod_presents_only_its_token(bus: Rig) -> list[str]:
             findings.append("the seam connected to a bus whose certificate does not chain to the CA its pod was given")
     if bus.reviewer.reviewed(bus.table.users["catalog"].service_account) != reviewed:
         findings.append("a pod that could not verify the bus's certificate had its token reviewed: it was sent before the bus was verified")
-    maintenance = bus.table.users["maintenance"]
+    admin = bus.table.users["admin"]
     findings += await _refused_a_session(
         bus,
-        bus.pod("maintenance", account=bus.table.users["catalog"].service_account).settings(bus.url, _LONG_SESSION),
+        bus.pod("admin", account=bus.table.users["catalog"].service_account).settings(bus.url, _LONG_SESSION),
         "service account is not that bus user's",
     )
-    forged = bus.pod("maintenance", account=maintenance.service_account)
+    forged = bus.pod("admin", account=admin.service_account)
     forged.token_file.write_text(f"forged-{secrets.token_urlsafe(16)}")
     findings += await _refused_a_session(bus, forged.settings(bus.url, _LONG_SESSION), "token review: not authenticated")
     return findings + await _without_credential(bus)
@@ -1136,12 +1127,12 @@ async def _published_until_taken(session: Bus, event: CloudEvent, within: float)
 
 
 async def _a_session_is_renewed_on_the_same_client(bus: Rig, rig: Client, caplog: pytest.LogCaptureFixture) -> tuple[list[str], dict[str, float]]:
-    """A maintenance process on sessions of `_SHORT_SESSION` s, as its table and its pod are both told, publishing every
+    """A catalog process on sessions of `_SHORT_SESSION` s, as its table and its pod are both told, publishing every
     `_PUBLISH_EVERY` s for `_SESSION_LENGTHS` lengths and more: its session is asked for again before each ends, the
     connection never closes for good, and the client is the one it opened. Every event the bus acknowledged is stored
     once. Returns the findings and what it measured: the longest a publish waited for its acknowledgement."""
     findings: list[str] = []
-    clock, user = asyncio.get_running_loop().time, "maintenance"
+    clock, user = asyncio.get_running_loop().time, "catalog"
     since = (await _last_seqs(rig))[LINEAGE_STREAM]
     delivered: list[_Delivered] = []
     with bus.sessions_of(_SHORT_SESSION):
@@ -1227,23 +1218,23 @@ async def _a_session_it_cannot_renew_is_opened_again(bus: Rig, rig: Client, capl
 
 
 async def _a_withdrawn_key_ends_its_users_sessions(bus: Rig, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Withdrawing maintenance's scoped key from the account (its new JWT pushed to every server) ends maintenance's session, and
-    every session the signer goes on granting it is refused by the bus, whose account no longer holds the key; the
+    """Withdrawing the maintenance worker's scoped key from the account (its new JWT pushed to every server) ends its
+    session, and every session the signer goes on granting it is refused by the bus, whose account no longer holds the key; the
     catalog's connection, signed by its own key, stays up on the same client and publishes."""
     findings: list[str] = []
-    async with _connected_as(bus, "maintenance") as withdrawn, _connected_as(bus, "catalog") as kept:
-        first, ended, granted = kept._client, _ended(caplog, "catalog"), _granted(bus, "maintenance")
-        findings += [f"the servers did not take APP without maintenance's key: {unheard}" for unheard in await bus.withdraw("maintenance")]
+    async with _connected_as(bus, "maintenance-worker") as withdrawn, _connected_as(bus, "catalog") as kept:
+        first, ended, granted = kept._client, _ended(caplog, "catalog"), _granted(bus, "maintenance-worker")
+        findings += [f"the servers did not take APP without maintenance-worker's key: {unheard}" for unheard in await bus.withdraw("maintenance-worker")]
         if not await _settles(withdrawn, up=False, within=10):
-            findings.append("a withdrawn key: maintenance's connection stayed up")
+            findings.append("a withdrawn key: maintenance-worker's connection stayed up")
         deadline = asyncio.get_running_loop().time() + 15
         while asyncio.get_running_loop().time() < deadline:
             if await _up(withdrawn):
-                findings.append("a withdrawn key: maintenance connected again")
+                findings.append("a withdrawn key: maintenance-worker connected again")
                 break
             await asyncio.sleep(0.2)
-        if _granted(bus, "maintenance") <= granted:
-            findings.append("a withdrawn key: the signer was never asked for maintenance again, so its refusal was not the bus's")
+        if _granted(bus, "maintenance-worker") <= granted:
+            findings.append("a withdrawn key: the signer was never asked for maintenance-worker again, so its refusal was not the bus's")
         if not await _up(kept) or kept._client is not first or _ended(caplog, "catalog") != ended:
             findings.append("a withdrawn key: the catalog's connection, signed by its own key, did not stay up on its client")
         try:

@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.core.rows import EventOwedRow, EventState, EventTopic
+from lakehouse.events.owed_rows import EventOwedRow, EventState, EventTopic
 
 
 __all__ = [

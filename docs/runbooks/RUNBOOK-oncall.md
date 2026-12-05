@@ -191,20 +191,21 @@ maintenance refused to plan is picked up by its table's next scheduled pass.
 
 **Symptom.** `MaintenanceLineageEventsLost` (warning):
 `maintenance_lineage_emit_failed_total` rose, by `lance.maintenance.reason`, with the worker's
-`maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log lines naming the table.
+`maintenance_event_withheld_unsigned` or `maintenance_event_unowed` log lines naming the table.
 
-**Cause.** Maintenance publishes each run report (`expire_versions`, COMPLETE or FAIL) once, signed, on the commit topic
-(owner, 2026-12-03; [ADR 0231](../adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md)).
-A report the bus does not take is lost: `unsigned` means the worker had no signing key or no canonical form for the
-report, `publish` that the bus refused it or did not answer. Nothing is resent and nothing holds a copy, because nothing
-inside the lakehouse reads these reports. The run itself happened and is recorded on `lance.audit`, and a failing pass
-keeps paging on the maintenance metrics (`MaintenanceDatasetsFailing`). The catalog's own announcements are different:
-they are rows it owes the bus ([Events owed not sent](#events-owed-not-sent)).
+**Cause.** Maintenance publishes nothing itself: it signs each run report (`expire_versions`, COMPLETE or FAIL) and each
+purge's control event and writes it as a row of `rask.events_owed`, which the catalog's relay verifies and publishes
+([ADR 0230](../adr/0230-the-catalogs-governance-records-live-in-postgres.md) §9). A report no row holds is lost:
+`unsigned` means the worker had no signing key or no canonical form for the report, `no_row` that the catalog's database
+refused the insert or did not answer it (a commit with no answer may have landed, and the relay then sends it). The run
+itself happened and is recorded on `lance.audit`, and a failing pass keeps paging on the maintenance metrics
+(`MaintenanceDatasetsFailing`). A row written and not sent is the relay's ([Events owed not sent](#events-owed-not-sent)).
 
 **Diagnose.** The worker's log lines say which reason. For `unsigned`, the worker's readiness and its signing key; for
-`publish`, the bus.
+`no_row`, the catalog's database and maintenance's grant on `rask.events_owed` (`INSERT (event_id, topic, body, state)`,
+revision 0023).
 
-**Act.** Restore the signing key or the bus. A lost report is not sent again.
+**Act.** Restore the signing key or the database. A lost report is not sent again.
 
 ## Events owed not sent
 
@@ -633,14 +634,15 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   (`lance.catalog.reason`: `publish`, `unsigned` or `derive`; `lance.catalog.staged`: whether a row of events owed holds
   it for the relay). First check: the bus, then the catalog's `lineage_publish_failed` and
   `lineage_emit_withheld_unsigned` logs; one no row holds is found by the commit reconcile.
-- `ControlEventsLost` (critical): a service could not publish control events that nothing holds (it could not sign
-  them, or the bus refused them and no row of events owed holds them). First check: the service's readiness (its
-  signing key), the bus, and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
+- `ControlEventsLost` (critical): a service lost control events that nothing holds (it could not sign them, the
+  catalog's bus refused them and no row of events owed holds them, or maintenance's row was not taken by the catalog's
+  database). First check: the service's readiness (its signing key), the bus for the catalog, the catalog's database
+  for maintenance, and the `control_emit_withheld_unsigned`, `control_publish_failed` and `control_event_unowed` logs.
 - `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait as rows of events owed.
   First check: the bus.
-- `MaintenanceLineageEventsLost` (warning): a maintenance run report did not
-  reach the bus and is lost, so the commit feed never serves it (`lance.maintenance.reason`: `unsigned` or `publish`).
-  First check: the worker's `maintenance_event_withheld_unsigned` or `maintenance_publish_failed` log, then the bus. See
+- `MaintenanceLineageEventsLost` (warning): a maintenance run report was written as no row of events owed and is lost,
+  so the commit feed never serves it (`lance.maintenance.reason`: `unsigned` or `no_row`). First check: the worker's
+  `maintenance_event_withheld_unsigned` or `maintenance_event_unowed` log, then the catalog's database. See
   [Maintenance run reports lost](#maintenance-run-reports-lost).
 - `LakehouseTimerSlow` (warning): one run of a timer's work has averaged more than half the timer's period over an hour, for 30 minutes. First check: `timer_work_duration_seconds` by timer against `timer_period_seconds`, and the service's CPU; [A timer has stopped](#a-timer-has-stopped) names the series.
 - `LakehouseTimerFailing` (warning): a timer's work has raised on every window a replica claimed, none returning, for 20 minutes. First check: the

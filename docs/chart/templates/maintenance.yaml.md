@@ -5,8 +5,8 @@ every release revision, under a 1 MiB ceiling. Each section is headed by the tem
 
 ## `{{- define "lance.maintenanceEnv" -}}`
 
-The worker's environment. Maintenance is one process under one identity (its ServiceAccount, its store role and its bus
-users), and the worker's drain (`MAINTENANCE_DRAIN_SECONDS`) is passed in from the Deployment, where the render checks
+The worker's environment. Maintenance is one process under one identity (its ServiceAccount, its store role, its
+database role and its bus user), and the worker's drain (`MAINTENANCE_DRAIN_SECONDS`) is passed in from the Deployment, where the render checks
 it against the pod's grace.
 
 ## `name: {{ include "lance.fullname" . }}-maintenance-worker`
@@ -15,9 +15,9 @@ The worker pods: `python -m maintenance.worker`, maintenance's only process, one
 queue (ADR 0198). It takes its tasks, its fired schedules, the store's change events and, under
 `maintenance.arrivalEnabled`, the commit announcements off the bus on its queue connection (bus user
 `maintenance-worker`), and serves nothing but its probes. Rendered with `maintenance.enabled`: the bus is named to the
-pod for its work queue and for the connection it publishes what a pass emits on, with the pod's projected bus token and
-the session length (`lance.busEnv`, `lance.busIdentity`). It holds no bus credential: each connection presents the
-token, and its signing key it reads from the secret store under its own login. Its schedules are NATS message schedules on its own
+pod for its work queue, with the pod's projected bus token and the session length (`lance.busEnv`, `lance.busIdentity`).
+It publishes no event: what a pass or the purge emits is a signed row owed in the catalog's database, which the
+catalog's relay publishes (ADR 0230 §9). It holds no bus credential: its connection presents the token, and its signing key it reads from the secret store under its own login. Its schedules are NATS message schedules on its own
 work queue. RollingUpdate with no pod
 unavailable: the queue holds one task per table and hands it to one worker at a time, so a surge pod shares the work and
 repeats none.
@@ -134,8 +134,10 @@ overturning it. Capped because each end is one listing PER RECORD.
 
 ## `- { name: MAINTENANCE_CONTROL_EMIT_ENABLED, value: "true" }`
 
-The purge announces each reclamation on the catalog's control topic, on the worker's own connection as the bus user
-`maintenance`, whose row is granted that topic only while this flag is on (`nats.auth.flagged`).
+The purge announces each reclamation on the catalog's control topic: the worker writes the event, signed as maintenance,
+as a row owed in `rask.events_owed`, where its role may insert an `owed` row and nothing else (revision 0023), and the
+catalog's relay verifies the signer by the role the action names before it publishes. No bus user is granted the topic
+for it.
 
 ## `{{- include "lance.objectStoreSessionEnv" (list $root "MAINTENANCE" "maintenance") | nindent 0 }}`
 

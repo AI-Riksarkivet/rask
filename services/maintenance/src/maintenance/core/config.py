@@ -333,15 +333,13 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     staged_manifest_grace_seconds: int = Field(default=600, ge=0, alias="MAINTENANCE_STAGED_MANIFEST_GRACE_SECONDS")
 
     # --- Lineage emission (opt-in, best-effort) — record a maintenance run on each dataset whose versions
-    # were reclaimed, on the bus, over this process's own connection (`lakehouse.events.bus`). Publishes on the SAME topic
-    # the catalog publishes to, so a follower of the topic finds an expiry run next to the writes. Off by default; each
-    # report is sent once, and a publish the bus did not take is counted lost and never fails a pass.
+    # were reclaimed, as a signed row owed in the catalog's database, which the catalog's relay publishes on the lineage
+    # topic beside the writes (ADR 0230 §9). Off by default; a report no row holds is counted lost and never fails a pass.
     lineage_emit_enabled: bool = Field(default=False, alias="MAINTENANCE_LINEAGE_EMIT_ENABLED")
-    # Bound each publish so a bus that does not answer can't stall a pass (best-effort → the outage is swallowed).
-    publish_timeout_seconds: float = Field(default=5.0, ge=0.1, alias="RASK_PUBLISH_TIMEOUT_SECONDS")
+    # The topic the catalog announces commits on, which the commit lane reads (`maintenance.services.arrival`).
     lineage_topic: str = Field(default="lineage.events.v1", alias="RASK_LINEAGE_TOPIC")
-    # "maintenance", the SERVICE: the namespace lands on every emitted RunEvent's job and is persisted into
-    # AGE. The job NAME, `expire_versions.<table_id>`, names the operation.
+    # "maintenance", the SERVICE: the namespace lands on every emitted RunEvent's job. The job NAME,
+    # `expire_versions.<table_id>`, names the operation.
     lineage_job_namespace: str = Field(default="maintenance", alias="MAINTENANCE_LINEAGE_JOB_NAMESPACE")
     #: The catalog's dataset namespace, every table's OpenLineage dataset namespace ([[LH-553]]): the value the catalog's
     #: `LANCE_LINEAGE_DATASET_NAMESPACE` holds, which the chart renders into both from one helper, so a pass lands on the
@@ -477,11 +475,10 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: remainder is reported (`TrashReleaseReport.capped`) and taken by a later audit.
     trash_release_max_per_tick: int = Field(default=200, ge=1, le=5000, alias="MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK")
 
-    # --- Control-plane change-events (#79). The purge is a governance mutation, so it announces itself
-    # on the SAME broadcast topic the catalog publishes to (`catalog.control.v1`). Off by default and
-    # best-effort when on: a bus outage must never fail — or half-fail — a reclamation. This service's bus
-    # user must hold the topic among its publish grants (the chart's `nats.auth.flagged`) or the bus refuses
-    # the publish, and "best-effort" means only the emitter's counter and log line would show it.
+    # --- Control-plane change-events (#79). The purge is a governance mutation, so it announces itself as a signed row
+    # owed in the catalog's database, which the catalog's relay publishes on the control topic once it has verified
+    # maintenance signed it (ADR 0230 §9). Off by default and best-effort when on: a row the database does not take must
+    # never fail, or half-fail, a reclamation, so only the emitter's counter and log line show it.
     control_emit_enabled: bool = Field(default=False, alias="MAINTENANCE_CONTROL_EMIT_ENABLED")
 
     #: THE IDENTITY THIS SERVICE SIGNS ITS LINEAGE EVENTS AS ([[LH-064]]), one variable on every signer

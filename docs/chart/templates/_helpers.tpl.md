@@ -404,8 +404,8 @@ Measured against the live cluster 2026-08-31.
 The bus as a service's process reaches it (list $root <user>): its address (`RASK_BUS_URL`), the bus user the process
 connects as (`RASK_BUS_USER`), the file its pod's bus token is projected to (`RASK_BUS_TOKEN_FILE`), the longest a
 session lives (`RASK_BUS_SESSION_SECONDS`, `nats.auth.sessionSeconds`) and, with `nats.ca.configMap`, the CA file
-(`RASK_BUS_CA_FILE`). Given for the catalog, and for maintenance's own user while the worker publishes events;
-with an empty user only the token, session and CA values are given, which is how the maintenance worker's queue
+(`RASK_BUS_CA_FILE`). Given for the catalog; maintenance publishes nothing (the catalog's relay publishes the rows it
+writes, ADR 0230 §9), so with an empty user only the token, session and CA values are given, which is how the maintenance worker's queue
 connection (`maintenance-worker`) gets its own. Each service publishes its events, and takes its deliveries, on a
 connection of its own as that user (`lakehouse.events.bus`, [[XC-199]]), presenting the pod's token (`lance.busIdentity` mounts
 it) and holding no bus credential, with replies arriving under `_INBOX_<user>`, which `nats.auth.users` grants to that
@@ -461,7 +461,7 @@ The NATS users of lance.natsTable, sorted and validated: a name becomes a secret
 ## `{{- define "lance.natsSessions" -}}`
 
 The session users of the table, as JSON {user: ServiceAccount}. The lakehouse's own users take their ServiceAccount from
-the chart (`lance.natsOwnAccounts`: `catalog`, `maintenance` and `maintenance-worker`, and `admin` for the
+the chart (`lance.natsOwnAccounts`: `catalog` and `maintenance-worker`, and `admin` for the
 stream Job), and a values row supplying `serviceAccount` for one of them is refused. A client's row is a session user when
 it names a `serviceAccount` of the release's namespace; the render refuses one that is not a name, or that is a
 ServiceAccount the lakehouse renders or `default`, since a session user's token names an identity of its own.

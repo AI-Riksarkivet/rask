@@ -68,14 +68,13 @@ _WORKERS = frozenset(
         (queue_wire.ARRIVALS_STREAM, queue_wire.ARRIVALS_CONSUMER),
     }
 )
-#: The renders whose publishers and lanes differ from the deployed overlays': the control topic's optional publisher,
-#: maintenance with no write-event lane (its worker pulls no announcement), each service with one of its publishes
-#: switched off, and a real deployment, whose store and signer are the platform's.
+#: The renders whose publishers and lanes differ from the deployed overlays': maintenance with no write-event lane (its
+#: worker pulls no announcement), the catalog with its control lane switched off, and a real deployment, whose store and
+#: signer are the platform's. Maintenance publishes on no connection of its own (ADR 0230 §9), so its emit flags change
+#: no bus user.
 _OTHER_PUBLISHERS = [
-    ("every-optional-publisher", (*DEFAULT_ARGS, "--set", "maintenance.controlEmit=true")),
     ("no-write-event-lane", (*DEFAULT_ARGS, "--set", "maintenance.arrivalEnabled=false")),
     ("no-control-lane", (*DEFAULT_ARGS, "--set", "catalog.controlEmit=false")),
-    ("maintenance-emits-nothing", (*DEFAULT_ARGS, "--set", "maintenance.lineageEmit=false")),
     ("production", chart_render.PROD_ARGS),
 ]
 
@@ -354,18 +353,18 @@ def test_every_nats_credential_a_pod_mounts_is_a_file_an_external_secret_writes_
         assert target in reloader["args"], f"the config reloader does not watch {target}, so a rotated credential never reaches the server"
 
 
-_MAINT = ("--set", "maintenance.appId=maint")
+_CAT = ("--set", "services.catalog.appId=cat")
 
 
 @pytest.mark.parametrize(
     ("sets", "refusal"),
     [
         pytest.param(
-            _MAINT, "the service maint connects to the bus as the user maint, which nats.auth.users does not declare", id="a-user-the-table-does-not-declare"
+            _CAT, "the service cat connects to the bus as the user cat, which nats.auth.users does not declare", id="a-user-the-table-does-not-declare"
         ),
         pytest.param(
-            (*_MAINT, "--set-json", 'nats.auth.users.maint={"publish":["lineage.events.v1"],"subscribe":["_INBOX.>"]}'),
-            "nats.auth.users.maint grants the service maint no inbox of its own (_INBOX_maint.>)",
+            (*_CAT, "--set-json", 'nats.auth.users.cat={"publish":["catalog.control.v1"],"subscribe":["_INBOX.>"]}'),
+            "nats.auth.users.cat grants the service cat no inbox of its own (_INBOX_cat.>)",
             id="a-user-with-only-the-shared-inbox",
         ),
         pytest.param(

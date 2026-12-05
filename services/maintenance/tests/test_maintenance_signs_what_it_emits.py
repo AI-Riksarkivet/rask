@@ -10,29 +10,33 @@ A SIGNER WITHOUT ITS KEY EMITS NOTHING and reports itself not ready, and takes n
 (`maintenance.services.queue_worker.Worker`, driven on a real broker by the queue's own lane). The signer is the worker's
 process, maintenance's only one. Every event names its table's and namespace's uuids beside the names
 (ADR 0173 §10), inside what is signed. A pass and the purge emit after the work they describe, so a signature that cannot
-be made is a withheld event and never a failed pass; maintenance stages no control event, so nothing signs one later.
+be made is a withheld event and never a failed pass.
 
-The first two claims are driven through what the worker's process starts with (`maintenance.runtime`) behind the
-fleet's own probes, so the key reaches the emitters the way it does in the cluster: the secret store, the holder, the
-emitters and their author. The secret store is answered by the suite's double, the connection to the bus is a
-recording stand-in, and the store session is exchanged at moto's STS.
+Maintenance publishes nothing: each event is an ``owed`` row of ``rask.events_owed``, written under maintenance's own
+role, which may only insert one, for the catalog's relay to verify and publish (ADR 0230 §9). The claims are driven
+through what the worker's process starts with (`maintenance.runtime`) behind the fleet's own probes, so the key reaches
+the emitters the way it does in the cluster: the secret store, the holder, the emitters and their author, and the
+catalog's database on maintenance's credential. The secret store is answered by the suite's double and the store session
+is exchanged at moto's STS.
 """
 
 import logging
-import time
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tests.app_state import app_of
-from tests.bus_double import BusDouble, session_holding
+from tests.postgres_server import PostgresDatabase
 from tests.secret_store_double import SecretStoreDouble
 
+from lakehouse.database import Database
+from lakehouse.events.cloud_events import CloudEvent
 from lakehouse.events.control_emit import emit_control
 from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.events.signing import RefusalReason, SignatureError, SigningKey, parse_published_keys, verify_control_signature, verify_signature
@@ -41,7 +45,7 @@ from lakehouse.governed.signing_key import SigningKeyHolder, signing_ready_check
 from lakehouse.process.lifecycle import mark_started
 from lakehouse.process.supervision import Supervisor
 from lakehouse.service_app.factory import build_service_app
-from maintenance.core.lineage_emit import BusMaintenanceEmitter
+from maintenance.core.lineage_emit import OwedMaintenanceEmitter
 from maintenance.services.purge import ACTOR
 
 
@@ -70,14 +74,13 @@ type Boot = Callable[[httpx.Response, httpx.Response], TestClient]
 
 
 @pytest.fixture
-def bus() -> BusDouble:
-    """The connection to the bus the worker's events are published on."""
-    return BusDouble()
-
-
-@pytest.fixture
 def boot(  # noqa: PLR0913 — the fixtures a started, signing worker stands on
-    monkeypatch: pytest.MonkeyPatch, secret_store: SecretStoreDouble, bus: BusDouble, respx_allows_unused_routes: None, moto_url: str, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    secret_store: SecretStoreDouble,
+    maintenance_worker_database: PostgresDatabase,
+    respx_allows_unused_routes: None,
+    moto_url: str,
+    tmp_path: Path,
 ) -> Iterator[Boot]:
     """Start what the worker's process stands on, with signing configured, behind the probes it serves: `boot(seed, keys)`
     answers the running client.
@@ -99,7 +102,6 @@ def boot(  # noqa: PLR0913 — the fixtures a started, signing worker stands on
     from maintenance import runtime
     from maintenance.core.config import get_settings
 
-    monkeypatch.setattr(runtime, "bus_session", session_holding(bus))
     get_settings.cache_clear()
 
     @asynccontextmanager
@@ -107,7 +109,7 @@ def boot(  # noqa: PLR0913 — the fixtures a started, signing worker stands on
         async with (
             Supervisor() as loops,
             runtime.standing(app, get_settings(), loops) as stands,
-            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets) as held,
+            runtime.collaborators(app, get_settings(), loops, secrets=stands.secrets, database=stands.database) as held,
         ):
             app.state.held = held
             mark_started(app)
@@ -159,6 +161,13 @@ def _emit(client: TestClient, kind: str) -> None:
         portal.call(lambda: lineage.emit_maintenance(table_id="acme$events", uuids=UUIDS))
 
 
+def _owed(database: PostgresDatabase) -> list[tuple[str, str, dict[str, Any]]]:
+    """Every row of events owed, in the order written: its topic, its state and the event its envelope carries."""
+    with psycopg.connect(database.url) as connection:
+        rows = connection.execute("SELECT topic, state, body FROM rask.events_owed ORDER BY seq").fetchall()
+    return [(topic, state, CloudEvent.model_validate_json(body).data) for topic, state, body in rows]
+
+
 def _signed(event: dict[str, Any], public: str) -> tuple[str, str, str, DatasetUuids] | RefusalReason:
     """Who a verifier holding the service's published key finds signed an event, whom the event names, what it says and
     the uuids it names, or why it is refused."""
@@ -174,62 +183,45 @@ def _signed(event: dict[str, Any], public: str) -> tuple[str, str, str, DatasetU
 
 
 @pytest.mark.parametrize(
-    ("kind", "signed"),
+    ("kind", "topic", "signed"),
     [
-        pytest.param("expiry", (IDENTITY, IDENTITY, "COMPLETE", UUIDS), id="an-expiry"),
-        pytest.param("failure", (IDENTITY, IDENTITY, "FAIL", UUIDS), id="a-failure"),
-        pytest.param("purge", (IDENTITY, ACTOR, "table_purged", UUIDS), id="a-trash-purge"),
+        pytest.param("expiry", "lineage", (IDENTITY, IDENTITY, "COMPLETE", UUIDS), id="an-expiry"),
+        pytest.param("failure", "lineage", (IDENTITY, IDENTITY, "FAIL", UUIDS), id="a-failure"),
+        pytest.param("purge", "control", (IDENTITY, ACTOR, "table_purged", UUIDS), id="a-trash-purge"),
     ],
 )
-def test_every_event_the_service_emits_is_authored_and_signed_as_the_service(
-    boot: Boot, bus: BusDouble, event_signer: Any, kind: str, signed: tuple[str, str, str, DatasetUuids]
+def test_every_event_the_service_emits_is_owed_authored_and_signed_as_the_service(
+    boot: Boot, maintenance_worker_database: PostgresDatabase, event_signer: Any, kind: str, topic: str, signed: tuple[str, str, str, DatasetUuids]
 ) -> None:
     pair = event_signer(IDENTITY)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}))
 
     _emit(client, kind)
 
-    assert len(bus.events) == 1, "nothing was published"
-    assert _signed(bus.events[0], pair.public) == signed
+    owed = _owed(maintenance_worker_database)
+    assert [(row_topic, state) for row_topic, state, _ in owed] == [(topic, "owed")], "no row holds the event"
+    assert _signed(owed[0][2], pair.public) == signed
 
 
 @pytest.mark.parametrize("kind", [pytest.param("failure", id="a-failure"), pytest.param("purge", id="a-trash-purge")])
-def test_a_maintenance_without_its_key_emits_nothing_and_is_not_ready(boot: Boot, bus: BusDouble, kind: str) -> None:
+def test_a_maintenance_without_its_key_emits_nothing_and_is_not_ready(boot: Boot, maintenance_worker_database: PostgresDatabase, kind: str) -> None:
     client = boot(httpx.Response(500), httpx.Response(404))
 
     _emit(client, kind)
     readiness = client.get("/readyz")
 
-    assert bus.sent == [], f"a signer without its key published {len(bus.sent)} events"
+    assert _owed(maintenance_worker_database) == [], "a signer without its key wrote an event"
     assert (readiness.status_code, sorted(readiness.json()["components"])) == (503, ["signing"])
 
 
-def test_a_worker_takes_no_task_while_the_connection_its_control_events_go_out_on_is_away(boot: Boot, bus: BusDouble, event_signer: Any) -> None:
-    """Nothing stages a control event, so one the purge emitted while the connection was away would be lost: the worker
-    waits for the connection as it waits for its key."""
-    pair = event_signer(IDENTITY)
-    client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}))
-    held = app_of(client).state.held
-    deadline = time.monotonic() + 10
-    while not held.ready() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    takes_tasks_while_up = held.ready()
-
-    bus.down = True
-
-    assert (takes_tasks_while_up, held.ready()) == (True, False)
-
-
-def test_an_emitter_refuses_a_key_for_an_identity_it_does_not_stamp_as_its_author(secret_session: SecretStore) -> None:
+def test_an_emitter_refuses_a_key_for_an_identity_it_does_not_stamp_as_its_author(secret_session: SecretStore, maintenance_database: Database) -> None:
     holder = SigningKeyHolder(secrets=secret_session, identity=IDENTITY, load_key=SigningKey.from_seed, parse_published=parse_published_keys)
 
     with pytest.raises(ValueError, match="signer that is not its event's author"):
-        BusMaintenanceEmitter(
-            BusDouble(),
-            topic="lineage.events.v1",
+        OwedMaintenanceEmitter(
+            maintenance_database,
             job_namespace="lance",
             dataset_namespace="lance-namespace://localhost/api/catalog",
-            timeout_seconds=1.0,
             author="service-someone-else",
             signing=holder,
         )

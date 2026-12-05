@@ -667,7 +667,7 @@
             "type": "object",
             "properties": {
                 "appId": {
-                    "description": "Maintenance's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), the bus user its events are published as and its OTel service.",
+                    "description": "Maintenance's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), the signing identity its events are verified as and its OTel service.",
                     "type": "string"
                 },
                 "arrivalEnabled": {
@@ -675,7 +675,7 @@
                     "type": "boolean"
                 },
                 "controlEmit": {
-                    "description": "Announce each reclamation on the catalog control topic (catalog.control.v1) over the worker's own bus connection. Off by default.",
+                    "description": "Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default.",
                     "type": "boolean"
                 },
                 "discoveryMaxDepth": {
@@ -921,54 +921,6 @@
                                             "type": "object",
                                             "properties": {
                                                 "publish": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "string"
-                                                    }
-                                                }
-                                            },
-                                            "additionalProperties": false
-                                        }
-                                    },
-                                    "additionalProperties": false
-                                },
-                                "maintenance.controlEmit": {
-                                    "type": "object",
-                                    "properties": {
-                                        "maintenance": {
-                                            "type": "object",
-                                            "properties": {
-                                                "publish": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "string"
-                                                    }
-                                                },
-                                                "subscribe": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "string"
-                                                    }
-                                                }
-                                            },
-                                            "additionalProperties": false
-                                        }
-                                    },
-                                    "additionalProperties": false
-                                },
-                                "maintenance.lineageEmit": {
-                                    "type": "object",
-                                    "properties": {
-                                        "maintenance": {
-                                            "type": "object",
-                                            "properties": {
-                                                "publish": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "string"
-                                                    }
-                                                },
-                                                "subscribe": {
                                                     "type": "array",
                                                     "items": {
                                                         "type": "string"

@@ -23,8 +23,9 @@ from catalog.core.commit_ids import CommitIds
 from catalog.core.lineage_emit import BaseLineageEmitter, LineageEmitter, NoopEmitter, ProjectResolver, UnsignedMarkerError
 from catalog.core.provenance_commits import Commit
 from catalog.services.events_owed import OwedEvent
-from catalog.services.owed_publisher import Delivery, OwedPublisher, owed_body, said
+from catalog.services.owed_publisher import Delivery, OwedPublisher, said
 from lakehouse.events.cloud_events import CloudEvent, lineage_envelope
+from lakehouse.events.owed_rows import owed_body
 from lakehouse.events.signing import CanonError, SigningKey, attach_signature, author_of
 from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailableError
 

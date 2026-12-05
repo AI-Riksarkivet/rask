@@ -6,31 +6,26 @@ Drives the async emit with stdlib ``asyncio.run`` (the project convention). Cove
 * that a pass's emit never raises, even for an emitter that predates the FAIL protocol (which dataset gets which
   event is `services/maintenance/tests/test_a_pass_emits_each_dataset_on_its_lane.py`'s), and that a pass is named
   only by the table its manifest row named,
-* the FAIL flood guard (deterministic per-dataset run id; COMPLETE keeps uuid4), the per-tick FAIL cap
-  (logged, never silent) and the concurrent (bounded) FAIL fan-out,
-* the emitter factory (no-op when off or with no bus to publish on) and the best-effort publish (a bus
-  outage must never fail a pass).
+* the per-tick FAIL cap (logged, never silent) and the concurrent (bounded) FAIL fan-out.
+
+What the emitter writes (a signed row owed per event, the FAIL flood guard's run id) is driven through maintenance's
+own tests on the catalog's database (`services/maintenance/tests/test_maintenance_signs_what_it_emits.py`,
+`services/maintenance/tests/test_a_failing_dataset_is_owed_once.py`).
 """
 
 import asyncio
 from typing import Any, cast
 
-import pytest
-
 from lakehouse.events.lineage_events import DatasetUuids
 from maintenance.core.lineage_emit import (
     EXPIRE_VERSIONS,
     UNRESOLVED,
-    BusMaintenanceEmitter,
-    NoopEmitter,
     build_maintenance_event,
     build_maintenance_fail_event,
     classify_retryable,
-    make_emitter,
 )
 from maintenance.services.expiry import DatasetResult, FailedAt
 from maintenance.services.table_pass import emit_pass_lineage
-from tests.bus_double import BusDouble
 
 
 # --------------------------------------------------------------------------- #
@@ -145,70 +140,6 @@ def test_emit_pass_lineage_never_raises_even_for_a_broken_emitter() -> None:
     results = [_named("ns$a").fail(FailedAt.MAINTAIN, RuntimeError("x"))]
     asyncio.run(emit_pass_lineage(cast(Any, _OldProtocolEmitter()), results))  # no raise
     asyncio.run(emit_pass_lineage(cast(Any, _RaisingEmitter()), results))  # no raise
-
-
-# --------------------------------------------------------------------------- #
-# emitter factory + transport behavior
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    ("enabled", "bus", "emitter_type"),
-    [
-        pytest.param(False, None, NoopEmitter, id="disabled"),
-    ],
-)
-def test_make_emitter_is_noop_when_disabled(enabled: bool, bus: BusDouble | None, emitter_type: type) -> None:
-    emitter = make_emitter(
-        enabled=enabled,
-        bus=bus,
-        topic="lineage.events.v1",
-        job_namespace="compaction",
-        dataset_namespace="lance-namespace://localhost/api/catalog",
-    )
-    assert isinstance(emitter, emitter_type)
-
-
-def test_the_emitter_publishes_on_its_configured_topic() -> None:
-    bus = BusDouble()
-    emitter = BusMaintenanceEmitter(
-        bus,
-        topic="lineage.events.v1",
-        job_namespace="compaction",
-        dataset_namespace="lance-namespace://localhost/api/catalog",
-        timeout_seconds=5.0,
-    )
-    asyncio.run(emitter.emit_maintenance(table_id="ns$a"))
-    [sent] = bus.sent
-    assert sent.topic == "lineage.events.v1"
-    payload = sent.event
-    assert payload["outputs"][0]["name"] == "ns$a"
-    assert payload["run"]["facets"]["rask_lance"]["operation"] == EXPIRE_VERSIONS
-
-
-def test_fail_run_id_is_deterministic_per_dataset_and_complete_stays_random() -> None:
-    # The flood guard (§4): every tick's FAIL for the same dataset carries the SAME run id, so a reader of the topic
-    # keys them to one run — while COMPLETE keeps uuid4
-    # (each materially-compacting tick IS a distinct run; §4 says do NOT change that).
-    bus = BusDouble()
-    emitter = BusMaintenanceEmitter(
-        bus, topic="t", job_namespace="compaction", timeout_seconds=5.0, dataset_namespace="lance-namespace://localhost/api/catalog"
-    )
-
-    async def drive() -> None:
-        await emitter.emit_maintenance_failed(table_id="ns$a", error="maintain: t1")
-        await emitter.emit_maintenance_failed(table_id="ns$a", error="maintain: t2")
-        await emitter.emit_maintenance_failed(table_id="ns$b", error="maintain: t1")
-        await emitter.emit_maintenance(table_id="ns$a")
-        await emitter.emit_maintenance(table_id="ns$a")
-
-    asyncio.run(drive())
-    run_ids = [event["run"]["runId"] for event in bus.events]
-    fail_a1, fail_a2, fail_b, complete_1, complete_2 = run_ids
-    assert fail_a1 == fail_a2  # two ticks, one dataset → ONE Run node
-    assert fail_b != fail_a1  # per-dataset, not global
-    assert complete_1 != complete_2  # COMPLETE semantics untouched (uuid4 per tick)
-    assert complete_1 not in {fail_a1, fail_b}
 
 
 def test_the_stamp_preserves_other_schema_metadata(tmp_path: Any) -> None:
