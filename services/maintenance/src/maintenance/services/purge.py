@@ -474,7 +474,7 @@ def check(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str
     remainder = (decoded_segments(location) or [])[len(decoded_segments(root) or []) :]
     if not remainder:
         return f"location {location!r} IS a store root — refusing to delete a whole bucket"
-    # Every segment, not only the last: ``s3://bkt/_policies/x`` names a file inside the policy records.
+    # Every segment, not only the last: ``s3://bkt/_file_identities/x`` names a file inside the commit records.
     if crossed := sorted(CONTROL_PREFIXES.intersection(remainder)):
         return f"location {location!r} crosses the control prefix(es) {crossed} — refusing to delete the estate's own registries"
     # After the path checks, which name a malformed record more exactly; a store root holds every live table.

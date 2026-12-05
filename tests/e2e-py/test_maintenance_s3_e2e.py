@@ -310,7 +310,9 @@ def scanned(estate: Estate, settings: MaintenanceSettings, s3: Any, passed: dict
 # --------------------------------------------------------------------------- #
 
 
-def test_a_pass_lists_the_compaction_it_does_not_run_on_object_storage(estate: Estate, settings: MaintenanceSettings, passed: dict[str, PassOutcome]) -> None:
+def test_a_pass_lists_the_compaction_it_does_not_run_on_object_storage(
+    estate: Estate, settings: MaintenanceSettings, passed: dict[str, PassOutcome], module_database: PostgresDatabase
+) -> None:
     """The anti-vacuous control. Without it every other assertion here passes on a pass that opened the table and did
     nothing — which is precisely what a silently mis-credentialled or mis-pathed pass looks like from the outside.
 
@@ -318,7 +320,7 @@ def test_a_pass_lists_the_compaction_it_does_not_run_on_object_storage(estate: E
     seconds ago is ever eligible for reclamation. Its fragments are unchanged: maintenance rewrites nothing.
     """
     (plain,) = passed[estate.plain_uri].results
-    record = seeding.read_due(settings.resolved_control_root, settings.storage_options(), estate.uuids[estate.plain_uri])
+    record = seeding.read_due(module_database.url, estate.uuids[estate.plain_uri])
     assert (plain.error, plain.due) == (None, "due"), f"three appends should have been listed for compaction, got {plain.model_dump()}"
     assert record is not None and record.compaction is not None and record.compaction.fragments == 3, record
     assert len(lance.dataset(estate.plain_uri, storage_options=settings.storage_options().in_clear()).get_fragments()) == 3, "the pass rewrote the table"

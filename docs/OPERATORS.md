@@ -591,8 +591,10 @@ the rows it owes the bus, which it writes, marks sent or refused and prunes; fro
 INSERT` on `rask.provenance` (one row an announced commit, never changed), `SELECT, INSERT, UPDATE` on
 `rask.provenance_links` (never deleted) and `rask.provenance_tables` (ADR 0231); from revision `0009` it holds `SELECT,
 INSERT` on `rask.provenance_declared`, one row a pair of tables a door declared before a commit, never deleted. Revision `0010` adds no grant: it indexes `rask.provenance` by table and the time each row was recorded, which the commit reconcile reads a table's recent commits by. Maintenance's role holds `USAGE`, `SELECT`
-on `rask.alembic_version` and `SELECT` on `rask.maintenance_policies`, and changes nothing; it holds no grant on
-`rask.events_owed`. A door that announces a change made in OpenFGA or the object store writes its events
+on `rask.alembic_version` and `SELECT` on the rows it judges a table by (the policies, the table rows, the
+registries, the trash), and writes only its own: from revision `0022` `SELECT, INSERT, UPDATE, DELETE` on
+`rask.maintenance_due` and `rask.cadence_stamps`, each row deleted with its table's, of which the catalog's role reads
+the due list for its door and writes neither. It holds no grant on `rask.events_owed`. A door that announces a change made in OpenFGA or the object store writes its events
 `intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
 lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). The
 catalog reads nothing under the control root's `_announcement_intents/`. An image that filed announcements there,

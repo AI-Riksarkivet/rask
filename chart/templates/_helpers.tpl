@@ -809,9 +809,9 @@ buckets include every warehouse bucket the catalog creates at runtime, which no 
 buckets as the estate's reads already are. */ -}}
 {{- define "lance.objectStorePolicy.maintenance" -}}
 {{- $control := .Values.objectStore.bucket -}}
-{{- $own := list (printf "arn:aws:s3:::%s/_maintenance_due/*" $control) (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) (printf "arn:aws:s3:::%s/_policies/state/*" $control) -}}
+{{- $own := list (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) -}}
 {{- $judged := list -}}
-{{- range (list "_policies" "_file_identities" "_maintenance_due" "_maintenance_files") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
+{{- range (list "_file_identities" "_maintenance_files") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
 {{- toJson (list
   (dict "Sid" "ListAccountForReconcileDriftReport" "Effect" "Allow" "Action" (list "s3:ListAllMyBuckets") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ListEveryBucketItSweeps" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation") "Resource" (list "arn:aws:s3:::*"))
@@ -823,7 +823,7 @@ buckets as the estate's reads already are. */ -}}
 
 {{- define "lance.objectStorePolicy.backup-control-root" -}}
 {{- $control := .Values.objectStore.bucket -}}
-{{- $records := list "_policies" "_maintenance_due" "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" -}}
+{{- $records := list "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" -}}
 {{- $dest := splitList "/" (trimSuffix "/" (trimPrefix "s3://" (.Values.backups.controlRoot.dest | default (printf "s3://%s/_backups/control" $control)))) | compact -}}
 {{- $destBucket := first $dest -}}{{- $destPrefix := join "/" (rest $dest) -}}
 {{- $listed := list -}}{{- $read := list -}}

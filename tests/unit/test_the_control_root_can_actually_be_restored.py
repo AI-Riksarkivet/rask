@@ -57,9 +57,9 @@ ROOT = f"s3://{BUCKET}"
 SEED: Final = frozendict(
     {
         "_trash/": b"",
-        "_policies/state/": b"",
+        "_maintenance_files/": b"",
         "_trash/table/acme-wh$raw$events.json": b'{"expires_at": "2026-10-01"}',
-        "_policies/state/acme.json": b'{"retention_days": 30}',
+        "_maintenance_files/acme.json": b'{"files": []}',
         # [[LH-279]] The catalog's base record: without it every table declaring a recorded foreign base is
         # refused by the vend and read doors, and a restored clone source loses its protection.
         "_file_identities/0123456789abcdef01234567.json": b'{"table_uuid": "acme", "files": []}',
@@ -71,7 +71,7 @@ SEED: Final = frozendict(
 
 
 #: A record the fixture writes by a multipart upload, not by a single put.
-STREAMED = "_policies/state/streamed.json"
+STREAMED = "_maintenance_files/streamed.json"
 
 
 class _ConditionalCopies:

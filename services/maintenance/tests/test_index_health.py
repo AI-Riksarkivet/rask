@@ -14,7 +14,9 @@ import numpy as np
 import pyarrow as pa
 import pytest
 from pydantic import SecretStr
+from tests.postgres_server import PostgresDatabase
 
+from lakehouse.database import Database
 from lakehouse.records.maintenance_due import IndexDue
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
@@ -71,21 +73,23 @@ def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge
     ]
 
 
-def test_an_index_whose_describe_fails_decides_nothing_and_its_due_record_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_index_whose_describe_fails_decides_nothing_and_its_due_record_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
+) -> None:
     """A describe the store did not answer says nothing about the index: the table's due record keeps it, and the pass
     reads it again, where reading the failure as "no index due" deleted the record."""
     uri = _indexed(tmp_path)
     lance.write_dataset(pa.table({"id": pa.array(range(200, 260), pa.int64())}), uri, mode="append")
-    control = f"file://{tmp_path / 'control'}"
-    settings = MaintenanceSettings(s3_bucket="lance-catalog", s3_secret_access_key=SecretStr("unit"), control_root=control)
+    settings = MaintenanceSettings(s3_bucket="lance-catalog", s3_secret_access_key=SecretStr("unit"), control_root=f"file://{tmp_path / 'control'}")
     question = DueQuestion(table="db$t", uuid="5c1f9e3a-7b2d-4e6f-8a0c-1d3b5e7f9a2c", location=uri, compact_enabled=False)
-    assert refresh_due(question, settings, now=datetime.now(UTC)) == "due"
+    seeding.put_table(catalog_database.url, question.uuid, name=question.table, location=uri)
+    assert refresh_due(question, settings, database=maintenance_database, now=datetime.now(UTC)) == "due"
 
     def unanswered(_ds: lance.LanceDataset) -> list[object]:
         raise OSError("the store did not answer")
 
     monkeypatch.setattr(lance.LanceDataset, "describe_indices", unanswered)
-    verdict = refresh_due(question, settings, now=datetime.now(UTC))
+    verdict = refresh_due(question, settings, database=maintenance_database, now=datetime.now(UTC))
 
-    kept = seeding.read_due(control, StorageOptions(), question.uuid)
+    kept = seeding.read_due(catalog_database.url, question.uuid)
     assert (verdict, kept.indices if kept is not None else None) == ("failed", [IndexDue(name="id_btree", index_type="BTree", unindexed_rows=60, segments=1)])

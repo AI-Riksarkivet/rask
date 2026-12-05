@@ -17,15 +17,13 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from lakehouse.database import SCHEMA
-from lakehouse.records import maintenance_due, maintenance_policies
+from lakehouse.records import maintenance_policies
 from lakehouse.records.base_registry import RecordedBase
 from lakehouse.records.clone_sources import location_digest
 from lakehouse.records.maintenance_due import DueRecord
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
-from lakehouse.records.record_store import put_record
 from lakehouse.records.table_rows import TableRow, claimed_path
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseRow, warehouse_record
-from lakehouse.storage.options import StorageOptions
 
 
 #: Every column of a project's row, with what a seed that names none of it holds.
@@ -178,13 +176,27 @@ def read_policy(database_url: str, kind: str, key: str) -> maintenance_policies.
     return None if row is None else maintenance_policies.policy_record(maintenance_policies.PolicyRow(**row))
 
 
-def put_cadence_stamp(
-    control_root: str, storage_options: StorageOptions, record: dict[str, Any] | maintenance_policies.PolicyRecord, *, table_uuid: str, uri: str, at: str
-) -> None:
-    """Hold ``at`` as the cadence stamp of the dataset ``uri`` under the policy ``record``, whatever ``at`` spells: a
-    stamp maintenance's own writer would refuse to write."""
-    stamp = maintenance_policies.CadenceStamp.under(policy(record), datetime.now(UTC)).model_dump(mode="json")
-    put_record(control_root, storage_options, maintenance_policies.cadence_key(table_uuid, uri), record={**stamp, "last_maintained_at": at})
+def put_cadence_stamp(database_url: str, record: dict[str, Any] | maintenance_policies.PolicyRecord, *, table_uuid: str, uri: str, at: datetime) -> None:
+    """Hold ``at`` as the cadence stamp of the dataset ``uri`` of the table ``table_uuid`` under the policy ``record``,
+    the row the catalog's database at ``database_url`` keeps for it, replacing any."""
+    held = policy(record)
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.cadence_stamps (object_uuid, dataset, policy, maintained_at) VALUES (%s, %s, %s, %s)"  # noqa: S608 — the schema is a constant
+            " ON CONFLICT (object_uuid, dataset) DO UPDATE SET policy = excluded.policy, maintained_at = excluded.maintained_at",
+            (table_uuid, uri, f"{held.kind}:{held.key}", at),
+        )
+
+
+def read_cadence_stamp(database_url: str, *, table_uuid: str, uri: str) -> tuple[str, datetime] | None:
+    """The policy and the time of the cadence stamp the catalog's database at ``database_url`` keeps for the dataset
+    ``uri`` of the table ``table_uuid``, or ``None``."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            f"SELECT policy, maintained_at FROM {SCHEMA}.cadence_stamps WHERE object_uuid = %s AND dataset = %s",  # noqa: S608 — the schema is a constant
+            (table_uuid, uri),
+        ).fetchone()
+    return None if row is None else (row[0], row[1])
 
 
 def put_trash(database_url: str, object_uuid: str, *, name: str, kind: Literal["table", "namespace"] = "table", **columns: Any) -> None:  # noqa: ANN401 — a column's value
@@ -512,10 +524,21 @@ def erasure_obligation(database_url: str, obligation_id: str) -> dict[str, Any] 
         return cursor.execute(f"SELECT * FROM {SCHEMA}.erasure_obligations WHERE id = %s", (obligation_id,)).fetchone()  # noqa: S608 — the schema is a constant
 
 
-def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> DueRecord | None:
-    """The due record maintenance holds for the table ``table_uuid``, or ``None``."""
-    name = maintenance_due.due_key(table_uuid).rsplit("/", 1)[-1]
-    return maintenance_due.read_due_named(control_root, storage_options, name)
+def put_due(database_url: str, record: DueRecord) -> None:
+    """Hold ``record`` as its table's due row in the catalog's database at ``database_url``, replacing any."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.maintenance_due (object_uuid, due) VALUES (%s, %s)"  # noqa: S608 — the schema is a constant
+            " ON CONFLICT (object_uuid) DO UPDATE SET due = excluded.due",
+            (record.uuid, Jsonb(record.model_dump(mode="json"))),
+        )
+
+
+def read_due(database_url: str, table_uuid: str) -> DueRecord | None:
+    """The due record the catalog's database at ``database_url`` keeps for the table ``table_uuid``, or ``None``."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(f"SELECT due FROM {SCHEMA}.maintenance_due WHERE object_uuid = %s", (table_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
+    return None if row is None else DueRecord.model_validate(row[0])
 
 
 def take_away(database_url: str) -> None:

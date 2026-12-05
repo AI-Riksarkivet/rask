@@ -1,12 +1,10 @@
-"""#50 maintenance policies — the sweep's policy resolution and cadence, and the protection proof.
+"""#50 maintenance policies — the sweep's policy resolution, and the protection proof.
 
-The cadence stamps round-trip against a local filesystem root (``fs_and_base`` falls back to the local FS).
 The tag-protection test is real Lance, not a mock: it pins the load-bearing claim that a tag-pinned
 version survives any retention policy (``cleanup_old_versions`` exempts tagged versions), because the
 whole feature is unsafe if that ever regresses.
 """
 
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,15 +13,11 @@ import pyarrow as pa
 import pytest
 
 from lakehouse.records import maintenance_policies as mp
-from lakehouse.storage.options import StorageOptions
-from maintenance.core.config import MaintenanceSettings
 from maintenance.services.expiry import ExpiryPolicy, ExpiryTarget, expire_versions
-from maintenance.services.plan import cadence_skip
 from tests import seeding
 
 
 TABLE_UUID = "0b1e5c1a-0000-4000-8000-000000000001"
-_STAMPED = datetime(2026, 7, 16, tzinfo=UTC)
 
 
 def _policy(kind: str = "table", id_: str = "db$t", uuid: str = TABLE_UUID, **fields: Any) -> mp.PolicyRecord:
@@ -41,23 +35,6 @@ def _project_policy(id_: str = "acme", buckets: list[str] | None = None, **field
             **fields,
         }
     )
-
-
-def test_a_stamp_paces_only_its_dataset_under_the_policy_that_took_it(tmp_path: Path) -> None:
-    # CONTRACT (audit 2026-07-16): a per-policy stamp let the first dataset in discovery order starve every sibling, so
-    # each dataset (a branch is one of its own under its table's uuid) keeps its own; and a stamp taken under another
-    # policy paces nothing, since the policy that governs now has not maintained it ([[LH-562]]).
-    root = str(tmp_path)
-    record = _policy(kind="namespace", id_="cleaned", uuid="ns-cleaned", compact_interval_hours=6)
-    main, branch = f"s3://bkt/{TABLE_UUID}", f"s3://bkt/{TABLE_UUID}/tree/work"
-    mp.write_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=main, at=_STAMPED)
-    replaced = _policy(compact_interval_hours=6)
-    read = [
-        mp.read_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=main),
-        mp.read_state(root, StorageOptions(), record, table_uuid=TABLE_UUID, uri=branch),
-        mp.read_state(root, StorageOptions(), replaced, table_uuid=TABLE_UUID, uri=main),
-    ]
-    assert read == [_STAMPED, None, None]
 
 
 def test_resolve_precedence_table_over_namespace_over_none() -> None:
@@ -127,34 +104,6 @@ def test_resolve_matches_a_table_by_its_uuid_never_by_its_name() -> None:
     assert mp.resolve_policy(records, "s3://bkt/t-new", table_uuid="t-new", namespace_uuids=["ns-db1"]) is None
     hit = mp.resolve_policy(records, "s3://bkt/t-old", table_uuid="t-old", namespace_uuids=["ns-elsewhere"])
     assert hit is not None and hit.settings.retention_days == 1
-
-
-def _settings(tmp_path: Path) -> MaintenanceSettings:
-    return MaintenanceSettings.model_validate(
-        {
-            "s3_endpoint": "",
-            "s3_access_key_id": "x",
-            "s3_secret_access_key": "x",
-            "policy_root": str(tmp_path),
-            # The control root too: a unit test that reaches for the shipped default bucket is the defect.
-            "control_root": str(tmp_path),
-        }
-    )
-
-
-def test_the_cadence_skips_inside_the_interval(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    now = datetime.now(UTC)
-    uri = "s3://bkt/u1_db$t"
-
-    cadenced = _policy(compact_interval_hours=6)
-    # No stamp yet → maintain (an absent/lost stamp must never silence maintenance).
-    assert cadence_skip(cadenced, settings=settings, table_uuid=TABLE_UUID, uri=uri, now=now) is None
-    # Fresh stamp → skip; stale stamp → maintain.
-    mp.write_state(str(tmp_path), StorageOptions(), cadenced, table_uuid=TABLE_UUID, uri=uri, at=now - timedelta(hours=1))
-    assert cadence_skip(cadenced, settings=settings, table_uuid=TABLE_UUID, uri=uri, now=now) == "policy_interval"
-    mp.write_state(str(tmp_path), StorageOptions(), cadenced, table_uuid=TABLE_UUID, uri=uri, at=now - timedelta(hours=7))
-    assert cadence_skip(cadenced, settings=settings, table_uuid=TABLE_UUID, uri=uri, now=now) is None
 
 
 def test_tag_pinned_version_survives_any_retention_policy(tmp_path: Path) -> None:

@@ -1,55 +1,55 @@
 """Which tables need compacting or reindexing: maintenance's decision, a bring-your-own job's work list (ADR 0162).
 
-Maintenance decides and does not rewrite (ADR 0155, ADR 0156 C4 and C6). Each table's pass writes, on the control root,
-the table's record when a compaction or an index optimize is due on it, keyed by the table's uuid and carrying the counts
-that made it due, the policy record that won and the jobs that do the work, and deletes it once the table is no longer
-due. The catalog lists them on ``GET /management/v1/maintenance/due`` to the callers that may maintain each table.
+Maintenance decides and does not rewrite (ADR 0155, ADR 0156 C4 and C6). Each table's pass writes the table's row of
+``rask.maintenance_due`` when a compaction or an index optimize is due on it, keyed by the table's uuid and carrying the
+counts that made it due, the policy record that won and the jobs that do the work, and deletes it once the table is no
+longer due. The row is a child of the table's row in ``rask.governed_objects``, so the table's ending deletes it. The
+catalog lists the rows on ``GET /management/v1/maintenance/due`` to the callers that may maintain each table.
 
 A job is Lance's own (its maintenance skill, pinned in ``skills-lock.json``,
 ``references/operations.md``): ``{table, operation, options}``, one of ``compact`` and ``optimize_indices`` with only
 the options the work needs, and the jobs are listed in the order they run. No record carries a ``cleanup``: version
 reclamation is maintenance's own expiry, under the table's retention policy.
 
-Written by maintenance alone, so a reader ignores a field a newer writer added. Every function is blocking IO.
+Written by maintenance alone, under its own role (ADR 0230 §9), so a reader ignores a field a newer writer added.
 """
 
 import logging
+import uuid as uuids
+from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import Column, ForeignKey, Uuid, delete, literal
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlmodel import Field as RowField
+from sqlmodel import SQLModel, col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import delete_record, get_record, put_record, record_key
-from lakehouse.storage import stored_objects
-
-
-if TYPE_CHECKING:
-    from lakehouse.storage.options import StorageOptions
+from lakehouse.database import SCHEMA
+from lakehouse.records.governed_objects import standing, written_while_it_stands
 
 
 __all__ = [
-    "DUE_PREFIX",
     "LEFT_BEHIND_BY_COMPACTION",
     "CompactJob",
     "CompactOptions",
     "CompactionDue",
     "DueRecord",
+    "DueRow",
     "IndexDue",
     "MaintenanceJob",
     "OptimizeIndicesJob",
     "OptimizeIndicesOptions",
     "delete_due",
-    "due_key",
-    "due_record_names",
-    "read_due_named",
-    "write_due",
+    "due_tables",
+    "put_due",
+    "read_due",
 ]
 
 
 log = logging.getLogger(__name__)
-
-DUE_PREFIX: Final = control_prefixes.MAINTENANCE_DUE
 
 
 class CompactionDue(BaseModel):
@@ -154,14 +154,17 @@ class DueRecord(BaseModel):
     evaluated_at: datetime
 
 
-def due_key(table_uuid: str) -> str:
-    """The key the due record of the table ``table_uuid`` is stored under on the control root."""
-    return record_key(DUE_PREFIX, "table", table_uuid)
+class DueRow(SQLModel, table=True):
+    """A table's due work, shaped as revision 0022 creates it."""
+
+    __tablename__ = "maintenance_due"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    object_uuid: uuids.UUID = RowField(sa_column=Column(Uuid, ForeignKey(f"{SCHEMA}.governed_objects.object_uuid", ondelete="CASCADE"), primary_key=True))
+    due: dict[str, Any] = RowField(sa_column=Column(JSONB, nullable=False))
 
 
-def _parsed(raw: dict[str, Any] | None) -> DueRecord | None:
-    if raw is None:
-        return None
+def _parsed(raw: dict[str, Any]) -> DueRecord | None:
     try:
         return DueRecord.model_validate(raw)
     except ValidationError:
@@ -169,27 +172,31 @@ def _parsed(raw: dict[str, Any] | None) -> DueRecord | None:
         return None
 
 
-def write_due(control_root: str, storage_options: StorageOptions, record: DueRecord) -> None:
-    """Write ``record`` as its table's due record, over whatever the table's last pass wrote."""
-    put_record(control_root, storage_options, due_key(record.uuid), record=record.model_dump(mode="json"))
+async def put_due(session: AsyncSession, record: DueRecord) -> bool:
+    """Write ``record`` as its table's due row, over whatever the table's last pass wrote; ``False`` when the table has
+    no row any more, whose ending a write must not outlive, and nothing is written."""
+    table_uuid = uuids.UUID(record.uuid)
+    due = record.model_dump(mode="json")
+    rows = select(literal(table_uuid, Uuid), literal(due, JSONB)).where(standing(table_uuid))
+    statement = insert(DueRow).from_select(["object_uuid", "due"], rows)
+    upsert = statement.on_conflict_do_update(index_elements=["object_uuid"], set_={"due": statement.excluded.due}).returning(col(DueRow.object_uuid))
+    return await written_while_it_stands(session, upsert)
 
 
-def delete_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> bool:
-    """Remove the due record of the table ``table_uuid``; ``False`` when it held none."""
-    return delete_record(control_root, storage_options, due_key(table_uuid))
+async def delete_due(session: AsyncSession, table_uuid: str) -> bool:
+    """Remove the due row of the table ``table_uuid``; ``False`` when it held none."""
+    deleted = await session.exec(delete(DueRow).where(col(DueRow.object_uuid) == uuids.UUID(table_uuid)).returning(col(DueRow.object_uuid)))
+    return deleted.first() is not None
 
 
-def due_record_names(control_root: str, storage_options: StorageOptions) -> frozenset[str]:
-    """The file name of every due record held now, reading none of them: what a pass may judge at its end."""
-    listed = stored_objects.list_under(f"{control_root.rstrip('/')}/{DUE_PREFIX}", storage_options)
-    names = (stored.path.rsplit("/", 1)[-1] for stored in listed)
-    return frozenset(name for name in names if _is_a_record(name))
+async def due_tables(session: AsyncSession) -> list[str]:
+    """The uuid of every table holding a due row, in the order of the rows' keys, reading none of the records."""
+    held = await session.exec(select(col(DueRow.object_uuid)).order_by(col(DueRow.object_uuid)))
+    return [str(table_uuid) for table_uuid in held.all()]
 
 
-def read_due_named(control_root: str, storage_options: StorageOptions, name: str) -> DueRecord | None:
-    """The due record held under the file name ``name`` (one :func:`due_record_names` listed), or ``None``."""
-    return _parsed(get_record(control_root, storage_options, f"{DUE_PREFIX}/{name}", event="maintenance_due"))
-
-
-def _is_a_record(name: str) -> bool:
-    return name.startswith("table-") and name.endswith(".json")
+async def read_due(session: AsyncSession, table_uuids: Sequence[str]) -> dict[str, DueRecord]:
+    """The due record of each of ``table_uuids`` that holds a readable one, by its table's uuid."""
+    held = await session.exec(select(DueRow).where(col(DueRow.object_uuid).in_([uuids.UUID(each) for each in table_uuids])))
+    records = {str(row.object_uuid): _parsed(row.due) for row in held.all()}
+    return {table_uuid: record for table_uuid, record in records.items() if record is not None}

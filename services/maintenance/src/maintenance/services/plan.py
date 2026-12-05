@@ -8,16 +8,21 @@ global defaults. A dataset's tier is not read here: it is a namespace property t
 
 import logging
 from datetime import datetime, timedelta
+from functools import partial
+from typing import TYPE_CHECKING
 
+from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel
 
 from lakehouse.records import maintenance_policies
 from lakehouse.records.maintenance_policies import PolicyRecord
-from lakehouse.storage.credential import StoreCredentialUnavailableError
-from maintenance.core.config import MaintenanceStore
 from maintenance.services.due import DueQuestion
 from maintenance.services.expiry import ExpiryPolicy
 from maintenance.services.naming import PolicyOwners
+
+
+if TYPE_CHECKING:
+    from lakehouse.database import Database
 
 
 log = logging.getLogger(__name__)
@@ -112,23 +117,23 @@ def resolve_plan(uri: str, *, context: PlanContext, owners: PolicyOwners) -> Dat
     return plan_from_policy(policy, older_than=context.older_than)
 
 
-def last_maintained(policy: PolicyRecord, *, settings: MaintenanceStore, table_uuid: str, uri: str) -> datetime | None:
-    """When a pass last maintained this dataset under ``policy``, or ``None`` when none did or the store cannot say.
+def last_maintained(policy: PolicyRecord, *, database: Database, table_uuid: str, uri: str) -> datetime | None:
+    """When a pass last maintained this dataset under ``policy``, or ``None`` when none did or the database cannot say.
 
-    A stamp the store fails to give maintains, never the other way, or a lost stamp would silence maintenance for
-    ever; it is logged, so a persistently broken state prefix is visible.
+    A stamp the database fails to give maintains, never the other way, or a lost stamp would silence maintenance for
+    as long as it was lost; it is logged.
     """
     try:
-        return maintenance_policies.read_state(settings.resolved_policy_root, settings.storage_options(), policy, table_uuid=table_uuid, uri=uri)
-    except (OSError, StoreCredentialUnavailableError) as exc:
-        log.warning("compaction_policy_state_unreadable", extra={"policy": policy.id, "uri": uri, "error": str(exc)})
+        return database.read_blocking(partial(maintenance_policies.last_stamp, record=policy, table_uuid=table_uuid, uri=uri))
+    except LanceNamespaceError as exc:
+        log.warning("compaction_policy_state_unreadable", extra={"policy": policy.id, "uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return None
 
 
-def cadence_skip(policy: PolicyRecord, *, settings: MaintenanceStore, table_uuid: str, uri: str, now: datetime) -> str | None:
+def cadence_skip(policy: PolicyRecord, *, database: Database, table_uuid: str, uri: str, now: datetime) -> str | None:
     """``policy_interval`` while the policy's ``compact_interval_hours`` has not elapsed since this dataset's stamp."""
     interval = policy.settings.compact_interval_hours
     if interval is None:
         return None
-    stamped = last_maintained(policy, settings=settings, table_uuid=table_uuid, uri=uri)
+    stamped = last_maintained(policy, database=database, table_uuid=table_uuid, uri=uri)
     return "policy_interval" if stamped is not None and now - stamped < timedelta(hours=interval) else None

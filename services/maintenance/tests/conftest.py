@@ -67,7 +67,7 @@ def maintain_one(
     carries a uuid as every catalog door gives one: its row in the catalog's database records it (the door's own, where a
     door made the table), and each namespace above it has its
     own in its ``__manifest`` row, since maintenance refuses a table whose policy owners it cannot identify ([[LH-523]]).
-    A named dataset's due record lands under a control root in ``tmp_path``, where a pass would write it to the catalog's.
+    A named dataset's due row and cadence stamp land in the catalog's database, as a pass writes them.
     """
 
     def _maintain(uri: str, settings: MaintenanceSettings, *, plan: DatasetPlan | None = None, table_id: str = "db$t") -> DatasetResult:

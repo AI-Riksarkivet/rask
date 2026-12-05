@@ -156,7 +156,6 @@ class _Estate:
                 "s3_access_key_id": "test",
                 "s3_secret_access_key": "test",
                 "s3_bucket": self.bucket,
-                "policy_root": self.root,
                 "control_root": self.root,
                 "LANCE_EXTERNAL_BLOB_BASES": {self.models: ["lance_catalog"]},
                 **extra,

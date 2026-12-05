@@ -655,11 +655,11 @@ export interface paths {
          * List Due Maintenance
          * @description The tables a compaction or an index optimize is due on, listed to a caller holding ``can_maintain`` on each: what
          *     made each due and the policy record that governed it. A record names its table as the table is named now, which a
-         *     rename since its pass changed; one whose table is gone is listed to nobody, and its next pass clears it.
+         *     rename since its pass changed; one whose table is in the trash is listed to nobody.
          *
-         *     Paged in the order of the records' keys, each keyed by its table's uuid: the door lists the keys and reads, names and
-         *     judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]), so a walk a page at a time reads
-         *     each record a few times at most, where reading every record for every page grew with the square of the list.
+         *     Paged in the order of the tables' uuids, each record a row of ``rask.maintenance_due``: the door lists the uuids and
+         *     reads, names and judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]): a batch costs
+         *     one read of its records and one of its tables' rows, however long the list.
          */
         get: operations["list_due_maintenance_management_v1_maintenance_due_get"];
         put?: never;

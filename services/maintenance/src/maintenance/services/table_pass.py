@@ -413,7 +413,7 @@ def _plan_for(uri: str, named: NamedDataset, *, readings: PassReadings, settings
     """The dataset's plan, with the policy cadence applied."""
     plan = resolve_plan(uri, context=readings.context, owners=named.owners)
     if plan.policy is not None and (
-        skipped := cadence_skip(plan.policy, settings=settings, table_uuid=named.owners.table_uuid, uri=uri, now=readings.context.now)
+        skipped := cadence_skip(plan.policy, database=readings.database, table_uuid=named.owners.table_uuid, uri=uri, now=readings.context.now)
     ):
         plan.skipped = skipped
     return plan
@@ -442,7 +442,7 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
     if result.trashed is not None:
         # Dropped since the pass read the trash: a trashed table gets no pass, so it leaves the due list and earns no
         # cadence stamp, as a table the trash keeps when its pass starts (:func:`run_table_pass`).
-        delete_due(settings.resolved_control_root, settings.storage_options(), named.owners.table_uuid)
+        _forget_due(readings.database, named.owners.table_uuid)
         result.due = "clear"
         _record_dataset_metrics(result)
         _record_dataset_outcome(result, subject=settings.catalog_service_identity)
@@ -450,12 +450,12 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
     if readings.table_ids.of(uri) is not None:
         after = DatasetOpener(uri, settings.storage_options())
         question = plan.due_question(table=named.table, uuid=named.owners.table_uuid, location=uri)
-        result.due = refresh_due(question, settings, now=readings.context.now, opened=after)
+        result.due = refresh_due(question, settings, database=readings.database, now=readings.context.now, opened=after)
         _check_committed_files(result, named, settings=settings, opened=after, vends=readings.vends)
         _report_unrecorded_bases(uri, settings=settings, database=readings.database, opened=after)
     else:
         result.due = "unnamed"
-    _finish(result, named=named, plan=plan, now=readings.context.now, settings=settings)
+    _finish(result, named=named, plan=plan, readings=readings, settings=settings)
     return result
 
 
@@ -567,13 +567,13 @@ def _skipped(uri: str, plan: DatasetPlan, named: NamedDataset, *, readings: Pass
     return skipped
 
 
-def _finish(result: DatasetResult, *, named: NamedDataset, plan: DatasetPlan, now: datetime, settings: MaintenanceSettings) -> None:
-    _stamp_cadence(result, table_uuid=named.owners.table_uuid, plan=plan, settings=settings, now=now)
+def _finish(result: DatasetResult, *, named: NamedDataset, plan: DatasetPlan, readings: PassReadings, settings: MaintenanceSettings) -> None:
+    _stamp_cadence(result, table_uuid=named.owners.table_uuid, plan=plan, database=readings.database, now=readings.context.now)
     _record_dataset_metrics(result)
     _record_dataset_outcome(result, subject=settings.catalog_service_identity)
 
 
-def _stamp_cadence(result: DatasetResult, *, table_uuid: str, plan: DatasetPlan, settings: MaintenanceStore, now: datetime) -> None:
+def _stamp_cadence(result: DatasetResult, *, table_uuid: str, plan: DatasetPlan, database: Database, now: datetime) -> None:
     """Record this dataset's ``last_maintained_at`` — only after a pass that could actually DO something.
 
     A refusal carries ``error=None``, so without ``refused is None`` a dataset no pass can ever maintain would read as a
@@ -585,7 +585,7 @@ def _stamp_cadence(result: DatasetResult, *, table_uuid: str, plan: DatasetPlan,
     if policy.settings.compact_interval_hours is None:
         return
     try:
-        maintenance_policies.write_state(settings.resolved_policy_root, settings.storage_options(), policy, table_uuid=table_uuid, uri=result.uri, at=now)
+        database.write_blocking(partial(maintenance_policies.stamp, record=policy, table_uuid=table_uuid, uri=result.uri, at=now))
     except Exception as exc:  # noqa: BLE001 — a lost stamp re-paces one dataset; it must not fail the pass
         log.warning("compaction_policy_stamp_failed", extra={"policy": policy.id, "uri": result.uri, "error": str(exc)})
 
@@ -798,20 +798,28 @@ def _datasets_of(location: str, settings: MaintenanceStore) -> list[str] | None:
     return [location, *(f"{location.rstrip('/')}/{BRANCH_CONTAINER}/{name}" for name in branches)]
 
 
+def _forget_due(database: Database, table_uuid: str) -> None:
+    """Take the table ``table_uuid`` off the due list. Never raises: a row the database kept is taken off by the table's
+    next pass, or ended with the table's row."""
+    try:
+        database.write_blocking(partial(delete_due, table_uuid=table_uuid))
+    except LanceNamespaceError as exc:
+        log.warning("maintenance_due_not_cleared", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
+
+
 def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> PassOutcome:
     """One table's pass: the table and each branch, then when it next needs one. Never raises for one dataset's failure,
     which its result carries; a catalog database that does not answer whether the task's table still stands decides
     nothing, and the pass is held a retry out."""
     now = now or datetime.now(UTC)
-    options = settings.storage_options()
     try:
         held = row_at(database, task.location)
     except LanceNamespaceError as exc:
         log.warning("maintenance_table_row_unread", extra={"uuid": task.uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
     if held is None:
+        # No row holds the table, and its due row and stamps ended with the row it had.
         log.info("maintenance_task_table_gone", extra={"uuid": task.uuid, "location": task.location})
-        delete_due(settings.resolved_control_root, options, task.uuid)
         return PassOutcome(ended="gone")
     if held.uuid != task.uuid:
         # The location is another table's, so the task named a table by a place it is not at: nothing says the table it
@@ -820,7 +828,7 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
         return PassOutcome(ended="gone")
     if held.dropped:
         log.info("maintenance_task_table_trashed", extra={"uuid": task.uuid, "table": held.name})
-        delete_due(settings.resolved_control_root, options, task.uuid)
+        _forget_due(database, task.uuid)
         return PassOutcome(ended="trashed")
     if (governed := governs(task.location, warehouse=held.segments[0], settings=settings, database=database)) is not True:
         if governed is None:
@@ -913,7 +921,7 @@ def _dataset_due_at(result: DatasetResult, readings: PassReadings, *, settings: 
     earliest = min(due, default=None)
     if earliest is None or plan.policy is None or (interval := plan.policy.settings.compact_interval_hours) is None:
         return earliest
-    stamped = last_maintained(plan.policy, settings=settings, table_uuid=named.owners.table_uuid, uri=result.uri)
+    stamped = last_maintained(plan.policy, database=readings.database, table_uuid=named.owners.table_uuid, uri=result.uri)
     return max(earliest, stamped + timedelta(hours=interval)) if stamped is not None else earliest
 
 

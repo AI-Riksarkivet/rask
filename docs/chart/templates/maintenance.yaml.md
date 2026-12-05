@@ -150,9 +150,9 @@ THE SESSION READS HISTORY, NEVER DATA, AND WRITES ONLY ITS OWN RECORDS ([[LH-575
 (`lance.objectStorePolicy`, component `maintenance`, rendered into `<release>-object-store-identities`; each grant in
 `_helpers.tpl.md`) allows `ListAllMyBuckets`; list, `GetBucketLocation` and `GetBucketNotification` on every bucket;
 get on each table's manifests, refs and transactions, each root's `__manifest/` index and the control records it judges
-by, and on no data, deletion, index or backup file; and put and delete only on `<control bucket>/_maintenance_due/*`,
-`<control bucket>/_maintenance_files/*` (its copy of the commit records it has read, which no erasure or hold reads),
-and `<control bucket>/_policies/state/*`. Owner, 2026-11-03: a compromised
+by, and on no data, deletion, index or backup file; and put and delete only on `<control bucket>/_maintenance_files/*` (its copy of the commit records it has read, which
+no erasure or hold reads); its due list and cadence stamps are rows of the catalog's database it writes as
+`rask_maintenance`. Owner, 2026-11-03: a compromised
 maintenance pod must not be able to defeat an erasure or a hold. Every other write is the catalog's, or signed by a
 catalog vend:
 

@@ -429,7 +429,7 @@ def test_a_control_prefix_location_is_refused(maintenance_database: Database, ca
     estate.put_record("evil_manifest", location=f"{estate.data_root}/__manifest")
     estate.put_record("evil_nested", location=f"{estate.data_root}/_file_identities/some-record.json")
     # [[LH-279]] The catalog's base records: purging one would un-sanction a recorded clone source.
-    estate.put_record("evil_policies", location=f"{estate.data_root}/_policies")
+    estate.put_record("evil_identities", location=f"{estate.data_root}/_file_identities")
     estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Ffile_identities/another-record.json")
     estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_file_identities")
 
@@ -437,8 +437,8 @@ def test_a_control_prefix_location_is_refused(maintenance_database: Database, ca
 
     assert out.purged == []
     reasons = {r.id: r.reason for r in out.refused}
-    assert sorted(reasons) == ["evil_dotdot", "evil_encoded", "evil_manifest", "evil_nested", "evil_policies"]
-    assert all("control prefix" in reasons[record] for record in ("evil_encoded", "evil_manifest", "evil_nested", "evil_policies")), reasons
+    assert sorted(reasons) == ["evil_dotdot", "evil_encoded", "evil_identities", "evil_manifest", "evil_nested"]
+    assert all("control prefix" in reasons[record] for record in ("evil_encoded", "evil_manifest", "evil_nested", "evil_identities")), reasons
     assert "names no single place" in reasons["evil_dotdot"], reasons["evil_dotdot"]
     assert _fingerprint(estate.data) == before
 

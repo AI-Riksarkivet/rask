@@ -41,7 +41,7 @@ from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import base_registry, maintenance_policies
+from lakehouse.records import base_registry
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import dataset_root_probe, lance_storage_options
@@ -186,7 +186,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     policy = seeding.read_policy(catalog_database.url, "table", policy_uuid)
     assert policy is not None, "precondition: the drop kept the policy for an undrop"
     # The cadence stamp a pass took while the table stood ([[LH-562]]).
-    maintenance_policies.write_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location, at=datetime.now(UTC))
+    seeding.put_cadence_stamp(catalog_database.url, policy, table_uuid=policy_uuid, uri=location, at=datetime.now(UTC))
     now = datetime.now(UTC)
     aged, released = now - timedelta(days=29), now - timedelta(days=28)
     seeding.put_trash(catalog_database.url, str(dropped["object_uuid"]), name=table, dropped_at=aged - timedelta(days=7), deadline=aged, released_at=released)
@@ -205,7 +205,6 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
             "s3_access_key_id": "test",
             "s3_secret_access_key": "test",
             "s3_bucket": estate.bucket,
-            "policy_root": estate.root,
             "control_root": estate.root,
             "trash_purge_enabled": True,
             "catalog_url": CATALOG_URL,
@@ -223,8 +222,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     assert estate.reads(table) == (3, 3), "the purge reached the table created since under the name"
     assert {key: size for key, size in estate.objects().items() if not key.startswith("spelled/")} == standing
     assert seeding.read_policy(catalog_database.url, "table", policy_uuid) is None, "the policy outlived the table it governed"
-    stamped = maintenance_policies.read_state(estate.root, estate.key, policy, table_uuid=policy_uuid, uri=location)
-    assert stamped is None, "the table's maintenance stamp outlived it"
+    assert seeding.read_cadence_stamp(catalog_database.url, table_uuid=policy_uuid, uri=location) is None, "the table's maintenance stamp outlived it"
     assert base_registry.read_base_record(maintenance_database, location) is None, "the table's base record outlived its bytes"
 
 

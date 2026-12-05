@@ -129,11 +129,12 @@ def maintenance() -> dict:
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "base/_versions/data/0-a.lance", False, id="reads-no-data-file-under-a-directory-named-for-history"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_indices/u/page_lookup.lance", False, id="reads-no-index-file"),
         pytest.param("s3:GetObject", CONTROL_BUCKET, "_backups/pg/openfga.dump", False, id="reads-no-backup"),
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_due/table-x.json", True, id="writes-its-due-records"),
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/state/u/cadence-x.json", True, id="writes-its-cadence-stamps"),
+        pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_files/table-x.json", True, id="writes-its-own-records"),
+        # Its due list and cadence stamps are rows of the catalog's database (ADR 0230), so the store keeps none of them.
+        pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_due/table-x.json", False, id="writes-no-due-record"),
+        pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/state/x/cadence-y.json", False, id="writes-no-cadence-stamp"),
         pytest.param("s3:DeleteObject", RUNTIME_BUCKET, "medallion/_versions/1.manifest", False, id="deletes-no-version"),
         pytest.param("s3:PutObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", False, id="writes-no-ref"),
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/table-x.json", False, id="writes-no-policy"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_history_fences/table-x.json", False, id="holds-no-fence"),
     ],
 )

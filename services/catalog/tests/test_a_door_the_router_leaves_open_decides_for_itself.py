@@ -37,12 +37,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from catalog.api.authz import route_guard
 from catalog.api.dependencies import get_fga_client
 from catalog.api.security import authenticate
-from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, DueRecord
+from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.governed_catalog import ROWS
@@ -293,11 +292,10 @@ def estate(request: pytest.FixtureRequest) -> Any:
     (its bucket, its row and its row in its bucket's catalog) and its project edge, and maintenance's due record.
     """
     catalog = request.getfixturevalue("governed_catalog")
+    database_url = request.getfixturevalue("catalog_database").url
     client, alice = catalog.client, catalog.bearer("alice")
     catalog.store.write((catalog.person("alice"), "admin", "estate:rask"))
     _ok(client.post("/management/v1/projects", json={"id": PROJECT}, headers=alice))
-    settings = get_settings()
-    root, so, now = settings.registry_root, settings.storage_options(), datetime.now(UTC)
     catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
     catalog.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"))
     for namespace in (NAMESPACE, SIDE):
@@ -309,7 +307,7 @@ def estate(request: pytest.FixtureRequest) -> Any:
     described = _ok(client.post(f"/v1/table/{TABLE}/describe", json={}, headers=alice)).json()
     uuid, location = described["properties"][UUID_PROPERTY], described["location"]
     compaction = CompactionDue(fragments=4, candidate_fragments=4, tasks=1)
-    maintenance_due.write_due(root, so, DueRecord(table=TABLE, uuid=uuid, location=location, version=1, compaction=compaction, evaluated_at=now))
+    seeding.put_due(database_url, DueRecord(table=TABLE, uuid=uuid, location=location, version=1, compaction=compaction, evaluated_at=datetime.now(UTC)))
     return catalog
 
 

@@ -29,7 +29,7 @@ Every function is BLOCKING IO; callers threadpool it.
 import logging
 from typing import Final
 
-from lakehouse.records import commit_records, commit_turns, file_identities, history_fences, maintenance_policies
+from lakehouse.records import commit_records, commit_turns, file_identities, history_fences
 from lakehouse.records.record_store import delete_record, record_key
 from lakehouse.storage.options import StorageOptions
 
@@ -55,8 +55,7 @@ def end_object_records(control_root: str, storage_options: StorageOptions, kind:
     """Delete every record the object ``uuid`` names holds, and return the prefixes of the records that existed.
 
     A table also holds one record per stock commit whose author the catalog recorded (:mod:`commit_records`), one per
-    commit that added a file (:mod:`file_identities`) and maintenance's stamps (:func:`maintenance_policies.end_table_state`),
-    each under a directory of its uuid, which go with the rest.
+    commit that added a file (:mod:`file_identities`), each under a directory of its uuid, which go with the rest.
     """
     ended: list[str] = []
     for prefix in OBJECT_RECORD_PREFIXES:
@@ -66,8 +65,6 @@ def end_object_records(control_root: str, storage_options: StorageOptions, kind:
         ended.append(commit_records.AUTHORS_PREFIX)
     if kind == "table" and file_identities.end(control_root, storage_options, uuid):
         ended.append(file_identities.PREFIX)
-    if kind == "table" and maintenance_policies.end_table_state(control_root, storage_options, uuid):
-        ended.append(maintenance_policies.STATE_PREFIX)
     return ended
 
 

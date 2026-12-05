@@ -39,7 +39,6 @@ from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids, dataset_uuids
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.supervision import Supervisor
-from lakehouse.records.maintenance_due import DueRecord, write_due
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
@@ -169,10 +168,6 @@ def _vends_for(asked: list[str], options: dict[str, str]) -> respx.MockRouter:
     return router
 
 
-def _due(table: str, table_uuid: str) -> DueRecord:
-    return DueRecord(table=table, uuid=table_uuid, location=f"{ROOT}/{table_uuid}", version=1, evaluated_at=datetime.now(UTC))
-
-
 class _RecordingQueue:
     """The schedule a pass ends with, with `TaskQueue`'s signatures, recorded; the check it holds is another test's."""
 
@@ -187,7 +182,7 @@ class _RecordingQueue:
 
 
 def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and_holds_its_next(
-    estate: StorageOptions, maintenance: TestClient, bus: BusDouble, maintenance_database: Database
+    estate: StorageOptions, maintenance: TestClient, bus: BusDouble, maintenance_database: Database, postgres_database: PostgresDatabase
 ) -> None:
     before = lance.dataset(URI, storage_options=estate.in_clear())
     fragments = [fragment.fragment_id for fragment in before.get_fragments()]
@@ -214,7 +209,7 @@ def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and
     assert (after.version, [fragment.fragment_id for fragment in after.get_fragments()]) == (before.version, fragments), "the pass rewrote the table"
     assert [version["version"] for version in after.versions()] == [before.version - 1, before.version]
     assert asked == [TABLE], f"the vend door was asked about {asked}"
-    record = seeding.read_due(ROOT, estate, LOCATION)
+    record = seeding.read_due(postgres_database.url, LOCATION)
     assert record is not None, f"no due record for {TABLE}"
     assert (record.table, record.uuid, record.location, record.version, record.policy) == (TABLE, LOCATION, URI, before.version, TABLE)
     assert record.compaction is not None and record.compaction.model_dump() == {
@@ -258,9 +253,7 @@ def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(
     assert outcome.next_due is not None and before + recheck <= outcome.next_due <= datetime.now(UTC) + recheck
 
 
-def test_a_table_no_row_holds_gets_no_pass_and_its_due_record_goes(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
-    write_due(ROOT, estate, _due(f"{WAREHOUSE}$db$dropped", DROPPED_UUID))
-
+def test_a_table_no_row_holds_gets_no_pass(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
     outcome = run_table_pass(TableTask(uuid=DROPPED_UUID, location=f"{ROOT}/{DROPPED_UUID}"), get_settings(), database=maintenance_database)
 
-    assert (outcome.ended, outcome.next_due, seeding.read_due(ROOT, estate, DROPPED_UUID)) == ("gone", None, None)
+    assert (outcome.ended, outcome.next_due, outcome.results) == ("gone", None, [])

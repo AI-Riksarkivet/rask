@@ -41,7 +41,7 @@ from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities, maintenance_policies
+from lakehouse.records import file_identities
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -157,7 +157,6 @@ class _Estate:
                 "s3_access_key_id": "test",
                 "s3_secret_access_key": "test",
                 "s3_bucket": self.bucket,
-                "policy_root": f"s3://{self.bucket}",
                 "control_root": f"s3://{self.bucket}",
                 "catalog_url": CATALOG_URL,
                 **extra,
@@ -376,7 +375,7 @@ def _a_cadence_that_skips_the_pass(estate: _Estate, location: str) -> None:
     policy: dict[str, object] = {"kind": "table", "id": _TABLE, "uuid": estate.table_uuid(), "compact_enabled": True, "compact_interval_hours": 24}
     seeding.put_policy(estate.database.url, policy)
     stamped = datetime.now(UTC) - timedelta(minutes=1)
-    maintenance_policies.write_state(f"s3://{estate.bucket}", estate.key, seeding.policy(policy), table_uuid=estate.table_uuid(), uri=location, at=stamped)
+    seeding.put_cadence_stamp(estate.database.url, policy, table_uuid=estate.table_uuid(), uri=location, at=stamped)
 
 
 @pytest.mark.parametrize(

@@ -4,8 +4,8 @@ Read-only over the dataset. A compaction is due when the winning policy leaves i
 compaction gate (:func:`lakehouse.lancekit.features.describe_compaction_unsupported_flags`, fed the three base
 readings exactly as a rewrite would be judged), and Lance's own planner has a task under the policy's fragment size.
 An index optimize is due when the policy leaves it enabled and an index has unindexed rows, too many segments, or more
-than one segment before a compaction (:mod:`maintenance.services.index_health`). Due on either writes the record; due
-on neither deletes it.
+than one segment before a compaction (:mod:`maintenance.services.index_health`). Due on either writes the record, the
+table's row of ``rask.maintenance_due``; due on neither deletes it.
 
 THE RECORD LISTS LANCE'S OWN JOBS IN THE ORDER LANCE NEEDS (Lance's own maintenance skill,
 ``references/operations.md``): the due indices' ``optimize_indices`` first, since a compaction merges only fragments the
@@ -22,7 +22,8 @@ evaluated. A dataset no manifest row names — unregistered, trashed, dropped �
 import logging
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import lance
 from lance.optimize import Compaction, CompactionOptions
@@ -42,7 +43,7 @@ from lakehouse.records.maintenance_due import (
     OptimizeIndicesJob,
     OptimizeIndicesOptions,
     delete_due,
-    write_due,
+    put_due,
 )
 from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceStore, shared_lance_session
@@ -50,6 +51,10 @@ from maintenance.services.expiry import DueVerdict
 from maintenance.services.index_health import optimize_due, segments_to_merge, user_indices
 from maintenance.services.naming import TableIds, manifest_uuid
 from maintenance.services.purge import manifest_rows, manifest_rows_named, table_location
+
+
+if TYPE_CHECKING:
+    from lakehouse.database import Database
 
 
 log = logging.getLogger(__name__)
@@ -171,15 +176,24 @@ def evaluate_due(
     )
 
 
-def refresh_due(question: DueQuestion, settings: MaintenanceStore, *, now: datetime, opened: Callable[[], lance.LanceDataset] | None = None) -> DueVerdict:
-    """Evaluate one table and write or delete its due record. Never raises: a failure leaves the record as it was."""
-    options = settings.storage_options()
+def refresh_due(
+    question: DueQuestion,
+    settings: MaintenanceStore,
+    *,
+    database: Database,
+    now: datetime,
+    opened: Callable[[], lance.LanceDataset] | None = None,
+) -> DueVerdict:
+    """Evaluate one table and write or delete its due row. Never raises: a failure leaves the row as it was. A table whose
+    row in ``rask.governed_objects`` ended during the evaluation is written no due row, and is clear."""
     try:
-        record = evaluate_due(question, options, now=now, opened=opened)
+        record = evaluate_due(question, settings.storage_options(), now=now, opened=opened)
         if record is None:
-            delete_due(settings.resolved_control_root, options, question.uuid)
+            database.write_blocking(partial(delete_due, table_uuid=question.uuid))
             return "clear"
-        write_due(settings.resolved_control_root, options, record)
+        if not database.write_blocking(partial(put_due, record=record)):
+            log.info("maintenance_due_table_ended", extra={"table": question.table, "uuid": question.uuid})
+            return "clear"
     except Exception as exc:  # noqa: BLE001 — one table's evaluation must not cost the tick
         log.warning("maintenance_due_evaluation_failed", extra={"table": question.table, "uri": question.location, "error": f"{type(exc).__name__}: {exc}"})
         return "failed"

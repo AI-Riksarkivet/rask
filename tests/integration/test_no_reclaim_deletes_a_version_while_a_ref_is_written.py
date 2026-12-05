@@ -31,7 +31,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import history_fences, maintenance_due, maintenance_policies
+from lakehouse.records import history_fences, maintenance_due
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage import conditional_records
 from lakehouse.storage.credential import S3KeyPair
@@ -86,7 +86,6 @@ class _Estate:
                 "s3_access_key_id": "test",
                 "s3_secret_access_key": "test",
                 "s3_bucket": self.root.removeprefix("s3://"),
-                "policy_root": self.root,
                 "control_root": self.root,
                 "min_versions_to_expire": 1,
                 "catalog_url": CATALOG_URL,
@@ -204,7 +203,7 @@ def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: 
     versions = estate.versions()
     policy: dict[str, object] = {"kind": "table", "id": TABLE, "uuid": estate.table_uuid, "compact_enabled": True, "compact_interval_hours": 24}
     stale = maintenance_due.DueRecord(table=TABLE, uuid=estate.table_uuid, location=estate.location, version=1, evaluated_at=datetime.now(UTC))
-    maintenance_due.write_due(estate.root, estate.key, stale)
+    seeding.put_due(catalog_database.url, stale)
     described = described_by(estate.client)
 
     def _vended_then_dropped(table: str) -> str:
@@ -215,5 +214,5 @@ def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: 
     result = estate.swept([policy], location_of=_vended_then_dropped)
 
     assert (result.trashed, result.error, result.old_versions_removed, estate.versions()) == (estate.table_uuid, None, 0, versions)
-    stamped = maintenance_policies.read_state(estate.root, estate.key, seeding.policy(policy), table_uuid=estate.table_uuid, uri=estate.location)
-    assert (seeding.read_due(estate.root, estate.key, estate.table_uuid), stamped) == (None, None)
+    stamped = seeding.read_cadence_stamp(catalog_database.url, table_uuid=estate.table_uuid, uri=estate.location)
+    assert (seeding.read_due(catalog_database.url, estate.table_uuid), stamped) == (None, None)

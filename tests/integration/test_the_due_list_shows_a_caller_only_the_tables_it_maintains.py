@@ -1,24 +1,28 @@
 """`GET /management/v1/maintenance/due` lists a table's due record only to a caller holding `can_maintain` on it (ADR 0162).
 
-The records are maintenance's, written by the sweep on the control root, and each names a table and how many datasets
-resolve their files through it. The door is the catalog's. Who is shown what is judged against the catalog as deployed, a
+The records are maintenance's, each a row of ``rask.maintenance_due`` its table's pass writes, naming the table and what
+made it due. The door is the catalog's. Who is shown what is judged against the catalog as deployed, a
 loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's own where alice maintains the tables
 named. How many records a walk reads is counted with an in-memory store that allows exactly the grants named.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import Settings, get_settings
+from lakehouse.database import SCHEMA
 from lakehouse.records import maintenance_due
-from lakehouse.records.maintenance_due import DUE_PREFIX, CompactionDue, DueRecord, write_due
-from lakehouse.storage.options import StorageOptions
+from lakehouse.records.maintenance_due import CompactionDue, DueRecord
 from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import governed_settings
@@ -46,22 +50,24 @@ def _recorded(settings: Settings, table: str, tmp_path: Path, database_url: str)
     table_uuid, location = str(uuid4()), f"{tmp_path}/{uuid4()}"
     seeding.put_table(database_url, table_uuid, name=table, location=location)
     record = DueRecord(table=table, uuid=table_uuid, location=location, version=6, compaction=DUE, evaluated_at=datetime.now(UTC))
-    write_due(settings.registry_root, settings.storage_options(), record)
+    seeding.put_due(database_url, record)
     return record
 
 
 def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path, catalog_database: PostgresDatabase) -> None:
     settings = get_settings()
     mine, _theirs, gone = (_recorded(settings, table, tmp_path, catalog_database.url) for table in ("acme$mine", "acme$theirs", "acme$gone"))
-    # `acme$gone` was dropped and `acme$mine` is a name a table holds now ([[LH-523]]): the record's table is gone, so it
-    # names no table and is shown to no one, whatever its name or its uuid could be granted. alice still holds a grant on
-    # the gone table's uuid, as one a purge has not yet revoked would be.
-    seeding.end_trash(catalog_database.url, gone.uuid)
-    write_due(settings.registry_root, settings.storage_options(), gone.model_copy(update={"table": "acme$mine"}))
+    # `acme$gone` was dropped and `acme$mine` is a name a table holds now ([[LH-523]]): the record's table is in the
+    # trash, so it names no table and is shown to no one, whatever its name or its uuid could be granted. alice still
+    # holds a grant on the dropped table's uuid, as one a purge has not yet revoked would be.
+    seeding.put_trash(catalog_database.url, gone.uuid, name=gone.table, location=gone.location)
+    seeding.put_due(catalog_database.url, gone.model_copy(update={"table": "acme$mine"}))
     governed_catalog.store.write(*((governed_catalog.person("alice"), "maintainer", f"table:{record.uuid}") for record in (mine, gone)))
-    # One object under the prefix that is no record at all: it is left out, and the list is still answered to everyone.
-    (Path(settings.registry_root) / DUE_PREFIX / f"table-{uuid4()}.json").write_text("not json")
-    (Path(settings.registry_root) / DUE_PREFIX / f"table-{uuid4()}.json").write_bytes(b"\xff\xfe")
+    # A row holding no record a reader can take: it is left out, and the list is still answered to everyone.
+    unread = _recorded(settings, "acme$unread", tmp_path, catalog_database.url)
+    with psycopg.connect(catalog_database.url, autocommit=True) as connection:
+        connection.execute(f"UPDATE {SCHEMA}.maintenance_due SET due = %s WHERE object_uuid = %s", (Jsonb({"not": "a record"}), unread.uuid))  # noqa: S608 — the schema is a constant
+    governed_catalog.store.write((governed_catalog.person("alice"), "maintainer", f"table:{unread.uuid}"))
 
     listed = governed_catalog.client.get("/management/v1/maintenance/due", headers=governed_catalog.bearer("alice"))
 
@@ -72,7 +78,7 @@ def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: Govern
 def test_a_walk_a_page_at_a_time_reads_each_record_a_bounded_number_of_times(
     real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """[[LH-562]]: the door pages on the records' keys and reads, names and judges records only as a page fills, so
+    """[[LH-562]]: the door pages on the tables' uuids and reads, names and judges records only as a page fills, so
     walking the list a page at a time reads each record fewer than twice here, where reading every record for every
     page read the list once per page."""
     client = real_ns_client
@@ -81,13 +87,13 @@ def test_a_walk_a_page_at_a_time_reads_each_record_a_bounded_number_of_times(
     grants.grant("alice", *(("can_maintain", f"table:{record.uuid}") for record in records[1:]))
     act_as(client, "alice")
     read: list[str] = []
-    reads_one = maintenance_due.read_due_named
+    reads = maintenance_due.read_due
 
-    def _reads_one(control_root: str, options: StorageOptions, name: str) -> DueRecord | None:
-        read.append(name)
-        return reads_one(control_root, options, name)
+    async def _reads(session: AsyncSession, table_uuids: Sequence[str]) -> dict[str, DueRecord]:
+        read.extend(table_uuids)
+        return await reads(session, table_uuids)
 
-    monkeypatch.setattr(maintenance_due, "read_due_named", _reads_one)
+    monkeypatch.setattr(maintenance_due, "read_due", _reads)
 
     walked: list[str] = []
     token: str | None = None

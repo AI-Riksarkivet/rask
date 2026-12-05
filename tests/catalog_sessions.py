@@ -15,22 +15,30 @@ from catalog.core.config import DATABASE_APPLICATION_NAME
 from tests.postgres_server import PostgresDatabase
 
 
-def until_waiting_on_a_lock(database: PostgresDatabase, count: int, *, unless: Callable[[], bool] = lambda: False, event: str | None = None) -> None:
-    """Return once ``count`` of the catalog's sessions on ``database`` wait on a lock (of the kind ``event`` names, the
-    ``wait_event`` of ``pg_stat_activity``: ``relation``, ``advisory``; any kind where none), or as soon as ``unless``
-    holds (a request that would wait has its answer instead), or fail after 20 s."""
+def until_waiting_on_a_lock(
+    database: PostgresDatabase,
+    count: int,
+    *,
+    unless: Callable[[], bool] = lambda: False,
+    event: str | None = None,
+    application: str = DATABASE_APPLICATION_NAME,
+) -> None:
+    """Return once ``count`` of the catalog's sessions on ``database`` (or those reporting ``application``, another
+    service's pool) wait on a lock (of the kind ``event`` names, the ``wait_event`` of ``pg_stat_activity``: ``relation``,
+    ``advisory``; any kind where none), or as soon as ``unless`` holds (a request that would wait has its answer instead),
+    or fail after 20 s."""
     deadline = time.monotonic() + 20
     with psycopg.connect(database.url, autocommit=True) as watcher:
         while time.monotonic() < deadline:
             row = watcher.execute(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = %s"
                 " AND wait_event_type = 'Lock' AND (%s::text IS NULL OR wait_event = %s)",
-                (DATABASE_APPLICATION_NAME, event, event),
+                (application, event, event),
             ).fetchone()
             if (row is not None and row[0] == count) or unless():
                 return
             time.sleep(0.05)
-    pytest.fail(f"{count} of the catalog's sessions never waited on the held lock together")
+    pytest.fail(f"{count} of the {application} sessions never waited on the held lock together")
 
 
 def end_open_transactions(database: PostgresDatabase) -> int:

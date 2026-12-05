@@ -37,7 +37,7 @@ def test_the_pass_line_reports_every_reading(
     """A pass whose line carries a subset of the readings cannot answer the row's comparison."""
     control = tmp_path / "control"
     control.mkdir()
-    settings = MaintenanceSettings(MAINTENANCE_CONTROL_ROOT=str(control), MAINTENANCE_POLICY_ROOT=str(control))
+    settings = MaintenanceSettings(MAINTENANCE_CONTROL_ROOT=str(control))
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(pa.table({"n": pa.array([1, 2], pa.int64())}), uri)
     uuid = str(uuid4())

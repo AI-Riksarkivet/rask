@@ -98,7 +98,6 @@ class _Reclaim(BaseModel):
                 "s3_secret_access_key": self.parent[1],
                 "s3_bucket": self.control,
                 "control_root": f"s3://{self.control}",
-                "policy_root": f"s3://{self.control}",
                 "trash_purge_enabled": True,
                 "catalog_url": CATALOG,
             }
@@ -149,7 +148,7 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
     for key in (
         record_key("_history_fences", "table", table_uuid),
         f"_file_identities/{table_uuid}/txn.json",
-        f"_policies/state/{table_uuid}/cadence-x.json",
+        f"_maintenance_files/{table_uuid}/txn.json",
         record_key("_history_fences", "table", other_uuid),
     ):
         put_record(control_root, own, key, record={"kept": "until the reclaim"})

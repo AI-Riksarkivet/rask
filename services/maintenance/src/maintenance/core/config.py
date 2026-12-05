@@ -52,10 +52,6 @@ class MaintenanceStore(StoreIdentitySettings):
     # rest): its own reads and records sign with sessions its token is exchanged for, and a rewrite signs with its table's
     # vend alone (`services/credentials.py`).
     s3_bucket: str = Field(default="lance-catalog", alias="MAINTENANCE_S3_BUCKET")
-    # Where maintenance's cadence stamps live (`<root>/_policies/state/`), which the catalog ends with their table.
-    # Defaults to the primary bucket, which matches the catalog's LANCE_REST_ROOT default — override only when the
-    # catalog's control root is moved.
-    policy_root: str = Field(default="", alias="MAINTENANCE_POLICY_ROOT")
     # ADDITIONAL buckets to sweep, comma-separated (audit 2026-07-14). The sweep discovered exactly ONE
     # bucket, so every #3-A per-warehouse bucket and #3-B multi-base data bucket was INVISIBLE to GC: their
     # tables accumulated superseded manifest versions and small fragments FOREVER. A storage leak introduced
@@ -125,12 +121,6 @@ class MaintenanceStore(StoreIdentitySettings):
     #: ``warehouse:<id>``): its id is the first segment of every name on the estate's own root, which has no registry
     #: record ([[LH-593]]). A table under it is maintained when its bucket is a configured one.
     estate_warehouse_object: str = Field(default="warehouse:lance_catalog", validation_alias="RASK_FGA_DEFAULT_WAREHOUSE_OBJECT")
-
-    @property
-    def resolved_policy_root(self) -> str:
-        """The root maintenance's cadence stamps live under — `MAINTENANCE_POLICY_ROOT` or the primary bucket. The policies
-        themselves are rows of the catalog's database."""
-        return self.policy_root or f"s3://{self.s3_bucket}"
 
     @property
     def external_blob_base_list(self) -> list[str]:

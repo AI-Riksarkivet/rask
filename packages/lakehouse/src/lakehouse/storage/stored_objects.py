@@ -3,7 +3,7 @@
 On S3 the object client lists and deletes by key (``DeleteObjects``, a thousand keys a request, or one ``DeleteObject``
 after a ``HeadObject``), because pyarrow's ``delete_file`` and ``delete_dir`` write a directory marker into the parent
 (pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), a put maintenance's own policy allows only under its own
-prefixes (``_maintenance_due/``, ``_maintenance_files/``, ``_policies/state/``), so the marker is refused anywhere else
+prefix (``_maintenance_files/``), so the marker is refused anywhere else
 ([[LH-535]]). A local root is listed and deleted through pyarrow's filesystem.
 """
 

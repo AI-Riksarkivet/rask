@@ -252,11 +252,9 @@ ignore_imports =
     lakehouse.records.governed_objects -> lakehouse.database
     lakehouse.records.history_fences -> lakehouse.storage.conditional_records
     lakehouse.records.history_fences -> lakehouse.storage.options
-    lakehouse.records.maintenance_due -> lakehouse.storage.options
-    lakehouse.records.maintenance_due -> lakehouse.storage.stored_objects
+    lakehouse.records.maintenance_due -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.storage.options
-    lakehouse.records.maintenance_policies -> lakehouse.storage.stored_objects
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri
     lakehouse.records.object_records -> lakehouse.storage.options
     lakehouse.records.project_records -> lakehouse.database

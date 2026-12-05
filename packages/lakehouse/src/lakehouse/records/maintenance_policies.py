@@ -21,53 +21,45 @@ reads a setting through :class:`PolicySettings`, the door's types, so ``"false"`
 Fields: ``retention_days`` / ``retain_versions`` (old-version cleanup overrides — Lance itself exempts tag-pinned versions
 from cleanup, so every tagged version survives any policy), ``compact_enabled`` (opt a dataset out of maintenance
 entirely), ``compact_interval_hours`` (cadence — maintenance skips the dataset until the interval has elapsed since its last
-maintenance; maintenance records that stamp under ``_policies/state/<table uuid>/`` on the control root, which the table's
-ending ends). The stamps' IO is blocking; callers threadpool it.
+maintenance; maintenance records that stamp as a row of ``rask.cadence_stamps`` under its own role, which the table's
+ending deletes).
 """
 
 import logging
+import uuid as uuids
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Column, DateTime, Text, and_, any_, func, literal, or_
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy import Column, DateTime, ForeignKey, Text, Uuid, and_, any_, func, literal, or_
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlmodel import Field as RowField
 from sqlmodel import SQLModel, col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import SCHEMA
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import put_record, read_record, record_key
+from lakehouse.records.governed_objects import standing, written_while_it_stands
 from lakehouse.records.warehouse_records import WarehouseRow
-from lakehouse.storage import stored_objects
-from lakehouse.storage.options import StorageOptions, on_s3
+from lakehouse.storage.options import on_s3
 from lakehouse.storage.uri import split_s3_uri
 
 
 __all__ = [
-    "PREFIX",
-    "STATE_PREFIX",
-    "CadenceStamp",
+    "CadenceStampRow",
     "PolicyKind",
     "PolicyRecord",
     "PolicyRow",
     "PolicySettings",
-    "cadence_key",
-    "end_table_state",
     "governing_policy",
+    "last_stamp",
     "policy_record",
-    "read_state",
     "resolve_policy",
-    "write_state",
+    "stamp",
 ]
 
 
 log = logging.getLogger(__name__)
-
-#: The control-root prefix maintenance's cadence stamps live under (:data:`STATE_PREFIX`).
-PREFIX: Final = control_prefixes.POLICIES
 
 
 #: What a policy governs: one table, a namespace and every table under it, or a project's buckets.
@@ -246,73 +238,50 @@ def _project_policy(policies: list[PolicyRecord], uri: str) -> PolicyRecord | No
     return hits[0] if hits else None
 
 
-#: Maintenance's and the event lane's stamps, one directory per table uuid ([[LH-562]]), so a table's ending ends them all
-#: (:func:`end_table_state`, at the control root, which is the policy root the stamps are written at, as the policy
-#: records the catalog writes there already require) and none outlives the table it paced. A table registered later at
-#: the same location holds another uuid and starts unstamped.
-STATE_PREFIX: Final = f"{PREFIX}/state"
+class CadenceStampRow(SQLModel, table=True):
+    """When a pass last maintained one dataset of a table, and the policy it ran under; shaped as revision 0022 creates it.
 
+    A child of the table's row in ``rask.governed_objects``, so the table's ending deletes its stamps and a table registered
+    later at the same location, which holds another uuid, starts unstamped. Per DATASET: a branch is a dataset of its own
+    under its table's uuid, and a shared stamp would let one ref's pass starve the others until the interval elapsed.
+    """
 
-def _table_state(table_uuid: str) -> str:
-    return f"{STATE_PREFIX}/{table_uuid}"
+    __tablename__ = "cadence_stamps"
+    __table_args__ = ({"schema": SCHEMA},)
 
-
-def cadence_key(table_uuid: str, uri: str) -> str:
-    """The key of the cadence stamp of the dataset ``uri`` of the table ``table_uuid``."""
-    # Per DATASET: a branch is a dataset of its own under its table's uuid, and a shared stamp would let one ref's pass
-    # starve the others until the interval elapsed (audit 2026-07-16).
-    return record_key(_table_state(table_uuid), "cadence", uri)
-
-
-class CadenceStamp(BaseModel):
-    """When a pass last maintained one dataset, and the policy it ran under."""
-
-    model_config = ConfigDict(frozen=True)
-
+    object_uuid: uuids.UUID = RowField(sa_column=Column(Uuid, ForeignKey(f"{SCHEMA}.governed_objects.object_uuid", ondelete="CASCADE"), primary_key=True))
+    dataset: str = RowField(sa_column=Column(Text(collation="C"), primary_key=True))
     #: The policy the pass ran under, as ``<kind>:<key>``.
-    policy: str
-    #: The pass's clock. It carries its offset, so it compares with every other reading of the pass's clock.
-    last_maintained_at: AwareDatetime
-
-    @classmethod
-    def under(cls, record: PolicyRecord, at: datetime) -> CadenceStamp:
-        """The stamp of a pass at ``at`` under the policy ``record``."""
-        return cls(policy=f"{record.kind}:{record.key}", last_maintained_at=at)
+    policy: str = RowField(sa_column=Column(Text, nullable=False))
+    maintained_at: datetime = RowField(sa_column=Column(DateTime(timezone=True), nullable=False))
 
 
-def read_state(control_root: str, storage_options: StorageOptions, record: PolicyRecord, *, table_uuid: str, uri: str) -> datetime | None:
+def _stamped_under(record: PolicyRecord) -> str:
+    return f"{record.kind}:{record.key}"
+
+
+async def last_stamp(session: AsyncSession, record: PolicyRecord, *, table_uuid: str, uri: str) -> datetime | None:
     """When a pass last maintained the dataset ``uri`` of the table ``table_uuid`` under the policy ``record``, or
-    ``None``. A stamp taken under another policy paces nothing: the policy that governs now has not maintained the
-    dataset yet. Neither does a stamp that cannot be read as a time with its offset: an absent stamp maintains, and one
-    this reading refused would otherwise silence maintenance for as long as it stood.
-
-    Raises:
-        OSError: The store failed the read.
-    """
-    key = cadence_key(table_uuid, uri)
-    try:
-        held = read_record(control_root, storage_options, key)
-        if held is None:
-            return None
-        stamp = CadenceStamp.model_validate(held)
-    except ValueError:
-        log.warning("maintenance_policy_state_malformed", extra={"key": key})
-        return None
-    return stamp.last_maintained_at if stamp == CadenceStamp.under(record, stamp.last_maintained_at) else None
+    ``None``. A stamp taken under another policy paces nothing: the policy that governs now has not maintained the dataset
+    yet."""
+    stamped = await session.exec(
+        select(col(CadenceStampRow.maintained_at)).where(
+            col(CadenceStampRow.object_uuid) == uuids.UUID(table_uuid),
+            col(CadenceStampRow.dataset) == uri,
+            col(CadenceStampRow.policy) == _stamped_under(record),
+        )
+    )
+    return stamped.first()
 
 
-def write_state(control_root: str, storage_options: StorageOptions, record: PolicyRecord, *, table_uuid: str, uri: str, at: datetime) -> None:
-    """Persist a pass's stamp for one dataset under the policy ``record`` (overwrite).
-
-    Raises:
-        pydantic.ValidationError: ``at`` carries no offset.
-    """
-    put_record(control_root, storage_options, cadence_key(table_uuid, uri), record=CadenceStamp.under(record, at).model_dump(mode="json"))
-
-
-def end_table_state(control_root: str, storage_options: StorageOptions, table_uuid: str) -> bool:
-    """Delete every stamp the table ``table_uuid`` holds; whether any existed. Writes no directory marker
-    (:func:`stored_objects.delete_objects`), since maintenance, which ends a purged table's records, may put none here."""
-    listed = stored_objects.list_under(f"{control_root.rstrip('/')}/{_table_state(table_uuid)}", storage_options)
-    stored_objects.delete_objects(control_root, storage_options, [stored.path for stored in listed])
-    return bool(listed)
+async def stamp(session: AsyncSession, record: PolicyRecord, *, table_uuid: str, uri: str, at: AwareDatetime) -> bool:
+    """Record a pass at ``at`` on the dataset ``uri`` of the table ``table_uuid`` under the policy ``record``, over the
+    dataset's last stamp; ``False`` when the table has no row any more, and nothing is written."""
+    owner = uuids.UUID(table_uuid)
+    rows = select(literal(owner, Uuid), literal(uri, Text), literal(_stamped_under(record), Text), literal(at, DateTime(timezone=True))).where(standing(owner))
+    statement = insert(CadenceStampRow).from_select(["object_uuid", "dataset", "policy", "maintained_at"], rows)
+    excluded = statement.excluded
+    upsert = statement.on_conflict_do_update(
+        index_elements=["object_uuid", "dataset"], set_={"policy": excluded.policy, "maintained_at": excluded.maintained_at}
+    ).returning(col(CadenceStampRow.object_uuid))
+    return await written_while_it_stands(session, upsert)

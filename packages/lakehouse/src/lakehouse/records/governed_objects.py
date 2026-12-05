@@ -12,16 +12,24 @@ finds it by. The catalog writes the row and maintenance reads it.
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, Uuid, false
+import psycopg
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, Uuid, exists, false
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlmodel import Field, SQLModel
+from sqlalchemy.sql.dml import ReturningInsert
+from sqlalchemy.sql.elements import ColumnElement
+from sqlmodel import Field, SQLModel, col
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import SCHEMA
 
 
-__all__ = ["GovernedObjectRow", "ObjectKind", "OwedStep"]
+__all__ = ["GovernedObjectRow", "ObjectKind", "OwedStep", "standing", "written_while_it_stands"]
+
+#: The server's answer to a row naming an object whose row is gone.
+_NO_OBJECT_ROW: Final = "23503"
 
 #: What a row is of: a table, or a namespace.
 type ObjectKind = Literal["table", "namespace"]
@@ -88,3 +96,25 @@ class GovernedObjectRow(SQLModel, table=True):
     revision: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
     #: What a step owed on the row needs to be finished with no request left: a rename's destination and parent edges.
     owed_detail: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
+
+
+def standing(object_uuid: uuid.UUID) -> ColumnElement[bool]:
+    """Whether the object ``object_uuid`` still has its row, the guard of a write of a row beneath it."""
+    return exists().where(col(GovernedObjectRow.object_uuid) == object_uuid)
+
+
+async def written_while_it_stands(session: AsyncSession, statement: ReturningInsert[uuid.UUID]) -> bool:
+    """Run ``statement``, an upsert of a row beneath an object's row whose rows it selects under :func:`standing` and
+    returns, and answer whether it wrote one. ``False`` when the object's row is gone, and nothing is written: ended
+    before the statement read it, the guard selects nothing; ended while the statement waited on that row, which a
+    write of the row's own ending holds until it commits, the row's foreign key refuses it (measured, Postgres 16 under
+    READ COMMITTED: the guard still saw the row). The refusal ends only the statement's savepoint, so the transaction
+    it runs in goes on."""
+    try:
+        async with session.begin_nested():
+            written = await session.exec(statement)
+            return written.first() is not None
+    except sa_exc.IntegrityError as exc:
+        if isinstance(exc.orig, psycopg.Error) and exc.orig.sqlstate == _NO_OBJECT_ROW:
+            return False
+        raise

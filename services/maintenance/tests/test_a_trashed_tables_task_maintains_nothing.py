@@ -28,7 +28,6 @@ from tests.postgres_server import PostgresDatabase
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.records import maintenance_due
-from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import table_pass
 from maintenance.services.expiry import ExpiryPolicy
@@ -50,7 +49,7 @@ def _dataset(path: Path) -> str:
 def settings(tmp_path: Path) -> MaintenanceSettings:
     control = tmp_path / "control"
     control.mkdir()
-    return MaintenanceSettings(MAINTENANCE_CONTROL_ROOT=str(control), MAINTENANCE_POLICY_ROOT=str(control))
+    return MaintenanceSettings(MAINTENANCE_CONTROL_ROOT=str(control))
 
 
 def _governed(uri: str, table: str, database_url: str, monkeypatch: pytest.MonkeyPatch) -> TableTask:
@@ -108,10 +107,9 @@ def test_a_task_naming_a_table_at_anothers_location_leaves_that_tables_due_recor
     whether that table is gone, so its due record stands for its own pass to refresh."""
     standing = _governed(_dataset(tmp_path / "standing.lance"), "db$standing", catalog_database.url, monkeypatch)
     elsewhere = _governed(_dataset(tmp_path / "elsewhere.lance"), "db$elsewhere", catalog_database.url, monkeypatch)
-    control = str(settings.resolved_control_root)
     due = maintenance_due.DueRecord(table="db$standing", uuid=standing.uuid, location=standing.location, version=2, evaluated_at=datetime.now(UTC))
-    maintenance_due.write_due(control, StorageOptions(), due)
+    seeding.put_due(catalog_database.url, due)
 
     misaddressed = run_table_pass(TableTask(uuid=standing.uuid, location=elsewhere.location), settings, database=maintenance_database)
 
-    assert (misaddressed.ended, seeding.read_due(control, StorageOptions(), standing.uuid)) == ("gone", due)
+    assert (misaddressed.ended, seeding.read_due(catalog_database.url, standing.uuid)) == ("gone", due)

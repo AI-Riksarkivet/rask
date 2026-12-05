@@ -17,7 +17,6 @@ credential, since its vend puts nothing of a table ([[LH-575]], :mod:`catalog.se
 the maintainer rung (``can_maintain``), which the maintenance identity holds and every owner keeps.
 """
 
-import asyncio
 import logging
 from collections.abc import Sequence
 from functools import partial
@@ -154,35 +153,36 @@ async def list_due_maintenance(
 ) -> MaintenanceDueResponse:
     """The tables a compaction or an index optimize is due on, listed to a caller holding ``can_maintain`` on each: what
     made each due and the policy record that governed it. A record names its table as the table is named now, which a
-    rename since its pass changed; one whose table is gone is listed to nobody, and its next pass clears it.
+    rename since its pass changed; one whose table is in the trash is listed to nobody.
 
-    Paged in the order of the records' keys, each keyed by its table's uuid: the door lists the keys and reads, names and
-    judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]), so a walk a page at a time reads
-    each record a few times at most, where reading every record for every page grew with the square of the list."""
-    root, options = context.settings.registry_root, context.settings.storage_options()
-    names = sorted(await run_in_threadpool(maintenance_due.due_record_names, root, options))
+    Paged in the order of the tables' uuids, each record a row of ``rask.maintenance_due``: the door lists the uuids and
+    reads, names and judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]): a batch costs
+    one read of its records and one of its tables' rows, however long the list."""
+    async with database.reading() as session:
+        uuids = await maintenance_due.due_tables(session)
     shown: dict[str, DueTable] = {}
 
     async def judged_on(batch: Sequence[str]) -> list[str | None]:
-        records = await asyncio.gather(*(run_in_threadpool(maintenance_due.read_due_named, root, options, name) for name in batch))
-        held = [(name, record) for name, record in zip(batch, records, strict=True) if record is not None]
-        entries = [table_claims.TableRecord(location=record.location, uuid=record.uuid) for _, record in held]
+        async with database.reading() as session:
+            records = await maintenance_due.read_due(session, batch)
+        held = [records[table_uuid] for table_uuid in batch if table_uuid in records]
+        entries = [table_claims.TableRecord(location=record.location, uuid=record.uuid) for record in held]
         tables = await run_in_threadpool(table_claims.names_now, database, entries)
-        for (name, record), table in zip(held, tables, strict=True):
+        for record, table in zip(held, tables, strict=True):
             if table is not None:
-                shown[name] = _due_view(record, table=table)
+                shown[record.uuid] = _due_view(record, table=table)
         # Judged on the uuid each record keeps ([[LH-524]]), the object the table's grants are held by.
-        return [fga_ids.table_object(shown[name].uuid) if name in shown else None for name in batch]
+        return [fga_ids.table_object(table_uuid) if table_uuid in shown else None for table_uuid in batch]
 
     page, next_token = await visible_pages.judged_page(
         decisions.authorization(context),
         relation="can_maintain",
-        candidates=[(name, name) for name in names],
+        candidates=[(table_uuid, table_uuid) for table_uuid in uuids],
         objects_of=judged_on,
         page_token=page_token,
         limit=limit,
     )
-    return MaintenanceDueResponse(tables=[shown[name] for name in page], page_token=next_token)
+    return MaintenanceDueResponse(tables=[shown[table_uuid] for table_uuid in page], page_token=next_token)
 
 
 def _due_view(record: maintenance_due.DueRecord, *, table: str) -> DueTable:

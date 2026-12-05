@@ -1,9 +1,9 @@
 """A table's records are keyed by its uuid, so a rename moves none of them and a new table under an old name inherits none.
 
 The catalog mints a table's uuid when the table comes into being and a rename keeps it ([[LH-519]], ADR 0173 §2). Every
-record kept for the table names that uuid (ADR 0173 §8, [[LH-523]], ADR 0230): on the control root maintenance's due
-record and an erasure obligation, and in the catalog's database its protection, its maintenance policy and its data
-contract. A rename changes the table's name and writes no record, and every surface that lists one names the table by
+record kept for the table names that uuid (ADR 0173 §8, [[LH-523]], ADR 0230): in the catalog's database maintenance's
+due row, an erasure obligation, its protection, its maintenance policy and its data contract. A rename changes the
+table's name and moves none of them, and every surface that lists one names the table by
 its name now. A table created later under a name another table gave up is given a new uuid, so nothing kept for the old
 table governs it, even when the drop that ended the old table failed to end its records.
 
@@ -29,22 +29,20 @@ from catalog.services import object_endings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import maintenance_due
 from lakehouse.records.maintenance_due import CompactionDue, CompactJob, DueRecord
-from lakehouse.storage.options import StorageOptions
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import naming
 from maintenance.services.naming import policy_owners
 from maintenance.services.plan import resolve_plan
 from maintenance.services.table_pass import read_for
+from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_settings import governed_settings
 from tests.governed_catalog import ROWS
 from tests.integration.openfga_grants import TupleStore, act_as
+from tests.postgres_server import PostgresDatabase
 
 
-#: The control-root registries a table's own records live in.
-_RECORD_PREFIXES = ("_maintenance_due",)
 #: A contract naming the one column `ROWS` holds.
 _CONTRACT = {
     "apiVersion": "v3.0.2",
@@ -97,35 +95,29 @@ def _described(client: TestClient, table: str) -> tuple[str, str]:
     return str(properties[UUID_PROPERTY]), str(described["location"])
 
 
-def _record_keys(root: Path) -> set[str]:
-    return {str(path.relative_to(root)) for prefix in _RECORD_PREFIXES for path in (root / prefix).rglob("*.json")}
-
-
 def _listed(client: TestClient, path: str, field: str) -> list[str]:
     answer = client.get(path)
     assert answer.status_code == 200, f"{path}: {answer.text}"
     return [str(entry["table"]) for entry in answer.json()[field]]
 
 
-def test_a_rename_keeps_the_tables_protection_policy_and_contract_and_writes_no_record(
+def test_a_rename_keeps_the_tables_protection_policy_and_contract(
     real_ns_client: TestClient, governed: TupleStore, tmp_path: Path, maintenance_database: Database
 ) -> None:
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/protection", json={"protected": True})
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/policy/set", json={"retention_days": 7})
     _ok(real_ns_client, "/management/v1/table/lance_catalog$db$src/contract/set", json=_CONTRACT)
     minted, location = _described(real_ns_client, "lance_catalog$db$src")
-    records = _record_keys(tmp_path)
 
     _ok(real_ns_client, "/v1/table/lance_catalog$db$src/rename", params={"force": "true"}, json={"new_table_name": "dst"})
 
-    assert _record_keys(tmp_path) == records, "the rename wrote or removed a record"
     assert _described(real_ns_client, "lance_catalog$db$dst")[0] == minted, "the renamed table answers another uuid"
     assert _protected(real_ns_client, "lance_catalog$db$dst"), "the renamed table arrived unprotected"
     assert _ok(real_ns_client, "/management/v1/table/lance_catalog$db$dst/policy/describe")["retention_days"] == 7
     assert _ok(real_ns_client, "/management/v1/table/lance_catalog$db$dst/contract/describe")["contract"] == _CONTRACT
     gone = real_ns_client.post("/management/v1/table/lance_catalog$db$src/policy/describe")
     assert (gone.status_code, gone.json()["code"]) == (404, 4), "the name the rename left answers a policy read as a table"
-    settings = MaintenanceSettings.model_validate({"MAINTENANCE_POLICY_ROOT": str(tmp_path), "MAINTENANCE_CONTROL_ROOT": str(tmp_path)})
+    settings = MaintenanceSettings.model_validate({"MAINTENANCE_CONTROL_ROOT": str(tmp_path)})
     held = naming.row_at(maintenance_database, location)
     assert held is not None, "no row holds the renamed table's location"
     readings = read_for(location, held, settings, database=maintenance_database, now=datetime.now(UTC))
@@ -140,8 +132,7 @@ def test_a_rename_keeps_the_tables_protection_policy_and_contract_and_writes_no_
 
 
 @pytest.mark.usefixtures("governed")
-def test_a_due_record_and_an_erasure_obligation_are_listed_under_the_tables_new_name(real_ns_client: TestClient, tmp_path: Path) -> None:
-    root = str(tmp_path)
+def test_a_due_record_and_an_erasure_obligation_are_listed_under_the_tables_new_name(real_ns_client: TestClient, catalog_database: PostgresDatabase) -> None:
     minted, location = _described(real_ns_client, "lance_catalog$db$src")
     now = datetime.now(UTC)
     due = DueRecord(
@@ -153,7 +144,7 @@ def test_a_due_record_and_an_erasure_obligation_are_listed_under_the_tables_new_
         jobs=[CompactJob(table="lance_catalog$db$src")],
         evaluated_at=now,
     )
-    maintenance_due.write_due(root, StorageOptions(), due)
+    seeding.put_due(catalog_database.url, due)
     recorded = real_ns_client.post("/management/v1/table/lance_catalog$db$src/erasure", json={"predicate": "id = 1", "retain_days": 0})
     assert recorded.status_code == 202, recorded.text
 

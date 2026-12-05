@@ -844,12 +844,11 @@ with none fails the render as an undefined template.
   refused HEAD raising where an absent one answers "not there". A table's MemWAL directory is found by listing its root
   (`lakehouse.lancekit.branch_layout.is_mem_wal_dir`), which the list grant covers. Each history grant is anchored on its file's
   suffix because a grant's `*` spans `/`, and a writer may name a data directory `_versions`: no data, deletion, index or
-  blob file ends in `.manifest`, `.json` or `.txn`. Get on the control-root records it judges by (`_policies`,
-  `_file_identities`, `_maintenance_due`, `_maintenance_files`); its base records, trash, warehouses and projects are rows
-  of the catalog's database it reads as `rask_maintenance`,
-  and no backup; put and delete only on `<control bucket>/_maintenance_due/*`,
-  `<control bucket>/_maintenance_files/*` (its copy of the commit records it has read, `lakehouse.records.file_identities`, which
-  no erasure or hold reads) and `<control bucket>/_policies/state/*`. What a pass,
+  blob file ends in `.manifest`, `.json` or `.txn`. Get on the control-root records it judges by (`_file_identities`,
+  `_maintenance_files`); its base records, trash, warehouses, projects and policies are rows of the catalog's database it
+  reads as `rask_maintenance`, and its due list and cadence stamps rows it writes there (ADR 0230 §9),
+  and no backup; put and delete only on `<control bucket>/_maintenance_files/*` (its copy of the commit records it has
+  read, `lakehouse.records.file_identities`, which no erasure or hold reads). What a pass,
   the audit and the scan read under it was measured on pylance 13.0.0 behind a counting proxy: opens, version lists,
   `explain_cleanup_old_versions`, transactions, `tracked_files()` and the compaction planner read only listings,
   `_versions/` and `_refs/`, and index health reads `describe_indices()`, which reads no index file; a table's whole pass

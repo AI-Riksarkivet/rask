@@ -115,8 +115,9 @@ on RustFS", git history at `64ef118a9`; `scripts/rustfs_sts_measure.py`): 26 che
   the control records it judges by, and no data, deletion or index file (measured on the estate's 1.0.3 under helm
   revision 51, 2026-11-12: a data file of a tenant table and of a control-bucket table refused `AccessDenied`, their
   manifests and transactions answered). It writes only
-  `<control bucket>/_maintenance_due/*`, `_maintenance_files/*` (its copy of the commit records it has read,
-  `lakehouse.records.file_identities`, which no erasure or hold reads) and `_policies/state/*` (owner,
+  `<control bucket>/_maintenance_files/*` (its copy of the commit records it has read,
+  `lakehouse.records.file_identities`, which no erasure or hold reads; its due list and cadence stamps are rows of
+  the catalog's database, ADR 0230) (owner,
   2026-11-03: a compromised
   maintenance pod must not be able to defeat an erasure or a hold). A cleanup's deletes sign with the table's
   `maintain`-tier vend, which gets and deletes and puts nothing of the table (a pass's two commits are the catalog's,

@@ -84,8 +84,8 @@ def put_record(control_root: str, storage_options: StorageOptions, key: str, *, 
     """Write one record — an overwrite, so every registry's set is idempotent.
 
     On S3 by its key alone, through the object client: pyarrow's ``create_dir`` puts every parent of the key as a
-    directory marker (measured on pyarrow 25.0.0: ``_policies/``, ``_policies/state/`` and ``_policies/state/<uuid>/``
-    before a stamp), a write outside what a writer granted its own records' keys may make ([[XC-084]]).
+    directory marker (measured on pyarrow 25.0.0: one for each parent prefix of a nested key, ``<prefix>/`` and
+    ``<prefix>/<uuid>/``), a write outside what a writer granted its own records' keys may make ([[XC-084]]).
 
     Raises:
         OSError: The store refused the write or did not answer it (on S3 a :class:`~lakehouse.storage.errors.StorageError`).
@@ -180,8 +180,7 @@ def read_listing(control_root: str, storage_options: StorageOptions, prefix: str
     """Every record under ``prefix`` (unordered), and every record there that cannot be read as one, logged
     ``<event>_unreadable`` or ``<event>_malformed``. An absent prefix reads as empty.
 
-    NON-RECURSIVE on purpose: a registry parks its own state under a child prefix (``_policies/state/``), and that is no
-    record of its kind.
+    NON-RECURSIVE on purpose: what a registry keeps under a child prefix is no record of its kind.
 
     A record deleted since the listing named it is no record. A read the store did not answer raises: skipped as
     unreadable, it would read as a corrupt record, which no retry mends, and leave a tolerant caller deciding on a
