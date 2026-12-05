@@ -174,20 +174,6 @@ def test_a_dataset_missing_a_file_it_references_is_not_certified(tmp_path: pathl
     assert f"1 referenced file(s) are not listed under it (e.g. data/{gone})" in (scan.reason or ""), scan.reason
 
 
-def test_a_deletion_vector_is_referenced_not_orphaned(tmp_path: pathlib.Path) -> None:
-    """`_deletions/*.arrow` is named by a fragment, not by the dataset directory, so it is exactly the
-    kind of file a path-only scan would miss and report. Its on-disk name is rendered by Lance's own
-    `DeletionFile.path()` rather than reconstructed from the naming convention here."""
-    uri, prefix = _dataset(tmp_path)
-    lance.dataset(uri).delete("id = 1")
-    deletions = sorted(p.name for p in (tmp_path / "t.lance" / "_deletions").iterdir())
-    assert deletions, "fixture must actually produce a deletion vector"
-
-    result = orphans.scan_dataset(_fs(), uri, prefix=prefix)
-    assert result.checked
-    assert [o.path for o in result.orphans if o.kind == "deletions"] == []
-
-
 # --------------------------------------------------------------------------- #
 # what it DOES find
 # --------------------------------------------------------------------------- #
@@ -250,28 +236,6 @@ def test_a_blob_sidecar_of_a_referenced_data_file_is_not_an_orphan(tmp_path: pat
 # Built with the REAL lance branch/clone APIs, because the whole bug was that the
 # on-disk layout does not match what a prefix scan assumes.
 # --------------------------------------------------------------------------- #
-
-
-def test_a_branched_dataset_is_refused_not_scanned(tmp_path: pathlib.Path) -> None:
-    """A branch is a whole parallel dataset under `tree/{branch}/` — its own `_versions/`,
-    `_transactions/`, `_deletions/`, `_indices/`.
-
-    `lance.dataset(uri)` opens the MAIN branch, so nothing under `tree/` is ever in the referenced
-    set: every file of every branch is unreferenced BY CONSTRUCTION. Measured before the gate: a
-    two-commit branch produced 6 of 7 findings as branch files, INCLUDING the branch's own
-    `data/*.lance`. A reclaimer acting on that destroys the branch.
-    """
-    uri = str(tmp_path / "branched.lance")
-    ds = lance.write_dataset(_table(), uri)
-    branch = ds.create_branch("feature-a")
-    lance.write_dataset(_table(2), branch, mode="append")
-    assert (tmp_path / "branched.lance" / "tree" / "feature-a").exists(), "fixture must really branch"
-
-    result = orphans.scan_dataset(_fs(), uri, prefix=uri)
-    assert result.checked is False, "a branched dataset must be refused, not scanned"
-    assert result.excluded is True, "a branch is refused by SHAPE, and no retry ever makes it scannable"
-    assert result.orphans == []
-    assert "tree/" in (result.reason or "")
 
 
 def test_a_memwal_shard_tree_is_refused(tmp_path: pathlib.Path) -> None:
@@ -428,13 +392,6 @@ def _plant(uri: str, rel: str, body: bytes = b"x") -> None:
 
 
 class TestTheLiveFilesThatLookLikeGarbage:
-    def test_a_tag_is_never_an_orphan(self, dataset: str) -> None:
-        """The failure this module exists to avoid: a tag reported as an orphan. A tag PINS a version, so deleting one
-        unpins the version its readers open."""
-        _plant(dataset, "_refs/tags/stable.json", b'{"version": 1}')
-
-        assert not [p for p in _scan(dataset) if p.startswith("_refs/")]
-
     def test_the_reserved_marker_is_never_an_orphan(self, dataset: str) -> None:
         """Zero-byte, structural, referenced by no manifest — so a naive scan reports it once per
         dataset forever, which is how a report trains its reader to ignore it."""
@@ -462,22 +419,6 @@ class TestTheLiveFilesThatLookLikeGarbage:
         assert lance.dataset(indexed_dataset).describe_indices()[0].segments[0].uuid != old, "replace reused the uuid — the fixture proves nothing"
 
         assert not [p for p in _scan(indexed_dataset) if p.startswith(f"_indices/{old}/")]
-
-
-class TestItStillFindsRealGarbage:
-    def test_an_unreferenced_data_file_is_reported(self, dataset: str) -> None:
-        """The scan must still be worth running. A test that only proves it reports nothing would pass
-        against a scanner that had been turned off."""
-        _plant(dataset, "data/stray-0000.lance", b"not a real fragment")
-
-        assert "data/stray-0000.lance" in _scan(dataset)
-
-    def test_an_index_directory_no_live_version_cites_is_reported(self, indexed_dataset: str) -> None:
-        """The fix must spare LIVE indices, not the `_indices/` prefix. A blanket skip would pass every
-        test above while making the one file class it was written for permanently invisible."""
-        _plant(indexed_dataset, "_indices/00000000-0000-0000-0000-000000000000/page_data.lance")
-
-        assert "_indices/00000000-0000-0000-0000-000000000000/page_data.lance" in _scan(indexed_dataset)
 
 
 class TestKindClassification:

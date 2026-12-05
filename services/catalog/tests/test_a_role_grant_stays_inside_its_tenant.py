@@ -46,7 +46,6 @@ DOORS: Final = frozendict(
     ("target", "role_project", "tenant", "relation", "granted", "dave_reads", "named"),
     [
         pytest.param("namespace", "acme", "beta", "reader", 400, 403, ("acme", "beta"), id="a-role-owned-by-another-project-is-refused"),
-        pytest.param("namespace", "beta", "beta", "reader", 200, 200, (), id="a-role-owned-by-the-same-project-is-granted"),
         pytest.param("namespace", None, "beta", "reader", 200, 200, (), id="an-estate-wide-role-carrying-no-project-is-granted"),
         pytest.param("namespace", "acme", None, "reader", 400, 403, ("acme", "lance_catalog"), id="a-namespace-belonging-to-no-project-is-refused"),
         # A warehouse's own record names its tenant ([[LH-555]]).

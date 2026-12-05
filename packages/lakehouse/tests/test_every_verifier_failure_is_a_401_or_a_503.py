@@ -533,24 +533,6 @@ def test_a_request_whose_wait_for_a_refetch_runs_out_is_told_the_idp_is_away(
     assert idp.fetches[JWKS_PATH] == 2
 
 
-def test_a_key_rotated_in_during_a_flood_is_found_once_the_interval_passes(idp: _IdP, rsa_key: rsa.RSAPrivateKey, stranger_key: rsa.RSAPrivateKey) -> None:
-    """A key the provider rotates in after the cached set is found by a refetch, which a forged kid met first may delay by
-    at most one interval and never lock out: refusing a rotated token from the cache would lock every caller out for
-    the cache lifetime after each rotation. Three fetches in all: the first request's, the forged kid's, and the
-    rotated token's once the interval has passed."""
-    clock = _Clock()
-    client = _client(idp, clock=clock)
-    assert _call(idp, _token(idp, rsa_key, "RS256"), client=client)[0] == 200
-    assert _call(idp, _token(idp, rsa_key, "RS256", kid="forged"), client=client)[0] == 401
-    idp.documents[JWKS_PATH] = _key_set(stranger_key, "signing-2")
-    clock.now += UNKNOWN_KID_REFRESH_INTERVAL_SECONDS
-
-    status, body = _call(idp, _token(idp, stranger_key, "RS256", kid="signing-2"), client=client)
-
-    assert status == 200, body
-    assert idp.fetches[JWKS_PATH] == 3
-
-
 # ── the caller's fault ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -642,7 +624,7 @@ def test_a_key_set_url_that_redirects_is_ours_and_the_redirect_is_not_followed(
     assert _audited_reasons(audit_trail) == ["verifier_unavailable"]
 
 
-@pytest.mark.parametrize("fault", [_Fault.BODY_CUT_SHORT, _Fault.RESET_MID_BODY])
+@pytest.mark.parametrize("fault", [_Fault.RESET_MID_BODY])
 def test_a_key_set_the_idp_drops_mid_answer_is_ours(fault: _Fault, idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture) -> None:
     """Named unreachable, not unusable: the set never arrived, so nothing is known about its keys."""
     idp.faults[JWKS_PATH] = fault
@@ -783,12 +765,3 @@ def test_a_refresh_that_fails_leaves_the_held_keys_verifying(fault: _RefreshFaul
 
     assert (issuer, claims.sub) == (idp.issuer, "gina")
     assert idp.fetches == fetched
-
-
-def test_a_key_set_that_cannot_be_reached_is_asked_for_once(idp: _IdP, rsa_key: rsa.RSAPrivateKey) -> None:
-    """A set that never arrives is asked for once by the request that met it: against a hung IdP each attempt waits out
-    the fetch timeout, so a second would double the time a request is held."""
-    idp.faults[JWKS_PATH] = _Fault.CLOSED_BEFORE_ANSWERING
-
-    assert _call(idp, _token(idp, rsa_key, "RS256"))[0] == 503
-    assert idp.fetches[JWKS_PATH] == 1

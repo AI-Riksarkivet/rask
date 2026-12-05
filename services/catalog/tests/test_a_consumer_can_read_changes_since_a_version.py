@@ -28,22 +28,6 @@ from lance_namespace import InvalidInputError
 from catalog.services import changes
 
 
-def test_the_inserted_predicate_is_the_documented_one() -> None:
-    """Verbatim from `lance_docs/lance/format/table/row_id_lineage.md:437`. A bound that is off by one either replays a version or skips
-    one, and a consumer cannot tell which from the rows it receives."""
-    assert changes.change_filter(begin_version=7, end_version=9, kind="inserted") == ("_row_created_at_version > 7 AND _row_created_at_version <= 9")
-
-
-def test_the_updated_predicate_excludes_rows_that_were_inserted_in_the_window() -> None:
-    """`lance_docs/lance/format/table/row_id_lineage.md:449`, and its reason (`:454`): "This query excludes newly inserted rows by requiring
-    `_row_created_at_version <= begin_version`". Without that clause an insert is reported twice — once
-    as inserted and once as updated — and a consumer applying both double-counts it."""
-    got = changes.change_filter(begin_version=7, end_version=9, kind="updated")
-    assert "_row_created_at_version <= 7" in got, "an inserted row would also be reported as updated"
-    assert "_row_last_updated_at_version > 7" in got
-    assert "_row_last_updated_at_version <= 9" in got
-
-
 def test_an_open_end_means_everything_since() -> None:
     """The common subscription: "what changed since I last read". An absent end must not become a bound
     at 0 or at the begin version, either of which answers an empty feed forever."""

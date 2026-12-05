@@ -1556,7 +1556,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `ControlObjectType` (`lakehouse/events/control_events.py`) reach the frontend through
   `docs/catalog-openapi.json` → `frontend/console/src/lib/api/generated/catalog.ts`. Adding an action
   without `make openapi` + `bun --cwd=frontend run gen:types:catalog` leaves the TS client unable to
-  name an event the backend publishes, and `test_openapi_contract` fails. Same for `TupleOrigin`
+  name an event the backend publishes, and CI's `openapi` gate (`dagger call openapi`, `make openapi-check`) fails on the
+  regenerated spec's diff. Same for `TupleOrigin`
   (`lakehouse/governed/fga_writes.py`) — an origin string not in the Literal is a `ty` error, not a runtime one.
 - Maintenance covers EVERY warehouse bucket, not a static list (#81): a table's pass runs only on a table in a bucket
   it governs, read per task (`table_pass.governs`, by the table name's first segment: a registered warehouse is judged

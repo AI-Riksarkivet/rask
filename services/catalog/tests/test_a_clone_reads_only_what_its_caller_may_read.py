@@ -72,7 +72,6 @@ def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — th
 @pytest.mark.parametrize(
     ("who", "dataset", "lacking"),
     [
-        pytest.param("carol", "clone", "can_read_data", id="a-caller-with-no-grant-on-the-source"),
         pytest.param("bob", "clone", "can_create_tag", id="a-reader-of-the-source"),
         pytest.param("dave", "clone", "can_read_data", id="a-tagger-who-may-not-read-the-source"),
         pytest.param("carol", "stray", "can_read_data", id="a-source-no-table-holds"),

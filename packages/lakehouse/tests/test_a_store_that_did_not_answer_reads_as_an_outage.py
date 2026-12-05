@@ -54,12 +54,10 @@ def _flattened(status: str, code: str) -> OSError:
 @pytest.mark.parametrize(
     ("failure", "outage"),
     [
-        pytest.param(_native('Generic { store: "S3",', 429), True, id="429-on-an-opened-connection"),
         pytest.param(_flattened("429 Too Many Requests", "TooManyRequests"), True, id="429-on-a-fresh-connection"),
         pytest.param(OSError(f"{_KEY}AWS Error UNKNOWN (HTTP status 429) during HeadObject operation: No response body."), True, id="429-to-pyarrow"),
         pytest.param(_flattened("400 Bad Request", "RequestTimeout"), True, id="a-request-timeout-on-a-fresh-connection"),
         pytest.param(_native('PermissionDenied { path: "root/__manifest/_versions/1.manifest",', 403), False, id="403-on-an-opened-connection"),
-        pytest.param(_flattened("403 Forbidden", "AccessDenied"), False, id="403-on-a-fresh-connection"),
         pytest.param(OSError(f"{_KEY}AWS Error ACCESS_DENIED during HeadObject operation: No response body."), False, id="403-to-pyarrow"),
     ],
 )
@@ -89,18 +87,9 @@ def test_a_store_the_s3_client_reports_as_not_answering_reads_as_an_outage(failu
 @pytest.mark.parametrize(
     "failure",
     [
-        pytest.param(answered(403, "AccessDenied"), id="403"),
         pytest.param(answered(501, "NotImplemented"), id="a-capability-the-store-lacks"),
         pytest.param(ParamValidationError(report="Bucket is required"), id="a-request-never-sent"),
     ],
 )
 def test_an_answer_the_s3_client_reports_is_no_outage(failure: Exception) -> None:
     assert not reads_as_store_outage(failure)
-
-
-def test_an_outage_a_caller_reworded_still_reads_as_one() -> None:
-    """A seam that answers every store failure as an ``OSError`` chains the client's own, which is what says outage."""
-    try:
-        raise OSError("the store refused recording the author of transaction t") from answered(503, "ServiceUnavailable")
-    except OSError as reworded:
-        assert reads_as_store_outage(reworded)

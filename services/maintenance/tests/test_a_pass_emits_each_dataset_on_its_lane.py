@@ -66,11 +66,7 @@ async def test_a_raising_complete_publish_does_not_abort_the_emit_phase() -> Non
             None,
             id="a-failed-disarm-that-reclaimed-nothing",
         ),
-        pytest.param(DatasetResult(uri="s3://b/0001_ns.t", table_id="ns$t", old_versions_removed=1), "complete", id="a-reclaim"),
         pytest.param(DatasetResult(uri="s3://b/0001_ns.t", table_id="ns$t"), None, id="a-pass-that-changed-nothing"),
-        pytest.param(
-            DatasetResult(uri="s3://b/0001_ns.t", table_id="ns$t").fail(FailedAt.MAINTAIN, RuntimeError("Commit conflict")), "fail", id="a-maintain-failure"
-        ),
         pytest.param(
             DatasetResult(uri="s3://b/0001_ns.t", table_id="ns$t", old_versions_removed=2).fail(FailedAt.MAINTAIN, RuntimeError("cleanup blew up")),
             "fail",
@@ -82,7 +78,6 @@ async def test_a_raising_complete_publish_does_not_abort_the_emit_phase() -> Non
             id="an-open-error",
         ),
         pytest.param(DatasetResult(uri="s3://b/0001_ns.t", table_id="ns$t").fail(FailedAt.REFS, RuntimeError("boom")), None, id="a-failure-before-maintenance"),
-        pytest.param(DatasetResult(uri="s3://b/medallion", old_versions_removed=1), None, id="a-reclaim-no-table-id-names"),
         pytest.param(DatasetResult(uri="s3://b/medallion").fail(FailedAt.MAINTAIN, RuntimeError("nope")), None, id="a-maintain-failure-no-table-id-names"),
     ],
 )

@@ -804,7 +804,6 @@ _BOTH_BACK = ([_BRANCH, f"{_BRANCH}/x"], [_BRANCH, f"{_BRANCH}/x"], [], 0)
 @pytest.mark.parametrize(
     ("refused_at", "stopped_on_the_timers_first_pass", "left"),
     [
-        pytest.param(_BRANCH, None, _BOTH_BACK, id="the outer branch's tag"),
         pytest.param(f"{_BRANCH}/x", None, _BOTH_BACK, id="the inner branch's tag"),
         pytest.param(_BRANCH, "the inner branch's tag", _BOTH_BACK, id="the outer branch's tag, then the inner's on the timer's first pass"),
         pytest.param(

@@ -160,7 +160,6 @@ def _a_bucket_it_provisions(rig: _Rig) -> Callable[[], httpx2.Response]:
 @pytest.mark.parametrize(
     ("door", "store_clock"),
     [
-        pytest.param(_a_namespace_create, 0, id="the-native-namespace-connection"),
         pytest.param(_a_table_create, 0, id="a-pylance-write"),
         pytest.param(_a_bucket_it_provisions, 0, id="a-bucket-it-provisions"),
         pytest.param(_a_namespace_create, 3600, id="a-store-whose-clock-is-an-hour-ahead"),

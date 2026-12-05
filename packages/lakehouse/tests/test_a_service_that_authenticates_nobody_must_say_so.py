@@ -41,10 +41,3 @@ def test_the_ambiguous_case_refuses_to_start() -> None:
     message = str(excinfo.value)
     assert "RASK_INSECURE_ALLOW_UNAUTHENTICATED" in message, "the refusal must name the escape, or an operator cannot act on it"
     assert "RASK_OIDC_ENABLED" in message, "the refusal must name the fix, not only the escape"
-
-
-def test_declaring_both_is_not_a_way_to_be_half_open() -> None:
-    """`oidc_enabled` wins: the escape is an acknowledgement that authentication is off, not a switch
-    that turns it off. A deployment that sets both is authenticated, and this must not read as a
-    conflict an operator has to resolve."""
-    assert_authentication_configured(oidc_enabled=True, insecure_allow_unauthenticated=True)

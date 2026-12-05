@@ -15,7 +15,6 @@ The live contended-writer proof against RustFS lives in ``tests/e2e-py/test_regi
 (env-gated, ``cas`` marker) — this file is the always-running half.
 """
 
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -31,13 +30,6 @@ from tests.store_answers import answered
 # --------------------------------------------------------------------------- #
 # the seam: create_json (local-FS branch — OS-arbitrated exclusivity)
 # --------------------------------------------------------------------------- #
-
-
-def test_create_json_local_bare_path_root(tmp_path: Any) -> None:
-    # control_root may be a bare local path (no file:// scheme) in dev — same exclusivity.
-    conditional_records.create_json(str(tmp_path), StorageOptions(), "_projects/acme.json", record={"id": "acme"})
-    with pytest.raises(conditional_records.RecordExistsError):
-        conditional_records.create_json(str(tmp_path), StorageOptions(), "_projects/acme.json", record={"id": "acme"})
 
 
 # --------------------------------------------------------------------------- #

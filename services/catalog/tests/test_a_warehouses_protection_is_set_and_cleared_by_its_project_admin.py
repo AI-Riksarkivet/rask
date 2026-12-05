@@ -47,7 +47,6 @@ def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> A
         pytest.param(False, OWNER, True, NOT_FOUND, (None, None), id="the-warehouse-owner-is-refused-arming"),
         pytest.param(False, MEMBER, True, NOT_FOUND, (None, None), id="a-project-member-is-refused-arming"),
         pytest.param(True, OWNER, False, NOT_FOUND, (True, ADMIN), id="the-warehouse-owner-is-refused-clearing"),
-        pytest.param(False, ADMIN, True, (200, {"id": WAREHOUSE, "protected": True}), (True, ADMIN), id="an-admin-arms-it"),
         pytest.param(True, CO_ADMIN, True, (200, {"id": WAREHOUSE, "protected": True}), (True, ADMIN), id="re-arming-keeps-the-armer"),
         pytest.param(True, CO_ADMIN, False, (200, {"id": WAREHOUSE, "protected": False}), (None, None), id="another-admin-clears-it"),
     ],

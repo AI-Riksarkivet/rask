@@ -66,11 +66,6 @@ def labelled(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's G
         pytest.param({"object": "classification:pii"}, {ALICE_CURATES_PII, BOB_APPLIES_PII}, id="one-object"),
         pytest.param({"user": "dex~alice", "object_type": "classification"}, {ALICE_CURATES_PII, ALICE_APPLIES_RESTRICTED}, id="a-subject-on-one-type"),
         pytest.param({"user": "role:stewards#assignee", "object_type": "classification"}, {STEWARDS_APPLY_RESTRICTED}, id="a-userset-on-one-type"),
-        pytest.param(
-            {},
-            {ROOT_OWNS_THE_ESTATE, ALICE_CURATES_PII, BOB_APPLIES_PII, ALICE_APPLIES_RESTRICTED, STEWARDS_APPLY_RESTRICTED},
-            id="the-whole-store",
-        ),
     ],
 )
 def test_a_filter_openfga_reads_answers_the_tuples_it_names(

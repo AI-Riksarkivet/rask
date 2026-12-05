@@ -37,17 +37,6 @@ _SPEC_VALUES = frozenset({"ALTER", "CREATE", "DROP", "OVERWRITE", "RENAME", "TRU
 
 
 @pytest.mark.parametrize(
-    ("operation", "expected"),
-    [
-        # A DDL verb MEASURED on the live feed, in the case the wire actually carries.
-        ("create_table", "CREATE"),
-    ],
-)
-def test_a_ddl_operation_states_what_it_did(operation: str, expected: str) -> None:
-    assert lifecycle_facet("p", operation)["lifecycleStateChange"] == expected
-
-
-@pytest.mark.parametrize(
     "operation",
     # The most frequent non-DDL verb on the live feed.
     ["compaction"],

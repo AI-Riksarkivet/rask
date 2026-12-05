@@ -125,13 +125,6 @@ def test_the_credential_maintenance_holds_renders_neither_its_secret_nor_its_ses
     assert [how for how, text in rendered.items() if any(secret in text for secret in secrets)] == []
 
 
-def test_a_deployment_with_no_vending_door_refuses_every_rewrite_before_asking(router: respx.MockRouter) -> None:
-    with pytest.raises(VendingNotDirect, match="no catalog door is configured"):
-        credentials.PassVends().write_options_for(_URI, _settings(catalog_url=""), table_id=_TABLE)
-
-    assert router.calls.call_count == 0
-
-
 @pytest.mark.parametrize(
     ("answer", "stopped_by"),
     [

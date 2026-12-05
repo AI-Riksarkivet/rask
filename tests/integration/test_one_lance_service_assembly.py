@@ -39,9 +39,8 @@ def _probe_route(app: FastAPI) -> Generator[None]:
     """Add a probe route to a REAL, module-level app and take it away again.
 
     These apps are process-wide singletons — `catalog.main.app` is imported by every test that touches
-    the catalog — so a route added here and left behind changes what
-    `tests/unit/test_openapi_contract.py` sees the live app serve, and that test then fails for a
-    reason that has nothing to do with it. Testing the real app is the point (a throwaway app built
+    the catalog — so a route added here and left behind changes the live app's schema for every test
+    that reads it after this one, which then fails for a reason that has nothing to do with it. Testing the real app is the point (a throwaway app built
     the same way proves only that the builder works), so the route goes on and comes off.
     """
     before = list(app.router.routes)

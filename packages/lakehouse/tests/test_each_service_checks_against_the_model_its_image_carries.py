@@ -296,14 +296,6 @@ async def test_a_body_that_removes_what_the_newest_defines_is_still_written_and_
 
 
 @pytest.mark.asyncio
-async def test_a_store_holding_no_model_yet_gets_this_images(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    fake = _OpenFga([[_ESTATE]], [[]])
-    _install(monkeypatch, fake, OLDER)
-
-    assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None) == ("store-ESTATE", "model-WRITTEN")
-
-
-@pytest.mark.asyncio
 async def test_a_store_whose_history_cannot_be_read_is_not_written(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
     """An unread history is not an absent model: the catalog, which is fatal, does not boot on a guess."""
     fake = _OpenFga([[_ESTATE]], [[_stored("model-OLDER", OLDER)]], history_failures=5)

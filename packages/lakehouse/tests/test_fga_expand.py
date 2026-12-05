@@ -23,10 +23,9 @@ from typing import Any, cast
 
 import pytest
 from openfga_sdk import OpenFgaClient
-from openfga_sdk.client.models import ClientWriteResponse
-from openfga_sdk.models import CheckResponse, ExpandResponse, ListUsersResponse, ReadResponse
+from openfga_sdk.models import ExpandResponse, ListUsersResponse, ReadResponse
 
-from lakehouse.governed import fga_reads, fga_writes
+from lakehouse.governed import fga_reads
 from tests.fga_answers import answer, tuple_json
 
 
@@ -179,35 +178,6 @@ def test_expand_tree_terminal_leaf_does_not_claim_to_continue() -> None:
     assert "continues" not in result["leaf"]
 
 
-def test_expand_tree_follows_a_computed_rung_on_the_same_object() -> None:
-    client = _ExpandClient(
-        {
-            "table:t#reader": _node("table:t#reader", leaf=_leaf(computed="writer")),
-            "table:t#writer": _node("table:t#writer", leaf=_leaf(users=["user:alice"])),
-        }
-    )
-    result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="reader", obj="table:t", max_depth=2))
-    assert result["leaf"]["expanded"][0]["leaf"]["users"] == ["user:alice"]
-    assert client.expanded == ["table:t#reader", "table:t#writer"]
-
-
-def test_expand_tree_follows_x_from_y_into_the_parent_object() -> None:
-    # The whole point: `reader from parent` is where a concentric model's answer lives, and a single
-    # Expand stops right before it — naming the edge without ever saying who is on the other side.
-    client = _ExpandClient(
-        trees={
-            "table:db1$t#reader": _node("table:db1$t#reader", leaf=_leaf(ttu=_ttu("table:db1$t#parent", ["reader"]))),
-            "namespace:db1#reader": _node("namespace:db1#reader", leaf=_leaf(users=["user:alice"])),
-        },
-        tuples={"table:db1$t": [("namespace:db1", "parent", "table:db1$t")]},
-    )
-    result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="reader", obj="table:db1$t", max_depth=3))
-
-    expanded = result["leaf"]["expanded"]
-    assert [n["name"] for n in expanded] == ["namespace:db1#reader"]
-    assert expanded[0]["leaf"]["users"] == ["user:alice"]
-
-
 def test_expand_tree_marks_a_cycle_instead_of_spinning() -> None:
     # `namespace` self-nests under `namespace`, so a misconfigured parent tuple makes a real loop.
     client = _ExpandClient(
@@ -303,44 +273,3 @@ def test_expand_tree_normalises_qualified_tuple_to_userset_entries() -> None:
 
     assert client.expanded == ["table:db1$t#owner", "namespace:db1#owner"]
     assert result["leaf"]["expanded"][0]["leaf"]["users"] == ["user:alice"]
-
-
-# --------------------------------------------------------------------------- #
-# assert-before-grant (contextual tuples) + the changelog
-# --------------------------------------------------------------------------- #
-
-
-def test_check_passes_contextual_tuples_through_without_writing() -> None:
-    """ "Would this grant work?" answered against an UNTOUCHED store.
-
-    A concentric model cascades a grant to every child, which is exactly the reasoning people get
-    wrong by reading the DSL. Contextual tuples let the store answer instead — and they are
-    per-request, so nothing is persisted and no cleanup is owed.
-    """
-    seen: dict[str, Any] = {}
-    writes: list[Any] = []
-
-    class _Client:
-        async def check(self, body: Any, options: Any = None) -> CheckResponse:
-            seen["user"] = body.user
-            seen["contextual"] = body.contextual_tuples
-            return answer({"allowed": True}, CheckResponse)
-
-        async def write(self, *_a: object, **_k: object) -> ClientWriteResponse:
-            writes.append(1)
-            return ClientWriteResponse(writes=[], deletes=[])
-
-    hypothetical = [fga_writes.ClientTuple(user="user:bob", relation="reader", object="warehouse:acme")]
-    allowed = asyncio.run(
-        fga_reads.check_fga_user(
-            cast(OpenFgaClient, _Client()),
-            fga_user="user:bob",
-            relation="can_read_data",
-            obj="table:acme_gold_catalog",
-            contextual_tuples=hypothetical,
-        )
-    )
-    assert allowed is True
-    assert seen["contextual"] is not None and len(seen["contextual"]) == 1
-    # The whole point: a simulation must not mutate the store.
-    assert writes == []

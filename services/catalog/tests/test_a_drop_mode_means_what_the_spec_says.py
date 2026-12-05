@@ -130,7 +130,7 @@ async def test_skip_also_covers_the_cascade_path(monkeypatch: pytest.MonkeyPatch
     assert announced == []
 
 
-@pytest.mark.parametrize("mode", [None, "Fail"])
+@pytest.mark.parametrize("mode", ["Fail", None])
 @pytest.mark.anyio
 async def test_the_default_mode_still_reports_the_namespace_is_absent(mode: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     """`Fail` is the default, spelled or omitted."""

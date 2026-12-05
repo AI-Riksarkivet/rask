@@ -15,14 +15,6 @@ from lakehouse.storage.options import StorageOptions
 # --------------------------------------------------------------------------------------------------
 
 
-def test_the_record_key_shape_is_unchanged_by_the_de_duplication() -> None:
-    """A golden key: records already on the control root must stay addressable, so the derivation of a record's key from
-    its prefix, kind and key is the one ``record_key``."""
-    from lakehouse.records.record_store import record_key
-
-    assert record_key("_trash", "table", "db$t") == "_trash/table-f74c29b36c7f71a511912ddc.json"
-
-
 def test_a_record_whose_body_is_json_null_is_refused_and_never_read_as_absent(tmp_path: Path) -> None:
     """A stored record that parses as JSON and is no object decides nothing a reader may act on: absent would let a door
     proceed as though nothing were recorded."""

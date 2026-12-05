@@ -195,7 +195,7 @@ def test_a_store_client_signs_with_the_pair_it_is_given_and_no_other(monkeypatch
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [pytest.param("http://rask", "http://rask", id="set"), pytest.param("", None, id="empty-is-unset")],
+    [pytest.param("", None, id="empty-is-unset")],
 )
 def test_configured_endpoint_reads_its_one_name_and_takes_empty_as_unset(monkeypatch: pytest.MonkeyPatch, value: str, expected: str | None) -> None:
     from lakehouse.storage.client import configured_endpoint

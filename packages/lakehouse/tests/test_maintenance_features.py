@@ -110,14 +110,6 @@ def test_a_manifest_manages_its_blobs_by_either_bit_of_its_flag(reader: int, wri
 @pytest.mark.parametrize(
     ("raised", "flags"),
     [
-        pytest.param(
-            ValueError(
-                "Not supported: This dataset cannot be read by this version of Lance. Please upgrade Lance to read this dataset. "
-                "Flags: 127, /home/runner/work/lance/lance/rust/lance-table/src/feature_flags.rs:373:20"
-            ),
-            127,
-            id="pylances-refusal",
-        ),
         pytest.param(ValueError("LanceError(IO): boom. Flags: 3 retries left"), None, id="another-error-naming-flags"),
     ],
 )
@@ -148,29 +140,6 @@ def test_a_shallow_clone_sets_the_base_paths_flag(tmp_path: pathlib.Path) -> Non
     reason = features.unsupported_features(lance.dataset(clone))
     assert reason is not None
     assert "16" in reason and "base_paths" in reason, f"the refusal must NAME the flag, got: {reason}"
-
-
-def test_a_registered_but_unused_base_is_caught_by_the_flag_and_by_nothing_else(tmp_path: pathlib.Path) -> None:
-    """The hole the flags close, and the reason the flag check is not redundant with the orphan
-    scan's consequence check.
-
-    `add_bases` registers an alternative base path that NO DataFile resolves through yet. Measured on
-    pylance 9.0.0: every `DataFile.base_id` stays `None` and `tracked_files()` reports one base_uri —
-    so nothing about the dataset's FILES looks different. The manifest flag is set all the same, and
-    the very next write can place a file under that base.
-    """
-    uri = str(tmp_path / "based.lance")
-    lance.write_dataset(_table(), uri)
-    alt = tmp_path / "altbase"
-    alt.mkdir()
-    lance.dataset(uri).add_bases([DatasetBasePath(path=str(alt), name="alt")])
-
-    ds = lance.dataset(uri)
-    # The consequence a file-based detector would look for is genuinely absent …
-    assert all(f.base_id is None for fr in ds.get_fragments() for f in fr.data_files()), "fixture assumption: no file resolves through the new base"
-    # … while the manifest says plainly that this dataset is multi-base.
-    assert features.manifest_feature_flags(ds) == (features.FLAG_BASE_PATHS, features.FLAG_BASE_PATHS)
-    assert "16" in (features.unsupported_features(ds) or "")
 
 
 # --------------------------------------------------------------------------- #

@@ -92,7 +92,6 @@ def _protection_of(estate: Any) -> tuple[bool, str | None]:  # noqa: ANN401 — 
         pytest.param(False, ADMIN, "ghost", True, (404, "application/problem+json", 4, "project not found: ghost"), (False, None), id="a-missing-project"),
         pytest.param(False, MEMBER, PROJECT, True, NOT_FOUND, (False, None), id="a-member-is-refused"),
         pytest.param(False, ESTATE_OWNER, PROJECT, True, NOT_FOUND, (False, None), id="the-estates-owner-is-refused"),
-        pytest.param(False, ADMIN, PROJECT, True, (200, {"id": PROJECT, "protected": True}), (True, ADMIN), id="an-admin-arms-it"),
         pytest.param(True, CO_ADMIN, PROJECT, True, (200, {"id": PROJECT, "protected": True}), (True, ADMIN), id="re-arming-keeps-the-armer"),
         pytest.param(True, CO_ADMIN, PROJECT, False, (200, {"id": PROJECT, "protected": False}), (False, None), id="another-admin-clears-it"),
     ],

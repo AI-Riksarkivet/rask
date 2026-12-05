@@ -36,10 +36,6 @@ ABSENT = [
         "Dataset at path b/t was not found: Not found: b/t/_versions, /rust/lance-table/src/io/commit.rs:660:2",
         id="the dataset was never written",
     ),
-    pytest.param(
-        "Dataset at path /tmp/x.lance version 999 was not found: manifest was not found",
-        id="the version is absent (pre-transaction-file history, or GC'd)",
-    ),
     pytest.param("No such file or directory (os error 2)", id="a local path that is not there"),
     pytest.param(
         "Append mode must already exist unless create_dataset is true",

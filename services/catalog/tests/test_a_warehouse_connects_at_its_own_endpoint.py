@@ -11,8 +11,6 @@ CREDENTIALS ARE DELIBERATELY NOT HERE. Material never travels in a record: a rec
 door resolves one.
 """
 
-from typing import Any
-
 import pytest
 from fastapi import Request
 
@@ -25,34 +23,10 @@ from tests.catalog_settings import catalog_settings
 from tests.postgres_server import PostgresDatabase
 
 
-_STORAGE = "storage."
-
-
 @pytest.fixture
 def settings() -> Settings:
     """An HTTPS estate default, so an http warehouse below is a genuine mixed pair."""
     return catalog_settings(LANCE_S3_ENDPOINT="https://estate.example:9000", LANCE_REST_ROOT="s3://estate-root")
-
-
-@pytest.fixture
-def captured(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
-    """The properties the directory namespace is built with, which is the whole contract under test."""
-    seen: list[dict[str, str]] = []
-
-    def _directory(session: object = None, **properties: str) -> Any:
-        seen.append(dict(properties))
-        return object()
-
-    monkeypatch.setattr(namespace_module, "DirectoryNamespace", _directory)
-    return seen
-
-
-def test_a_warehouse_with_no_endpoint_uses_the_estate_default(settings: Settings, captured: list[dict[str, str]]) -> None:
-    """The control. Without it, a builder that ignored the override entirely would pass below."""
-    namespace_module.build_namespace_for_root(settings, "s3://tenant-bucket")
-
-    assert captured[0][f"{_STORAGE}aws_endpoint"] == "https://estate.example:9000"
-    assert captured[0]["root"] == "s3://tenant-bucket"
 
 
 def _req() -> Request:

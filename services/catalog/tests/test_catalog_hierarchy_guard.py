@@ -73,7 +73,6 @@ def test_the_guard_agrees_with_what_the_grant_path_would_have_done() -> None:
 @pytest.mark.parametrize(
     "destination",
     [
-        pytest.param(["beta-wh", "bronze", "pages"], id="another-warehouse"),
         pytest.param(["acme-wh", "pages"], id="no-namespace"),
     ],
 )

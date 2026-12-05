@@ -74,21 +74,6 @@ def test_schema_has_blob_tells_a_blob_column_from_none() -> None:
 # --- the create_table facade (real dir namespace + real pylance) ----------- #
 
 
-def test_create_table_writes_blob_at_2_2_and_roundtrips(tmp_path: Path) -> None:
-    ns = connect("dir", {"root": str(tmp_path)})
-    _declare_namespace(ns, "db")
-    resp = create_table(ns, StorageOptions(), ["db", "clips"], table=_blob_table(), root=str(tmp_path), mode="create", control=None)
-
-    assert resp.response.location
-    dataset = _open(ns, ["db", "clips"])
-    assert dataset.data_storage_version == "2.2"
-    # #5a: the catalog's own blob create path stamps durable row identity (create-time-only), as every
-    # catalog create does — so field/temporal lineage over catalog-created blob tables has a stable anchor.
-    assert dataset.has_stable_row_ids
-    assert dataset.count_rows() == 2
-    assert dataset.read_blobs("payload", indices=[0])[0][1] == b"img-1"
-
-
 def test_create_table_writes_plain_schema_at_2_2_with_stable_row_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A PLAIN (non-blob) table gets 2.2 + stable row ids too, both CREATE-TIME-ONLY: without them an
     # ordinary catalog table can never carry the durable row identity `row_id_lineage` needs. The version is

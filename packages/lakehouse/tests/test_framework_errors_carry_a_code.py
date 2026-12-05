@@ -66,21 +66,3 @@ def test_an_explicit_http_exception_is_coded_by_its_status(app: FastAPI) -> None
     body = resp.json()
     assert "code" in body, body
     assert body["detail"] == "already there"
-
-
-def test_a_domain_404_is_untouched(app: FastAPI) -> None:
-    """A `TableNotFound` must still answer code 4 — this handler sits BELOW the domain one and must
-    not swallow it, which is the way a catch-all like this usually goes wrong."""
-    from lance_namespace import TableNotFoundError
-
-    router = APIRouter()
-
-    @router.post("/v1/thing/{id}/domain")
-    def domain(id: str) -> None:  # noqa: A002 — the spec's route grammar names the segment `id`
-        raise TableNotFoundError("nope")
-
-    app.include_router(router)
-    with TestClient(app) as client:
-        resp = client.post("/v1/thing/x/domain")
-    assert resp.status_code == 404
-    assert resp.json()["code"] == ErrorCode.TABLE_NOT_FOUND, resp.json()

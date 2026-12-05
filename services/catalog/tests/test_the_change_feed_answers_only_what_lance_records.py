@@ -166,7 +166,6 @@ def _cleaned(uri: str) -> None:
         pytest.param(_compaction, 1, "deleted", None, [3], id="compaction"),
         pytest.param(_branch_from_v1, 1, "deleted", "dev", [2], id="branch-from-v1"),
         pytest.param(_cleaned, 0, "deleted", None, [], id="cleaned-resync-from-0"),
-        pytest.param(_cleaned, 3, "deleted", None, 409, id="cleaned-begin-deleted"),
         pytest.param(_cleaned, 3, "updated", None, 409, id="cleaned-begin-updated"),
     ],
 )

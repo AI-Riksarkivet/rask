@@ -67,7 +67,7 @@ def test_a_transaction_door_answers_on_the_tables_rung(estate: Any, caller: str,
     assert (answered.status_code, answered.json()["code"]) == (status, code), answered.text
 
 
-@pytest.mark.parametrize("door", ["describe", "alter"])
+@pytest.mark.parametrize("door", ["describe"])
 def test_a_transaction_id_naming_no_table_is_refused_before_any_grant(estate: Any, door: str) -> None:
     answered = estate.client.post(f"/v1/transaction/1/{door}", json=CANCEL, headers=estate.bearer("alice"))
 

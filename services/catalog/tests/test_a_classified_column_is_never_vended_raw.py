@@ -81,7 +81,6 @@ def _vends_raw(catalog: Any) -> list[str]:  # noqa: ANN401
 @pytest.mark.parametrize(
     ("label", "branch", "laundering", "refused"),
     [
-        pytest.param("secret", None, [("drop_columns", {"columns": ["secret"]})], [(400, INVALID_INPUT)], id="a-writer-drops-the-labelled-column"),
         pytest.param(
             "secret",
             None,

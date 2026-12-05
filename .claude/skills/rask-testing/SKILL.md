@@ -29,6 +29,13 @@ A change works a row — a GitHub issue on `AI-Riksarkivet/rask`, title `LH-243:
 3. **Red check** (`testing-python` § The red check), with `<src-root>` = `<member>/src` and the scope
    `<member>/tests tests/integration <the directories step 1 found> -m "not e2e" -n 16`.
 4. **State the net test delta in the commit message**: `tests: +N −M`.
+5. **Per-test coverage runs under `COVERAGE_CORE=pytrace`.** On Python 3.15 coverage 7.15.2 has no C tracer and
+   defaults to its `sys.monitoring` core, which records a line only for the FIRST test that runs it: measured
+   2026-12-05, a test that runs 42 production lines showed 3 beside the other tests of its file, and the whole suite
+   left 1,657 tests with no run context of their own where the pure-Python tracer leaves 416 (320 of them chart render
+   tests). The union of executed lines is right under either core; the zero-line and subset-twin finders
+   (`testing-python` → `references/pruning.md`) are right only under `pytrace`. The suite runs about 1.7× as long
+   under it, and a timing-sensitive test can fail there and pass alone.
 
 Done when: each closes-when clause names the one test that pins it, that test was red with the fix
 reverted, and the commit message carries the delta.

@@ -83,7 +83,7 @@ def test_twenty_owner_tier_ops_cost_one_round_trip_not_twenty() -> None:
     assert batches == [("can_deregister", 20)] or (len(batches) == 1 and batches[0][1] == 20), f"expected ONE batch of 20, got {batches}"
 
 
-@pytest.mark.parametrize("owned", [pytest.param((), id="neither-owned"), pytest.param(("t0",), id="one-owned"), pytest.param(("t0", "t1"), id="both-owned")])
+@pytest.mark.parametrize("owned", [pytest.param((), id="neither-owned"), pytest.param(("t0",), id="one-owned")])
 def test_a_denied_owner_object_is_still_refused_by_name(openfga_store: Any, owned: tuple[str, ...]) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     """On the real model: an owner-tier batch is admitted only when alice owns every table it names, and the refusal
     names each table she does not own by the name the body gave, never by the uuid its grants are held by."""

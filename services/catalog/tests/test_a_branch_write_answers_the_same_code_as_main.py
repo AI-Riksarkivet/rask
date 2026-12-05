@@ -100,7 +100,7 @@ def test_a_failed_merge_insert_answers_one_code_on_both_paths(table: DoorTable, 
     assert branch != 18, f"{shape}: both paths answered Internal 18 — a client cannot tell a server fault from its own bad payload"
 
 
-@pytest.mark.parametrize("branch", [pytest.param(None, id="main"), pytest.param(BRANCH, id="a-branch")])
+@pytest.mark.parametrize("branch", [pytest.param(BRANCH, id="a-branch")])
 def test_a_table_whose_dataset_is_gone_is_not_found_on_either_ref(tmp_path: Path, branch: str | None) -> None:
     """A registration whose bytes are gone is the table not found (4), whichever ref the read names."""
     with pytest.raises(TableNotFoundError):

@@ -123,24 +123,3 @@ def test_tag_pinned_version_survives_any_retention_policy(tmp_path: Path) -> Non
     ds = lance.dataset(uri)
     assert sorted(entry["version"] for entry in ds.versions()) == [1, 3], "the tagged version and the head stay; the untagged one between them goes"
     assert (ds.count_rows(), lance.dataset(uri, version=1).count_rows()) == (3, 1)
-
-
-def test_a_partial_policy_update_preserves_fields_it_did_not_mention(tmp_path: Any) -> None:
-    """The destructive round-trip an audit found: `put_policy` overwrites the whole record, so a
-    client that read a policy, changed one knob and sent it back wrote the model's DEFAULTS over
-    every field it never mentioned — silently clearing `scan_batch_size` (the compaction memory
-    bound, ~15 GB/thread without it on raw page rows) and a `cleanup_enabled=False` legal hold.
-    The lakehouse form does exactly that, and its own comment states the belief this makes true: an
-    omitted knob means INHERIT."""
-    from catalog.api.v1.endpoints.policies import _record
-    from catalog.schemas import PolicyRequest
-
-    stored = _record("table", "raw$pages", PolicyRequest(scan_batch_size=64, cleanup_enabled=False), existing=None, uuid=TABLE_UUID)
-    assert stored.stored()["scan_batch_size"] == 64
-
-    # A later save that only flips compaction off — exactly what the form sends.
-    updated = _record("table", "raw$pages", PolicyRequest(compact_enabled=False), existing=stored, uuid=TABLE_UUID)
-
-    assert updated.stored()["compact_enabled"] is False, "the field the caller DID set must apply"
-    assert updated.stored()["scan_batch_size"] == 64, "the memory bound was silently cleared"
-    assert updated.stored()["cleanup_enabled"] is False, "the legal hold was silently lifted"

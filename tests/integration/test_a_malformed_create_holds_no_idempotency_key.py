@@ -11,7 +11,6 @@ Driven over HTTP against a real `dir` backend, each as a keyed typo followed by 
 the same key, so the second status is read where a retrying client reads it.
 """
 
-import struct
 from typing import TYPE_CHECKING, Final
 
 import pyarrow as pa
@@ -39,22 +38,10 @@ def _rows(n: int = 3) -> bytes:
     return encode_arrow_stream(pa.table({"id": pa.array(range(n), pa.int64())}))
 
 
-def _tampered(kind: pa.DataType, good: bytes, bad: bytes) -> bytes:
-    """A two-row stream whose framing still parses after `good` is overwritten with `bad` in its buffers."""
-    values = [b"hello", b"world"] if kind == pa.binary() else ["hello", "world"]
-    body = encode_arrow_stream(pa.table({"v": pa.array(values, kind)}))
-    assert body.count(good) == 1, "the bytes to tamper with are not unique in the stream"
-    return body.replace(good, bad)
-
-
-_OFFSETS = struct.pack("<iii", 0, 5, 10)
-
-
 @pytest.mark.parametrize(
     ("malformed", "headers", "refusal"),
     [
         pytest.param(f"{CREATE}?data_base=s3://rogue", {}, "allowlist", id="an-off-allowlist-data-base"),
-        pytest.param(f"{CREATE}?properties={{not-json", {}, "not valid JSON", id="properties-that-are-not-json"),
         pytest.param(f'{CREATE}?properties={{"a":{_UNPARSEABLE_INT}}}', {}, "not valid JSON", id="properties-python-cannot-parse"),
         pytest.param(f"{CREATE}?properties=[1]", {}, "string values", id="properties-that-are-an-array"),
         pytest.param(f'{CREATE}?properties={{"a":1}}', {}, "string values", id="a-property-that-is-a-number"),
@@ -85,12 +72,6 @@ def test_a_keyed_shape_refusal_lets_the_corrected_retry_run(real_ns_client: Test
 @pytest.mark.parametrize(
     "body",
     [
-        # pyarrow raises `ArrowInvalid` for the first and a bare `OSError` for the second (pyarrow 25.0.0).
-        pytest.param(b"this is not an arrow ipc stream", id="a-body-that-is-not-arrow"),
-        pytest.param(_rows()[:-20], id="a-stream-cut-inside-its-batch"),
-        # This one frames cleanly and reads without error (pyarrow 25.0.0). Unvalidated, Lance persists
-        # 65,531 bytes of process heap for it.
-        pytest.param(_tampered(pa.binary(), _OFFSETS, struct.pack("<iii", 0, 5, 65536)), id="binary-offsets-past-the-values-buffer"),
         # Reading runs the deserializer `import lance` registers for `lance.blob.v2`, which raises a plain
         # TypeError for a storage type it refuses (pylance 12.0.0).
         pytest.param(

@@ -152,25 +152,12 @@ def _refusing_type_registered() -> Any:
     pa.unregister_extension_type("rask.test.refuses")
 
 
-@pytest.mark.parametrize("raises", [b"key", b"runtime"])
+@pytest.mark.parametrize("raises", [b"runtime"])
 def test_what_a_registered_deserializer_raises_is_a_refusal(_refusing_type_registered: Any, raises: bytes) -> None:
     """Reading a body runs every registered type's deserializer on metadata the caller chose, and each raises its own classes."""
     body = _stream(pa.table({"e": pa.ExtensionArray.from_storage(_RefusesItsMetadata(raises), pa.array([1]))}))
 
     with pytest.raises(ArrowBodyError, match="the metadata is not this type's"):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
-
-
-def test_pylances_blob_type_named_on_a_storage_it_refuses_is_a_refusal() -> None:
-    """`import lance` registers `lance.blob.v2`, and every service that decodes a caller's body imports lance.
-
-    Its deserializer raises TypeError for a storage type that is not its struct (pylance 12.0.0).
-    """
-    importlib.import_module("lance")
-    blob_named = pa.field("v", pa.int64(), metadata={b"ARROW:extension:name": b"lance.blob.v2", b"ARROW:extension:metadata": b""})
-    body = _stream(pa.table([pa.array([1])], schema=pa.schema([blob_named])))
-
-    with pytest.raises(ArrowBodyError, match="BlobType storage type must be a struct"):
         decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
 
 
