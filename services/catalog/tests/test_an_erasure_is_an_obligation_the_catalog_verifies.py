@@ -34,10 +34,12 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.callers import person
 from tests.catalog_settings import catalog_settings
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.door_tables import judged
+from tests.postgres_server import PostgresDatabase
 
 
 _TABLE_ID = ["lance_catalog", "db", "subjects"]
@@ -112,7 +114,7 @@ def _view(client: TestClient, obligation_id: str) -> dict[str, Any]:
     return view
 
 
-def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, catalog_pool: Database) -> None:
+def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, catalog_pool: Database, catalog_database: PostgresDatabase) -> None:
     """The door is the requester's act; every rewrite is the job's. Its record keeps no trace of the subject."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
@@ -125,8 +127,8 @@ def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, cata
     assert (obligation["state"], obligation["refs"], obligation["requested_by"], obligation["open_surfaces"]) == expected
     after = lance.dataset(location)
     assert ([entry["version"] for entry in after.versions()], after.count_rows(filter=PREDICATE)) == (history, 1)
-    recorded = (tmp_path / "control" / "_erasure_obligations" / f"{obligation['obligation_id']}.json").read_bytes()
-    assert SUBJECT.encode() not in recorded
+    recorded = seeding.erasure_obligation(catalog_database.url, obligation["obligation_id"])
+    assert recorded is not None and SUBJECT not in str(recorded), recorded
 
 
 @pytest.mark.parametrize(

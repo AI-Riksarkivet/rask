@@ -33,6 +33,7 @@ from uuid import uuid4
 import lance
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
 
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
@@ -44,16 +45,18 @@ from catalog.core.namespace import disarm_every_ref
 from catalog.schemas import ErasureRequest, ErasureVerifyRequest
 from catalog.services import erasure, erasure_derived, erasure_obligations, erasure_release, table_claims
 from catalog.services.erasure import ErasureReport, PinRelease, SurfaceResult
-from catalog.services.erasure_obligations import ErasureObligation, ErasureObligations, ErasureObligationView, ErasureVerification
+from catalog.services.erasure_obligations import ErasureObligation, ErasureObligations, ErasureObligationView, ErasureVerification, ListingKey
+from catalog.services.erasure_release import ReleaseRecord
+from catalog.services.owed_control import CatalogControl
 from catalog.services.tables import hidden_branches, versions
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
+from lakehouse.events.control_emit import emit_control
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.records.history_fences import TableHistory
-from lakehouse.storage.conditional_records import RecordExistsError
 from lakehouse.storage.options import StorageOptions
 
 
@@ -125,7 +128,8 @@ async def erase_subject(
     canonical = fga_ids.canonical_object_id(segments)
     table_uuid = table.resolved.require_uuid()
     if body.follows is not None:
-        await run_in_threadpool(erasure_obligations.require_followable, settings.registry_root, settings.storage_options(), body.follows)
+        async with database.reading() as session:
+            await erasure_obligations.require_followable(session, body.follows)
     dataset = await run_in_threadpool(table.open, so)
     await run_in_threadpool(erasure.plan, dataset, body.predicate)
     dataset = await run_in_threadpool(disarm_every_ref, dataset, segments)
@@ -134,7 +138,6 @@ async def erase_subject(
         obligation_id=uuid4().hex,
         table=canonical,
         table_uuid=table_uuid,
-        object_id=fga_ids.table_object(table_uuid),
         location=str(dataset.uri),
         predicate_digest=erasure_obligations.digest(body.predicate),
         retain_days=body.retain_days,
@@ -144,7 +147,8 @@ async def erase_subject(
         deadline=now + timedelta(days=settings.erasure_deadline_days),
         follows=body.follows,
     )
-    await run_in_threadpool(erasure_obligations.record, settings.registry_root, settings.storage_options(), obligation)
+    async with database.writing() as session:
+        await erasure_obligations.record(session, obligation)
     audit(
         AuditAction.ERASURE_OBLIGATION_RECORDED,
         AuditOutcome.SUCCESS,
@@ -236,7 +240,8 @@ async def verify_erasure(
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     control_root, control_options = context.settings.registry_root, context.settings.storage_options()
-    obligation = await run_in_threadpool(erasure_obligations.read, control_root, control_options, obligation_id)
+    async with database.reading() as session:
+        obligation = await erasure_obligations.read(session, obligation_id)
     table_uuid = table.resolved.require_uuid()
     dataset = await run_in_threadpool(table.open, so)
     erasure_obligations.require_verifiable(obligation, table_uuid=table_uuid, location=str(dataset.uri), predicate=body.predicate)
@@ -269,12 +274,10 @@ async def verify_erasure(
             actor=actor_of(context.token),
             extra={"tag": dropped.tag, **pinned, "obligation_id": obligation_id},
         )
-    if report.settled and report.pinned_by:
-        # The events name the table as it is named now, which a rename since the request changed; its owners are found on
-        # its uuid, which no rename changes.
-        current = obligation.model_copy(update={"table": canonical})
-        await _schedule_release(report, current, settings=context.settings, control=control, owners=owners, now=clock())
-    standing = await run_in_threadpool(erasure_obligations.settle, control_root, control_options, obligation_id, report=report, now=clock())
+    # The events name the table as it is named now, which a rename since the request changed; its owners are found on
+    # its uuid, which no rename changes.
+    current = obligation.model_copy(update={"table": canonical})
+    standing = await _settled(report, current, settings=context.settings, database=database, control=control, owners=owners, now=clock())
     audit(
         AuditAction.ERASURE_OBLIGATION_VERIFIED,
         AuditOutcome.SUCCESS,
@@ -302,16 +305,19 @@ async def list_erasure_obligations(
     earliest deadline first: what each still owes, whether it is overdue, and the release it scheduled. Each names its
     table as the table is named now, which a rename since the request changed; one whose table is gone, its bytes with
     it, is listed to nobody. A derived table the caller may not see is counted, never named, as the verification shows it."""
-    obligations = await run_in_threadpool(erasure_obligations.list_obligations, context.settings.registry_root, context.settings.storage_options())
-    # Named and judged on the uuid each obligation records ([[LH-524]]) only as the page fills, so a page costs about the
-    # obligations it serves or passes over.
+
+    async def fetch(after: str | None, size: int) -> list[tuple[str, ErasureObligation]]:
+        async with database.reading() as session:
+            found = await erasure_obligations.page(session, after=ListingKey.parsed(after) if after else None, size=size)
+        return [(ListingKey.of(obligation).token(), obligation) for obligation in found]
+
+    # Read a page's worth at a time in the listing's order, and named and judged on the uuid each obligation records
+    # ([[LH-524]]) only as the page fills, so a page costs about the obligations it serves or passes over.
     listed, next_token = await visible_pages.named_record_page(
         decisions.authorization(context),
         database,
         relation="can_maintain",
-        candidates=sorted(
-            ((f"{obligation.deadline.isoformat()}|{obligation.obligation_id}", obligation) for obligation in obligations), key=lambda candidate: candidate[0]
-        ),
+        fetch=fetch,
         kept_by=lambda obligation: table_claims.TableRecord(location=obligation.location, uuid=obligation.table_uuid),
         page_token=page_token,
         limit=limit,
@@ -338,23 +344,58 @@ async def _hidden_derived(surfaces: Sequence[SurfaceResult], *, late: Sequence[s
     return frozenset(key for key in keys if not allowed.get(fga_ids.table_object(key)))
 
 
-async def _schedule_release(
+async def _settled(
     report: ErasureReport,
     obligation: ErasureObligation,
     *,
     settings: Settings,
-    control: ControlEmitter,
+    database: Database,
+    control: CatalogControl,
     owners: TableOwners,
     now: datetime,
-) -> None:
-    """ADR 0138: record the release of what ``pinned_by`` names under the obligation's id, then tell its requester and
-    the table's owners.
+) -> ErasureObligation:
+    """Record what ``report`` found on ``obligation`` and answer it as it then stands, ``report.release`` set to the
+    release it holds.
 
-    The record is written FIRST, so a person is never told of a release nothing will perform; a record the store
-    refuses is a failed `release` surface, nobody is told, and the obligation stays open. A release already recorded
-    under that id was scheduled by an earlier verification that did not get to settle the obligation, and its people
-    were told then, so it is taken as it stands. Owners that cannot be read are a failed `notice` surface, and the
-    requester is still told.
+    Released when it settled, with the release of what pins its residual written and each person's notice owed in the
+    same transaction, so the obligation is released with its release recorded and its people told, or none of it is. A
+    verification that found the obligation released by another answers the release that one scheduled.
+    """
+    scheduling = (
+        await _scheduling(report, obligation, settings=settings, control=control, owners=owners, now=now) if report.settled and report.pinned_by else None
+    )
+    report.release = None if scheduling is None else _pin_release(scheduling.release, settings)
+    async with database.writing() as session:
+        settled = await erasure_obligations.settle(session, obligation.obligation_id, report=report, now=now)
+        owed = []
+        if settled.released_here and scheduling is not None:
+            await erasure_release.schedule(session, scheduling.release)
+            owed = [await control.owe(session, notice) for notice in scheduling.notices]
+    await control.send(*owed)
+    report.release = settled.obligation.release
+    return settled.obligation
+
+
+class _Scheduling(BaseModel):
+    """The release a verification schedules, and the notice each person it tells is owed."""
+
+    release: ReleaseRecord
+    notices: list[CatalogControlEvent]
+
+
+async def _scheduling(
+    report: ErasureReport,
+    obligation: ErasureObligation,
+    *,
+    settings: Settings,
+    control: CatalogControl,
+    owners: TableOwners,
+    now: datetime,
+) -> _Scheduling:
+    """ADR 0138: the release of what ``pinned_by`` names under the obligation's id, and the notice to its requester and
+    each of the table's owners, named before the verification's transaction opens.
+
+    Owners that cannot be read are a failed `notice` surface, and the requester is still told.
     """
     try:
         holders = [subject for subject in await owners(obligation.object_id) if subject.startswith("user:")]
@@ -368,7 +409,7 @@ async def _schedule_release(
     # so the requester is told as recorded and named once when they also own the table ([[LH-608]]).
     told = [requester] if requester else []
     notified = list(dict.fromkeys([*told, *sorted(holders)]))
-    record = erasure_release.new_release(
+    release = erasure_release.new_release(
         report.pinned_by,
         release_id=obligation.obligation_id,
         table=report.table,
@@ -378,51 +419,23 @@ async def _schedule_release(
         notified=notified,
         due_at=now + timedelta(days=settings.erasure_release_grace_days),
     )
-    control_root, control_options = settings.registry_root, settings.storage_options()
-    try:
-        await run_in_threadpool(erasure_release.schedule, control_root, control_options, record)
-    except RecordExistsError:
-        _take_the_earlier_release(report, await run_in_threadpool(erasure_release.scheduled, control_root, control_options, record.release_id), settings)
-        return
-    except Exception as exc:  # noqa: BLE001 — the report still answers with what the verification found
-        log.error("erasure_release_unscheduled", extra={"table": report.table, "error": str(exc)})
-        report.surfaces.append(
-            SurfaceResult(surface="release", outcome="failed", detail=f"the release of {record.refs} could not be recorded, so nobody was told")
+    notices = [
+        await control.named(
+            CatalogControlEvent(
+                action="erasure_release_scheduled",
+                object_type="table",
+                object_id=obligation.object_id,
+                object_name=obligation.table,
+                actor=requester,
+                extra={"subject": subject, "release_id": release.release_id, "refs": release.refs, "due_at": release.due_at.isoformat()},
+            )
         )
-        report.settled = False
-        return
-    report.release = _pin_release(record, settings)
-    for subject in notified:
-        await emit_control(
-            control,
-            action="erasure_release_scheduled",
-            object_type="table",
-            object_id=obligation.object_id,
-            object_name=obligation.table,
-            actor=requester,
-            extra={"subject": subject, "release_id": record.release_id, "refs": record.refs, "due_at": record.due_at.isoformat()},
-        )
+        for subject in notified
+    ]
+    return _Scheduling(release=release, notices=notices)
 
 
-def _take_the_earlier_release(report: ErasureReport, earlier: erasure_release.ReleaseRecord | None, settings: CatalogMaintenanceSettings) -> None:
-    """Settle on the release an earlier verification scheduled under the obligation's id, only while it names every pin.
-
-    A pin that release does not name would stay pinned with the obligation released, so the obligation stays open and
-    the `release` surface names it; once the earlier release has run, the next verification schedules its own.
-    """
-    missing = sorted({pin.ref for pin in report.pinned_by} - set(earlier.refs)) if earlier is not None else []
-    if earlier is not None and not missing:
-        report.release = _pin_release(earlier, settings)
-        return
-    if earlier is None:
-        detail = "a release under this obligation's id ran meanwhile: verify again"
-    else:
-        detail = f"the release an earlier verification scheduled for {earlier.refs} does not name {missing}: verify again once it has run at {earlier.due_at.isoformat()}"
-    report.surfaces.append(SurfaceResult(surface="release", outcome="failed", detail=detail))
-    report.settled = False
-
-
-def _pin_release(record: erasure_release.ReleaseRecord, settings: CatalogMaintenanceSettings) -> PinRelease:
+def _pin_release(record: ReleaseRecord, settings: CatalogMaintenanceSettings) -> PinRelease:
     return PinRelease(
         release_id=record.release_id,
         due_at=record.due_at,

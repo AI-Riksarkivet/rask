@@ -181,32 +181,31 @@ async def named_record_page[R](
     database: Database,
     *,
     relation: str,
-    candidates: Sequence[tuple[str, R]],
+    fetch: Callable[[str | None, int], Awaitable[Sequence[tuple[str, R]]]],
     kept_by: Callable[[R], table_claims.TableRecord],
     page_token: str | None,
     limit: int | None,
 ) -> tuple[list[tuple[str, R]], str | None]:
     """The page of records kept for tables, each with the name its table holds now, that the caller holds ``relation`` on.
 
-    Each candidate is its listing key (sorted, unique) and its record, and ``kept_by`` reads the location and uuid the
-    record keeps. A record's table is named (:func:`table_claims.names_now`) and judged on its uuid only as the page
-    fills (:func:`judged_page`), so a page costs a read of the rows and a check for about the records it serves or passes
-    over, never one for every record held. A record whose table is gone names no table and is listed to nobody.
+    ``fetch`` answers up to the number of records asked for after a listing key (``None`` for the first), in the
+    listing's order, each its key and its record: a keyset read. The page resumes after ``page_token``, and ``kept_by`` reads the
+    location and uuid a record keeps. A record's table is named (:func:`table_claims.names_now`) and judged on its uuid
+    only as the page fills (:func:`judged_rows`), so a page costs a read of the rows and a check for about the records it
+    serves or passes over, never one for every record held. A record whose table is gone names no table and is listed
+    to nobody.
     """
+
+    async def named(after: str | None, size: int) -> list[tuple[str, tuple[str, R]]]:
+        return [(key, (key, record)) for key, record in await fetch(after, size)]
+
     names: dict[str, str] = {}
 
-    async def judged_on(batch: Sequence[tuple[str, R]]) -> list[str | None]:
+    async def judged_and_named(batch: Sequence[tuple[str, R]]) -> list[str | None]:
         kept = [kept_by(record) for _, record in batch]
         now = await run_in_threadpool(table_claims.names_now, database, kept)
         names.update((key, name) for (key, _), name in zip(batch, now, strict=True) if name is not None)
         return [fga_ids.table_object(record.uuid) if name is not None else None for record, name in zip(kept, now, strict=True)]
 
-    page, token = await judged_page(
-        authz,
-        relation=relation,
-        candidates=[(key, (key, record)) for key, record in candidates],
-        objects_of=judged_on,
-        page_token=page_token,
-        limit=limit,
-    )
+    page, token = await judged_rows(authz, relation=relation, fetch=named, objects_of=judged_and_named, after=page_token or None, limit=limit)
     return [(names[key], record) for key, record in page], token

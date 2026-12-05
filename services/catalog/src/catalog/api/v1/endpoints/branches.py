@@ -183,11 +183,6 @@ async def delete_table_branch(
     return DeleteTableBranchResponse()
 
 
-def _erasure_in_flight(settings: Settings, table_uuid: str) -> bool:
-    """:func:`erasure_release.erasure_in_flight` on the catalog's control root. BLOCKING IO."""
-    return erasure_release.erasure_in_flight(settings.registry_root, settings.storage_options(), table_uuid)
-
-
 async def _telling(control: CatalogControl, segments: list[str], *, table_uuid: str, token: Caller | None) -> hidden_branches.Telling:
     """How a branch step of this request announces each branch it hides or brings back, as its caller."""
     return await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(token))
@@ -211,7 +206,7 @@ async def _hiding(
     by = record_actor_of(token)
 
     def decide() -> hidden_branches.Hiding | None:
-        if _erasure_in_flight(settings, table_uuid):
+        if erasure_release.erasure_in_flight(database, table_uuid):
             return None
         return hidden_branches.Hiding(dropped_by=by, dropped_at=now, expires_at=now + timedelta(days=days), telling=telling)
 
@@ -256,7 +251,7 @@ async def restore_table_branch(
     table: DoorTableDep,
     so: StorageOptionsDep,
     control: ControlEmitterDep,
-    settings: SettingsDep,
+    database: DatabaseDep,
     clock: ClockDep,
     token: CurrentToken = None,
 ) -> RestoreTableBranchResponse:
@@ -268,7 +263,9 @@ async def restore_table_branch(
     the catalog finishes the rest and announces each branch it brings back.
     """
     segments = parse_identifier(id)
-    if await run_in_threadpool(_erasure_in_flight, settings, table.resolved.require_uuid()):
+    async with database.reading() as session:
+        erasing = await erasure_release.in_flight(session, table.resolved.require_uuid())
+    if erasing:
         # Its bytes may hold what the erasure removes, and the erasure deletes every hidden branch for good.
         raise InvalidTableStateError("an erasure of this table is in flight: no deleted branch of it is restored")
     telling = await _telling(control, segments, table_uuid=table.resolved.require_uuid(), token=token)

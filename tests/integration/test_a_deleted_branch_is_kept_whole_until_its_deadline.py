@@ -29,6 +29,7 @@ from lance._dataset.refs import Tags
 from catalog.services.hidden_branch_rows import HiddenBranch
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
+from tests import seeding
 from tests.integration.live_catalog import catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
 
@@ -602,29 +603,23 @@ def test_a_verification_the_catalog_refuses_deletes_no_deleted_branch(
         assert (refused.status_code, (root / "tree" / _BRANCH).exists(), _hidden(catalog_database.url)) == (400, True, [(_BRANCH, None)])
 
 
-def _an_open_obligation(catalog: httpx.Client) -> None:
+def _an_open_obligation(catalog: httpx.Client, database_url: str) -> None:
+    del database_url
     assert catalog.post(_ERASURE, json={"predicate": "id = 10"}).status_code == 202
 
 
-def _a_scheduled_release(catalog: httpx.Client) -> None:
-    from catalog.core.config import get_settings
-    from catalog.services import erasure_release
-
-    settings = get_settings()
+def _a_scheduled_release(catalog: httpx.Client, database_url: str) -> None:
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
-    release = erasure_release.new_release(
-        [], release_id="r1", table=_TABLE, table_uuid=uuid, location=str(_root(catalog)), requested_by=None, notified=[], due_at=_later()
-    )
-    erasure_release.schedule(settings.registry_root, settings.storage_options(), release)
+    seeding.put_erasure_release(database_url, "1" * 32, table_uuid=uuid, location=str(_root(catalog)), refs=["tag:pinned"], due_at=_later())
 
 
 @pytest.mark.parametrize("in_flight", [_an_open_obligation, _a_scheduled_release])
 def test_a_branch_deleted_while_an_erasure_is_in_flight_is_destroyed_at_once(
-    in_flight: Callable[[httpx.Client], None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    in_flight: Callable[[httpx.Client, str], None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
         kept = _root(catalog) / "tree" / _BRANCH
-        in_flight(catalog)
+        in_flight(catalog, catalog_database.url)
 
         deleted = catalog.post(_DELETE, json={"name": _BRANCH})
 

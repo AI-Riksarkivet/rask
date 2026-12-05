@@ -6,18 +6,19 @@ job left (`erasure.verify`) and releases the obligation only when every head is 
 release keeps a residual. The catalog never does the job's work and never retries it: a missed deadline is visible on
 the obligation, and nothing acts on it.
 
-**ONE RECORD PER OBLIGATION ON THE CONTROL ROOT** (`_erasure_obligations/<id>.json`), created put-if-not-exists and
-changed only through an ETag-guarded replace (`lakehouse.storage.conditional_records.mutate_json`), so two verifications of one
-obligation cannot lose each other's write, and a released obligation never goes back to open.
+**ONE ROW PER OBLIGATION** (``rask.erasure_obligations``, ADR 0230 §1), kept past its table's end as the record of a
+request: nothing deletes it. A verification settles it under a row lock (:func:`settle`), so two verifications of one
+obligation cannot lose each other's write, and a released obligation never goes back to open. The release it schedules
+is written in the same transaction (:mod:`catalog.services.erasure_release`).
 
 **AN OBLIGATION ON A DERIVED TABLE NAMES THE ONE IT FOLLOWS** ([[LH-332]], ADR 0178). A verification holds its obligation
 open until every table the catalog's provenance records as derived from its table holds an obligation following it, open or
-released, directly or through a chain (:func:`followed_tables`). The link is the obligation's own ``follows``, never an
-obligation recorded on the derived table later, because one recorded there for another subject would release this one with
-its subject forgotten in that table.
+released, directly or through a chain (:func:`followed_tables`, a walk down the ``follows`` key). The link is the
+obligation's own ``follows``, never an obligation recorded on the derived table later, because one recorded there for
+another subject would release this one with its subject forgotten in that table.
 
 **THE PREDICATE IS NEVER STORED, ONLY ITS DIGEST, AND THE DIGEST GOES AT RELEASE.** The predicate names the subject
-([[LH-281]]). The record keeps the SHA-256 of its exact text so that a verification is held to the predicate the
+([[LH-281]]). The row keeps the SHA-256 of its exact text so that a verification is held to the predicate the
 requester asked to erase: a job presenting a weaker one, say one nothing matches, would otherwise verify clean and
 release the obligation while the subject stays. A digest of a short identifier can be confirmed by guessing, so it binds
 rather than hides; while the obligation is open the table itself still holds what it would confirm, and the digest is
@@ -26,27 +27,24 @@ wiped when the obligation is released.
 
 import hashlib
 import hmac
-import logging
 import re
-from collections.abc import Callable, Collection, Sequence
+import uuid
+from collections.abc import Collection, Sequence
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 from lance_namespace import InvalidInputError, InvalidTableStateError
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import tuple_
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.rows import ErasureObligationRow as Row
 from catalog.services.erasure import OPEN_OUTCOMES, ErasureReport, PinRelease, SurfaceResult, shown
-from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import list_records
-from lakehouse.storage.conditional_records import RecordMissingError, create_json, mutate_json, read_json
-from lakehouse.storage.options import StorageOptions
+from lakehouse.governed import fga_ids
 
 
-log = logging.getLogger(__name__)
-
-OBLIGATION_PREFIX: Final = control_prefixes.ERASURE_OBLIGATIONS
-
-#: An obligation id as the door mints it (`uuid4().hex`), so a path segment can never name another control-root key.
+#: An obligation id as the door mints it (`uuid4().hex`): one spelling for each obligation's key.
 _OBLIGATION_ID: Final = re.compile(r"[0-9a-f]{32}")
 
 type ObligationState = Literal["open", "released"]
@@ -97,7 +95,7 @@ class ErasureObligationView(BaseModel):
 
 
 class ErasureObligation(BaseModel):
-    """One obligation, as it lives on the control root."""
+    """One obligation, as its row holds it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -106,12 +104,10 @@ class ErasureObligation(BaseModel):
     table: str
     #: The table's uuid (ADR 0173 §8): a verification acts on this table and no other, whatever it is named.
     table_uuid: str
-    #: The canonical FGA object (``table:<id>``) the table was when the obligation was recorded.
-    object_id: str
     #: The dataset root it was recorded on: a verification acts on these bytes and on no other table's.
     location: str
-    #: SHA-256 of the predicate's exact text; empty once released.
-    predicate_digest: str
+    #: SHA-256 of the predicate's exact text; ``None`` once released.
+    predicate_digest: str | None
     retain_days: int
     #: Each ref's head version when the obligation was recorded: `erasure.verify`'s ``trusted``.
     refs: dict[str, int]
@@ -127,6 +123,11 @@ class ErasureObligation(BaseModel):
     release: PinRelease | None = None
     #: Each late derived table's uuid ([[LH-541]], ADR 0183 §5), in the order the reconciler found them.
     late_derived: list[str] = Field(default_factory=list)
+
+    @property
+    def object_id(self) -> str:
+        """The FGA object its table's grants are held by (``table:<uuid>``)."""
+        return fga_ids.table_object(self.table_uuid)
 
     def view(self, now: datetime, *, table: str, hidden: Collection[str]) -> ErasureObligationView:
         """The record as the doors show it at ``now``, naming its table ``table``, to a reader who may not see the derived
@@ -170,102 +171,163 @@ def digest(predicate: str) -> str:
     return hashlib.sha256(predicate.encode()).hexdigest()
 
 
-def record_key(obligation_id: str) -> str:
-    return f"{OBLIGATION_PREFIX}/{obligation_id}.json"
+def _id(obligation_id: str) -> uuid.UUID:
+    """The key of the obligation ``obligation_id`` names, as the door mints it (``uuid4().hex``).
+
+    Raises:
+        InvalidInputError: ``obligation_id`` is not an id the door mints.
+    """
+    if not _OBLIGATION_ID.fullmatch(obligation_id):
+        raise InvalidInputError(f"{obligation_id!r} is not an erasure obligation id")
+    return uuid.UUID(obligation_id)
 
 
-def record(control_root: str, storage_options: StorageOptions, obligation: ErasureObligation) -> None:
-    """Write ``obligation`` where the doors find it; raises when the store does not take it."""
-    create_json(control_root, storage_options, record_key(obligation.obligation_id), record=obligation.model_dump(mode="json"))
+def _obligation(row: Row) -> ErasureObligation:
+    return ErasureObligation(
+        obligation_id=row.id.hex,
+        table=row.table_name,
+        table_uuid=str(row.table_uuid),
+        location=row.location,
+        predicate_digest=row.predicate_digest,
+        retain_days=row.retain_days,
+        refs=row.refs,
+        requested_by=row.requested_by,
+        requested_at=row.requested_at,
+        deadline=row.deadline,
+        follows=None if row.follows is None else row.follows.hex,
+        state=row.state,
+        verified_at=row.verified_at,
+        open_surfaces=[SurfaceResult.model_validate(surface) for surface in row.open_surfaces],
+        released_at=row.released_at,
+        release=None if row.release is None else PinRelease.model_validate(row.release),
+        late_derived=[str(key) for key in row.late_derived],
+    )
 
 
-def read(control_root: str, storage_options: StorageOptions, obligation_id: str) -> ErasureObligation:
+async def record(session: AsyncSession, obligation: ErasureObligation) -> None:
+    """Write ``obligation`` open, in ``session``'s transaction; the door asks :func:`require_followable` of what it
+    follows first."""
+    session.add(
+        Row(
+            id=_id(obligation.obligation_id),
+            table_uuid=uuid.UUID(obligation.table_uuid),
+            table_name=obligation.table,
+            location=obligation.location,
+            predicate_digest=obligation.predicate_digest,
+            retain_days=obligation.retain_days,
+            refs=obligation.refs,
+            requested_by=obligation.requested_by,
+            requested_at=obligation.requested_at,
+            deadline=obligation.deadline,
+            follows=None if obligation.follows is None else _id(obligation.follows),
+            state="open",
+        )
+    )
+    await session.flush()
+
+
+async def read(session: AsyncSession, obligation_id: str) -> ErasureObligation:
     """The obligation ``obligation_id`` names.
 
     Raises:
         InvalidInputError: ``obligation_id`` is not an id the door mints.
         InvalidTableStateError: No such obligation is recorded.
     """
-    if not _OBLIGATION_ID.fullmatch(obligation_id):
-        raise InvalidInputError(f"{obligation_id!r} is not an erasure obligation id")
-    found = read_json(control_root, storage_options, record_key(obligation_id))
-    if found is None:
+    row = await session.get(Row, _id(obligation_id))
+    if row is None:
         raise InvalidTableStateError(f"no erasure obligation {obligation_id} is recorded")
-    return ErasureObligation.model_validate(found[0])
+    return _obligation(row)
 
 
-def list_obligations(control_root: str, storage_options: StorageOptions) -> list[ErasureObligation]:
-    """Every obligation the control root holds; one that cannot be read is logged and left out."""
-    obligations: list[ErasureObligation] = []
-    for raw in list_records(control_root, storage_options, OBLIGATION_PREFIX, event="erasure_obligation"):
-        try:
-            obligations.append(ErasureObligation.model_validate(raw))
-        except ValueError as exc:
-            log.error("erasure_obligation_unreadable", extra={"obligation": str(raw.get("obligation_id", ""))[:64], "error": str(exc)})
-    return obligations
-
-
-def open_on(control_root: str, storage_options: StorageOptions, table_uuid: str) -> list[str]:
-    """The ids of the obligations recorded on the table ``table_uuid`` that no verification has settled."""
-    return [o.obligation_id for o in list_obligations(control_root, storage_options) if o.table_uuid == table_uuid and o.released_at is None]
-
-
-def require_followable(control_root: str, storage_options: StorageOptions, obligation_id: str) -> None:
+async def require_followable(session: AsyncSession, obligation_id: str) -> None:
     """Refuse an obligation following ``obligation_id`` unless that names an obligation the catalog recorded.
 
     Raises:
         InvalidInputError: ``obligation_id`` is not an obligation id, or no such obligation is recorded.
     """
-    try:
-        read(control_root, storage_options, obligation_id)
-    except InvalidTableStateError as exc:
-        raise InvalidInputError(f"follows names no erasure obligation: {exc}") from exc
+    found = await session.exec(select(Row.id).where(col(Row.id) == _id(obligation_id)))
+    if found.first() is None:
+        raise InvalidInputError(f"follows names no erasure obligation: no erasure obligation {obligation_id} is recorded")
 
 
-def followed_tables(obligations: Sequence[ErasureObligation], source: str) -> set[str]:
+class ListingKey(BaseModel):
+    """Where the obligations' listing resumes: after the obligation due at ``deadline`` with id ``id``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    deadline: datetime
+    id: uuid.UUID
+
+    @classmethod
+    def of(cls, obligation: ErasureObligation) -> ListingKey:
+        return cls(deadline=obligation.deadline, id=uuid.UUID(obligation.obligation_id))
+
+    @classmethod
+    def parsed(cls, token: str) -> ListingKey:
+        """The key a page token names (``<deadline>|<id>``).
+
+        Raises:
+            InvalidInputError: It names no obligation's key.
+        """
+        deadline, _, obligation_id = token.partition("|")
+        try:
+            key = cls(deadline=datetime.fromisoformat(deadline), id=uuid.UUID(hex=obligation_id))
+        except ValueError as exc:
+            raise InvalidInputError(f"page token {token!r} names no erasure obligation") from exc
+        if key.deadline.tzinfo is None:
+            raise InvalidInputError(f"page token {token!r} names no erasure obligation")
+        return key
+
+    def token(self) -> str:
+        return f"{self.deadline.isoformat()}|{self.id.hex}"
+
+
+async def page(session: AsyncSession, *, after: ListingKey | None, size: int) -> list[ErasureObligation]:
+    """Up to ``size`` obligations after ``after``, the earliest deadline first: a keyset read
+    (``erasure_obligations_listing``)."""
+    found = select(Row).order_by(col(Row.deadline), col(Row.id)).limit(size)
+    if after is not None:
+        found = found.where(tuple_(col(Row.deadline), col(Row.id)) > tuple_(after.deadline, after.id))
+    return [_obligation(row) for row in (await session.exec(found)).all()]
+
+
+async def followed_tables(session: AsyncSession, source: str) -> set[str]:
     """The uuids of the tables an obligation following ``source`` is recorded on, open or released: one naming it in
     ``follows``, or naming an obligation that follows it, at any depth.
 
     A chain counts because a table derived from ``source``'s through another is that other table's derived table too, and
-    its obligation names the one it was derived from directly. One whose chain reaches an obligation that is not listed
-    follows nothing this can confirm.
+    its obligation names the one it was derived from directly. One walk down the ``follows`` key
+    (``erasure_obligations_following``); ``UNION`` keeps each obligation once, so the walk ends.
     """
-    by_id = {obligation.obligation_id: obligation for obligation in obligations}
-    return {obligation.table_uuid for obligation in obligations if _reaches(obligation, source, by_id)}
+    following = select(Row.id, Row.table_uuid).where(col(Row.follows) == _id(source)).cte("following", recursive=True)
+    deeper = select(Row.id, Row.table_uuid).join(following, col(Row.follows) == following.c.id)
+    chain = following.union(deeper)
+    found = await session.exec(select(chain.c.table_uuid).distinct())
+    return {str(table_uuid) for table_uuid in found.all()}
 
 
-def _reaches(obligation: ErasureObligation, source: str, by_id: dict[str, ErasureObligation]) -> bool:
-    seen: set[str] = set()
-    step = obligation.follows
-    while step is not None and step not in seen:
-        if step == source:
-            return True
-        seen.add(step)
-        followed = by_id.get(step)
-        step = followed.follows if followed is not None else None
-    return False
+async def released(session: AsyncSession) -> list[ErasureObligation]:
+    """Every released obligation, which the commit reconciler's watch reads for late derived tables."""
+    found = await session.exec(select(Row).where(col(Row.state) == "released").order_by(col(Row.released_at), col(Row.id)))
+    return [_obligation(row) for row in found.all()]
 
 
-def list_late_derived(control_root: str, storage_options: StorageOptions, obligation_id: str, *, late: Sequence[str]) -> list[str]:
-    """List each of ``late`` on the released obligation ``obligation_id`` as a late derived table; answer those it did not
-    list already.
+async def list_late_derived(session: AsyncSession, obligation_id: str, *, late: Sequence[str]) -> list[str]:
+    """List each of ``late`` on the released obligation ``obligation_id`` as a late derived table, under its row's lock;
+    answer those it did not list already.
 
     Raises:
         InvalidTableStateError: No such obligation is recorded, or it is not released.
     """
-    added: list[str] = []
-
-    def listing(raw: dict[str, Any]) -> dict[str, Any]:
-        standing = ErasureObligation.model_validate(raw)
-        if standing.state != "released":
-            raise InvalidTableStateError(f"erasure obligation {obligation_id} is open; a late derived table is listed on a released one")
-        added[:] = [key for key in late if key not in standing.late_derived]
-        return standing.model_copy(update={"late_derived": [*standing.late_derived, *added]}).model_dump(mode="json")
-
-    try:
-        mutate_json(control_root, storage_options, record_key(obligation_id), mutate=listing)
-    except RecordMissingError as exc:
-        raise InvalidTableStateError(f"no erasure obligation {obligation_id} is recorded") from exc
+    row = await _locked(session, obligation_id)
+    if row.state != "released":
+        raise InvalidTableStateError(f"erasure obligation {obligation_id} is open; a late derived table is listed on a released one")
+    listed = {str(key) for key in row.late_derived}
+    added = list(dict.fromkeys(key for key in late if key not in listed))
+    if added:
+        row.late_derived = [*row.late_derived, *(uuid.UUID(key) for key in added)]
+        session.add(row)
+        await session.flush()
     return added
 
 
@@ -278,35 +340,45 @@ def require_verifiable(obligation: ErasureObligation, *, table_uuid: str, locati
     """
     if obligation.table_uuid != table_uuid or obligation.location != location:
         raise InvalidTableStateError(f"this table holds no erasure obligation {obligation.obligation_id}")
-    if obligation.state == "released":
+    if obligation.state == "released" or obligation.predicate_digest is None:
         raise InvalidTableStateError(f"erasure obligation {obligation.obligation_id} was released at {obligation.released_at}")
     if not hmac.compare_digest(digest(predicate), obligation.predicate_digest):
         raise InvalidInputError(f"the predicate is not the one erasure obligation {obligation.obligation_id} was recorded with")
 
 
-def settle(control_root: str, storage_options: StorageOptions, obligation_id: str, *, report: ErasureReport, now: datetime) -> ErasureObligation:
-    """Record what ``report`` found on the obligation: released when it settled, else open, naming every open surface.
+class Settled(BaseModel):
+    """The obligation as a verification left it, and whether that verification released it."""
 
-    A released obligation stays released whatever a later report says.
+    obligation: ErasureObligation
+    released_here: bool
+
+
+async def settle(session: AsyncSession, obligation_id: str, *, report: ErasureReport, now: datetime) -> Settled:
+    """Record what ``report`` found on the obligation, under its row's lock in ``session``'s transaction: released when
+    it settled, with the release ``report`` scheduled and its digest wiped, else open, naming every open surface.
+
+    A released obligation stays released whatever a later report says, so of two verifications at once one releases it.
 
     Raises:
         InvalidTableStateError: The obligation is no longer recorded.
     """
-    try:
-        return ErasureObligation.model_validate(mutate_json(control_root, storage_options, record_key(obligation_id), mutate=_settling(report, now)))
-    except RecordMissingError as exc:
-        raise InvalidTableStateError(f"no erasure obligation {obligation_id} is recorded") from exc
+    row = await _locked(session, obligation_id)
+    if row.state == "released":
+        return Settled(obligation=_obligation(row), released_here=False)
+    row.verified_at = now
+    if report.settled:
+        row.state, row.predicate_digest, row.released_at, row.open_surfaces = "released", None, now, []
+        row.release = None if report.release is None else report.release.model_dump(mode="json")
+    else:
+        row.open_surfaces = [surface.model_dump(mode="json") for surface in report.surfaces if surface.outcome in OPEN_OUTCOMES]
+    session.add(row)
+    await session.flush()
+    return Settled(obligation=_obligation(row), released_here=report.settled)
 
 
-def _settling(report: ErasureReport, now: datetime) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    def apply(current: dict[str, Any]) -> dict[str, Any]:
-        standing = ErasureObligation.model_validate(current)
-        if standing.state == "released":
-            return current
-        if report.settled:
-            released = {"state": "released", "predicate_digest": "", "released_at": now, "verified_at": now, "open_surfaces": [], "release": report.release}
-            return standing.model_copy(update=released).model_dump(mode="json")
-        opened = [surface for surface in report.surfaces if surface.outcome in OPEN_OUTCOMES]
-        return standing.model_copy(update={"verified_at": now, "open_surfaces": opened}).model_dump(mode="json")
-
-    return apply
+async def _locked(session: AsyncSession, obligation_id: str) -> Row:
+    found = await session.exec(select(Row).where(col(Row.id) == _id(obligation_id)).with_for_update())
+    row = found.first()
+    if row is None:
+        raise InvalidTableStateError(f"no erasure obligation {obligation_id} is recorded")
+    return row

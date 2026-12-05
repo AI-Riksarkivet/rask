@@ -44,7 +44,7 @@ from tests.integration.openfga_grants import TupleStore, act_as
 
 
 #: The control-root registries a table's own records live in.
-_RECORD_PREFIXES = ("_maintenance_due", "_erasure_obligations")
+_RECORD_PREFIXES = ("_maintenance_due",)
 #: A contract naming the one column `ROWS` holds.
 _CONTRACT = {
     "apiVersion": "v3.0.2",

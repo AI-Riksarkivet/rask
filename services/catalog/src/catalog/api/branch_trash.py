@@ -100,8 +100,7 @@ def _settle_one(
 ) -> hidden_branches.Settled:
     """Settle ``hidden``'s row: a restore a request left unfinished is deleted for good while an erasure of the table is
     in flight, as the restore door refuses one then, and every other step is settled. BLOCKING IO."""
-    settings = ctx.settings
-    if hidden.owed_step == "restore" and erasure_release.erasure_in_flight(settings.registry_root, settings.storage_options(), hidden.table_uuid):
+    if hidden.owed_step == "restore" and erasure_release.erasure_in_flight(database, hidden.table_uuid):
         return "purged" if hidden_branches.purge(store, ctx.storage_options, database, hidden=hidden, telling=telling) else "gone"
     return hidden_branches.settle(store, ctx.storage_options, database, hidden=hidden, now=now, telling=telling)
 

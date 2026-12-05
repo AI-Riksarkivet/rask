@@ -20,8 +20,8 @@ Not listed, each for its own reason:
 - Location claims and base records are keyed by the table's location, and the claim records the uuid.
 - A clone's ending (:mod:`catalog.services.clone_ending_records`) is keyed by its location too, and is filed BY the ending of the
   object, to outlive it until the clone's holds are released: ending it here would end it before its work is done.
-- A due record and an erasure obligation each end on their own terms: the sweep clears a due record no table holds,
-  and an obligation stays as the record of a request.
+- A due record ends on its own terms: the sweep clears one no table holds. An erasure obligation is a row of the
+  catalog's database that stays as the record of a request (ADR 0230).
 
 Every function is BLOCKING IO; callers threadpool it.
 """

@@ -133,3 +133,23 @@ def test_each_drop_time_is_answered_as_its_row_keeps_it(estate: tuple[Any, dict[
     answered = {entry["uuid"]: (entry["dropped_at"], entry["expires_at"], entry["expired"]) for entry in body["objects"]}
     assert answered[uuids["sales$shared"]] == (kept["dropped_at"].astimezone(UTC).isoformat(), kept["deadline"].astimezone(UTC).isoformat(), False)
     assert all(text.endswith("+00:00") for dropped, expires, _ in answered.values() for text in (dropped, expires))
+
+
+@pytest.mark.parametrize(
+    ("params", "answer"),
+    [
+        pytest.param({"page_token": "not a token"}, (400, 13), id="a-token-the-listing-did-not-give-is-refused"),
+        pytest.param({"page_token": f"{HERE}$gone\x00 00000000-0000-0000-0000-000000000000"}, (400, 13), id="a-token-holding-a-nul-is-refused"),
+        pytest.param({"namespace": f"{HERE}$go\x00ne"}, (200, []), id="a-namespace-holding-a-nul-holds-no-drop"),
+    ],
+)
+def test_what_names_no_drop_is_answered_without_reaching_the_database(
+    estate: tuple[Any, dict[str, str]], params: dict[str, str], answer: tuple[int, Any]
+) -> None:
+    """A page token resumes after a name and a uuid the listing gave, and no name holds a NUL, which Postgres text cannot
+    carry either: such a token is refused as the spec's invalid input, and such a namespace holds nothing."""
+    catalog, _uuids = estate
+
+    page = catalog.client.get(f"/management/v1/warehouses/{HERE}/trash", params=params, headers=catalog.bearer(ADMIN))
+
+    assert (page.status_code, page.json()["code"] if page.status_code == 400 else page.json()["objects"]) == answer, page.text

@@ -7,7 +7,9 @@ dropped, so several trashed objects may have held one, each its own uuid with it
 restores exactly the one its caller names, and asks which when the name leads to several.
 """
 
-from lance_namespace import InvalidTableStateError
+import uuid
+
+from lance_namespace import InvalidInputError, InvalidTableStateError
 
 from catalog.core.config import Settings
 from catalog.schemas import TrashEntry
@@ -41,6 +43,22 @@ def listing_key(record: TrashRecord) -> str:
     name holds a control character or an edge space (``identifiers.require_names``), so the space parts the two.
     """
     return f"{record.id} {record.uuid}"
+
+
+def listing_after(token: str) -> tuple[str, uuid.UUID]:
+    """The name and uuid the page token ``token`` resumes a trash listing after (:func:`listing_key`).
+
+    Raises:
+        InvalidInputError: ``token`` is no key a trash listing gave.
+    """
+    name, _, key = token.rpartition(" ")
+    if "\x00" in name:
+        # No stored name holds a NUL, and Postgres text cannot carry one: the token was not this listing's.
+        raise InvalidInputError("page_token is no token this listing gave")
+    try:
+        return name, uuid.UUID(key)
+    except ValueError as exc:
+        raise InvalidInputError(f"page_token {token!r} is no token this listing gave") from exc
 
 
 async def drop_grace_days(database: Database, settings: Settings, segments: list[str]) -> float:

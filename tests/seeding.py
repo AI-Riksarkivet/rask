@@ -456,6 +456,62 @@ def labels(database_url: str) -> list[tuple[str, str | None, str | None]]:
     return [(object_uuid, name, value) for object_uuid, name, value in found]
 
 
+def put_erasure_obligation(database_url: str, obligation_id: str, *, table_uuid: str, table_name: str, location: str, deadline: datetime) -> None:
+    """Record the open obligation ``obligation_id`` on the table ``table_uuid`` at ``location``, named ``table_name`` and
+    due at ``deadline``, in the catalog's database at ``database_url``, as the erasure door records one."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.erasure_obligations (id, table_uuid, table_name, location, predicate_digest, retain_days, refs, requested_by, "  # noqa: S608 — the schema is a constant
+            "requested_at, deadline, state) VALUES (%s, %s, %s, %s, repeat('0', 64), 0, '{\"main\": 3}'::jsonb, 'user:dex~olivia', %s, %s, 'open')",
+            (obligation_id, table_uuid, table_name, location, deadline - timedelta(days=30), deadline),
+        )
+
+
+def put_erasure_release(
+    database_url: str,
+    release_id: str,
+    *,
+    table_uuid: str,
+    location: str,
+    refs: list[str],
+    due_at: datetime,
+    claimed_by: str | None = None,
+) -> None:
+    """Schedule the release ``release_id`` of ``refs`` on the table ``table_uuid`` at ``location``, due at ``due_at``, in
+    the catalog's database at ``database_url``, with the released obligation it is kept under, as a verification leaves
+    them; ``claimed_by`` holds it for a tick since now on the database's clock."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.erasure_obligations (id, table_uuid, table_name, location, retain_days, refs, requested_by, requested_at, "  # noqa: S608 — the schema is a constant
+            "deadline, state, released_at) VALUES (%s, %s, 'db$subjects', %s, 0, '{}'::jsonb, 'user:dex~alice', %s, %s, 'released', %s)",
+            (release_id, table_uuid, location, due_at, due_at, due_at),
+        )
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.erasure_releases (obligation, table_uuid, table_name, location, requested_by, notified, refs, due_at, "  # noqa: S608 — the schema is a constant
+            "claimed_by, claimed_since) VALUES (%s, %s, 'db$subjects', %s, 'user:dex~alice', ARRAY['user:dex~alice'], %s, %s, %s, "
+            "CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END)",
+            (release_id, table_uuid, location, refs, due_at, claimed_by, claimed_by),
+        )
+
+
+def erasure_release(database_url: str, release_id: str) -> dict[str, Any] | None:
+    """The release ``release_id`` as its row holds it in the catalog's database at ``database_url``, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT * FROM {SCHEMA}.erasure_releases WHERE obligation = %s", (release_id,)).fetchone()  # noqa: S608 — the schema is a constant
+
+
+def age_erasure_release_claim(database_url: str, release_id: str, *, by: timedelta) -> None:
+    """Move the instant the tick holding the release ``release_id`` claimed it ``by`` into the past."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"UPDATE {SCHEMA}.erasure_releases SET claimed_since = claimed_since - %s WHERE obligation = %s", (by, release_id))  # noqa: S608 — the schema is a constant
+
+
+def erasure_obligation(database_url: str, obligation_id: str) -> dict[str, Any] | None:
+    """The obligation ``obligation_id`` as its row holds it in the catalog's database at ``database_url``, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT * FROM {SCHEMA}.erasure_obligations WHERE id = %s", (obligation_id,)).fetchone()  # noqa: S608 — the schema is a constant
+
+
 def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> DueRecord | None:
     """The due record maintenance holds for the table ``table_uuid``, or ``None``."""
     name = maintenance_due.due_key(table_uuid).rsplit("/", 1)[-1]

@@ -123,6 +123,17 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    are a keyset read of its own rows (index `labels_listing`). The object's end, the definition's delete and the
    project's delete each remove the labels by cascade in their own transaction. The `_labels/` and
    `_label_definitions/` prefixes and their backup are gone, and nothing is migrated (decision 13).
+   *Amended 2026-12-05 ([[LH-622]]):* erasure obligations and their releases are rows (revision 0019).
+   `rask.erasure_obligations` is no object row's child, since an obligation is the record of a request and outlives its
+   table; `follows` is a foreign key to the obligation followed, and the obligations following one are a recursive walk
+   down it. A verification settles its obligation under the row's lock, and when it releases one with a residual pinned
+   it writes the release (`rask.erasure_releases`, keyed by the obligation) and owes each person's notice in the same
+   transaction, so an obligation is never released with its release unrecorded or its people untold. The release tick
+   reads what is due by `due_at`, takes a release over in one conditional `UPDATE` (its token and the instant on the
+   database's clock, taken over once a request's lease has passed) that answers the row it took, plans from that row,
+   records the plan, advances and deletes it only while it holds it, and changes the refs outside any transaction. The listing is a keyset read by deadline. Maintenance holds no grant
+   on either. The `_erasure_obligations/` and `_erasure_releases/` prefixes and their backup are gone, and nothing is
+   migrated (decision 13).
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The

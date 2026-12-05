@@ -47,6 +47,7 @@ __all__ = [
     "kept_among",
     "named",
     "of_cascade",
+    "page_beneath",
     "record",
     "under",
 ]
@@ -208,6 +209,15 @@ async def under(session: AsyncSession, canonical_id: str) -> list[TrashRecord]:
     name = col(GovernedObjectRow.dropped_as)
     beneath = (name >= f"{canonical_id}$") & (name < f"{canonical_id}{_AFTER_SEPARATOR}")
     return await _records(session, (name == canonical_id) | beneath, order=[name, col(GovernedObjectRow.object_uuid)])
+
+
+async def page_beneath(session: AsyncSession, canonical_id: str, *, after: tuple[str, uuids.UUID] | None, limit: int) -> list[TrashRecord]:
+    """Up to ``limit`` trashed objects dropped under a name beneath ``canonical_id``, after the key ``after`` (the name,
+    then the uuid): a keyset read in the listing's order (``governed_objects_trash_by_name``)."""
+    name, key = col(GovernedObjectRow.dropped_as), col(GovernedObjectRow.object_uuid)
+    beneath = (name >= f"{canonical_id}$") & (name < f"{canonical_id}{_AFTER_SEPARATOR}")
+    resumed = (tuple_(name, key) > tuple_(*after),) if after is not None else ()
+    return await _records(session, beneath, *resumed, order=[name, key], limit=limit)
 
 
 async def every(session: AsyncSession) -> list[TrashRecord]:

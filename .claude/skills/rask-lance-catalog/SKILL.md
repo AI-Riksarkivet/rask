@@ -1424,8 +1424,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `tests/integration/test_no_reclaim_deletes_a_version_while_a_ref_is_written.py`.
 - **An erasure is an obligation a bring-your-own job fulfils and the catalog verifies** ([[LH-493]], ADR 0163).
   `POST /management/v1/table/{id}/erasure` (owner rung) plans the predicate (400 with nothing recorded when Lance
-  refuses it), disarms every ref and records the obligation (`catalog.services.erasure_obligations`,
-  `_erasure_obligations/<id>.json`: the predicate's SHA-256, never the predicate, `retain_days`, each ref with its head
+  refuses it), disarms every ref and records the obligation (`catalog.services.erasure_obligations`, a row of
+  `rask.erasure_obligations`: the predicate's SHA-256, never the predicate, `retain_days`, each ref with its head
   version then, the requester and a deadline, chart `catalog.erasure.deadlineDays`), answering 202; it commits no data.
   A job holding `writer` and `maintainer` deletes the subject by row id, drops every user index (a stock `drop_index`
   is a `CreateIndex` removing it) and compacts with deletions materialised, each commit judged at `version/create`, and
@@ -1440,9 +1440,10 @@ governing their data. The project-scoped surface is the console's project page, 
   subject once every head is clean, reclaims each clean ref deepest first and verifies every retained version. Every predicate probe
   reads the data with `use_scalar_index=False`: measured on pylance 13.0.0, a BTREE rebuilt after the delete answers 0
   rows behind the deletion vector where the data answers 1. The obligation is released (digest wiped) only when every
-  head is clean and every residual is held by `pinned_by` alone; else it stays open naming each open surface. A release
-  an earlier verification scheduled under the obligation's id is reused only while it names every current pin.
-  `GET /management/v1/erasures` lists them to `can_maintain` holders with `overdue`; nothing acts on a missed deadline.
+  head is clean and every residual is held by `pinned_by` alone; else it stays open naming each open surface. The
+  verification settles the row under its lock, so a released obligation never goes back to open and of two verifications
+  at once one releases it. `GET /management/v1/erasures` lists them to `can_maintain` holders with `overdue`, a keyset
+  read by deadline whose page token a malformed value refuses 400; nothing acts on a missed deadline.
   The job rewrites a branch head through branch commits (ADR 0164) exactly as it rewrites main. Pinned by `services/catalog/tests/test_an_erasure_is_an_obligation_the_catalog_verifies.py` and the
   stock job in `test_a_stock_client_commits_every_operation_through_version_create.py`.
 - **An erasure is held until every table derived from its table holds an obligation following it** ([[LH-332]],
@@ -1469,10 +1470,13 @@ governing their data. The project-scoped surface is the console's project page, 
   `services/catalog/tests/test_an_erasure_is_an_obligation_the_catalog_verifies.py` (the refusal, and the governed
   reader matrix).
 - **An erasure's pins are released on a schedule, not on request** ([[LH-178]], ADR 0138). When a verification
-  settles an obligation and `ErasureReport.pinned_by` is non-empty, the verification door writes a release record
-  under the obligation's id (`catalog.services.erasure_release`, `_erasure_releases/<id>.json` on the control root)
-  BEFORE it tells anyone, then emits one targeted `erasure_release_scheduled` per person (the obligation's requester,
-  table owners). The `catalog-erasure-release` timer's tick claims a due record by an ETag-guarded lease, RECORDS each
+  settles an obligation and `ErasureReport.pinned_by` is non-empty, the verification door writes the release under the
+  obligation's id (`catalog.services.erasure_release`, a row of `rask.erasure_releases`) and owes one targeted
+  `erasure_release_scheduled` per person (the obligation's requester, table owners) in the transaction that releases the
+  obligation, and sends them once it commits. The `catalog-erasure-release` timer's tick takes a due release over in one
+  conditional `UPDATE` (a token and the instant on the database's clock; another tick's claim is taken over once a
+  request's lease has passed) that answers the row as the last tick left it, plans from that row, and records the plan,
+  advances and deletes it only while it holds it. It RECORDS each
   branch's recreate reference before deleting any, deletes the tags and the branch subtree leaf-first (re-read live,
   so a branch cut during the grace period goes too) and recreates it top-down from main's head. No door cancels or
   extends one, and protection does not block it (ADR 0150). With every head clean, what a settled release names is
@@ -1723,7 +1727,7 @@ governing their data. The project-scoped surface is the console's project page, 
   (`LANCE_BRANCH_TRASH_ENABLED`) makes every branch delete final without touching the table trash ([[LH-604]]).
   Recording an erasure deletes every hidden branch of the table at once (`hidden_branches.purge_all`), and until its
   release has run a branch delete on that table destroys and no restore is served
-  (`endpoints/branches._erasure_in_flight`); a deregister purges them too, and answers 409 while maintenance reclaims
+  (`erasure_release.in_flight`, one read of both tables); a deregister purges them too, and answers 409 while maintenance reclaims
   the table or a branch step holds its history. A hidden branch's `table_branch_deleted`, and its
   `table_branch_created` with `restored: true`, is owed in the transaction of the row write that makes it true
   (`hidden_branches.Telling`, `rask.events_owed`), whoever writes it (a door, the timer, an erasure or a deregister),

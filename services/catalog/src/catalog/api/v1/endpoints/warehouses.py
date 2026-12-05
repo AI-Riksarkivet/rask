@@ -100,7 +100,7 @@ from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.naming import ANONYMOUS, CATALOG_DELIMITER, CONTROL_ID_RE
 from lakehouse.problems.ns_errors import PartiallyAppliedError, status_for
-from lakehouse.records import warehouse_records
+from lakehouse.records import trash, warehouse_records
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseStatus
 from lakehouse.storage.options import StorageOptions
@@ -523,28 +523,35 @@ async def list_warehouse_trash(
     about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
     is listed to no one ([[LH-534]]).
 
-    The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``). They sort by name
-    and then uuid, the key the opaque page token resumes after (``trash_doors.listing_key``,
-    `lance_docs/ns_catalog/spec.yaml` PageToken).
+    The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), and with
+    ``namespace`` what was dropped beneath that namespace of this warehouse. They are read a page's worth at a time in the
+    order of their names and then their uuids, the key the opaque page token resumes after (``trash_doors.listing_key``,
+    `lance_docs/ns_catalog/spec.yaml` PageToken), so a page costs about the drops it serves or passes over.
     """
     await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
-        owned = await warehouses.trash_owned_by(session, warehouse_id) if record is not None else []
     if record is None:
         raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
-    beneath = f"{namespace}{CATALOG_DELIMITER}" if namespace else ""
-    candidates = sorted(((trash_doors.listing_key(r), r) for r in owned if r.id.startswith(beneath)), key=lambda c: c[0])
+    beneath = namespace or warehouse_id
+    # A namespace outside the warehouse holds none of its drops, and no name holds a NUL (nor can Postgres text carry one).
+    if (beneath != warehouse_id and not beneath.startswith(f"{warehouse_id}{CATALOG_DELIMITER}")) or "\x00" in beneath:
+        return TrashListing(objects=[], page_token=None)
+
+    async def fetch(after: str | None, size: int) -> list[tuple[str, TrashRecord]]:
+        async with database.reading() as session:
+            found = await trash.page_beneath(session, beneath, after=trash_doors.listing_after(after) if after else None, limit=size)
+        return [(trash_doors.listing_key(r), r) for r in found]
 
     async def judged_on(records: Sequence[TrashRecord]) -> list[str | None]:
         return [fga_ids.object_of(r.kind, r.uuid) for r in records]
 
-    page, next_token = await visible_pages.judged_page(
+    page, next_token = await visible_pages.judged_rows(
         decisions.authorization(context),
         relation="can_get_metadata",
-        candidates=candidates,
+        fetch=fetch,
         objects_of=judged_on,
-        page_token=page_token,
+        after=page_token or None,
         limit=limit,
     )
     return TrashListing(objects=[trash_doors.entry(r) for r in page], page_token=next_token)

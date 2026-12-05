@@ -1,9 +1,9 @@
 """The tick that releases an erasure's pinning tags and branches when their grace period ends ([[LH-178]]).
 
-ADR 0138 requires the pending release to survive a restart, so it is a record with a due time on the control
-root (`catalog.services.erasure_release`), and this tick is the convergence that acts on it: level-triggered,
-idempotent, late-is-free. It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the
-replica count, and each release moves by an ETag-guarded write besides.
+ADR 0138 requires the pending release to survive a restart, so it is a row with a due time in the catalog's database
+(`catalog.services.erasure_release`), and this tick is the convergence that acts on it: level-triggered, idempotent,
+late-is-free. It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the replica count, and
+a tick takes each release over on the database's clock before it acts besides.
 
 The catalog hosts it because the release is ref-plane work on a table the catalog serves, and the events it
 emits are the catalog's own ref-plane verbs (`table_tag_deleted`, `table_branch_deleted`,
@@ -44,14 +44,15 @@ def _open(location: str, storage_options: StorageOptions) -> lance.LanceDataset:
 async def tick(ctx: Tick) -> ErasureReleaseTick:
     """Release every due release, then announce each ref it changed."""
     settings = ctx.settings
+    database = app_wire(ctx.request, "database", Database)
     changes = await run_in_threadpool(
         erasure_release.release_due,
+        database,
         settings.registry_root,
         settings.storage_options(),
         now=ctx.clock(),
         open_location=partial(_open, storage_options=ctx.storage_options),
     )
-    database = app_wire(ctx.request, "database", Database)
     for change in changes:
         table = await run_in_threadpool(_named_now, database, change)
         await emit_control(

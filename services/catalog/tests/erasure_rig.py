@@ -19,7 +19,7 @@ from catalog.api.dependencies import get_namespace, get_storage_options, request
 from catalog.api.v1.endpoints import erasure as door
 from catalog.core.config import Settings
 from catalog.services.erasure import ErasureReport, ref_heads, verify
-from lakehouse.events.control_emit import NoopControlEmitter
+from catalog.services.owed_control import NoControl
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
@@ -65,7 +65,7 @@ def erasure_doors(namespace: LanceNamespace, settings: Settings) -> FastAPI:
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(door.table_router)
     application.include_router(door.obligations_router)
-    application.state.control_emitter = NoopControlEmitter()
+    application.state.control_emitter = NoControl()
     # Authorization off, as the lifespan wires it for a catalog with FGA off.
     application.state.fga = None
     application.dependency_overrides[request_settings] = lambda: settings

@@ -23,8 +23,6 @@ __all__ = [
     "COMMIT_PENDING",
     "COMMIT_TURNS",
     "CONTROL_PREFIXES",
-    "ERASURE_OBLIGATIONS",
-    "ERASURE_RELEASES",
     "FILE_IDENTITIES",
     "HISTORY_FENCES",
     "IDEMPOTENCY",
@@ -47,8 +45,6 @@ COMMIT_MARKS: Final = "_commit_marks"
 FILE_IDENTITIES: Final = "_file_identities"
 #: Maintenance's own copy of the committed-file records it has read.
 MAINTENANCE_FILES: Final = "_maintenance_files"
-ERASURE_OBLIGATIONS: Final = "_erasure_obligations"
-ERASURE_RELEASES: Final = "_erasure_releases"
 
 # The leases and caches: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
@@ -75,8 +71,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         COMMIT_MARKS,
         FILE_IDENTITIES,
         MAINTENANCE_FILES,
-        ERASURE_OBLIGATIONS,
-        ERASURE_RELEASES,
     }
 )
 """The records a control-root backup copies and a restore brings back."""

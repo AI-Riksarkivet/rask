@@ -15,7 +15,7 @@ unnamed is a subject forgotten.
 A derived table is:
 
 * ``followed`` while an obligation recorded on it follows this one, open or released, directly or through a chain
-  (:func:`catalog.services.erasure_obligations.followed_tables`);
+  (:func:`catalog.services.erasure_obligations.followed_tables`, read in the walk's transaction);
 * ``failed`` while its row stands in the catalog's database, live or recoverably dropped, and no obligation follows this
   one on it, which keeps the obligation open;
 * ``held`` once deregistered with its bytes still at the location provenance last saw it at: its row is gone, so no
@@ -24,7 +24,9 @@ A derived table is:
 * ``gone`` once no obligation can be recorded on it and nothing of it stands: no row and no dataset at its last location,
   or its last location held by another table's row since.
 
-The rows are read in the walk's own transaction, so the tables it reached and where each stands are one reading.
+The rows are read in the walk's own transaction, each statement at its own instant (the catalog's transactions run at
+READ COMMITTED). The obligations following this one are read last, and an obligation is never deleted, so a reading
+taken while another is recorded names it or a later verification does: the set it judges only grows.
 
 A declaration is kept whether its commit landed or not, so a commit that failed after declaring names its table derived
 too: a superset is the safe direction.
@@ -39,7 +41,6 @@ Every function is BLOCKING IO, run on a worker thread: the provenance rows are r
 read-only transaction (:meth:`lakehouse.database.Database.read_blocking`).
 """
 
-from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Final
@@ -81,9 +82,8 @@ def judge(settings: Settings, database: Database, so: StorageOptions, *, obligat
 
     The verification reports any of them as a failed ``derived`` surface, which keeps the obligation open.
     """
-    derivation = database.read_blocking(partial(_Derivation.read, source=UUID(obligation.table_uuid)))
-    obligations = erasure_obligations.list_obligations(settings.registry_root, settings.storage_options())
-    return _judged_walk(so, derivation, store=store_of(settings.root), obligation=obligation, obligations=obligations)
+    derivation = database.read_blocking(partial(_Derivation.read, obligation=obligation))
+    return _judged_walk(so, derivation, store=store_of(settings.root), obligation=obligation)
 
 
 class LateDerived(BaseModel):
@@ -104,33 +104,28 @@ def watch_released(settings: Settings, database: Database, so: StorageOptions) -
     Raises:
         ServiceUnavailableError: The catalog's database did not answer the walk.
         InternalError: The catalog's database refused a statement of the walk.
-        OSError: The obligations or a derived table's location could not be read.
+        OSError: A derived table's location could not be read.
     """
-    obligations = erasure_obligations.list_obligations(settings.registry_root, settings.storage_options())
-    released = [o for o in obligations if o.released_at is not None]
-    if not released:
-        return []
-    derivations = database.read_blocking(partial(_read_each, sources=[UUID(o.table_uuid) for o in released]))
     found: list[LateDerived] = []
-    for obligation, derivation in zip(released, derivations, strict=True):
-        late = _late(so, derivation, store=store_of(settings.root), obligation=obligation, obligations=obligations)
-        if late and (added := erasure_obligations.list_late_derived(settings.registry_root, settings.storage_options(), obligation.obligation_id, late=late)):
+    for obligation, derivation in database.read_blocking(_released_walks):
+        late = _late(so, derivation, store=store_of(settings.root), obligation=obligation)
+        if late and (added := database.write_blocking(partial(erasure_obligations.list_late_derived, obligation_id=obligation.obligation_id, late=late))):
             found.append(LateDerived(obligation_id=obligation.obligation_id, tables=added))
     return found
 
 
-async def _read_each(session: AsyncSession, *, sources: Sequence[UUID]) -> list[_Derivation]:
-    """What derives from each of ``sources``, every walk in the one transaction ``session`` holds."""
-    return [await _Derivation.read(session, source=source) for source in sources]
+async def _released_walks(session: AsyncSession) -> list[tuple[ErasureObligation, _Derivation]]:
+    """Each released obligation with what derives from its table, every walk in the one transaction ``session`` holds."""
+    return [(obligation, await _Derivation.read(session, obligation=obligation)) for obligation in await erasure_obligations.released(session)]
 
 
-def _late(so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation, obligations: Sequence[ErasureObligation]) -> list[str]:
+def _late(so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation) -> list[str]:
     released_at = obligation.released_at
     if released_at is None:
         return []
     owed = {
         key
-        for surface in _judged_walk(so, derivation, store=store, obligation=obligation, obligations=obligations)
+        for surface in _judged_walk(so, derivation, store=store, obligation=obligation)
         if surface.outcome in OPEN_OUTCOMES and (key := derived_key(surface.surface)) is not None
     } - set(obligation.late_derived)
     # A table the walk reached names a declaration from a table it reached; one with no time read is listed, since nothing
@@ -138,14 +133,12 @@ def _late(so: StorageOptions, derivation: _Derivation, *, store: str, obligation
     return sorted(key for key in owed if (at := derivation.first_declared.get(key)) is None or at < released_at)
 
 
-def _judged_walk(
-    so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation, obligations: Sequence[ErasureObligation]
-) -> list[SurfaceResult]:
-    """Each table ``derivation`` reached, judged against every obligation recorded and where its rows stand."""
+def _judged_walk(so: StorageOptions, derivation: _Derivation, *, store: str, obligation: ErasureObligation) -> list[SurfaceResult]:
+    """Each table ``derivation`` reached, judged against the obligations following ``obligation`` and where its rows stand."""
     ordered = sorted(derivation.depths, key=lambda key: (derivation.depths[key], key))
     if not ordered:
         return []
-    followed = erasure_obligations.followed_tables(obligations, obligation.obligation_id)
+    followed = derivation.followed
     unfollowed = [key for key in ordered if key not in followed]
     left = derivation.last_seen_at
     kept = frozenset(
@@ -193,10 +186,14 @@ class _Derivation(BaseModel):
     last_seen_at: dict[str, str]
     #: The derived tables with no row whose last location another table's row holds.
     relocated: frozenset[str]
+    #: The tables an obligation following the source's is recorded on.
+    followed: frozenset[str]
 
     @classmethod
-    async def read(cls, session: AsyncSession, *, source: UUID) -> _Derivation:
-        """Walk the provenance rows from the table ``source``, in ``session``'s transaction."""
+    async def read(cls, session: AsyncSession, *, obligation: ErasureObligation) -> _Derivation:
+        """Walk the provenance rows from ``obligation``'s table, and the obligations following it, in ``session``'s
+        transaction."""
+        source = UUID(obligation.table_uuid)
         walked = await provenance.derived_to_the_last(session, source)
         tables = [table.uuid for table in walked]
         seen = await provenance.seen(session, tables)
@@ -213,6 +210,7 @@ class _Derivation(BaseModel):
             held=frozenset(rows),
             last_seen_at=last_seen_at,
             relocated=frozenset(relocated),
+            followed=frozenset(await erasure_obligations.followed_tables(session, obligation.obligation_id)),
         )
 
 

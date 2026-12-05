@@ -2977,9 +2977,10 @@ export interface paths {
          *     about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
          *     is listed to no one ([[LH-534]]).
          *
-         *     The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``). They sort by name
-         *     and then uuid, the key the opaque page token resumes after (``trash_doors.listing_key``,
-         *     `lance_docs/ns_catalog/spec.yaml` PageToken).
+         *     The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), and with
+         *     ``namespace`` what was dropped beneath that namespace of this warehouse. They are read a page's worth at a time in the
+         *     order of their names and then their uuids, the key the opaque page token resumes after (``trash_doors.listing_key``,
+         *     `lance_docs/ns_catalog/spec.yaml` PageToken), so a page costs about the drops it serves or passes over.
          */
         get: operations["list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get"];
         put?: never;

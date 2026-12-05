@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Identity, Text, UniqueConstraint, Uuid, func, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Identity, Integer, Text, UniqueConstraint, Uuid, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Field, SQLModel
 
@@ -17,6 +17,8 @@ __all__ = [
     "CloneEndingRow",
     "ContractRow",
     "DeclaredGrantRow",
+    "ErasureObligationRow",
+    "ErasureReleaseRow",
     "EventOwedRow",
     "EventState",
     "EventTopic",
@@ -268,3 +270,55 @@ class LabelRow(SQLModel, table=True):
     object_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     set_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     set_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))
+
+
+class ErasureObligationRow(SQLModel, table=True):
+    """An erasure the catalog accepted for one table (ADR 0163), kept past the table's end as the record of a request:
+    no row is its parent, and nothing deletes it."""
+
+    __tablename__ = "erasure_obligations"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    id: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
+    #: The table's name and dataset root when the erasure was asked of it.
+    table_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    #: ``None`` once released.
+    predicate_digest: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
+    retain_days: int = Field(sa_column=Column(Integer, nullable=False))
+    refs: dict[str, int] = Field(sa_column=Column(JSONB, nullable=False))
+    requested_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    requested_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    deadline: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    follows: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
+    state: Literal["open", "released"] = Field(sa_column=Column(Text, nullable=False))
+    verified_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    open_surfaces: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
+    released_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    release: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
+    late_derived: list[uuid.UUID] = Field(default_factory=list, sa_column=Column(ARRAY(Uuid), nullable=False))
+
+
+class ErasureReleaseRow(SQLModel, table=True):
+    """The release of what pins an erasure's residual (ADR 0138), under its obligation's row, written in the transaction
+    that releases the obligation and deleted once its refs are released. A tick takes it over (``claimed_by``,
+    ``claimed_since``, the database's clock) before it acts."""
+
+    __tablename__ = "erasure_releases"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    obligation: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
+    table_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    requested_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    notified: list[str] = Field(sa_column=Column(ARRAY(Text), nullable=False))
+    refs: list[str] = Field(sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
+    due_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    phase: Literal["pending", "deleting", "recreating"] = Field(default="pending", sa_column=Column(Text, nullable=False))
+    tags: list[str] = Field(default_factory=list, sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
+    plan: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
+    last_error: str = Field(default="", sa_column=Column(Text, nullable=False))
+    claimed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    claimed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
