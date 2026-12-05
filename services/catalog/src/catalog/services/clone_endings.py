@@ -1,20 +1,22 @@
 """A clone's ending, filed by the door that ends it and finished on the catalog's own reads (ADR 0198 §1).
 
 Every door that ends a registered clone (deregister, a destructive drop, a namespace's destroying cascade and a warehouse
-cascade) files the clone's ending before its row goes (:func:`file_ending`), naming what the clone holds: its tag on
-each source its base record names, and its location's claim. A destructive drop and a destroying cascade file it
-through ``tables.destroy.destroy_table``'s ``before_removal``, once every judgement of the drop has passed, so a refusal files
-nothing; a deregister and a warehouse cascade file it before they change anything. The door releases the holds as
-before and removes the ending last (:func:`clear_ending`). A door whose native call failed leaves the ending, whatever
-the failure: a describe cannot tell the clone's row from one the same name registered at the location since, so no door
-judges whether its row went, and :func:`finish` completes or removes it. Maintenance asks for the finish from its hourly
-audit, holding no write on a source's ``_refs/tags`` and gaining none; the catalog alone deletes a tag. The one ending a
-door removes after a failure is the warehouse cascade's, when the data-directory delete that precedes its native call
-fails: that request never touched the row.
+cascade) files the clone's ending in the transaction that marks the clone's row (:func:`intent_for`, :func:`files`),
+naming what the clone holds: its tag on each source its base record names, and its location's claim, so a mark refused
+files nothing and a mark landed cannot stand without it. A destructive drop and a destroying cascade mark it through
+``tables.destroy.destroy_table``'s ``before_removal``, once every judgement of the drop has passed; a deregister and a
+warehouse cascade before their first ``__manifest`` call. The door releases the holds as before and removes the ending
+last (:func:`clear_ending`). A door whose native call failed leaves the ending, whatever the failure: a describe cannot
+tell the clone's row from one the same name registered at the location since, so no door judges whether its row went,
+and :func:`finish` completes or removes it. Maintenance asks for the finish from its hourly audit, holding no write on a
+source's ``_refs/tags`` and gaining none; the catalog alone deletes a tag. The one ending a door removes after a failure
+is the warehouse cascade's, when the data-directory delete that precedes its native call fails: that request never
+touched the ``__manifest`` row.
 
-THE FINISH JUDGES ON ITS OWN READS, never the caller's word. Nothing happens until a request's lease has passed since
-the door filed the ending, the time a door is given to finish its own steps, and none while another finish's mark on it
-is younger than that. Then the row holding the location (:mod:`lakehouse.records.table_rows`):
+THE FINISH JUDGES ON ITS OWN READS, never the caller's word, on the database's clock. Nothing happens until a request's
+lease has passed since the door filed the ending, the time a door is given to finish its own steps, and none while
+another finish has held it for less than that. Then it takes the ending over in one conditional write, so of two finishes
+one acts, and reads the row holding the location (:mod:`lakehouse.records.table_rows`):
 
 - another table's: another table's location now (a registration between its claim and its refusal,
   :func:`refuse_registration_while_ending`), so nothing is released and the ending stays (409);
@@ -36,34 +38,37 @@ is younger than that. Then the row holding the location (:mod:`lakehouse.records
 Then each source's tag is released through Lance's own tag API (a source whose dataset is gone holds none), the base
 record is forgotten where the door meant to destroy the bytes and no dataset stands at the location any more (a drop that
 failed with the bytes in place, or a deregister that ended the clone since, leaves the record with the bytes; a read the
-store refuses fails the finish closed), and the ending removed last: a finish failing part-way leaves it for the next.
+store refuses fails the finish closed), and the ending removed last, while this finish still holds it: a finish failing
+part-way leaves it, taken over by the next once its lease has passed.
 
 Nothing here commits a table version or announces anything: the door's own tag release announced nothing either.
 
-Every function is BLOCKING IO; callers threadpool it.
+Every function but :func:`listing` is BLOCKING IO; callers threadpool it.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from functools import partial
 from typing import Final
 
 from lance_namespace import (
     ConcurrentModificationError,
+    InternalError,
     InvalidTableStateError,
     ServiceUnavailableError,
     TableNotFoundError,
 )
 from pydantic import BaseModel, Field
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import CatalogStore
-from catalog.services import clone_ending_records, object_endings, request_lease, table_claims
-from catalog.services.clone_ending_records import CloneEnding, EndingIntent
+from catalog.services import clone_ending_records, object_endings, request_lease
+from catalog.services.clone_ending_records import CloneEnding, EndingIntent, FiledEnding
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.records import base_registry, clone_sources, table_rows
-from lakehouse.records.control_root import ControlRoot
-from lakehouse.storage import conditional_records, objectfs
+from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions
 
 
@@ -79,13 +84,8 @@ _STILL_ENDING: Final = (
     "finished, and maintenance's hourly audit finishes it; register again once it has"
 )
 
-#: What the store and the records raise when a read or a write could not be made.
-_UNREAD: Final = (
-    OSError,
-    ValueError,
-    conditional_records.RecordChangedError,
-    conditional_records.RecordExistsError,
-)
+#: What the store raises when a tag or a dataset could not be read or written.
+_UNREAD: Final = (OSError, ValueError)
 
 
 class FinishOutcome(BaseModel):
@@ -102,39 +102,41 @@ class _Refused(Exception):
     """The finish leaves the ending, for the reason given."""
 
 
-def file_ending(claims: table_claims.TableClaims, location: str, *, table: str, forget_record: bool, door: str, filing: str) -> CloneEnding | None:
-    """File the ending of ``table``, a clone at ``location`` its door is about to end; ``None`` for a table that is no
-    clone, which holds no tag and needs none.
+def intent_for(database: Database, location: str, *, table: str, forget_record: bool, door: str) -> EndingIntent | None:
+    """What a door about to end ``table``, a clone at ``location``, files before it changes anything; ``None`` for a
+    table that is no clone, which holds no tag and needs no ending. Blocking.
 
     Raises:
-        ServiceUnavailableError: The clone's base record, its row, or the ending could not be read or written: the door
-            refuses before anything changes.
+        ServiceUnavailableError: The catalog's database did not answer a read of the clone's base record or its row.
     """
-    database = claims.database
-    try:
-        sources = base_registry.clone_source_locations(base_registry.read_base_record(database, location))
-        if not sources:
-            return None
-        held = database.read_blocking(partial(table_rows.at_path, location=location))
-        uuid = held.uuid if held is not None and held.name == table else None
-        intent = EndingIntent(location=location, table=table, uuid=uuid, sources=sources, forget_record=forget_record, door=door)
-        return clone_ending_records.file(claims, intent, filing=filing)
-    except _UNREAD as exc:
-        log.error("clone_ending_unfiled", extra={"table": table, "location": location, "door": door, "error": f"{type(exc).__name__}: {exc}"[:300]})
-        raise ServiceUnavailableError(f"cannot end {table}: the record of what it holds as a clone could not be filed; nothing was changed") from exc
+    sources = base_registry.clone_source_locations(base_registry.read_base_record(database, location))
+    if not sources:
+        return None
+    held = database.read_blocking(partial(table_rows.at_path, location=location))
+    uuid = held.uuid if held is not None and held.name == table else None
+    return EndingIntent(location=location, table=table, uuid=uuid, sources=sources, forget_record=forget_record, door=door)
 
 
-def clear_ending(claims: ControlRoot, ending: CloneEnding) -> None:
-    """Remove ``ending``, its holds released by its door. Logged, never raised: an ending left standing is finished by
-    maintenance's audit, which finds the holds released already."""
+def files(intent: EndingIntent) -> Callable[[AsyncSession, str], Awaitable[FiledEnding]]:
+    """What files ``intent`` under a request's token in the transaction that marks the clone's row."""
+
+    async def filing(session: AsyncSession, by: str) -> FiledEnding:
+        return await clone_ending_records.file(session, intent, filing=by)
+
+    return filing
+
+
+def clear_ending(database: Database, ending: FiledEnding) -> None:
+    """Remove ``ending``, its holds released by its door. Blocking. Logged, never raised: an ending left standing is
+    finished by maintenance's audit, which finds the holds released already."""
     try:
-        clone_ending_records.remove(claims, ending)
-    except OSError as exc:
+        database.write_blocking(partial(clone_ending_records.remove, ending=ending))
+    except (ServiceUnavailableError, InternalError) as exc:
         log.warning("clone_ending_left_standing", extra={"location": ending.location, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
-def refuse_registration_while_ending(claims: ControlRoot, location: str) -> None:
-    """Refuse a registration at ``location`` while a clone's ending stands there.
+def refuse_registration_while_ending(database: Database, location: str) -> None:
+    """Refuse a registration at ``location`` while a clone's ending stands there. Blocking.
 
     Asked once the registration holds the location's claim, so an ending filed after this read is filed by a door ending
     THIS table, and one removed before it was released in full: of a finish and a registration, the one that comes
@@ -143,34 +145,35 @@ def refuse_registration_while_ending(claims: ControlRoot, location: str) -> None
 
     Raises:
         ConcurrentModificationError: An ending stands at the location (409, code 14).
+        ServiceUnavailableError: The catalog's database did not answer.
     """
-    if clone_ending_records.stands_at(claims, location):
+    if database.read_blocking(partial(clone_ending_records.stands_at, location=location)):
         log.warning("register_refused_clone_ending", extra={"location": location})
         raise ConcurrentModificationError(_STILL_ENDING)
 
 
-def listing(settings: CatalogStore) -> list[CloneEnding]:
-    """Every ending standing, oldest first: one listing, and one read for each ending found."""
-    claims = table_claims.control_root(settings)
-    endings = [
-        found.ending for digest, filing in clone_ending_records.standing(claims) if (found := clone_ending_records.read(claims, digest, filing)) is not None
-    ]
-    return sorted(endings, key=lambda ending: ending.filed_at)
+async def listing(database: Database) -> list[CloneEnding]:
+    """Every ending standing, oldest first, in one read.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    async with database.reading() as session:
+        return await clone_ending_records.standing(session)
 
 
 def finish(settings: CatalogStore, database: Database, *, digest: str, filing: str, token: str) -> FinishOutcome:
-    """Finish the ending ``filing`` filed under ``digest``: release what its door named and remove it, on the row this
-    finish read (the module's docstring has each case).
+    """Finish the ending ``filing`` filed under ``digest``: take it over, release what its door named and remove it, on
+    the row this finish read (the module's docstring has each case). Blocking.
 
     Raises:
         TableNotFoundError: No such ending stands (404, code 4).
         InvalidTableStateError: The ending is too young, another finish acts on it, or the location stands as another
             table's or as the clone's (409, code 19); the ending stays.
-        ConcurrentModificationError: The ending changed under the finish (409, code 14); the ending stays.
+        ConcurrentModificationError: Another finish took the ending over first (409, code 14); the ending stays.
         ServiceUnavailableError: A read or a release could not be made; the ending stays for the next finish.
     """
-    claims = table_claims.claims_of(settings, database)
-    found = clone_ending_records.read(claims, digest, filing)
+    found = database.read_blocking(partial(clone_ending_records.read, digest=digest, filing=filing))
     if found is None:
         raise TableNotFoundError(f"no clone's ending stands under {digest}/{filing}")
     ending = found.ending
@@ -178,11 +181,10 @@ def finish(settings: CatalogStore, database: Database, *, digest: str, filing: s
         raise InvalidTableStateError(f"the ending was filed less than {request_lease.LEASE} ago, so the door that filed it may still be acting")
     if ending.finishing is not None and found.at - ending.finishing.at < request_lease.LEASE:
         raise InvalidTableStateError("another finish is acting on the ending")
+    if not database.write_blocking(partial(clone_ending_records.take_over, read_as=found, token=token)):
+        raise ConcurrentModificationError("another finish took the ending over first")
     try:
-        clone_ending_records.mark(claims, found, token=token)
-        outcome = _finished(settings, claims, found=found)
-    except clone_ending_records.EndingChangedError as exc:
-        raise ConcurrentModificationError(f"the ending changed while it was being finished: {exc}") from exc
+        outcome = _finished(settings, database, found=found, token=token)
     except _Refused as refused:
         raise InvalidTableStateError(str(refused)) from None
     except _UNREAD as exc:
@@ -195,15 +197,15 @@ def finish(settings: CatalogStore, database: Database, *, digest: str, filing: s
     return outcome
 
 
-def _finished(settings: CatalogStore, claims: table_claims.TableClaims, *, found: clone_ending_records.EndingRead) -> FinishOutcome:
-    """Release what the ending ``found`` names, judged on the row read here, and remove the ending last.
+def _finished(settings: CatalogStore, database: Database, *, found: clone_ending_records.EndingRead, token: str) -> FinishOutcome:
+    """Release what the ending ``found`` names, judged on the row read here, and remove it last while ``token`` holds it.
 
     Raises:
         _Refused: The location stands as another table's, or as the clone's within :data:`STANDING_BOUND`.
     """
     ending = found.ending
     destroyed = False
-    held = claims.database.read_blocking(partial(table_rows.at_path, location=ending.location))
+    held = database.read_blocking(partial(table_rows.at_path, location=ending.location))
     if held is not None:
         if not ending.names(held.uuid, held.name):
             raise _Refused("another table holds the clone's location now; its registration refuses itself while the ending stands")
@@ -212,44 +214,45 @@ def _finished(settings: CatalogStore, claims: table_claims.TableClaims, *, found
         # go; with none, the drop deleted the bytes and stopped before it ended what the clone held, which this finish ends.
         if held.residue:
             if _bytes_stand(ending.location, settings.storage_options()):
-                return release_the_tags(settings, claims, ending)
+                return release_the_tags(settings, database, ending, by=token)
             destroyed = True
         elif ending.door == clone_ending_records.REGISTRATION:
-            return _settle_a_registration(settings, claims, ending)
+            return _settle_a_registration(settings, database, ending, token=token)
         elif found.at - ending.filed_at < STANDING_BOUND:
             raise _Refused("the clone still stands at its location: its door never removed it, or is still at work")
         else:
-            clone_ending_records.remove(claims, ending)
+            _remove(database, ending, by=token)
             return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)
-    return FinishOutcome(table=ending.table, uuid=ending.uuid, released=_release_its_holds(settings, claims, ending, destroyed=destroyed))
+    return FinishOutcome(table=ending.table, uuid=ending.uuid, released=_release_its_holds(settings, database, ending, destroyed=destroyed, token=token))
 
 
-def _release_its_holds(settings: CatalogStore, claims: table_claims.TableClaims, ending: CloneEnding, *, destroyed: bool) -> list[str]:
+def _release_its_holds(settings: CatalogStore, database: Database, ending: CloneEnding, *, destroyed: bool, token: str) -> list[str]:
     """Release what ``ending``'s clone held, the ending last: its tags, its base record where its bytes went, and the
     table's own row where a destroying drop left it ``destroyed``. The sources a tag was released on."""
     so = settings.storage_options()
     released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=so)
     if ending.forget_record and not _bytes_stand(ending.location, so):
-        base_registry.forget_base_record(claims.database, ending.location, uuid=ending.uuid, storage_options=so)
+        base_registry.forget_base_record(database, ending.location, uuid=ending.uuid, storage_options=so)
     if destroyed and ending.uuid is not None:
-        object_endings.end_a_destroyed_table(settings, claims.database, uuid=ending.uuid)
-    clone_ending_records.remove(claims, ending)
+        object_endings.end_a_destroyed_table(settings, database, uuid=ending.uuid)
+    _remove(database, ending, by=token)
     return released
 
 
-def release_the_tags(settings: CatalogStore, claims: ControlRoot, ending: CloneEnding) -> FinishOutcome:
-    """Release the tag ``ending``'s clone holds on each source and remove the ending, leaving the clone's location, base
-    record and row as they are.
+def release_the_tags(settings: CatalogStore, database: Database, ending: FiledEnding, *, by: str | None = None) -> FinishOutcome:
+    """Release the tag ``ending``'s clone holds on each source and remove the ending (only while the finish ``by`` holds
+    it, where one is named), leaving the clone's location, base record and row as they are. Blocking.
 
     Raises:
         OSError: A tag could not be released; the ending stays.
+        ServiceUnavailableError: The catalog's database did not answer the removal; the ending stays.
     """
     released = clone_sources.release_all(ending.sources, clone_location=ending.location, storage_options=settings.storage_options())
-    clone_ending_records.remove(claims, ending)
+    _remove(database, ending, by=by)
     return FinishOutcome(table=ending.table, uuid=ending.uuid, released=released)
 
 
-def _settle_a_registration(settings: CatalogStore, claims: table_claims.TableClaims, ending: CloneEnding) -> FinishOutcome:
+def _settle_a_registration(settings: CatalogStore, database: Database, ending: CloneEnding, *, token: str) -> FinishOutcome:
     """Settle the ending a registration left while the clone it registered stands at its location.
 
     A clone whose base record names every source the ending does was admitted, and its own end files an ending from
@@ -263,12 +266,18 @@ def _settle_a_registration(settings: CatalogStore, claims: table_claims.TableCla
             stays.
         OSError: A tag could not be released; the ending stays.
     """
-    record = base_registry.read_base_record(claims.database, ending.location)
+    record = base_registry.read_base_record(database, ending.location)
     recorded = {clone_sources.location_digest(source) for source in base_registry.clone_source_locations(record)}
     if {clone_sources.location_digest(source) for source in ending.sources} <= recorded:
-        clone_ending_records.remove(claims, ending)
+        _remove(database, ending, by=token)
         return FinishOutcome(table=ending.table, uuid=ending.uuid, kept=True)
-    return release_the_tags(settings, claims, ending)
+    return release_the_tags(settings, database, ending, by=token)
+
+
+def _remove(database: Database, ending: FiledEnding, *, by: str | None) -> None:
+    """Remove ``ending``; a finish that no longer holds it (another took it over once its lease passed) leaves it."""
+    if not database.write_blocking(partial(clone_ending_records.remove, ending=ending, by=by)):
+        log.info("clone_ending_taken_over", extra={"location": ending.location, "filing": ending.filing})
 
 
 def _bytes_stand(location: str, so: StorageOptions) -> bool:

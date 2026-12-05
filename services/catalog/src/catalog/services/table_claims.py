@@ -9,7 +9,7 @@ such changes at once one is refused.
 """
 
 import logging
-from collections.abc import Callable, Collection, Generator
+from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
 from functools import partial
 from typing import Any, Protocol
@@ -30,6 +30,7 @@ from lance_namespace import (
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.base_judge import BaseJudge
@@ -727,12 +728,21 @@ class Marked(BaseModel):
         return self.row.path
 
 
-def mark(database: Database, table: ResolvedTable, *, step: table_rows.NameStep, verb: str, detail: dict[str, Any] | None = None) -> Marked:
+def mark(
+    database: Database,
+    table: ResolvedTable,
+    *,
+    step: table_rows.NameStep,
+    verb: str,
+    detail: dict[str, Any] | None = None,
+    then: Callable[[AsyncSession, str], Awaitable[object]] | None = None,
+) -> Marked:
     """Owe ``step`` on the row ``table`` resolved to, before the door's first ``__manifest`` call. Blocking.
 
     The mark lands only on the row as the resolution read it, at its revision and owed nothing: a rename, drop, undrop
     or deregister landed since moved the revision, and one under way owes its step, so of two such changes at once one
-    is refused here, before either reaches ``__manifest``.
+    is refused here, before either reaches ``__manifest``. ``then`` writes what the step owes beside the mark, in its
+    transaction and under its token, only where the mark landed: a refused mark leaves nothing of it.
 
     Raises:
         TableNotFoundError: The name named no table.
@@ -745,7 +755,14 @@ def mark(database: Database, table: ResolvedTable, *, step: table_rows.NameStep,
         raise TableNotFoundError(f"table not found: {holder}")
     read = table.require_row()
     by = uuid4().hex
-    marked = database.write_blocking(partial(table_rows.mark, read=read, step=step, by=by, detail=detail))
+
+    async def marking(session: AsyncSession) -> rows.TableRow | None:
+        marked = await table_rows.mark(session, read, step=step, by=by, detail=detail)
+        if marked is not None and then is not None:
+            await then(session, by)
+        return marked
+
+    marked = database.write_blocking(marking)
     if marked is None:
         log.warning("door_refused_changed_table", extra={"table": holder, "verb": verb})
         raise ConcurrentModificationError(f"cannot {verb} {holder}: it changed while this request was being served; describe it and retry")

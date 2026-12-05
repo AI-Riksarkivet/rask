@@ -333,7 +333,7 @@ async def claim_the_location(registration: Registration) -> table_claims.Marked:
     # Holding the location, so of this registration and the finish of an ending there, the second sees the first (ADR
     # 0198 §1): the clone that ended here may hold tags of the very names this one would take.
     try:
-        await run_in_threadpool(clone_endings.refuse_registration_while_ending, registration.claims, registration.location)
+        await run_in_threadpool(clone_endings.refuse_registration_while_ending, registration.database, registration.location)
     except Exception:
         await run_in_threadpool(table_claims.end, registration.database, owed)
         raise

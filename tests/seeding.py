@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from lakehouse.database import SCHEMA
 from lakehouse.records import maintenance_due, maintenance_policies
 from lakehouse.records.base_registry import RecordedBase
+from lakehouse.records.clone_sources import location_digest
 from lakehouse.records.maintenance_due import DueRecord
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 from lakehouse.records.record_store import put_record
@@ -387,6 +388,30 @@ def trashed(database_url: str) -> list[dict[str, Any]]:
         return cursor.execute(
             f"SELECT * FROM {SCHEMA}.governed_objects WHERE dropped_at IS NOT NULL ORDER BY dropped_as, object_uuid"  # noqa: S608 — the schema is a constant
         ).fetchall()
+
+
+def clone_endings(database_url: str) -> list[tuple[str, str]]:
+    """Each clone's ending standing in the catalog's database at ``database_url``, as the finish door addresses it (its
+    location's digest and its filing token), oldest first."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(f"SELECT digest, filing FROM {SCHEMA}.clone_endings ORDER BY filed_at, digest, filing").fetchall()  # noqa: S608 — the schema is a constant
+    return [(digest, filing) for digest, filing in found]
+
+
+def clone_ending_stands_at(database_url: str, location: str) -> bool:
+    """Whether a clone's ending stands at ``location`` in the catalog's database at ``database_url``."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(f"SELECT 1 FROM {SCHEMA}.clone_endings WHERE digest = %s", (location_digest(location),)).fetchone()  # noqa: S608 — the schema is a constant
+    return found is not None
+
+
+def age_clone_ending(database_url: str, *, by: timedelta) -> None:
+    """Move every clone ending's filing, and the instant a finish took it over, ``by`` into the past."""
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            f"UPDATE {SCHEMA}.clone_endings SET filed_at = filed_at - %s, finishing_since = finishing_since - %s",  # noqa: S608 — the schema is a constant
+            (by, by),
+        )
 
 
 def read_due(control_root: str, storage_options: StorageOptions, table_uuid: str) -> DueRecord | None:

@@ -5,8 +5,8 @@ import uuid
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Column, DateTime, Identity, Text, UniqueConstraint, Uuid, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Identity, Text, UniqueConstraint, Uuid, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Field, SQLModel
 
 from lakehouse.database import SCHEMA
@@ -14,6 +14,7 @@ from lakehouse.database import SCHEMA
 
 __all__ = [
     "ROLE_NAME_IN_PROJECT",
+    "CloneEndingRow",
     "ContractRow",
     "DeclaredGrantRow",
     "EventOwedRow",
@@ -204,3 +205,27 @@ class HiddenBranchRow(SQLModel, table=True):
     owed_step: HiddenStep | None = Field(default=None, sa_column=Column(Text, nullable=True))
     owed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     owed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class CloneEndingRow(SQLModel, table=True):
+    """The end of a registered clone, written by the door that ends it before the clone goes and deleted once its tags on
+    its sources are released (ADR 0198 §1): one a door left is finished by the finish door, which takes it over first
+    (``finishing_by``, ``finishing_since``) and deletes it last. ``filed_at`` is the database's clock at the filing."""
+
+    __tablename__ = "clone_endings"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    #: The SHA-256 of the clone's decoded location, under which its tags and claim are named.
+    digest: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: The filing request's token.
+    filing: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    #: The clone's canonical table id when its door ended it.
+    holder: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    table_uuid: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
+    sources: list[str] = Field(sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
+    forget_record: bool = Field(sa_column=Column(Boolean, nullable=False))
+    door: str = Field(sa_column=Column(Text, nullable=False))
+    filed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))
+    finishing_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    finishing_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

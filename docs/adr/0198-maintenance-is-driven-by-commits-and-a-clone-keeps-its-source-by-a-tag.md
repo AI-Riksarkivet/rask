@@ -375,7 +375,8 @@ namespace cascade was worse: with the clone gone from the listing, its stranded 
 and the cascade was refused 409 `ReadFromOutsideError` for ever.
 
 **The decision** (owner, 2026-11-10, through the multi-question tool: "Intent record"). Before a door removes a clone's
-row it files the clone's ENDING (`lakehouse.clone_endings`, filed by `catalog.services.clone_endings.file_ending`): the
+row it files the clone's ENDING (a row of `rask.clone_endings` since ADR 0230's amendment of 2026-12-05, written by
+`catalog.services.clone_endings`): the
 clone's location as the door read it, its table id, the uuid its claim recorded, each source root its base record names
 as `derived_from`, and whether its base record goes with its bytes (a destructive drop, a destroying cascade, a purging
 warehouse cascade) or stays for bytes left in place (deregister, a warehouse cascade keeping its bucket). A failure to
@@ -400,6 +401,10 @@ register door refuses to attach; data-directory claims record no uuid, and are r
 location's claim names; and `lakehouse.trash.end` releases a claim the trash record keeps from every other take. A
 release by name alone, landing after a same-name take, would leave a live table at a released location, open to a second
 id over the same bytes.
+
+*Amended 2026-12-05 ([[LH-621]], ADR 0230):* an ending is a row of `rask.clone_endings` keyed by the same digest and
+token, written in the transaction of the door's mark and taken over by a finish in one conditional `UPDATE`; the
+paragraph below records the object-store design it replaced.
 
 **One object per filing, deleted once ended.** `_clone_endings/<sha256 of the decoded location>/<filing token>.json`:
 the digest the location's claim and the tag are keyed by, and the filing request's token. Each object has one writer,

@@ -37,13 +37,14 @@ from catalog.api import owed_steps
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services import clone_ending_records, request_lease, table_claims
+from catalog.services import clone_ending_records, request_lease
 from catalog.services.owed_lineage import BusEmitter, LineageWiring
 from catalog.services.owed_publisher import OwedPublisher
 from catalog.services.request_lease import LEASE
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from lakehouse.records import base_registry, clone_sources, data_directories, object_records
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
@@ -481,8 +482,9 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
 
 
 def test_a_purging_cascade_whose_clone_ending_cannot_be_filed_deletes_nothing(tenant: _Tenant, moto_url: str) -> None:
-    """A purging cascade files a clone's ending before it deletes anything: a filing the store refuses answers 503 with
-    the clone's row in place and its data directories never reached, so a re-issue finds the table whole."""
+    """A purging cascade files a clone's ending in the transaction of its mark on the clone's row, before it deletes
+    anything: a filing the database does not answer answers 503 with the mark rolled back, the clone's row in place and its
+    data directories never reached, so a re-issue finds the table whole."""
     _registered_clone(tenant, moto_url)
     reached: list[str] = []
     real_directories = data_directories.delete_table_directories
@@ -491,11 +493,11 @@ def test_a_purging_cascade_whose_clone_ending_cannot_be_filed_deletes_nothing(te
         reached.append(str(kwargs.get("uuid")))
         return real_directories(*args, **kwargs)
 
-    def _a_store_that_will_not_file(*_args: object, **_kwargs: object) -> object:
-        raise OSError("the control root did not take the ending")
+    async def _a_database_that_will_not_file(*_args: object, **_kwargs: object) -> object:
+        raise DatabaseUnansweredError("the catalog's database did not answer the filing")
 
     tenant.monkeypatch.setattr(data_directories, "delete_table_directories", _directories)
-    tenant.monkeypatch.setattr(clone_ending_records, "file", _a_store_that_will_not_file)
+    tenant.monkeypatch.setattr(clone_ending_records, "file", _a_database_that_will_not_file)
 
     ended = tenant.delete_warehouse()
 
@@ -561,7 +563,7 @@ def test_a_purging_cascade_that_fails_on_a_clone_removes_its_ending_only_if_it_n
 
     described = tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).status_code
     assert (ended.status_code, ended.json().get("code"), described) == answered, ended.text
-    assert bool(clone_ending_records.standing(table_claims.control_root(get_settings()))) is ending_stands
+    assert bool(seeding.clone_endings(tenant.database.url)) is ending_stands
     held = seeding.table_at(tenant.database.url, clone)
     assert (held.name if held is not None else None) == ("acme-wh$raw$cleaned" if ended.status_code == 503 else None), f"the clone's location is left as {held}"
 

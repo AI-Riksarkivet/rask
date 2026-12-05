@@ -28,8 +28,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.config import CatalogStore
-from catalog.services import clone_endings, object_endings, protections, request_lease, table_claims, trashing
-from catalog.services.clone_ending_records import CloneEnding
+from catalog.services import clone_ending_records, clone_endings, object_endings, protections, request_lease, table_claims, trashing
+from catalog.services.clone_ending_records import FiledEnding
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import destroy
 from lakehouse.database import CommitOutcomeUnknownError, Database
@@ -209,28 +209,26 @@ class _BeforeRemoval[T]:
         self._owe = owe
         self.marked: list[T] = []
         self.holds_a_dataset = True
-        self.ending: CloneEnding | None = None
+        self.ending: FiledEnding | None = None
 
     def __call__(self, holds_a_dataset: bool) -> None:
         # [[LH-532]] MARKED BEFORE THE ROW GOES: the table's row is marked dropped as residue, bytes to delete and never
         # to restore, in the statement that judges its protection, so the bytes keep their row until
-        # the purge reclaims them. A clone's ending is filed first, once every judgement has passed (ADR 0198 §1), and
-        # cleared where the mark refuses, so a refusal leaves none: its tags are released after the row is gone, by this
-        # door or, when that fails, by maintenance's audit.
+        # the purge reclaims them. A clone's ending is filed in the mark's transaction, once every judgement has passed
+        # (ADR 0198 §1), so a refused mark files none: its tags are released after the row is gone, by this door or,
+        # when that fails, by maintenance's audit.
         held = self._held
-        found = clone_endings.file_ending(
-            held.claims, held.location, table=held.canonical, forget_record=True, door=held.dropping.door, filing=held.dropping.drop
-        )
-        try:
-            self.marked.append(held.database.write_blocking(partial(held.mark, residue=True, owe=self._owe)))
-        except CommitOutcomeUnknownError:
-            raise
-        except Exception:
-            if found is not None:
-                clone_endings.clear_ending(held.claims, found)
-            raise
+        intent = clone_endings.intent_for(held.database, held.location, table=held.canonical, forget_record=True, door=held.dropping.door)
+
+        async def marking(session: AsyncSession) -> T:
+            owed = await held.mark(session, residue=True, owe=self._owe)
+            if intent is not None:
+                await clone_ending_records.file(session, intent, filing=held.dropping.drop)
+            return owed
+
+        self.marked.append(held.database.write_blocking(marking))
         self.holds_a_dataset = holds_a_dataset
-        self.ending = found
+        self.ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=held.dropping.drop)
 
 
 async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[AsyncSession], Awaitable[T]]) -> tuple[DropTableResponse, T]:
@@ -285,7 +283,7 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
     return response, before.marked[0]
 
 
-async def _leave_for_the_purge(held: HeldDrop, ending: CloneEnding | None, response: DropTableResponse) -> DropTableResponse:
+async def _leave_for_the_purge(held: HeldDrop, ending: FiledEnding | None, response: DropTableResponse) -> DropTableResponse:
     """Leave the destroyed table ``held`` names to the purge, and answer ``response`` with the id its deletion is tracked by.
 
     The bytes wait under the marked row: it keeps the location, the base record that names the data directories stays, and the
@@ -297,12 +295,12 @@ async def _leave_for_the_purge(held: HeldDrop, ending: CloneEnding | None, respo
     """
     await held.confirm()
     if ending is not None:
-        await run_in_threadpool(clone_endings.release_the_tags, held.settings, held.claims, ending)
+        await run_in_threadpool(clone_endings.release_the_tags, held.settings, held.database, ending)
     tracked = fga_ids.canonical_object_id([*held.dropping.segments, held.dropping.table_uuid])
     return response.model_copy(update={"transaction_id": tracked})
 
 
-async def _end_destroyed(held: HeldDrop, ending: CloneEnding | None) -> None:
+async def _end_destroyed(held: HeldDrop, ending: FiledEnding | None) -> None:
     """End what a destroyed table leaves: its base record, a clone's ending, and what the catalog keeps under its uuid,
     its row, and so its location, last."""
     location, table_uuid = held.location, held.dropping.table_uuid
@@ -311,7 +309,7 @@ async def _end_destroyed(held: HeldDrop, ending: CloneEnding | None) -> None:
     so = held.settings.storage_options()
     await run_in_threadpool(partial(base_registry.forget_base_record, held.database, location, uuid=table_uuid, storage_options=so))
     if ending is not None:
-        await run_in_threadpool(clone_endings.clear_ending, held.claims, ending)
+        await run_in_threadpool(clone_endings.clear_ending, held.database, ending)
     # What was kept for the table under its uuid ends with it ([[LH-523]]), its own row included; a table created later
     # at this name holds another uuid, so nothing left here could govern it.
     await object_endings.end_what_it_keeps(held.settings, held.database, "table", uuid=table_uuid)
@@ -378,18 +376,18 @@ async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database,
     one landing after the mark answers itself.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    claims = table_claims.claims_of(settings, database)
-    marked = await run_in_threadpool(partial(table_claims.mark, database, table, step="deregister", verb="deregister"))
     # The location the name resolved to, which the mark holds: the finish of a clone's ending reads the bytes there.
     location = str(table.location)
+    # A clone's ending is filed in the mark's transaction (ADR 0198 §1), so a tag release that fails below is finished
+    # by maintenance's audit rather than left for good: the row it would be re-issued against is gone by then. It stays
+    # after a failed native call too: a describe cannot tell whether the row the failure followed is still the clone's,
+    # and the finish judges it on its own reads once a request's lease has passed.
+    intent = await run_in_threadpool(partial(clone_endings.intent_for, database, location, table=canonical, forget_record=False, door="deregister"))
+    marked = await run_in_threadpool(
+        partial(table_claims.mark, database, table, step="deregister", verb="deregister", then=None if intent is None else clone_endings.files(intent))
+    )
+    ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=marked.by)
     try:
-        # A clone's ending is filed before its row goes (ADR 0198 §1), so a tag release that fails below is finished by
-        # maintenance's audit rather than left for good: the row it would be re-issued against is gone by then. One filed
-        # before a failed native call stays too: a describe cannot tell whether the row the failure followed is still the
-        # clone's, and the finish judges it on its own reads once a request's lease has passed.
-        ending = await run_in_threadpool(
-            partial(clone_endings.file_ending, claims, location, table=canonical, forget_record=False, door="deregister", filing=marked.by)
-        )
         response: DeregisterTableResponse = await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except Exception:
         # A deregister that never landed is put back; one that may have landed before its answer was lost is the
@@ -413,5 +411,5 @@ async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database,
         ) from exc
     await run_in_threadpool(table_claims.end, database, marked)
     if ending is not None:
-        await run_in_threadpool(clone_endings.clear_ending, claims, ending)
+        await run_in_threadpool(clone_endings.clear_ending, database, ending)
     return response

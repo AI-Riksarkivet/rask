@@ -1360,23 +1360,25 @@ governing their data. The project-scoped surface is the console's project page, 
   the trash credentials door vends no session to delete a trashed source's bytes. **A failed end is finished by the
   record its door filed** (owner 2026-11-10, "Intent record"; ADR 0198's amendment of that day): each of the four doors
   ending a clone (deregister, a destructive drop, a namespace's destroying cascade, a warehouse cascade) files the
-  clone's ending, one object per filing at `_clone_endings/<sha256 of the decoded location>/<filing token>.json`
-  (`catalog.services.clone_ending_records`, `catalog.services.clone_endings`), naming its location, uuid, sources and whether its base
-  record goes, BEFORE its row goes (a destructive drop and a destroying cascade through `destroy_table`'s
-  `before_removal`, once every judgement has passed, so a refusal files none), and deletes it last; a door whose native
+  clone's ending, a row of `rask.clone_endings` keyed by the digest of its decoded location and the filing token
+  (revision 0017; `catalog.services.clone_ending_records`, `catalog.services.clone_endings`), naming its location, uuid,
+  sources and whether its base record goes, in the transaction of its mark on the clone's row (a destructive drop and a
+  destroying cascade through `destroy_table`'s `before_removal`, once every judgement has passed; a deregister and a
+  warehouse cascade through `table_claims.mark`'s `then`), so a refused mark files none, and deletes it last; a door whose native
   call failed leaves it, since no describe tells the clone's row from a same-name registration's; a store that will not
   delete a tag leaves it standing, and maintenance's audit asks `GET
   /management/v1/clone-endings` and `POST /management/v1/clone-endings/{digest}/{filing}/finish` (rung
   `can_reclaim_trash`, as the trash doors; audited `clone_ending_finish`). The finish acts once a request's lease
-  (`request_lease.LEASE`) has passed since the filing and no other finish's mark is younger (an ending that changed under
-  the finish answers 409 code 14), judged on the row holding the location as it reads it (`table_rows.at_path`):
+  (`request_lease.LEASE`) has passed since the filing and no other finish has held it for less than that, both on the
+  database's clock, and takes it over in one conditional `UPDATE` (`clone_ending_records.take_over`: the finish that
+  loses answers 409 code 14), judged on the row holding the location as it reads it (`table_rows.at_path`):
   another table's, it releases nothing and leaves the ending (409 code 19); the clone's, marked residue by a destroying
   drop, it releases the tags (and, with no dataset left, ends what the clone held, its row included,
   `object_endings.end_a_destroyed_table`); the clone's, filed by its own registration, it releases the tags only where the
   clone's base record names fewer sources than the ending; the clone's otherwise (its door never removed it, or is still at work), it
   releases nothing and leaves the ending (409 code 19), removing it with nothing released only once the clone has stood
   a day past the filing (`STANDING_BOUND`); no row, it releases each source's tag and the base record where the bytes
-  went, and deletes the ending last. A registration at a location where an ending stands is refused 409 code 14 once
+  went, and deletes the ending last while it still holds it. A registration at a location where an ending stands is refused 409 code 14 once
   its row holds the location (`clone_endings.refuse_registration_while_ending`), so no finish can release a new clone's
   tags. No request ends a row another request's step holds: `table_claims.end` and `settle` land only on the row the
   request's own step is owed on (`owed_by`), so the register undo, the deregister, the warehouse cascade and the create

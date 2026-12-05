@@ -109,6 +109,14 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    cascade, unless another table's row holds the location, whose record it then is. A record the database does not
    answer for refuses the door 503. The control root's `_bases/` prefix, its maintenance grant and its backup are gone,
    and nothing is migrated (decision 13).
+   *Amended 2026-12-05 ([[LH-621]]):* clone endings are rows (revision 0017): `rask.clone_endings`, keyed by the digest
+   of the clone's location and the filing request's token, the pair the finish door addresses, with typed columns and
+   CHECKs, so no ending a listing reads can fail it. A drop, a deregister and a warehouse cascade write the ending in the
+   transaction of their mark on the clone's row, so a refused mark files none; a registration writes it before its first
+   tag. The finish judges a filing's age on the database's clock, takes the ending over in one conditional `UPDATE`
+   (its token and the instant), so of two finishes one acts and one cut part-way is taken over once a request's lease
+   has passed, and deletes it last while it still holds it. Maintenance holds no grant on it: it asks the finish door.
+   The `_clone_endings/` prefix and its backup are gone, and nothing is migrated (decision 13).
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The

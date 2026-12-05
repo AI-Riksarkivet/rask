@@ -46,6 +46,7 @@ from botocore.paginate import Paginator
 from fastapi.testclient import TestClient
 from lance_namespace import InvalidInputError, InvalidTableStateError, LanceNamespace, ServiceUnavailableError, TableNotFoundError
 from pydantic import SecretStr
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 import lakehouse.storage.client as storage_client
 from catalog.api import owed_steps
@@ -62,9 +63,8 @@ from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.features import manifest_base_path_refs
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from lakehouse.records import base_registry, clone_sources, commit_records, trash
-from lakehouse.records.control_root import ControlRoot
-from lakehouse.storage import conditional_records
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -631,12 +631,11 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
     assert estate.client.post("/v1/namespace/lance_catalog$clones/create", json={}).status_code == 200
     raw, clone = _registered_clone(estate, table)
     clone_uuid = estate.table_uuid(table)
-    root = _control_root(estate)
     real_delete = clone_sources.delete_tag
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
     assert _ended_by(estate, path, params) == answered
     held = seeding.table_at(estate.database_url, clone)
-    assert (clone_ending_records.stands_at(root, clone), len(_clone_tags(estate, raw))) == (True, 1), "precondition: the end left its tag"
+    assert (seeding.clone_ending_stands_at(estate.database_url, clone), len(_clone_tags(estate, raw))) == (True, 1), "precondition: the end left its tag"
     assert held is not None and held.uuid == clone_uuid, "the clone's location was freed with its tag still standing"
     monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
     if held.owed_step == "deregister":
@@ -650,16 +649,12 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
 
     assert ([ending.split("/")[0] for ending in finished.finished], finished.refused) == ([clone_ending_records.digest_of(clone)], {}), finished
     recorded = base_registry.read_base_record(estate.maintenance_database, clone) is not None
-    assert (clone_ending_records.stands_at(root, clone), _clone_tags(estate, raw), recorded) == (False, [], True)
+    assert (seeding.clone_ending_stands_at(estate.database_url, clone), _clone_tags(estate, raw), recorded) == (False, [], True)
     if not path.endswith("/deregister"):
         residue_task.reclaim(estate.client, estate.maintenance_database, estate.database_url, clone_uuid, estate.maintenance(catalog_url=CATALOG_URL))
         assert base_registry.read_base_record(estate.maintenance_database, clone) is None, "the clone's base record outlived its bytes"
     destroyed = estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", params={"purge": "true"}, json={})
     assert destroyed.status_code == 200, destroyed.text
-
-
-def _control_root(estate: _Estate) -> ControlRoot:
-    return ControlRoot(control_root=estate.root, storage_options=estate.key)
 
 
 def _ending_left_by_a_deregister(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, str]:
@@ -670,7 +665,7 @@ def _ending_left_by_a_deregister(estate: _Estate, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
     assert estate.client.post("/v1/table/lance_catalog$db$cleaned/deregister", json={}).status_code == 503
     monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
-    ((digest, filing),) = clone_ending_records.standing(_control_root(estate))
+    ((digest, filing),) = seeding.clone_endings(estate.database_url)
     return raw, clone, f"/management/v1/clone-endings/{digest}/{filing}/finish"
 
 
@@ -725,24 +720,24 @@ def test_a_door_refused_before_its_row_would_go_files_no_ending(estate: _Estate,
 
     described = estate.client.post(f"/v1/table/{table}/describe", json={}).status_code
     held = clone_sources.tag_of(clone) in _clone_tags(estate, raw)
-    assert (status, described, clone_ending_records.standing(_control_root(estate)), held) == (409, 200, [], True)
+    assert (status, described, seeding.clone_endings(estate.database_url), held) == (409, 200, [], True)
 
 
 def test_a_drop_whose_clone_ending_cannot_be_filed_changes_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A destructive drop files a clone's ending as its last step before the row goes: a filing the store refuses answers
-    503 code 17 with the row in place, no residue record kept for the table, and no ending standing."""
+    """A destructive drop files a clone's ending in the transaction that marks the table's row: a filing the database does
+    not answer answers 503 code 17 with the row in place, the mark rolled back with it, and no ending standing."""
     raw, clone = _registered_clone(estate)
 
-    def _a_store_that_will_not_file(*_args: object, **_kwargs: object) -> object:
-        raise OSError("the control root did not take the ending")
+    async def _a_database_that_will_not_file(*_args: object, **_kwargs: object) -> object:
+        raise DatabaseUnansweredError("the catalog's database did not answer the filing")
 
-    monkeypatch.setattr(clone_ending_records, "file", _a_store_that_will_not_file)
+    monkeypatch.setattr(clone_ending_records, "file", _a_database_that_will_not_file)
 
     dropped = estate.client.post("/v1/table/lance_catalog$db$cleaned/drop", params={"purge": "true"}, json={})
 
     described = estate.client.post("/v1/table/lance_catalog$db$cleaned/describe", json={}).status_code
     residue = estate.trashed("lance_catalog$db$cleaned")
-    assert (dropped.status_code, dropped.json().get("code"), described, residue, clone_ending_records.standing(_control_root(estate))) == (503, 17, 200, [], [])
+    assert (dropped.status_code, dropped.json().get("code"), described, residue, seeding.clone_endings(estate.database_url)) == (503, 17, 200, [], [])
     assert _clone_tags(estate, raw) == [clone_sources.tag_of(clone)]
 
 
@@ -769,10 +764,6 @@ class _FailsAt:
         return getattr(self._inner, name)
 
 
-def _the_endings(_source: str) -> str:
-    return f"{clone_ending_records.PREFIX}/"
-
-
 def _the_marks(_source: str) -> str:
     return f"{commit_records.MARKS_PREFIX}/"
 
@@ -795,9 +786,7 @@ def _the_store_fails(failing: Callable[[str], str], failure: ClientError) -> _Fa
 @pytest.mark.parametrize(
     ("fault", "answer"),
     [
-        pytest.param(_the_store_fails(_the_endings, answered(403, "AccessDenied")), (500, 18), id="the-clones-ending-refused"),
         pytest.param(_the_store_fails(_the_marks, answered(403, "AccessDenied")), (500, 18), id="the-heads-mark-refused"),
-        pytest.param(_the_store_fails(_the_endings, answered(503, "SlowDown")), (503, 17), id="the-clones-ending-unanswered"),
     ],
 )
 def test_a_registration_whose_guard_fails_registers_nothing_and_answers_by_the_failure(
@@ -877,7 +866,7 @@ def test_a_finish_leaves_the_ending_of_a_clone_its_door_is_still_ending(estate: 
 
         def _file_then_finish(holds_a_dataset: bool) -> None:
             file_the_ending(holds_a_dataset)
-            ((digest, filing),) = clone_ending_records.standing(_control_root(estate))
+            ((digest, filing),) = seeding.clone_endings(estate.database_url)
             try:
                 clone_endings_door.finish(settings, app_of(estate.client).state.database, digest=digest, filing=filing, token=uuid.uuid4().hex)
             except InvalidTableStateError as refused:
@@ -890,7 +879,7 @@ def test_a_finish_leaves_the_ending_of_a_clone_its_door_is_still_ending(estate: 
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
     assert _ended_by(estate, "/v1/table/lance_catalog$db$cleaned/drop", {"purge": "true"}) == 500
     monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
-    left = (len(during), clone_ending_records.stands_at(_control_root(estate), clone), len(_clone_tags(estate, raw)))
+    left = (len(during), seeding.clone_ending_stands_at(estate.database_url, clone), len(_clone_tags(estate, raw)))
     monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
 
     finished = _finished_by_maintenance(estate)
@@ -976,7 +965,7 @@ def test_a_door_whose_native_call_was_attempted_leaves_its_ending_for_the_finish
     monkeypatch.setattr(native, "call", backend(real_call))
     status = _ended_by(estate, path, {"purge": "true"} if "/drop" in path else {})
     monkeypatch.setattr(native, "call", real_call)
-    ((digest, filing),) = clone_ending_records.standing(_control_root(estate))
+    ((digest, filing),) = seeding.clone_endings(estate.database_url)
     monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
     first = estate.client.post(f"/management/v1/clone-endings/{digest}/{filing}/finish")
     monkeypatch.setattr(clone_endings_door, "STANDING_BOUND", timedelta(0))
@@ -986,7 +975,7 @@ def test_a_door_whose_native_call_was_attempted_leaves_its_ending_for_the_finish
     (refused, done) = finished
     tags = 1 if done["kept"] else 0
     assert (status, (first.status_code, first.json().get("code")), last.json()) == (answered, refused, done), first.text
-    assert (clone_ending_records.stands_at(_control_root(estate), clone), len(_clone_tags(estate, raw))) == (False, tags)
+    assert (seeding.clone_ending_stands_at(estate.database_url, clone), len(_clone_tags(estate, raw))) == (False, tags)
 
 
 def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_purge(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1010,7 +999,7 @@ def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_pur
 
     recorded = base_registry.read_base_record(estate.maintenance_database, clone) is not None
     held = seeding.table_at(estate.database_url, clone)
-    assert (len(finished.finished), recorded, held is not None, clone_ending_records.standing(_control_root(estate)), _clone_tags(estate, raw)) == (
+    assert (len(finished.finished), recorded, held is not None, seeding.clone_endings(estate.database_url), _clone_tags(estate, raw)) == (
         1,
         True,
         True,
@@ -1019,44 +1008,30 @@ def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_pur
     )
 
 
-def _marked_by_another_finish(estate: _Estate, _monkeypatch: pytest.MonkeyPatch) -> None:
-    """Filed an hour ago, past a claim's lease, and marked just now by a finish still at work."""
-    ((digest, filing),) = clone_ending_records.standing(_control_root(estate))
-    found = clone_ending_records.read(_control_root(estate), digest, filing)
-    assert found is not None
-    filed_earlier = found.ending.model_copy(update={"filed_at": found.at - timedelta(hours=1)})
-    key = f"{clone_ending_records.PREFIX}/{digest}/{filing}.json"
-    conditional_records.replace_json(estate.root, estate.key, key, record=filed_earlier.model_dump(mode="json"), etag=found.etag)
-    again = clone_ending_records.read(_control_root(estate), digest, filing)
-    assert again is not None
-    clone_ending_records.mark(_control_root(estate), again, token=uuid.uuid4().hex)
-
-
-def _changed_under_its_mark(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+def _taken_over_first(_estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another finish takes the ending over between this finish's read and its own takeover."""
     monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
-    real_mark = clone_ending_records.mark
+    real_take_over = clone_ending_records.take_over
 
-    def _another_write_lands_first(store: ControlRoot, read_as: clone_ending_records.EndingRead, *, token: str) -> None:
-        real_mark(store, read_as, token=uuid.uuid4().hex)
-        real_mark(store, read_as, token=token)
+    async def _another_finish_first(session: AsyncSession, read_as: clone_ending_records.EndingRead, *, token: str) -> bool:
+        await real_take_over(session, read_as, token=uuid.uuid4().hex)
+        return await real_take_over(session, read_as, token=token)
 
-    monkeypatch.setattr(clone_ending_records, "mark", _another_write_lands_first)
+    monkeypatch.setattr(clone_ending_records, "take_over", _another_finish_first)
 
 
 @pytest.mark.parametrize(
     ("arrange", "code"),
     [
         pytest.param(lambda _estate, _monkeypatch: None, 19, id="filed-within-a-claims-lease"),
-        pytest.param(_marked_by_another_finish, 19, id="marked-by-another-finish"),
-        pytest.param(_changed_under_its_mark, 14, id="changed-under-its-mark"),
+        pytest.param(_taken_over_first, 14, id="taken-over-first"),
     ],
 )
 def test_a_finish_that_may_not_act_releases_nothing_and_leaves_the_ending(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, arrange: Callable[[_Estate, pytest.MonkeyPatch], None], code: int
 ) -> None:
     """The finish acts on an ending only once a claim's lease has passed since its filing (the door's own fence holds that
-    long), never while another finish's mark is younger than a lease, and never on an ending written since its read; each
-    refusal is recorded on the audit trail."""
+    long), and only the finish whose takeover lands acts; each refusal is recorded on the audit trail."""
     raw, clone, finish = _ending_left_by_a_deregister(estate, monkeypatch)
     arrange(estate, monkeypatch)
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
@@ -1065,7 +1040,33 @@ def test_a_finish_that_may_not_act_releases_nothing_and_leaves_the_ending(
 
     audited = [r.__dict__.get("audit.outcome") for r in caplog.records if r.__dict__.get("audit.action") == AuditAction.CLONE_ENDING_FINISH]
     assert (answered.status_code, answered.json().get("code"), audited) == (409, code, [AuditOutcome.FAILURE]), answered.text
-    assert (clone_ending_records.stands_at(_control_root(estate), clone), len(_clone_tags(estate, raw))) == (True, 1)
+    assert (seeding.clone_ending_stands_at(estate.database_url, clone), len(_clone_tags(estate, raw))) == (True, 1)
+
+
+def test_a_finish_cut_part_way_is_completed_by_the_next_once_its_lease_has_passed(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A finish takes the ending over before it releases anything: one the store stops part-way (a tag it will not delete)
+    leaves the ending held by it, which another finish leaves alone while that hold is younger than a request's lease,
+    and which the next finish after it takes over and completes, releasing the tag and removing the ending."""
+    raw, clone = _registered_clone(estate)
+    real_delete = clone_sources.delete_tag
+    monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
+    assert _ended_by(estate, "/v1/table/lance_catalog$db$cleaned/drop", {"purge": "true"}) == 500
+    monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
+    ((digest, filing),) = seeding.clone_endings(estate.database_url)
+    finish = f"/management/v1/clone-endings/{digest}/{filing}/finish"
+    assert len(_clone_tags(estate, raw)) == 1, "precondition: the drop left its tag"
+    seeding.age_clone_ending(estate.database_url, by=2 * request_lease.LEASE)
+    monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
+    cut = estate.client.post(finish)
+    monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
+    while_held = estate.client.post(finish)
+    seeding.age_clone_ending(estate.database_url, by=2 * request_lease.LEASE)
+
+    completed = estate.client.post(finish)
+
+    assert [(answer.status_code, answer.json().get("code")) for answer in (cut, while_held)] == [(503, 17), (409, 19)], [cut.text, while_held.text]
+    assert (completed.status_code, completed.json()["tags_released"]) == (200, 1), completed.text
+    assert (seeding.clone_ending_stands_at(estate.database_url, clone), _clone_tags(estate, raw)) == (False, [])
 
 
 def _a_tag_the_store_will_not_delete(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:

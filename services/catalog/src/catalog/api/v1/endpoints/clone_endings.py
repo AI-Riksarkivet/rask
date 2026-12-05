@@ -38,9 +38,9 @@ FilingPath = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
 
 @management_router.get("")
-async def list_clone_endings(settings: SettingsDep) -> CloneEndingsResponse:
+async def list_clone_endings(database: DatabaseDep) -> CloneEndingsResponse:
     """Every registered clone's ending its door did not remove, oldest first: each a finish to ask for."""
-    endings = await run_in_threadpool(clone_endings.listing, settings)
+    endings = await clone_endings.listing(database)
     return CloneEndingsResponse(
         endings=[CloneEndingEntry(digest=ending.digest, filing=ending.filing, door=ending.door, filed_at=ending.filed_at) for ending in endings]
     )

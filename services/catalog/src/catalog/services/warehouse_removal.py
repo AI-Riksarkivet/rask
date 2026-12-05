@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 from catalog.core import native
 from catalog.core.config import CatalogStore, Settings
 from catalog.services import clone_endings, namespace_subtrees, object_endings, table_claims
-from catalog.services.clone_ending_records import CloneEnding
+from catalog.services.clone_ending_records import FiledEnding
 from catalog.services.governed_object import GovernedObject
 from catalog.services.tables import destroy
 from lakehouse.database import Database
@@ -100,31 +100,22 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
         ConcurrentModificationError: The table changed, or another request is acting on it; nothing of it changed here.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    claims = table_claims.claims_of(settings, database)
     resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
     if not table_claims.still_listed(resolved, listed_uuid=table_uuid):
         return False
-    marked = await run_in_threadpool(partial(table_claims.mark, database, resolved, step="deregister", verb="deregister"))
     # The location the name resolved to and the mark holds, spelled as the store opens it: the records kept there are
     # keyed by the path it decodes to.
     location = str(resolved.location)
+    # A clone's ending is filed in the mark's transaction (ADR 0198 §1), so a tag release failing below is finished by
+    # maintenance's audit, where a re-issued cascade would no longer list the clone it belongs to.
+    intent = await run_in_threadpool(partial(clone_endings.intent_for, database, location, table=canonical, forget_record=purge, door="warehouse_cascade"))
+    marked = await run_in_threadpool(
+        partial(table_claims.mark, database, resolved, step="deregister", verb="deregister", then=None if intent is None else clone_endings.files(intent))
+    )
+    ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=marked.by)
     try:
-        # A clone's ending is filed before anything changes (ADR 0198 §1), so a filing that fails refuses with every byte
-        # and the row in place, and a tag release failing below is finished by maintenance's audit, where a re-issued
-        # cascade would no longer list the clone it belongs to.
-        ending = await run_in_threadpool(
-            partial(
-                clone_endings.file_ending,
-                claims,
-                location,
-                table=canonical,
-                forget_record=purge,
-                door="warehouse_cascade",
-                filing=marked.by,
-            )
-        )
         if purge:
-            await _delete_table_directories(claims, location, table_uuid=table_uuid, ending=ending, settings=settings)
+            await _delete_table_directories(database, location, table_uuid=table_uuid, ending=ending, settings=settings)
         await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except TableNotFoundError:
         # Only the deregister answers this: the ``__manifest`` row went by another hand, which the catalog settles from
@@ -146,28 +137,28 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
         await run_in_threadpool(partial(base_registry.release_clone_sources, database, location, uuid=table_uuid, storage_options=so))
     await run_in_threadpool(table_claims.end, database, marked)
     if ending is not None:
-        await run_in_threadpool(clone_endings.clear_ending, claims, ending)
+        await run_in_threadpool(clone_endings.clear_ending, database, ending)
     return True
 
 
 async def _delete_table_directories(
-    claims: table_claims.TableClaims,
+    database: Database,
     location: str,
     *,
     table_uuid: str,
-    ending: CloneEnding | None,
+    ending: FiledEnding | None,
     settings: CatalogStore,
 ) -> None:
     """Delete the data directories of the table at ``location`` for a purge."""
     try:
         await run_in_threadpool(
-            partial(data_directories.delete_table_directories, claims.database, location, uuid=table_uuid, storage_options=settings.storage_options())
+            partial(data_directories.delete_table_directories, database, location, uuid=table_uuid, storage_options=settings.storage_options())
         )
     except Exception:
         # A delete that fails releases the clone's ending before the failure is answered: this request has not touched
         # the ``__manifest`` row, so the clone's holds are its own still.
         if ending is not None:
-            await run_in_threadpool(clone_endings.clear_ending, claims, ending)
+            await run_in_threadpool(clone_endings.clear_ending, database, ending)
         raise
 
 

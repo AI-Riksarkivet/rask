@@ -27,6 +27,7 @@ from lance_namespace import (
     LanceNamespace,
     LanceNamespaceError,
     PermissionDeniedError,
+    ServiceUnavailableError,
     UnsupportedOperationError,
 )
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
@@ -46,7 +47,6 @@ from lakehouse.problems.outage import store_refusal
 from lakehouse.records import base_registry, clone_sources, table_rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import HistoryFencedError
-from lakehouse.storage import conditional_records
 from lakehouse.storage.options import StorageOptions
 
 
@@ -526,7 +526,7 @@ class Admitted(BaseModel):
     tagged: list[str] = Field(default_factory=list)
     #: The clone's ending, filed before its first tag and removed once the registration is admitted or undone (ADR 0198
     #: §1): a registration that never gets there leaves it, and the finish releases the tags it names.
-    ending: clone_ending_records.CloneEnding | None = None
+    ending: clone_ending_records.FiledEnding | None = None
 
 
 def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: list[str], *, context: RegistrationContext) -> RegistrationVerdict:
@@ -679,14 +679,14 @@ def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, 
     return admitted
 
 
-def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context: RegistrationContext) -> clone_ending_records.CloneEnding:
-    """File the ending of the clone a registration is about to tag its sources for.
+def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context: RegistrationContext) -> clone_ending_records.FiledEnding:
+    """File the ending of the clone a registration is about to tag its sources for, committed before the first tag.
 
     Raises:
-        ServiceUnavailableError: The store did not answer the filing; the registration refuses before any tag is taken.
-        InternalError: The ending could not be filed otherwise; the registration refuses before any tag is taken.
+        ServiceUnavailableError: The catalog's database did not answer the filing; the registration refuses before any
+            tag is taken.
+        InternalError: The database refused the filing; the registration refuses before any tag is taken.
     """
-    claims = context.control
     intent = clone_ending_records.EndingIntent(
         location=verdict.location,
         table=context.holder,
@@ -695,14 +695,7 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
         forget_record=False,
         door=clone_ending_records.REGISTRATION,
     )
-    try:
-        return clone_ending_records.file(claims, intent, filing=UUID(clone_uuid).hex)
-    except (OSError, ValueError, conditional_records.RecordExistsError) as exc:
-        log.error(
-            "clone_ending_unfiled",
-            extra={"table": context.holder, "location": verdict.location, "door": clone_ending_records.REGISTRATION, "error": str(exc)[:300]},
-        )
-        raise store_refusal(exc, reading=f"filing the record of what {context.holder} holds as a clone", so="it was not registered") from exc
+    return context.database.write_blocking(partial(clone_ending_records.file, intent=intent, filing=UUID(clone_uuid).hex))
 
 
 def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None:
@@ -712,8 +705,8 @@ def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None
     if admitted.ending is None:
         return
     try:
-        clone_ending_records.remove(context.control, admitted.ending)
-    except OSError as exc:
+        context.database.write_blocking(partial(clone_ending_records.remove, ending=admitted.ending))
+    except (ServiceUnavailableError, InternalError) as exc:
         log.warning("clone_ending_left_standing", extra={"location": admitted.ending.location, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 

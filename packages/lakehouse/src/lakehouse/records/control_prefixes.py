@@ -18,7 +18,6 @@ from typing import Final
 
 __all__ = [
     "BACKUPS",
-    "CLONE_ENDINGS",
     "COMMIT_AUTHORS",
     "COMMIT_MARKS",
     "COMMIT_PENDING",
@@ -50,7 +49,6 @@ COMMIT_MARKS: Final = "_commit_marks"
 FILE_IDENTITIES: Final = "_file_identities"
 #: Maintenance's own copy of the committed-file records it has read.
 MAINTENANCE_FILES: Final = "_maintenance_files"
-CLONE_ENDINGS: Final = "_clone_endings"
 ERASURE_OBLIGATIONS: Final = "_erasure_obligations"
 ERASURE_RELEASES: Final = "_erasure_releases"
 #: A project's label definitions, and the labels attached to each table or namespace (ADR 0211).
@@ -82,7 +80,6 @@ RECORD_PREFIXES: Final[frozenset[str]] = frozenset(
         COMMIT_MARKS,
         FILE_IDENTITIES,
         MAINTENANCE_FILES,
-        CLONE_ENDINGS,
         ERASURE_OBLIGATIONS,
         ERASURE_RELEASES,
         LABEL_DEFINITIONS,
