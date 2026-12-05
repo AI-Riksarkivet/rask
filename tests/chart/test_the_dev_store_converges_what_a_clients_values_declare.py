@@ -176,14 +176,18 @@ def test_a_clients_values_file_declares_its_store_objects_and_dropping_it_remove
     logins, static role and transit key; until its CA is copied the pass is reported unconverged; then its own token is
     issued a leased login and a static login on its Postgres, the engine verifying the server against that CA, and the
     static login's password changes only on a rotation; a login role it stops declaring is deleted with the logins it
-    issued, a CA, static role and key rotation it stops declaring are removed, and the next converge without the file
+    issued, a role moved from leased to static, or a static role to another login, is written on the same pass, a CA,
+    static role and key rotation it stops declaring are removed, and the next converge without the file
     removes the rest. Each client's CA is copied apart from every other's, so one whose read is not yet granted holds up
     no other."""
     acme = Acme(port=postgres.port, database=f"client_{secrets.token_hex(4)}", issuer=f"issuer_{secrets.token_hex(4)}", login=f"v-fga-{secrets.token_hex(4)}")
     theirs, moved, fewer, other = tmp_path / "theirs.yaml", tmp_path / "moved.yaml", tmp_path / "fewer.yaml", tmp_path / "other.yaml"
     moved_login = f"v-authz-{secrets.token_hex(4)}"
     theirs.write_text(yaml.safe_dump({"clients": {"acme": acme.entry(("reader", "writer"), full=True)}}))
-    moved.write_text(yaml.safe_dump({"clients": {"acme": acme.entry(("reader", "writer"), full=True, static_login=moved_login)}}))
+    writer_login = f"v-writer-{secrets.token_hex(4)}"
+    moved_entry = acme.entry(("reader",), full=True, static_login=moved_login)
+    moved_entry["databases"]["main"]["staticRoles"]["writer"] = {"username": writer_login, "rotationPeriod": "1h"}
+    moved.write_text(yaml.safe_dump({"clients": {"acme": moved_entry}}))
     fewer.write_text(yaml.safe_dump({"clients": {"acme": acme.entry(("reader",), full=False)}}))
     other.write_text(yaml.safe_dump({"clients": {"beta": {"namespace": "beta", "policies": {"own": {"clients/beta/kv/data/x": ["read"]}}}}}))
     admin = psycopg.connect(host="127.0.0.1", port=postgres.port, user=SUPERUSER, dbname="postgres", autocommit=True)
@@ -282,7 +286,12 @@ def test_a_clients_values_file_declares_its_store_objects_and_dropping_it_remove
         admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(moved_login)))
         admin.execute(sql.SQL("GRANT {} TO {} WITH ADMIN OPTION").format(sql.Identifier(moved_login), sql.Identifier(acme.issuer)))
 
+        admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(writer_login)))
+        admin.execute(sql.SQL("GRANT {} TO {} WITH ADMIN OPTION").format(sql.Identifier(writer_login), sql.Identifier(acme.issuer)))
+
         _converged(store, tmp_path, "-f", str(moved), "-f", str(other))
+
+        assert store.answer("read", "clients/acme/database/static-creds/writer")["data"]["username"] == writer_login
 
         static = store.answer("read", "clients/acme/database/static-creds/fga", token=client)["data"]
         assert static["username"] == moved_login
@@ -307,6 +316,7 @@ def test_a_clients_values_file_declares_its_store_objects_and_dropping_it_remove
         admin.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(acme.database)))
         admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(acme.login)))
         admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(moved_login)))
+        admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(writer_login)))
         admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(acme.issuer)))
         admin.close()
 

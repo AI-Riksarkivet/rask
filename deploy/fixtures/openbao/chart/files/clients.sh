@@ -107,6 +107,27 @@ for n in $(declared database-config-); do
     fi
   fi
 done
+# Roles and static roles share one namespace in a connection's engine (2.2.0: "Role and Static Role names must be
+# unique"), so the ones no longer declared go before any is written: a role a client moves from leased to static, or
+# back, is written on the same pass.
+for m in $(printf '%s\n' "$wanted" | grep '/database/$' || true); do
+  id=${m#clients/}; id=${id%%/*}
+  roles=$(declared database-role- | sed -n "s/^$id\.//p")
+  listed=$(bao_list "${m}roles")
+  for r in $listed; do
+    has "$r" "$roles" && continue
+    # A deleted role's issued logins would otherwise live out their leases, so they are revoked first, and waited for.
+    if bao lease revoke -sync -prefix "${m}creds/$r" >/dev/null; then
+      bao delete "${m}roles/$r" >/dev/null; echo "deleted the database role $r of $id and revoked its logins, which it no longer declares"
+    else unconverged "cannot revoke the logins of the database role $r of $id, which it no longer declares: kept, and tried again"; fi
+  done
+  static=$(declared database-static-role- | sed -n "s/^$id\.//p")
+  listed=$(bao_list "${m}static-roles")
+  for r in $listed; do
+    has "$r" "$static" && continue
+    bao delete "${m}static-roles/$r" >/dev/null; echo "deleted the static role $r of $id, which it no longer declares; its login is the client's and stays"
+  done
+done
 for n in $(declared database-role-); do
   id=${n%%.*}; r=${n#*.}
   bao write "clients/$id/database/roles/$r" @"$DOCS/database-role-$n.json" >/dev/null
@@ -127,21 +148,6 @@ for n in $(declared database-static-role-); do
 done
 for m in $(printf '%s\n' "$wanted" | grep '/database/$' || true); do
   id=${m#clients/}; id=${id%%/*}
-  roles=$(declared database-role- | sed -n "s/^$id\.//p")
-  listed=$(bao_list "${m}roles")
-  for r in $listed; do
-    has "$r" "$roles" && continue
-    # A deleted role's issued logins would otherwise live out their leases, so they are revoked first, and waited for.
-    if bao lease revoke -sync -prefix "${m}creds/$r" >/dev/null; then
-      bao delete "${m}roles/$r" >/dev/null; echo "deleted the database role $r of $id and revoked its logins, which it no longer declares"
-    else unconverged "cannot revoke the logins of the database role $r of $id, which it no longer declares: kept, and tried again"; fi
-  done
-  static=$(declared database-static-role- | sed -n "s/^$id\.//p")
-  listed=$(bao_list "${m}static-roles")
-  for r in $listed; do
-    has "$r" "$static" && continue
-    bao delete "${m}static-roles/$r" >/dev/null; echo "deleted the static role $r of $id, which it no longer declares; its login is the client's and stays"
-  done
   connections=$(declared database-config- | sed -n "s/^$id\.//p")
   listed=$(bao_list "${m}config")
   for c in $listed; do
