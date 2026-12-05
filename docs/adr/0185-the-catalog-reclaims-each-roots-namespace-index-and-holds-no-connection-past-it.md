@@ -3,7 +3,7 @@
 **Reopened 2026-11-09** by [ADR 0199](0199-nats-is-the-one-bus-and-the-design-review-reopens-eight-decisions.md): the reclaim runs in the serving process on every replica; a catalog worker role is to own it, decided after one tick is timed.
 
 **Settled 2026-11-23** (owner, XC-204 #802: "Cut the tick's cost, no worker role"): the reconcilers stay in the catalog's
-serving process and no worker role is built. Each timer's window is claimed by one replica (`lakehouse.timers`, XC-199), so a
+serving process and no worker role is built. Each timer's window is claimed by one replica (`catalog.services.timer_windows`, XC-199, ADR 0230), so a
 tick runs once a window whatever the replica count, and every run is timed (`timer.work.duration`). Measured that day,
 off the estate with the real catalog over a counting store: one idle commit-reconcile tick cost 22 store requests a
 table (22,246 at 1,000 tables) and one read of every feed fragment per table; it now costs 16 a table and reads the

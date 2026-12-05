@@ -214,8 +214,8 @@ ignore_imports =
 # kept by. They read a table's locations and feature flags through `lancekit`, read and write their records through
 # `storage`, read the rows maintenance shares with the catalog through `database`, check a warehouse's name by `naming`,
 # and the commit turns read off the loop on a thread set of their own (`process.own_threads`); each such import is named
-# below, one line per edge, and nothing else in the library is imported, directly or through another module. The rest of the library builds on the records (`timers` claims its windows under their
-# prefix, `compaction_gate` asks the base record), so an import of the rest here would make the two import each other.
+# below, one line per edge, and nothing else in the library is imported, directly or through another module. The rest of the library builds on the records (`compaction_gate` asks the base record), so
+# an import of the rest here would make the two import each other.
 [importlinter:contract:the-records-import-only-the-table-plane-the-store-the-database-and-naming]
 name = ADR 0224: lakehouse.records imports nothing in the library beyond its named imports of lancekit, storage, the database, naming and the thread sets
 type = forbidden

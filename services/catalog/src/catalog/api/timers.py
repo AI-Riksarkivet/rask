@@ -1,7 +1,8 @@
-"""The catalog's fixed timers: each tick a loop of this process, each window claimed on the control root.
+"""The catalog's fixed timers: each tick a loop of this process, each window claimed on the catalog's database.
 
-Every replica runs every loop, and `lakehouse.timers` lets one replica's claim of a window land, so each tick runs once
-a window whatever the replica count. A timer runs when git gives it a period above zero. Through a read-only window
+Every replica runs every loop, and `catalog.services.timer_windows` runs a window's tick on the replica that holds the
+timer's lock and claims the window, so each tick runs once a window, on one replica at a time, whatever the replica
+count. A timer runs when git gives it a period above zero. Through a read-only window
 every timer is held: a tick writes (a release deletes tags and branches, a reclaim deletes versions), so it claims
 nothing and runs nothing until the window ends, and the first window after it does the work.
 """
@@ -15,8 +16,8 @@ from pydantic import BaseModel, ConfigDict
 from catalog.api import branch_trash, commit_reconcile, declaration_converge, erasure_release, events_relay, manifest_reclaim, owed_steps
 from catalog.api.ticks import Tick
 from catalog.core.config import Settings
+from catalog.services.timer_windows import Timer
 from lakehouse.process.supervision import Supervisor
-from lakehouse.timers import Timer
 
 
 type TickWork = Callable[[Tick], Awaitable[BaseModel]]
@@ -40,7 +41,7 @@ class CatalogTimer(BaseModel):
 
     period: float
     tick: TickWork
-    #: What a replica drops on a window another replica ran (`lakehouse.timers.Timer`).
+    #: What a replica drops on a window another replica ran (`catalog.services.timer_windows.Timer`).
     elsewhere: Callable[[], None] = _nothing
 
 
@@ -76,9 +77,7 @@ def start_timers(app: FastAPI, settings: Settings, loops: Supervisor) -> None:
             name,
             period=timer.period,
             work=partial(_run, app, settings, timer.tick),
-            root=settings.registry_root,
-            storage_options=settings.storage_options,
-            threads=loops.threads,
+            database=app.state.database,
             held=lambda: settings.maintenance_read_only,
             elsewhere=timer.elsewhere,
         )

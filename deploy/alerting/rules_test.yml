@@ -1412,14 +1412,14 @@ tests:
               timer: "catalog-commit-reconcile"
             exp_annotations:
               summary: "A lakehouse timer runs on no replica"
-              description: "The timer catalog-commit-reconcile has claimed no window for three of its periods and is not held by a read-only window, or every turn it took in fifteen minutes found its claim unreadable, so its work runs on no replica: each replica's loop reads and claims the timer's record under the control root (`_timers/<timer>.json`), and none has. Read the service's `timer_claim_unread` WARN logs for the error (the object store, or the service's session at it) and `timer_work_failed` for a tick that raises. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped"
+              description: "The timer catalog-commit-reconcile has claimed no window for three of its periods and is not held by a read-only window, or every turn it took in fifteen minutes could not read or claim its window, so its work runs on no replica: each replica's loop takes the timer's lock and claims the window in its row of the catalog's database (`rask.timer_windows`), and none has, or one replica's tick hangs holding the timer's lock. Read the service's `timer_claim_unread` WARN logs for the error (the catalog's database, or the service's login at it) and `timer_work_failed` for a tick that raises. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped"
           - exp_labels:
               severity: "warning"
               service: "lakehouse"
               timer: "catalog-events-relay"
             exp_annotations:
               summary: "A lakehouse timer runs on no replica"
-              description: "The timer catalog-events-relay has claimed no window for three of its periods and is not held by a read-only window, or every turn it took in fifteen minutes found its claim unreadable, so its work runs on no replica: each replica's loop reads and claims the timer's record under the control root (`_timers/<timer>.json`), and none has. Read the service's `timer_claim_unread` WARN logs for the error (the object store, or the service's session at it) and `timer_work_failed` for a tick that raises. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped"
+              description: "The timer catalog-events-relay has claimed no window for three of its periods and is not held by a read-only window, or every turn it took in fifteen minutes could not read or claim its window, so its work runs on no replica: each replica's loop takes the timer's lock and claims the window in its row of the catalog's database (`rask.timer_windows`), and none has, or one replica's tick hangs holding the timer's lock. Read the service's `timer_claim_unread` WARN logs for the error (the catalog's database, or the service's login at it) and `timer_work_failed` for a tick that raises. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped"
 
   # A timer whose first turns after a start found the store not answering, and which then finds its window claimed,
   # is working: the series of that turn begins at one, and on a ten-minute period moves again only minutes later.

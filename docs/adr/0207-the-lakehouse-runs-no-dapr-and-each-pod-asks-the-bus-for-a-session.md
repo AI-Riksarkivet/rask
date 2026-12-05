@@ -53,6 +53,10 @@ forbids ([ADR 0154](0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)
 
 ## Amendments
 
+- **Decision 5, 2026-12-05 (ADR 0230, [[LH-623]]).** A fixed timer claims each window on the catalog's database, not
+  the store: a session lock lets one replica run its tick at a time and a conditional upsert of its row in
+  `rask.timer_windows` claims the window, named on the database's clock (`catalog.services.timer_windows`). Only the
+  catalog runs fixed timers, so the timer lives there.
 - **ADR 0198 decision 5.** Maintenance's worker is no longer the one service on the bus directly: every service is.
   Its queue connection presents its pod's token as `maintenance-worker` and renews its session on the same client, so a
   pass carries across a renewal. It says a bus outage once and keeps reconnecting, and still ends its process when the

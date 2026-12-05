@@ -70,8 +70,8 @@ catalog mounts as a volume at `/etc/rask/declaration` (`LANCE_DECLARATION_FILE`)
 no roll.
 
 **The tick.** The catalog's fixed timer `catalog-declaration-converge` (`catalog.declarationConverge.periodSeconds`,
-every 60 s by default) runs in every replica and one replica claims each window on the control root
-(`lakehouse.timers`); that replica reads the mounted file and converges onto it in order: projects, then
+every 60 s by default) runs in every replica and one replica claims each window on the catalog's database
+(`catalog.services.timer_windows`); that replica reads the mounted file and converges onto it in order: projects, then
 warehouses, then what git stopped declaring, then grants (`catalog/api/declaration_converge.py`). It makes what is
 missing and corrects what drifted (a warehouse's bucket, delete profile, status and protection; a project's
 protection) through the same functions the doors call, so each change is audited and announced as a door's is, its
@@ -609,7 +609,11 @@ limit for `postgres.catalog.pool.size` connections a catalog replica (by default
 20: each write admitted at once announces through the database after its commit, and a pool smaller than the writes
 admitted at once queues them, measured at 16 concurrent inserts as about 80 ms more on the median at 4 connections than at
 20) and `postgres.catalog.pool.maintenanceSize` (one) a
-maintenance replica, a readiness login of each pod beside them, and one for each running migration Job.
+maintenance replica, a readiness login of each pod beside them, one for each catalog timer whose tick a replica runs
+(eight at most, each held while its tick runs: the timer's session lock, `<application name>-lock` in
+`pg_stat_activity`), and one for each running migration Job. A pooler in front of the server must give the catalog
+session connections: a transaction-mode pool hands a session's later statements to another backend, which drops the
+timers' locks.
 
 **The store's database engine** (the store operator's, once). Enable the database secrets engine at
 `postgres.catalog.credentials.mount` (default `database`), write its connection to the catalog's database as the issuer,

@@ -175,9 +175,11 @@ chart and live-verified on kind.
   capabilities, no privilege escalation, `seccompProfile: RuntimeDefault`, and `readOnlyRootFilesystem`
   with a writable `/tmp` emptyDir for scratch (`lance.securityContext`, `security.readOnlyRootFilesystem`).
 - **A timer's tick runs once a window.** Every replica of the catalog runs each of its fixed timers'
-  loops, and one conditional write of the timer's claim record under the control root (`_timers/<timer>.json`,
-  `lakehouse.timers`) picks the replica that runs the window's tick, as Lance picks one writer of a version. A window is
-  named by when it began on the store's clock, so no two pods' clocks are compared. A timer whose claims stop moving
+  loops; the timer's session lock on the catalog's database lets one replica run its tick at a time, and one conditional
+  upsert of the timer's row (`rask.timer_windows`, `catalog.services.timer_windows`) lets one claim each window. A window
+  is named by when it began on the database's clock, so no two pods' clocks are compared. A lock ends with its
+  login: a replica that dies holds nothing once the server finds its client gone (about a minute), and a replica whose
+  lock the server ended cancels its running tick, so two replicas do not work at once. A timer whose claims stop moving
   pages (`LakehouseTimerStopped`).
 ## Invariants of the lakehouse's own background work
 

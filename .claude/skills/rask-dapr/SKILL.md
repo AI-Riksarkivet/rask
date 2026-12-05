@@ -1,6 +1,6 @@
 ---
 name: rask-dapr
-description: "The ruling that the lakehouse runs no Dapr, and where each need a Dapr building block could meet is met in rask instead: the bus (lakehouse.events.bus), secrets (lakehouse.governed.secrets), fixed estate timers (lakehouse.timers), per-object schedules (NATS message schedules), workflows (none). Use when tempted to add Dapr, a sidecar, a dapr.io annotation or a Component; when a queue, schedule, lock, config or secret seam seems to need a framework; when adding a periodic tick; or when a client asks how its own sidecar reaches the lakehouse."
+description: "The ruling that the lakehouse runs no Dapr, and where each need a Dapr building block could meet is met in rask instead: the bus (lakehouse.events.bus), secrets (lakehouse.governed.secrets), fixed estate timers (catalog.services.timer_windows), per-object schedules (NATS message schedules), workflows (none). Use when tempted to add Dapr, a sidecar, a dapr.io annotation or a Component; when a queue, schedule, lock, config or secret seam seems to need a framework; when adding a periodic tick; or when a client asks how its own sidecar reaches the lakehouse."
 ---
 
 # rask × Dapr — the lakehouse runs none
@@ -16,7 +16,7 @@ holds the render to it in the default, local and production modes.
 | --- | --- | --- |
 | Publishing an event, taking a delivery | each service's own NATS JetStream connection as its own bus user, presenting its pod's ServiceAccount token over TLS (no stored bus credential; the bus's signer grants a session of at most `nats.auth.sessionSeconds`) | `lakehouse.events.bus` (`publish_event`, `Bus.follow`, `Bus.read`; maintenance's queue settles its own deliveries); the permission table is `nats.auth.users`, rendered for the signer as ConfigMap `<release>-nats-permissions` |
 | Reading a secret | each service's own store login (Kubernetes auth as `<release>-<app>`, its pod's projected token) | `lakehouse.governed.secrets`; who reads what is `lance.storeReads` in `chart/templates/_helpers.tpl` |
-| A fixed estate tick (once a window, whatever the replica count) | a loop in each replica that claims the window with one conditional write of `_timers/<timer>.json` | `lakehouse.timers` |
+| A fixed estate tick (once a window, on one replica at a time, whatever the replica count) | a loop in each replica that takes the timer's session lock on the catalog's database and claims the window with one conditional upsert of its row (`rask.timer_windows`) | `catalog.services.timer_windows` |
 | A time per object (a table's next maintenance pass) | a NATS message schedule on the worker's own queue | ADR 0198 decisions 5 and 6, `maintenance/services/queue.py` |
 | A workflow or saga | none: the lakehouse runs no workflow engine | ADR 0154, import contract `the-lakehouse-is-not-built-on-a-workflow-engine` |
 | Service-to-service calls | plain HTTP with the caller's verified bearer; public traffic reaches each app port through the platform's Gateway | ADR 0165, `rask.apiRoutes` |

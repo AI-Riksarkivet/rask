@@ -735,6 +735,14 @@ Flat modules rather than a `governed/fga/` subpackage: the prefix keeps each cal
 
 `lakehouse.events.openlineage_schemas`, named in the events section above, was deleted by XC-219 (`90debb0f5`): the client's conversions it carried had no production caller, and the names production uses (`PRODUCER`, `TERMINAL_STATES`, the parent run facet's models) live in `lakehouse.events.openlineage`. The events contract named there was tightened by the process group to services only.
 
+## The fixed timer leaves the library (2026-12-05)
+
+`lakehouse.timers`, which the records group and the process group above name as an importer of
+`records.control_prefixes`, is gone ([[LH-623]], ADR 0230): a timer now claims its windows on the catalog's database,
+and the catalog is the one service that runs a fixed timer, so it lives in the catalog
+(`catalog.services.timer_windows`) by point 2. The records group has no importer from the rest of the library through
+timers, and `control_prefixes.TIMERS` went with it.
+
 ## The services' layers: lineage, maintenance and the catalog (2026-11-21)
 
 Each service holds its own direction in its own `pyproject.toml` under `[tool.importlinter]`, which `make lint-imports`

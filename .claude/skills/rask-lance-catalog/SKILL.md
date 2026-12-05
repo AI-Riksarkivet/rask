@@ -428,7 +428,7 @@ GET, HEAD and OPTIONS read, DELETE, PUT and PATCH write, and a POST reads only w
 listed read action (the vend door at the read tier alone); a POST matching no route writes. Through the window the spec
 vend doors vend at most the read tier (`write_doors.spec_vend_tier`), and every one of the catalog's timers is held: it
 claims nothing and runs nothing, and the first window after the read-only window does the work (`catalog.api.timers`,
-`lakehouse.timers`). The chart's one `readOnlyWindow` renders the flag into the catalog and maintenance's worker
+`catalog.services.timer_windows`). The chart's one `readOnlyWindow` renders the flag into the catalog and maintenance's worker
 alike ([[LH-572]]). The same classification
 refuses every write the catalog would announce while it holds no signing key (`catalog/api/signing_gate.py`, [[XC-095]]):
 503 code 17 before the commit, since an announcement signed after the commit could not be made.
@@ -638,7 +638,8 @@ tables are never declared.
 
 - **The tick** runs on the catalog's `catalog-declaration-converge` timer (`catalog.api.declaration_converge`,
   `catalog.declarationConverge.periodSeconds`, 60 s), once a window whatever the replica count: each replica's loop
-  claims the window on the control root and only the replica whose claim landed runs it (`lakehouse.timers`). It converges projects, then warehouses, then releases what git stopped declaring, then
+  takes the timer's lock and claims the window on the catalog's database, and only the replica holding both runs it
+  (`catalog.services.timer_windows`). It converges projects, then warehouses, then releases what git stopped declaring, then
   grants, each object in `_attempt`, so one failure is logged (`declaration_converge_failed`), counted
   (`catalog.declaration_converge.failed`, by `lance.catalog.object`) and leaves the rest; a file that cannot be read as a
   declaration converges and releases nothing (`declaration_unreadable`). A tick that changed or failed anything logs
@@ -1035,7 +1036,7 @@ governing their data. The project-scoped surface is the console's project page, 
   whatever the replica count: its schedule fires on a subject of its own, and the queue holds one task per subject. The
   two share one claim (`queue_worker._claim_key`, `reconcile`), since each repairs the estate from a report of its own: they
   never run at once, and the scan fires off the hour so it rarely waits. Maintenance runs no fixed timer; the estate's
-  seven are the catalog's (`lakehouse.timers`, `catalog.api.timers`).
+  eight are the catalog's (`catalog.services.timer_windows`, `catalog.api.timers`).
 - **OpenFGA rejects a bare-type Read.** `read_tuples(obj="project:")` with no user is HTTP 400
   (*"the object id and user cannot be empty"*), and the wrapper reports it as
   `ServiceUnavailableError` — so it presents as a permanent outage on a healthy server. To enumerate

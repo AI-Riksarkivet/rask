@@ -342,33 +342,42 @@ there, and one made by hand before git declared it is taken over as it stands.
 **Symptom.** `LakehouseTimerStopped` (warning) names a timer (`catalog-events-relay`, `catalog-erasure-release`,
 `catalog-commit-reconcile`, `catalog-commit-walk`, `catalog-branch-trash`, `catalog-manifest-reclaim`,
 or `catalog-declaration-converge`): the newest window any replica saw claimed began more than three of the timer's periods ago, or every turn
-the timer took in fifteen minutes found its claim unreadable.
+the timer took in fifteen minutes could not read or claim its window.
 
-**Cause.** Each timer is a loop in every replica of its service. Once a window, each replica reads the timer's record
-under the control root (`_timers/<timer>.json`) and tries the one conditional write that claims the window; the
-replica whose write lands runs the tick (XC-199). A timer stops when no replica can read or write that record. A
-read-only window holds every timer on purpose and does not page.
+**Cause.** Each timer is a loop in every replica of its service. Once a window, each replica reads the timer's row of
+`rask.timer_windows` in the catalog's database, takes the timer's session lock there on a login of its own, and claims
+the window with one conditional upsert of the row; the replica holding the lock whose claim lands runs the tick, and
+holds the lock until it ends (ADR 0230). A timer stops when no replica can read the row, take the lock or write the
+claim, or when one replica's tick hangs: it holds the lock, every other replica's turn finds it held, and the row's
+window stops moving. A read-only window holds every timer on purpose and does not page.
 
 **Diagnose.** In the catalog's log (`kubectl logs deploy/rask-catalog -c catalog`):
 
-- `timer_claim_unread` WARN, with the error: the object store did not answer, the service's store session was refused
-  (see [Object store down](#object-store-down--data-plane)), or the record does not read as a claim.
+- `timer_claim_unread` WARN, with the error: the catalog's database did not answer or refused the login (see the
+  database's own alerts), or the catalog's role lacks its grant on `rask.timer_windows`.
 - `timer_work_failed` ERROR, with a traceback: the tick itself raises. Its window stays claimed, so this does not page
   here; the tick's own alert does (the events owed, the reconcile, the reclaim, the converge).
+- `timer_lock_lost` ERROR: the server ended the session holding a running tick's lock (an operator's terminate, a
+  failover, the replica unreachable for about a minute), and the tick was cancelled; the next window runs it again.
+- a `<service>-lock` session in `pg_stat_activity` held for longer than the timer's period while the alert fires: that
+  replica's tick hangs. Its `timer_work_duration_seconds` has no sample since; restart that pod, which ends the login
+  and with it the lock.
 - no line at all: the loop is not running. A loop that ends ends its process (exit 70,
   [A process ended itself](#a-process-ended-itself-exit-70)), so look for restarts.
 
-Read the record as the store's operator (`_timers/<timer>.json` in the control bucket): `window` is when the last
-claimed window began and `by` the pod that claimed it. The same reading is in the telemetry store without touching the
-bucket: `time() - max by (timer) (timer_last_claimed_seconds)` is the age of each timer's newest window, and
+Read the row (`SELECT * FROM rask.timer_windows`): `window_start` is when the last claimed window began and `claimed_by`
+the pod that claimed it; a replica whose tick runs now holds a session lock its login's `application_name` names
+(`<service>-lock` in `pg_stat_activity`, with `pg_locks` showing the advisory lock). The same reading is in the
+telemetry store without touching the database: `time() - max by (timer) (timer_last_claimed_seconds)` is the age of each timer's newest window, and
 `sum by (timer, outcome) (increase(timer_turns_total[15m]))` says how each replica's turns ended. How long a tick
 takes is `timer_work_duration_seconds` (a histogram by timer and outcome, recorded by the replica that ran the window):
 `histogram_quantile(0.95, sum by (timer, le) (increase(timer_work_duration_seconds_bucket[6h])))` against
 `timer_period_seconds` says how much of its period a tick uses as the estate grows.
 
-**Act.** A store outage clears on its own: the first window after it is claimed and run, and every tick is
-level-triggered, so nothing is lost but time. A record that does not read as a claim is deleted by an operator at the
-store; the next turn makes it again.
+**Act.** A database outage clears on its own: the first window after it is claimed and run, and every tick is
+level-triggered, so nothing is lost but time. A lock ends with its login, so a replica that died holds nothing once the
+server finds its client gone (about a minute, the login's TCP keepalives); a connection pooler in front of the database must hand the catalog session connections, since a transaction-mode pool
+would drop the lock between statements.
 
 ## A root's namespace index is not reclaimed
 
@@ -650,7 +659,7 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 
 - `LakehouseTimerStopped` (warning): a timer of the catalog has claimed no window for three of its periods
   and no read-only window holds it, so its tick runs on no replica. First check: the service's `timer_claim_unread` WARN
-  lines (the object store, or the service's session at it), then `timer_work_failed` for a tick that raises.
+  lines (the catalog's database, or the service's login at it), then `timer_work_failed` for a tick that raises.
 
 **Catalog:**
 

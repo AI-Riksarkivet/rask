@@ -31,7 +31,8 @@ under the ``error.type`` it ended with), and each wait the pool gives up on are 
 client connection metrics (``db.client.connection.*``), every pool a process holds open under a name of its own
 (``db.client.connection.pool.name``: the name its connections report to the server, and the database they reach), so a
 pool whose every connection is held shows before its doors' 503s are what says so. Readiness reads the database apart
-from the pool (:func:`database_dependency`).
+from the pool (:func:`database_dependency`), and a lock held across work that uses the pool is held on a login of its own
+(:meth:`Database.holding`).
 """
 
 import asyncio
@@ -71,6 +72,7 @@ __all__ = [
     "DatabaseCredential",
     "DatabaseSettings",
     "SecondTransactionError",
+    "SessionLock",
     "connector",
     "credential_files",
     "database_dependency",
@@ -84,6 +86,13 @@ SCHEMA: Final = "rask"
 #: What the readiness read's own connection appends to its process's application name, so an operator counts the doors'
 #: sessions apart from it.
 _HEALTH_SUFFIX: Final = "-health"
+#: What a held lock's own login appends to its process's application name (:meth:`Database.holding`).
+_LOCK_SUFFIX: Final = "-lock"
+#: Takes the session lock named by a key at once or not at all: a bigint of the key's text, as the catalog's
+#: transaction-scoped locks are named.
+_TRY_LOCK: Final = "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))"
+#: What a held lock's login asks to learn its session still stands.
+_STILL_HERE: Final = "SELECT 1"
 
 #: Whether a transaction of this module is open in the running context: the guard a second open is refused by.
 _OPEN: Final[ContextVar[bool]] = ContextVar("database_transaction_open", default=False)
@@ -420,14 +429,65 @@ def _pool_instruments(meter: metrics.Meter) -> _PoolInstruments:
 _INSTRUMENTS: Final = _pool_instruments(metrics.get_meter("lance.database"))
 
 
+class SessionLock:
+    """A lock :meth:`Database.holding` asked for: whether it was taken, and how its holder learns it ended."""
+
+    def __init__(self, connection: psycopg.AsyncConnection, *, taken: bool) -> None:
+        self.taken = taken
+        self._connection = connection
+
+    async def lost(self, *, every: float) -> None:
+        """Return once the session holding the lock has ended, asking the server every ``every`` seconds."""
+        while True:
+            await asyncio.sleep(every)
+            try:
+                await self._connection.execute(_STILL_HERE)
+            except psycopg.Error:
+                return
+
+
 class Database:
     """A process's pool on the catalog's database, and the one way to a transaction on it (:func:`open_database`)."""
 
-    def __init__(self, engine: AsyncEngine, measured: _MeasuredPool, loop: anyio.lowlevel.EventLoopToken, *, threads: ThreadSet) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        measured: _MeasuredPool,
+        loop: anyio.lowlevel.EventLoopToken,
+        *,
+        threads: ThreadSet,
+        lock_login: Callable[[], Awaitable[psycopg.AsyncConnection]],
+    ) -> None:
         self._engine = engine
         self._measured = measured
         self._loop = loop
         self._threads = threads
+        self._lock_login = lock_login
+
+    @asynccontextmanager
+    async def holding(self, key: str) -> AsyncGenerator[SessionLock]:
+        """The lock named ``key``, which no other session holds while this one does, if this process took it for the block.
+
+        A session lock on a login of its own, outside the pool, taken at once or not at all: it is held while work runs
+        that takes the pool's connections itself, so it holds none of them, and it is in no transaction, so an idle lock
+        holds back no vacuum and meets no idle-in-transaction timeout. The lock ends with the login: at the block's end,
+        when the process dies, and when the server ends the session (an operator's terminate, a failover, a client
+        lost for about a minute), which the holder learns from :meth:`SessionLock.lost`.
+
+        Raises:
+            DatabaseUnansweredError: The login was refused or the database did not answer; nothing is held.
+        """
+        try:
+            connection = await self._lock_login()
+        except psycopg.Error as exc:
+            raise DatabaseUnansweredError(f"the catalog's database took no login for the lock {key!r}: {type(exc).__name__}") from exc
+        async with connection:
+            try:
+                await connection.set_autocommit(True)
+                taken = await (await connection.execute(_TRY_LOCK, (key,))).fetchone()
+            except psycopg.Error as exc:
+                raise DatabaseUnansweredError(f"the catalog's database did not answer the lock {key!r}: {type(exc).__name__}") from exc
+            yield SessionLock(connection, taken=bool(taken and taken[0]))
 
     @asynccontextmanager
     async def reading(self) -> AsyncGenerator[AsyncSession]:
@@ -563,17 +623,20 @@ class Database:
         await run_in_threadpool(self._threads.close)
 
 
-def connector(address: DatabaseAddress, *, credential: CredentialSource, application_name: str) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
+def connector(
+    address: DatabaseAddress, *, credential: CredentialSource, application_name: str, session: str = ""
+) -> Callable[[], Awaitable[psycopg.AsyncConnection]]:
     """What opens one connection to the database ``address`` names, with the credential ``credential`` answers as it
-    opens, acting as the base role ``address`` names and reporting ``application_name`` to the server."""
+    opens, acting as the base role ``address`` names and reporting ``application_name`` to the server; ``session`` is
+    further ``-c`` settings of each session it opens."""
 
     async def connect() -> psycopg.AsyncConnection:
-        return await _connect(address, await credential(), application_name=application_name)
+        return await _connect(address, await credential(), application_name=application_name, session=session)
 
     return connect
 
 
-async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, application_name: str) -> psycopg.AsyncConnection:
+async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, application_name: str, session: str = "") -> psycopg.AsyncConnection:
     """A new connection to the database ``address`` names, logged in with ``credential``, acting as the base role."""
     return await psycopg.AsyncConnection.connect(
         host=address.database_host,
@@ -599,11 +662,14 @@ async def _connect(address: DatabaseAddress, credential: DatabaseCredential, *, 
         keepalives_count=3,
         tcp_user_timeout=60_000,
         application_name=application_name,
-        # A time the database stamps is read back in UTC, as every time the catalog answers is.
+        # A time the database stamps is read back in UTC, as every time the catalog answers is. The server probes the
+        # session as the client does (the `tcp_*` settings), so a client lost with no reset ends its session, and with it
+        # any lock or transaction it held, in about a minute rather than the node's two hours.
         options=(
             f"-c TimeZone=UTC -c role={address.database_role} -c idle_in_transaction_session_timeout={address.database_idle_in_transaction_timeout_seconds}s "
-            f"-c statement_timeout={address.database_statement_timeout_seconds}s"
-        ),
+            f"-c statement_timeout={address.database_statement_timeout_seconds}s "
+            f"-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 -c tcp_user_timeout=60000 {session}"
+        ).strip(),
     )
 
 
@@ -638,9 +704,10 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     # The pool's own threads, so opening a connection for a request thread that waits on the pool needs none of the
     # request pool's.
     threads = ThreadSet("database-credentials")
+    credential = credential_files(settings.database_credentials_dir, threads=threads)
     engine = create_async_engine(
         "postgresql+psycopg://",
-        async_creator=connector(settings, credential=credential_files(settings.database_credentials_dir, threads=threads), application_name=application_name),
+        async_creator=connector(settings, credential=credential, application_name=application_name),
         pool_size=settings.database_pool_size,
         max_overflow=0,
         pool_timeout=settings.database_acquire_timeout_seconds,
@@ -659,4 +726,6 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     # The series exists at 0 from the pool's opening, so the pool's first timeout is an increase the alert rule reads.
     _INSTRUMENTS.timeouts.add(0, measured.attributes)
     _OPEN_POOLS.append(measured)
-    return Database(engine, measured, anyio.lowlevel.current_token(), threads=threads)
+    # A held lock's login sits idle while its holder's work runs, so a server's idle-session limit must not end it.
+    lock_login = connector(settings, credential=credential, application_name=f"{application_name}{_LOCK_SUFFIX}", session="-c idle_session_timeout=0")
+    return Database(engine, measured, anyio.lowlevel.current_token(), threads=threads, lock_login=lock_login)

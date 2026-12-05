@@ -22,7 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from catalog.api.timers import TIMERS_STATE
-from lakehouse.timers import Outcome, Timer
+from catalog.services.timer_windows import Outcome, Timer
 from tests.app_state import app_of
 
 

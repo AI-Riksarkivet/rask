@@ -134,6 +134,19 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    records the plan, advances and deletes it only while it holds it, and changes the refs outside any transaction. The listing is a keyset read by deadline. Maintenance holds no grant
    on either. The `_erasure_obligations/` and `_erasure_releases/` prefixes and their backup are gone, and nothing is
    migrated (decision 13).
+   *Amended 2026-12-05 ([[LH-623]] change 1):* timer claims are rows (revision 0020), and a timer runs on one replica at
+   a time. `rask.timer_windows` holds one row a timer: the window it last claimed, named by when the window began on the
+   database's clock, and the pod that claimed it. A replica runs a window's tick only while it holds the timer's session
+   advisory lock (`pg_try_advisory_lock` on the key's 64-bit hash, taken at once or not at all) and only after its one
+   conditional upsert of the row lands, which refuses a window the row already holds unless the row is dated more than a
+   period past the database's clock. The lock is taken on a login of its own outside the pool, in autocommit, because
+   the tick's own work takes the pool's connections and an idle lock must hold back no vacuum; it ends with the login,
+   so a replica that dies holds nothing once the server's keepalives find its client gone (about a minute), and no lease
+   or reclaim exists. The holder asks its lock's session every period, at most every five seconds, and cancels its tick
+   once the session ended; the lock's login is exempt from a server's idle-session limit. A turn that finds the lock held
+   reports the window the row last recorded, so a tick that hangs ages its timer into `LakehouseTimerStopped`. A pooler
+   in front of the database must hand the catalog session connections. The timer moved from the library into the catalog, its one user (ADR 0224 point 2), and
+   `_timers/` is gone.
 2. **The names of tables and namespaces stay in `__manifest`**, Lance's Directory Catalog. `lance_docs/` describes two
    catalog shapes and leaves a REST server's own store open ("The server is responsible for storing and organizing
    namespace metadata", `ns_catalog/namespace/supported-catalogs/lance-rest.md`); rask keeps the first for names. The

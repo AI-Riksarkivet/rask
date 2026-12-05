@@ -154,10 +154,10 @@ what the bus can never take for the refused events door, and prunes the rows it 
 would otherwise reach nobody, not a notifier on the control lane and not any replica's `GET /management/v1/events`, with
 every pod green.
 
-Each of the catalog's periodic ticks is a fixed timer (`lakehouse.timers`, `catalog/api/timers.py`): a loop in every
-catalog replica that wakes once a period, claims the window with one conditional write of `_timers/<timer>.json` under
-the control root, and runs the tick only where that write landed, so a tick runs once a window whatever the replica
-count. A period of 0 runs no timer. Rendered whatever `controlEmit` says, since a door's lineage markers are owed with
+Each of the catalog's periodic ticks is a fixed timer (`catalog.services.timer_windows`, `catalog/api/timers.py`): a
+loop in every catalog replica that wakes once a period, takes the timer's session lock on the catalog's database, claims
+the window in the timer's row of `rask.timer_windows`, and runs the tick only where both held, so a tick runs once a
+window, on one replica at a time, whatever the replica count. A period of 0 runs no timer. Rendered whatever `controlEmit` says, since a door's lineage markers are owed with
 control emission off; the period stays well under the stream's two-minute duplicate window, so a resend is stored once.
 
 ## `- { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is un...`

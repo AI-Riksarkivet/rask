@@ -31,6 +31,7 @@ __all__ = [
     "ProvenanceRow",
     "ProvenanceTableRow",
     "RoleRow",
+    "TimerWindowRow",
 ]
 #: The constraint holding a role's name unique in its project.
 ROLE_NAME_IN_PROJECT: Final = "roles_project_name"
@@ -322,3 +323,15 @@ class ErasureReleaseRow(SQLModel, table=True):
     last_error: str = Field(default="", sa_column=Column(Text, nullable=False))
     claimed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     claimed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class TimerWindowRow(SQLModel, table=True):
+    """The window a fixed timer last claimed, and which replica claimed it (`catalog.services.timer_windows`)."""
+
+    __tablename__ = "timer_windows"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    timer: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    window_start: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    claimed_by: str = Field(sa_column=Column(Text, nullable=False))
+    claimed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))

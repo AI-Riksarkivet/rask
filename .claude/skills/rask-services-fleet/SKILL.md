@@ -42,7 +42,7 @@ sets `forwardedAllowIps: 10.42.0.0/16`.
 **The route publishes doors, never a service's root** ([[CTL-001]]): the probes are not published at the edge (a
 request there falls to the console's 404), no route takes an event (each service pulls or follows its own on its
 connection to the bus), and no route runs a tick (each periodic tick is a timer inside the service's process,
-`lakehouse.timers`). The pod's port still admits any peer (ADR 0165), so the services guard their doors themselves, and
+`catalog.services.timer_windows`). The pod's port still admits any peer (ADR 0165), so the services guard their doors themselves, and
 only the probes answer a caller with no credential. A docs page (`docs.enabled`) names its schema, and the schema its server, by
 relative URL, so it works under any public prefix. **Adding a
 door at a service's root** is one path in its `rask.apiRoutes` row (`prefix`, `component`, `service`, `port`, `paths`,
