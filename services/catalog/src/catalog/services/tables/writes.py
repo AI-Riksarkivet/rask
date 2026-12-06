@@ -571,9 +571,8 @@ def coerce_insert_arrow(
     # THE REF THE REQUEST NAMES, never main. This alignment judges the payload's columns against the target, so
     # aligning a branch-targeted insert to main's schema would refuse any column the branch has and main does not, and
     # cast the rest to main's types. A branch whose schema has evolved is the whole reason a branch exists, so this is
-    # the ordinary case rather than a corner. Same defect family as `update`/`delete` rewriting main
-    # (`test_branch_scoped_mutations_hit_the_branch.py`); it survived here because the door-level gate
-    # walks doors that build a branched request model, and this is a helper.
+    # the ordinary case rather than a corner. The door-level gate walks doors that build a branched request model, and
+    # this is a helper, so the branch is passed here by hand.
     target = table.open(so, branch=branch).schema
     if [(f.name, f.type, f.nullable) for f in incoming.schema] == [(f.name, f.type, f.nullable) for f in target]:
         if not overwrite or incoming.schema.equals(target, check_metadata=True):

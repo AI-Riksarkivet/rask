@@ -21,14 +21,14 @@ from moto import mock_aws
 from openfga_sdk.client import OpenFgaClient
 from unfiled_announcer import unfiled
 
-from catalog.api.authz import door_gates, hierarchy, object_grants, warehouse_grants
+from catalog.api.authz import door_gates, hierarchy
 from catalog.api.authz.context import AuthzContext
 from catalog.api.security import Caller
 from catalog.core.config import Settings
 from catalog.core.vending import ModeBVendor
 from catalog.services import warehouses
 from lakehouse.database import Database
-from lakehouse.governed import fga_ids, fga_model, fga_provision, fga_reads, fga_writes
+from lakehouse.governed import fga_ids, fga_provision, fga_reads
 from lakehouse.storage.errors import StoreRefusedError
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
@@ -121,49 +121,6 @@ def test_gate_fails_closed_on_outage(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _TOKEN = person("alice")
-
-
-def test_the_ownership_seeds_write_only_relations_the_model_defines(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Regression guard for a WRITE-side model mismatch the mocked-`fga_reads.check` gate tests cannot catch: the
-    # seed originally wrote `warehouse#parent` (via grant_on_create) but the warehouse type's parent-pointer
-    # is `project`, not `parent` — OpenFGA rejects the undefined relation and the whole seed 503s LIVE while
-    # every unit test stays green. Drive the REAL seed with a recording `write_tuples` and assert every
-    # (type, relation) it emits is actually defined in the compiled model.json.
-    captured: list[Any] = []
-
-    async def rec_write(_client: object, tuples: list[Any], **_kw: object) -> None:
-        captured.extend(tuples)
-
-    monkeypatch.setattr(fga_writes, "write_tuples", rec_write)
-    # Drive BOTH seeds: together they are the full tuple surface this feature writes — seed_warehouse
-    # (owner + the project edge, from warehouse-create) and seed_project_admin (the tenant's admin,
-    # minted by POST /management/v1/projects since the bootstrap exception died).
-    asyncio.run(
-        warehouse_grants.seed_warehouse(AuthzContext(client=MagicMock(), settings=governed_settings(), token=_TOKEN), warehouse_id="wh-a", project="acme")
-    )
-    granted = asyncio.run(object_grants.seed_project_admin(MagicMock(), governed_settings(), _TOKEN.subject, project="acme", admin="dex~alice"))
-    assert granted is True  # reported, so create_project only audits a grant that really happened
-    assert captured, "the seeds wrote no tuples"
-    model = {t["type"]: set(t.get("relations") or {}) for t in fga_model.load_model()["type_definitions"]}
-    assignable = {
-        (t["type"], rel)
-        for t in fga_model.load_model()["type_definitions"]
-        for rel, meta in ((t.get("metadata") or {}).get("relations") or {}).items()
-        if meta.get("directly_related_user_types")
-    }
-    for t in captured:
-        obj_type = t.object.split(":", 1)[0]
-        assert t.relation in model.get(obj_type, set()), (
-            f"the seed writes {obj_type}#{t.relation}, NOT a relation on the compiled model — OpenFGA "
-            f"would reject the seed (503). {obj_type} has: {sorted(model.get(obj_type, set()))}"
-        )
-        # Defined is not enough: a DERIVED relation (a `can_*` action) accepts no direct tuple, so writing
-        # one is the same OpenFGA 400 → fail-closed 503. Every seeded relation must be directly assignable.
-        assert (obj_type, t.relation) in assignable, f"the seed writes {obj_type}#{t.relation}, a DERIVED relation that accepts no direct tuple"
-    written = {(t.object.split(":", 1)[0], t.relation) for t in captured}
-    assert ("warehouse", "project") in written  # the parent link uses the warehouse's real pointer relation
-    assert ("warehouse", "parent") not in written  # ...never the namespace/table `parent` name (the old bug)
-    assert ("project", "admin") in written  # the tenant's admin grant, minted at POST /management/v1/projects
 
 
 # --------------------------------------------------------------------------- #

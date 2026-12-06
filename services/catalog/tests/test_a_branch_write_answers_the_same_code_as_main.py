@@ -21,9 +21,7 @@ real contract — a caller must not get a different answer for the same mistake 
 on a branch — and it cannot drift into disagreement with the native backend the way a literal `20`
 would if upstream ever revised it.
 
-This estate has shipped the branch-path-is-worse bug before: `test_branch_scoped_mutations_hit_the_branch.py`
-records `update` and `delete` silently rewriting MAIN. Same door family, same asymmetry, caught late
-because nothing compared the two paths.
+A branch path that behaves worse than main's is caught only by comparing the two, which is what this file does.
 """
 
 from pathlib import Path

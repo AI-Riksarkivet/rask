@@ -18,10 +18,8 @@ THAT IS SILENT DATA LOSS, not a wrong status, because of one documented behaviou
 columns main does not. An insert naming them, against that branch, has them dropped by an alignment to
 the wrong schema — and then succeeds. The caller is told nothing; the rows land without the columns.
 
-IT IS THE FAMILY THIS CODEBASE KEEPS REPRODUCING. `test_branch_scoped_mutations_hit_the_branch.py`
-records `update` and `delete` rewriting MAIN; `test_a_declared_branch_is_never_silently_dropped.py`
-probes every DOOR that hands a branched request to the upstream op. Neither reaches this one:
-`coerce_insert_arrow` is a helper inside a door that serves the branch, so it sits between the two.
+`test_a_declared_branch_is_never_silently_dropped.py` probes every DOOR that hands a branched request to the upstream
+op. It does not reach this one: `coerce_insert_arrow` is a helper inside a door that serves the branch.
 """
 
 from pathlib import Path

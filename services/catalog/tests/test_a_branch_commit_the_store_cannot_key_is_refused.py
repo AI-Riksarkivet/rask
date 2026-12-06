@@ -1,21 +1,8 @@
-"""`UpdateTable` and `DeleteFromTable` must mutate the BRANCH the caller named, not main.
+"""A door's commit on a branch whose listing the store does not answer is refused before it lands.
 
-THE DEFECT. Both requests carry `branch`, the served OpenAPI advertises it, and both handlers opened
-the dataset without it — so a caller working on a branch mutated **main**, received a 200, and the
-lineage WROTE edge recorded main's version. Nothing anywhere was red. Every sibling mutation on the
-same object (`add_columns`, `alter_columns`, `drop_columns`, `update_field_metadata`) passes
-`branch=req.branch`; these two were the exceptions.
-
-It is a REGRESSION, not an original omission: `test_mutations_open_the_dataset_once.py` quotes the
-pre-refactor line as carrying `branch=req.branch` and names update and delete among the operations it
-changed. The suite that would have caught the loss is the one that documents it.
-
-Silent wrong-target writes are the worst failure shape a table format can have — worse than a refusal,
-because a branch exists precisely so that work can be staged WITHOUT touching main, and the caller's
-whole reason for using one is the guarantee this broke.
-
-Driven against a real `dir` namespace and real pylance writes, because the subject is which dataset the
-bytes landed in — a mock would only prove the argument was forwarded.
+Driven against a real `dir` namespace and real pylance writes, because the claim is what the branch holds afterwards.
+That an update or a delete naming a branch lands on that branch is held through the doors by
+`tests/integration/test_a_write_event_names_the_commit_it_made.py`.
 """
 
 from pathlib import Path
