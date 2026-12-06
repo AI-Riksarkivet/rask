@@ -12,6 +12,7 @@ the ``test_fga_model_contract`` posture. The read door's filters are pinned agai
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -564,62 +565,42 @@ def test_simulate_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypa
     assert rec.calls[0][:2] == ("access_simulate_hypothetical", "failure")
 
 
-def _write_conditional(monkeypatch: pytest.MonkeyPatch, body: AccessTuple) -> list[Any]:
-    written: list[Any] = []
-
-    # Takes **kwargs the real `write_tuples` has (actor, origin, the retry knobs) — a stub narrower
-    # than its subject fails on a signature the subject already allows, which is a fake's bug, not the
-    # code's.
-    async def _fake_write(_client: Any, tuples: list[Any], **_kw: Any) -> None:
-        written.extend(tuples)
-
-    monkeypatch.setattr(ep.fga_writes, "write_tuples", _fake_write)
-    asyncio.run(
-        ep.write_access_tuple(
-            resolver=_RESOLVER,
-            client=_fga_client(),
-            announcer=unfiled(NoopControlEmitter()),
-            token=person("root_admin"),
-            body=body,
-        )
+@pytest.mark.parametrize(
+    ("granted", "allowed"),
+    [
+        pytest.param(timedelta(hours=-1), True, id="inside-its-window"),
+        pytest.param(timedelta(hours=-5), False, id="past-its-window"),
+    ],
+)
+def test_a_time_boxed_grant_is_honoured_until_its_window_ends(rec: _AuditRecorder, openfga_store: Any, granted: timedelta, allowed: bool) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    """A grant written with a four-hour window answers a check the catalog makes at its own clock: no revoke ends it."""
+    grant_time = (datetime.now(UTC) + granted).isoformat().replace("+00:00", "Z")
+    grant = NamedAccessTuple(
+        user="dex~alice",
+        relation="writer",
+        object=NAMESPACE,
+        condition=TupleCondition(name="non_expired_grant", context={"grant_time": grant_time, "grant_duration": "4h"}),
     )
-    return written
+
+    async def granted_then_checked(client: Any) -> Any:  # noqa: ANN401 — the OpenFGA client and the door's answer
+        await ep.write_access_tuple(resolver=_RESOLVER, client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=grant)
+        check = AccessCheckBody(user="dex~alice", relation="writer", object=NAMESPACE)
+        return await _door(ep.check_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=check)
+
+    assert _on(openfga_store, granted_then_checked).allowed is allowed
 
 
-def test_a_conditional_grant_reaches_openfga_with_its_condition(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    written = _write_conditional(
-        monkeypatch,
-        AccessTuple(
-            user="dex~alice",
-            relation="writer",
-            object=NAMESPACE,
-            condition=TupleCondition(name="non_expired_grant", context={"grant_time": "2026-07-29T09:00:00Z", "grant_duration": "4h"}),
-        ),
+@pytest.mark.parametrize("obj", ["warehouse:acme", NAMESPACE, TABLE], ids=["warehouse", "namespace", "table"])
+@pytest.mark.parametrize("relation", ["owner", "manage_grants", "pass_grants"])
+def test_ownership_and_grant_authority_take_no_time_boxed_grant(rec: _AuditRecorder, obj: str, relation: str) -> None:
+    """An owner that expires leaves an object nobody can list or drop, and an expired grant authority leaves grants
+    nobody can revoke, so each of these rungs refuses the condition at the door, before OpenFGA would."""
+    grant = AccessTuple(
+        user="dex~alice", relation=relation, object=obj, condition=TupleCondition(name="non_expired_grant", context={"grant_time": "x", "grant_duration": "1h"})
     )
-    assert len(written) == 1
-    assert written[0].condition is not None
-    assert written[0].condition.name == "non_expired_grant"
-    assert written[0].condition.context["grant_duration"] == "4h"
 
-
-def test_a_condition_the_rung_does_not_accept_is_a_clean_400(rec: _AuditRecorder) -> None:
-    # `owner` deliberately omits the conditional form. Naming a condition on it must be rejected HERE —
-    # reaching OpenFGA earns a 400 that this API's fail-closed handling turns into a 503 for everyone.
     with pytest.raises(InvalidInputError, match="non_expired_grant"):
-        asyncio.run(
-            ep.write_access_tuple(
-                resolver=_RESOLVER,
-                client=_fga_client(),
-                announcer=unfiled(NoopControlEmitter()),
-                token=None,
-                body=AccessTuple(
-                    user="dex~alice",
-                    relation="owner",
-                    object=NAMESPACE,
-                    condition=TupleCondition(name="non_expired_grant", context={"grant_time": "x", "grant_duration": "1h"}),
-                ),
-            )
-        )
+        asyncio.run(ep.write_access_tuple(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=grant))
 
 
 def test_an_unknown_condition_is_a_clean_400(rec: _AuditRecorder) -> None:
