@@ -35,7 +35,7 @@ from catalog.schemas import (
     TupleCondition,
 )
 from lakehouse.events.control_emit import NoopControlEmitter
-from lakehouse.governed import fga_model, fga_provision, fga_reads, fga_writes
+from lakehouse.governed import fga_model, fga_provision, fga_reads
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import governed_settings
@@ -96,64 +96,43 @@ def rec(monkeypatch: pytest.MonkeyPatch) -> _AuditRecorder:
     return recorder
 
 
-def _read(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> tuple[dict[str, Any], Any]:
-    """Call the tuple-read handler with a recording fake ``fga_reads.read_tuples``; return (seen, response)."""
-    seen: dict[str, Any] = {}
+# ── pagination ───────────────────────────────────────────────────────────────
 
-    async def _fake_read_tuples(_client: Any, **read_kwargs: Any) -> tuple[list[Any], str | None]:
-        seen.update(read_kwargs)
-        return (
-            [fga_writes.ClientTuple(user="user:dex~alice", relation="reader", object=TABLE)],
-            "tok-next",
+
+def test_a_tuple_read_pages_by_the_stores_own_token(rec: _AuditRecorder, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    held = {("user:dex~alice", "reader", TABLE), ("user:dex~bob", "reader", TABLE)}
+    openfga_store.write(*held)
+
+    def page(continuation: str | None) -> Any:  # noqa: ANN401 — the door's answer
+        return _on(
+            openfga_store,
+            lambda client: _door(ep.read_access_tuples)(
+                resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), object=TABLE, page_size=1, continuation=continuation
+            ),
         )
 
-    monkeypatch.setattr(ep.fga_reads, "read_tuples", _fake_read_tuples)
-    response = asyncio.run(
-        _door(ep.read_access_tuples)(
-            resolver=_RESOLVER,
-            settings=_settings(),
-            client=_fga_client(),
-            token=person("root_admin"),
-            **kwargs,
-        )
-    )
-    return seen, response
+    first = page(None)
+    second = page(first.continuation)
 
-
-# ── the estate gate (mirrors /management/v1/events) ─────────────────────────────────────────────────────────────
-
-
-# ── pagination ────────────────────────────────────────────────────────────────────────────────────────
-
-
-def test_pagination_params_pass_through_and_token_returns(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen, response = _read(monkeypatch, page_size=25, continuation="tok-prev")
-    assert seen["page_size"] == 25 and seen["continuation_token"] == "tok-prev"
-    assert response.continuation == "tok-next"
+    assert [len(first.tuples), len(second.tuples)] == [1, 1]
+    assert {(row.user, row.relation, row.object) for row in (*first.tuples, *second.tuples)} == held
 
 
 # ── tuple write/delete: model-true validation + the access_grant audit pattern ────────────────────────
 
 
-def _mutate(monkeypatch: pytest.MonkeyPatch, body: AccessTuple, *, write: bool, fail: bool = False) -> tuple[list[Any], Any]:
-    written: list[Any] = []
+def _refused_by_an_outage(monkeypatch: pytest.MonkeyPatch, body: AccessTuple) -> None:
+    """Write ``body`` at the door while the authorization store does not answer."""
 
-    async def _fake_mutation(_client: Any, tuples: list[Any], **_kw: Any) -> None:
-        if fail:
-            raise ServiceUnavailableError("authorization service unavailable")
-        written.extend(tuples)
+    async def _down(_client: Any, _tuples: list[Any], **_kw: Any) -> None:  # noqa: ANN401 — the client and the tuples the door hands on
+        raise ServiceUnavailableError("authorization service unavailable")
 
-    monkeypatch.setattr(ep.fga_writes, "write_tuples" if write else "delete_tuples", _fake_mutation)
-    handler = partial(ep.write_access_tuple if write else ep.delete_access_tuple, resolver=_RESOLVER)
-    response = asyncio.run(
-        handler(
-            client=_fga_client(),
-            announcer=unfiled(NoopControlEmitter()),
-            token=person("root_admin"),
-            body=NamedAccessTuple.model_validate(body.model_dump()),
+    monkeypatch.setattr(ep.fga_writes, "write_tuples", _down)
+    asyncio.run(
+        partial(ep.write_access_tuple, resolver=_RESOLVER)(
+            client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=NamedAccessTuple.model_validate(body.model_dump())
         )
     )
-    return written, response
 
 
 @pytest.mark.parametrize(
@@ -164,17 +143,27 @@ def _mutate(monkeypatch: pytest.MonkeyPatch, body: AccessTuple, *, write: bool, 
         pytest.param("user:CiQ1c2VyLTESBWxvY2Fs", "user:CiQ1c2VyLTESBWxvY2Fs", id="a-stored-id-naming-no-principal-is-revoked-as-stored"),
     ],
 )
-def test_a_delete_removes_the_tuple_as_the_store_holds_it(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch, user: str, deleted: str) -> None:
+def test_a_delete_removes_the_tuple_as_the_store_holds_it(rec: _AuditRecorder, openfga_store: Any, user: str, deleted: str) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
     """A revoke reaches the tuple it names, including a grant to an id no principal forms ([[LH-063]])."""
-    written, _ = _mutate(monkeypatch, AccessTuple(user=user, relation="writer", object=NAMESPACE), write=False)
-    assert [tup.user for tup in written] == [deleted]
-    assert rec.calls == []  # same as the write path: the library owns the success row
+    kept = ("user:dex~carol", "writer", NAMESPACE)
+    openfga_store.write((deleted, "writer", NAMESPACE), kept)
+    body = NamedAccessTuple(user=user, relation="writer", object=NAMESPACE)
+
+    _on(
+        openfga_store,
+        lambda client: partial(ep.delete_access_tuple, resolver=_RESOLVER)(
+            client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=body
+        ),
+    )
+
+    assert openfga_store.tuples() == {kept}
+    assert rec.calls == []  # the library owns the success row, as on the write path
 
 
 def test_write_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
     body = AccessTuple(user="dex~alice", relation="reader", object=TABLE)
     with pytest.raises(ServiceUnavailableError):
-        _mutate(monkeypatch, body, write=True, fail=True)
+        _refused_by_an_outage(monkeypatch, body)
     assert rec.calls[0][:2] == ("access_tuple_write", "failure")
 
 
@@ -186,32 +175,21 @@ def test_write_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch
 # never be announced).
 
 
-def _mutate_recording_emission(
-    monkeypatch: pytest.MonkeyPatch, body: AccessTuple, *, write: bool, fail: bool = False, emitter: ControlEmitterDouble | None = None
-) -> ControlEmitterDouble:
-    emitter = emitter if emitter is not None else ControlEmitterDouble()
+def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    emitter = ControlEmitterDouble()
+    body = NamedAccessTuple(user="dex~alice", relation="reader", object=TABLE)
 
-    async def _fake_mutation(_client: Any, tuples: list[Any], **_kw: Any) -> None:
-        del tuples
-        if fail:
-            raise ServiceUnavailableError("authorization service unavailable")
+    _on(
+        openfga_store,
+        lambda client: partial(ep.write_access_tuple, resolver=_RESOLVER)(client=client, announcer=unfiled(emitter), token=person("root_admin"), body=body),
+    )
 
-    monkeypatch.setattr(ep.fga_writes, "write_tuples" if write else "delete_tuples", _fake_mutation)
-    # The control emitter is INJECTED now (catalog-api-09) rather than dug out of `request.app.state`.
-    handler = partial(ep.write_access_tuple if write else ep.delete_access_tuple, resolver=_RESOLVER)
-    asyncio.run(handler(client=_fga_client(), announcer=unfiled(emitter), token=person("root_admin"), body=NamedAccessTuple.model_validate(body.model_dump())))
-    return emitter
-
-
-def test_write_emits_grant_added(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    emitter = _mutate_recording_emission(monkeypatch, AccessTuple(user="dex~alice", relation="reader", object=TABLE), write=True)
+    assert openfga_store.tuples() == {("user:dex~alice", "reader", TABLE)}
     [event] = emitter.events
     assert (event.action, event.object_type, event.object_id) == ("grant_added", "grant", TABLE)
     assert event.actor == "user:dex~root_admin"
     assert event.extra == {"relation": "reader", "subject": "user:dex~alice"}
-    # The SUCCESS row is emitted by `fga_writes.write_tuples` itself, so EVERY write site gets one — see
-    # test_fga_expand.py for the library-level proof. This handler must therefore emit none of its own,
-    # or this one surface would produce two rows per write while the other six produced none.
+    # `fga_writes.write_tuples` audits the success for every write site, so the door adds no row of its own.
     assert rec.calls == []
 
 
@@ -730,6 +708,19 @@ def test_a_grant_carrying_a_clock_can_still_be_revoked(rec: _AuditRecorder, monk
     echoes a stored condition verbatim — so a pinned grant that reached the store by any other path must
     stay revocable with the very body the Inspector sends back, or the one grant that never expires is
     also the one grant this door cannot remove."""
-    written, response = _mutate(monkeypatch, _clock_pinned_grant(), write=False)
+    written: list[Any] = []
+
+    async def _fake_delete(_client: Any, tuples: list[Any], **_kw: Any) -> None:  # noqa: ANN401 — the client and the tuples the door hands on
+        written.extend(tuples)
+
+    monkeypatch.setattr(ep.fga_writes, "delete_tuples", _fake_delete)
+    response = asyncio.run(
+        partial(ep.delete_access_tuple, resolver=_RESOLVER)(
+            client=_fga_client(),
+            announcer=unfiled(NoopControlEmitter()),
+            token=person("root_admin"),
+            body=NamedAccessTuple.model_validate(_clock_pinned_grant().model_dump()),
+        )
+    )
     assert [(t.user, t.relation, t.object) for t in written] == [("user:dex~alice", "writer", NAMESPACE)]
     assert response.object == NAMESPACE
