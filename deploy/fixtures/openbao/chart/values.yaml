@@ -37,7 +37,7 @@ devCredentials:
 #     namespace: <the client's namespace, never this store's>
 #     roles:        # Kubernetes auth: one ServiceAccount, an audience, the client's own policies, lifetimes within `clientBounds`
 #       <name>: {serviceAccount: <sa>, audience: <aud>, policies: [<policy>], tokenTtl: 15m, tokenMaxTtl: 1h}
-#     policies:     # paths under clients/<id>/ (read only under its kv, the store's), and the token's own lookup-self, renew-self and revoke-self
+#     policies:     # paths under clients/<id>/ (read and list only, but for a transit key's operations such as clients/<id>/transit/sign/<key>: the store alone writes an engine's config, roles and keys), and the token's own lookup-self, renew-self and revoke-self
 #       <name>: {"clients/<id>/database/creds/<role>": [read]}
 #     databases:    # a connection to the client's own Postgres, as an issuer the store keeps the password of
 #       <name>:

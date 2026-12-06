@@ -338,7 +338,13 @@ def _connection(**fields: object) -> dict:
         pytest.param({"policies": {"p": {"clients/acme*": ["read"]}}}, "outside the client's own paths", id="glob-past-its-prefix"),
         pytest.param({"policies": {"p": {"clients/acme/../other/kv": ["read"]}}}, "outside the client's own paths", id="parent-segment"),
         pytest.param({"policies": {"p": {"clients/acme/kv/data/x": ["sudo"]}}}, 'grants "sudo"', id="sudo"),
-        pytest.param({"policies": {"p": {"clients/acme/kv/data/x": ["create"]}}}, "holds the issuer passwords the store keeps", id="a-write-to-the-stores-kv"),
+        pytest.param({"policies": {"p": {"clients/acme/kv/data/x": ["create"]}}}, "the store alone writes an engine's config", id="a-write-to-the-stores-kv"),
+        pytest.param(
+            {"policies": {"p": {"clients/acme/database/config/main": ["update"]}}},
+            "the store alone writes an engine's config",
+            id="a-write-to-its-engines-config",
+        ),
+        pytest.param({"policies": {"p": {"clients/acme/*": ["update"]}}}, "the store alone writes an engine's config", id="a-write-on-a-glob-over-its-engines"),
         pytest.param(
             {"roles": {"r": {"serviceAccount": "a", "audience": "x", "policies": ["rask-catalog"]}}}, "no policy of this client's", id="anothers-policy"
         ),

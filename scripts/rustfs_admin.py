@@ -9,7 +9,8 @@ ONLY holder of the store's root pair besides the store itself (rask's runtime ma
    client bucket already exists without that client's mark, before any policy is written: a bucket made otherwise (a
    warehouse's, which the catalog creates, or another client's) is never handed to a client's identity;
 4. create or replace each canned policy (`PUT /rustfs/admin/v3/add-canned-policy?name=`, body = the policy JSON);
-5. with `--prune`, remove every regular user but the root (`GET list-users`, `DELETE remove-user`), then every canned
+5. with `--prune`, take the client mark off every bucket no client declares any more (the bucket is kept), and remove
+   every regular user but the root (`GET list-users`, `DELETE remove-user`), then every canned
    policy rask owns that it does not create (`GET list-canned-policies`, `DELETE remove-canned-policy`), so the store's
    identities are what git declares ([[XC-083]], [[XC-084]]).
 
@@ -242,9 +243,7 @@ def _ensure_client_buckets(client: S3Client, owners: dict[str, str]) -> None:
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
                 raise ProvisionError(f"HeadBucket {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
-            client.create_bucket(Bucket=bucket)
-            client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": [{"Key": CLIENT_TAG, "Value": owner}]})
-            print(f"rustfs_admin: created bucket {bucket} for client {owner}")
+            _create_marked(client, bucket, owner)
             continue
         try:
             tags = {tag["Key"]: tag["Value"] for tag in client.get_bucket_tagging(Bucket=bucket)["TagSet"]}
@@ -253,8 +252,50 @@ def _ensure_client_buckets(client: S3Client, owners: dict[str, str]) -> None:
                 raise ProvisionError(f"GetBucketTagging {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
             tags = {}
         if tags.get(CLIENT_TAG) != owner:
-            raise ProvisionError(f"bucket {bucket} exists and is not marked as client {owner}'s, so no identity of that client is granted it")
+            raise ProvisionError(
+                f"bucket {bucket} exists and is not marked as client {owner}'s, so no identity of that client is granted it; "
+                f"if it holds no warehouse and is that client's, its operator removes it or tags it {CLIENT_TAG}={owner} as the root"
+            )
         print(f"rustfs_admin: bucket {bucket} is client {owner}'s")
+
+
+def _create_marked(client: S3Client, bucket: str, owner: str) -> None:
+    """Create a client's bucket and mark it, leaving none behind when the mark is refused: a bucket standing unmarked
+    is one every later run refuses."""
+    from botocore.exceptions import ClientError
+
+    client.create_bucket(Bucket=bucket)
+    try:
+        client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": [{"Key": CLIENT_TAG, "Value": owner}]})
+    except ClientError as exc:
+        client.delete_bucket(Bucket=bucket)
+        raise ProvisionError(f"PutBucketTagging {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
+    print(f"rustfs_admin: created bucket {bucket} for client {owner}")
+
+
+def _unmark_undeclared(client: S3Client, declared: dict[str, str]) -> None:
+    """Take the client mark off every bucket no client declares any more.
+
+    The catalog reserves a bucket only while a client declares it, so a warehouse may be created over it afterwards; a
+    mark left standing would hand that warehouse's bucket to the client that declares it again.
+    """
+    from botocore.exceptions import ClientError
+
+    for bucket in sorted({entry["Name"] for entry in client.list_buckets()["Buckets"]} - set(declared)):
+        try:
+            tags = client.get_bucket_tagging(Bucket=bucket)["TagSet"]
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchTagSet":
+                raise ProvisionError(f"GetBucketTagging {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
+            continue
+        kept = [tag for tag in tags if tag["Key"] != CLIENT_TAG]
+        if len(kept) == len(tags):
+            continue
+        if kept:
+            client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": kept})
+        else:
+            client.delete_bucket_tagging(Bucket=bucket)
+        print(f"rustfs_admin: bucket {bucket} is no client's any more; its mark is removed and the bucket kept")
 
 
 def prune(admin: AdminClient, plan: Plan) -> None:
@@ -287,6 +328,7 @@ def provision(plan: Plan) -> None:
         print(f"rustfs_admin: policy {name} set")
     if plan.prune:
         prune(admin, plan)
+        _unmark_undeclared(s3, plan.client_buckets)
 
 
 def _plan(argv: Sequence[str]) -> Plan:

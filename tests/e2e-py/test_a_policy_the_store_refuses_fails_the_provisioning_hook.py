@@ -18,7 +18,8 @@ Removing a user ends every credential it signs, so the assert is the store refus
 
 XC-232. A client's bucket is made and marked by the run, and a run naming as a client's a bucket that stands without that
 client's mark (a warehouse's, which the catalog made) fails before it writes the client's policy, so no client identity
-is granted a bucket the lakehouse holds.
+is granted a bucket the lakehouse holds. A pruning run takes the mark off a bucket no client declares any more, since the
+catalog stops reserving it then, so declaring it again is refused.
 
 Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`), which binds a throwaway RustFS to the exec and
 names it in the `RASK_RUSTFS_PROVISIONING_*` variables; nothing else sets them, so no other run touches a store's IAM.
@@ -118,8 +119,13 @@ def test_a_client_is_granted_only_a_bucket_the_run_made_for_it(rustfs_store: Thr
     again = _provision(rustfs_store, policies={}, client_buckets={made: "client"})
     other = _provision(rustfs_store, policies={}, client_buckets={made: "another"})
     refused = _provision(rustfs_store, policies={subject: grant}, client_buckets={held: "client"})
+    dropped = _provision(rustfs_store, policies={}, prune=True)
+    declared_again = _provision(rustfs_store, policies={}, client_buckets={made: "client"})
 
     assert (first.returncode, again.returncode, other.returncode, refused.returncode) == (0, 0, 1, 1), first.stderr + again.stderr
     assert f"bucket {made} exists and is not marked as client another's" in other.stderr
     assert f"bucket {held} exists and is not marked as client client's" in refused.stderr
     assert subject not in admin(rustfs_store).get("list-canned-policies")
+    assert dropped.returncode == 0, dropped.stderr
+    assert f"bucket {made} is no client's any more" in dropped.stdout
+    assert declared_again.returncode == 1 and f"bucket {made} exists and is not marked as client client's" in declared_again.stderr

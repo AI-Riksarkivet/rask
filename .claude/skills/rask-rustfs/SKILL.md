@@ -169,7 +169,10 @@ declares its buckets and policies in the values it supplies (`objectStore.provis
 {<name>: {subject, prefixes, actions}}}`, XC-232), and the hook writes them with the lakehouse's: the subject a
 ServiceAccount outside the release's namespace, the buckets none the lakehouse owns or declares, the prefixes inside its
 own buckets, and only object actions plus `s3:ListBucket` on its own bucket (`lance.storeClients`, which refuses anything
-else at the render). The prune removes a client's policy once its values drop it, and never its bucket. The run makes a client's
+else at the render). The prune removes a client's policy once its values drop it, and never its bucket; it takes the
+bucket's mark off, since the catalog stops reserving the bucket then and a warehouse may be created over it, so declaring
+the bucket again is refused until its operator removes it or tags it as the root. A bucket the run cannot mark it removes
+(`tests/integration/test_a_client_bucket_the_hook_cannot_mark_is_not_left_standing.py`). The run makes a client's
 bucket and marks it with the bucket tag `rask.client=<id>`, which only the root may write, and refuses, before any policy,
 a client bucket that stands without its client's mark (a warehouse's the catalog made, measured: RustFS 1.0.3 answers
 CreateBucket on a standing bucket with success, so the run reads existence with HeadBucket); the catalog reserves every
