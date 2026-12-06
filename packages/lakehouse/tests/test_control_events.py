@@ -6,7 +6,7 @@ publishes the row is the catalog's (`services/catalog/tests/test_an_event_owed_i
 """
 
 import asyncio
-from typing import Any
+from typing import Any, cast
 
 from lakehouse.events.control_emit import emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction
@@ -38,17 +38,19 @@ class _Recorded:
         self.events.append(event)
 
 
-def test_emit_control_builds_and_emits() -> None:
+def test_an_event_the_model_refuses_is_neither_raised_nor_emitted() -> None:
+    """A door calls the helper after its change committed, so an event it cannot build must not fail the request."""
     em = _Recorded()
-    asyncio.run(
-        emit_control(
-            em,
-            action="table_renamed",
-            object_type="table",
-            object_id="table:db1$t",
-            actor="user:alice",
-            extra={"from": "t", "to": "t2"},
-        )
-    )
+
+    asyncio.run(emit_control(em, action=cast(ControlAction, "no_such_action"), object_type="table", object_id="table:db1$t", actor="user:alice"))
+
+    assert em.events == []
+
+
+def test_emit_control_hands_the_emitter_the_event_it_built() -> None:
+    em = _Recorded()
+
+    asyncio.run(emit_control(em, action="table_renamed", object_type="table", object_id="table:db1$t", actor="user:alice", extra={"from": "t", "to": "t2"}))
+
     [emitted] = em.events
     assert (emitted.action, emitted.object_id, emitted.actor, emitted.extra) == ("table_renamed", "table:db1$t", "user:alice", {"from": "t", "to": "t2"})
