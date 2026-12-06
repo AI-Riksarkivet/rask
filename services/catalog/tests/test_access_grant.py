@@ -11,8 +11,7 @@ import logging
 from typing import Any, cast
 
 import pytest
-from lance_namespace import InvalidInputError, ServiceUnavailableError
-from lance_namespace.errors import ErrorCode
+from lance_namespace import InvalidInputError, ServiceUnavailableError, UnsupportedOperationError
 from openfga_sdk.client import OpenFgaClient
 from unfiled_announcer import unfiled
 
@@ -177,15 +176,14 @@ def test_the_auth_off_answer_stays_unsupported() -> None:
     settings = catalog_settings()
     token = person("alice")
     body = access.AccessCheckRequest(user="dex~gina", relation="can_read_data")
-    with pytest.raises(Exception) as exc:
+    with pytest.raises(UnsupportedOperationError) as exc:
         asyncio.run(
             access._access_check(
                 AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type="table", id="db1$users", body=body
             )
         )
-    assert (
-        status_for(int(getattr(exc.value, "code", ErrorCode.UNSUPPORTED))) == 406
-    )  # 406 since Q3 (2026-09-02): the spec's UnsupportedOperationErrorResponse is 406, and Lance's own reference server maps ErrorCode::Unsupported to NOT_ACCEPTABLE.
+    # The spec's UnsupportedOperationErrorResponse is 406, as Lance's own reference server maps ErrorCode::Unsupported.
+    assert status_for(exc.value.code) == 406
 
 
 def test_access_graph_builds_nodes_and_edges(monkeypatch: pytest.MonkeyPatch) -> None:

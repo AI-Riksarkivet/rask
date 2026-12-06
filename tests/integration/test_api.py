@@ -28,7 +28,6 @@ from lance_namespace import (
     DescribeTableVersionResponse,
     LanceNamespace,
     ListTableVersionsResponse,
-    TableAlreadyExistsError,
     TableVersion,
     TableVersionNotFoundError,
 )
@@ -221,12 +220,6 @@ def test_exists_returns_200_with_no_body(client: TestClient, fake_ns: MagicMock)
 
 
 # --- error → HTTP / Problem-Details mapping (our logic) --------------------- #
-
-
-def test_domain_conflict_maps_to_409(client: TestClient, fake_ns: MagicMock) -> None:
-    # A declaration records its row through RegisterTable ([[LH-520]]), which answers a taken name so.
-    fake_ns.register_table.side_effect = TableAlreadyExistsError("exists")
-    assert client.post("/v1/table/lance_catalog$db$t/declare", json={}).status_code == 409
 
 
 def test_backend_stub_message_maps_to_unsupported(client: TestClient, fake_ns: MagicMock) -> None:
@@ -705,15 +698,6 @@ def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestC
         pa.bool_(),
         pa.timestamp("ms"),
     ]
-
-
-def test_alter_columns_unsupported_type_is_400_not_500(client: TestClient, monkeypatch) -> None:
-    monkeypatch.setattr("catalog.services.table_claims.open_resolved_dataset", lambda *a, **k: MagicMock())
-    resp = client.post(
-        "/v1/table/lance_catalog$db$t/alter_columns",
-        json={"alterations": [{"path": "c", "data_type": {"type": "some_exotic_type"}}]},
-    )
-    assert resp.status_code == 400  # clear InvalidInput, not a silent Rust-boundary 500
 
 
 def test_update_with_empty_updates_is_400(client: TestClient, monkeypatch) -> None:

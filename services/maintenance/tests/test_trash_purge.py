@@ -77,16 +77,20 @@ _ARCHIVE_UUID = "e815b3d7-6f2a-4c94-9d08-b1a7c5e2f3a6"
 # --------------------------------------------------------------------------- #
 
 
-def _settings(tmp_path: Path, **over: Any) -> MaintenanceSettings:
-    """Maintenance settings pointed at a local control root, with the purge ARMED unless told otherwise."""
+def _unarmed(tmp_path: Path, **over: Any) -> MaintenanceSettings:
+    """Maintenance settings pointed at a local control root, the purge as the shipped default leaves it."""
     base: dict[str, Any] = {
         "s3_bucket": "lance-catalog",
         "s3_secret_access_key": SecretStr("unit"),
         "control_root": f"file://{tmp_path / 'control'}",
-        "trash_purge_enabled": True,
         "catalog_url": CATALOG_URL,
     }
     return MaintenanceSettings(**{**base, **over})
+
+
+def _settings(tmp_path: Path, **over: Any) -> MaintenanceSettings:
+    """Those settings with the purge armed unless told otherwise."""
+    return _unarmed(tmp_path, **{"trash_purge_enabled": True, **over})
 
 
 @pytest.fixture(autouse=True)
@@ -234,7 +238,7 @@ def test_purge_is_off_by_default(maintenance_database: Database, catalog_databas
     canonical, location = estate.drop_recoverably("team", "orders")
     before = _fingerprint(tmp_path)
 
-    out = _run(estate, settings=_settings(tmp_path, trash_purge_enabled=False))
+    out = _run(estate, settings=_unarmed(tmp_path))
 
     assert out.enabled is False
     assert out.ran is False

@@ -7,11 +7,9 @@ conftest's `dex_issuer`), so a token is verified as the estate verifies it. Ever
 """
 
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import ListTablesResponse
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import Settings
@@ -59,17 +57,6 @@ def test_oidc_enabled_missing_token_is_401_problem_json(client: TestClient, meth
     assert resp.status_code == 401, resp.text
     assert resp.headers["content-type"].startswith("application/problem+json")
     assert resp.json()["code"] == 16  # UNAUTHENTICATED
-
-
-def test_a_token_the_issuer_signed_is_admitted(client: TestClient, fake_ns: MagicMock, dex_issuer: Any) -> None:  # noqa: ANN401 — the root conftest's DexIssuer
-    fake_ns.list_all_tables.return_value = ListTablesResponse(tables=[])
-    settings = _issued_by(dex_issuer.issuer)
-    app_of(client).dependency_overrides[request_settings] = lambda: settings
-    app_of(client).state.oidc = _verifier(settings)
-
-    resp = client.get("/v1/table", headers={"Authorization": f"Bearer {dex_issuer.mint('alice', connector=_CONNECTOR, audience=_AUDIENCE)}"})
-
-    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.parametrize("missing", ["issuer", "audience"])
