@@ -88,6 +88,7 @@ class TestAReplayIsAnsweredNotReExecuted:
             "/v1/table/lance_catalog$db$two/create", content=_rows(), headers={**ARROW_STREAM, "Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f61"}
         )
         assert first.status_code == 200, first.text
+        after_first = _version(real_ns_client, "lance_catalog$db$two")
 
         second = real_ns_client.post(
             "/v1/table/lance_catalog$db$two/create?mode=Overwrite",
@@ -96,6 +97,7 @@ class TestAReplayIsAnsweredNotReExecuted:
         )
 
         assert second.status_code == 200, second.text
+        assert _version(real_ns_client, "lance_catalog$db$two") == after_first + 1, "a request under its own key was answered from another's"
 
 
 class TestTheHeaderIsConstrainedAtTheDoor:

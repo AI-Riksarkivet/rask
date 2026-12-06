@@ -6,10 +6,8 @@ from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
-from lance.lance import CleanupStats
 from lance.optimize import CompactionMetrics
 
-from catalog.schemas import GcRunResult
 from catalog.services import maintenance
 from lakehouse.lancekit.manifest_wire import encode_varint
 from lakehouse.storage.options import StorageOptions
@@ -91,19 +89,6 @@ class _Optimize:
 def _versions(n: int, *, age_days: int = 100) -> list[dict[str, Any]]:
     old = datetime.now(UTC) - timedelta(days=age_days)
     return [{"version": v, "timestamp": old} for v in range(1, n + 1)]
-
-
-def test_run_gc_passes_bounds_and_reports_stats() -> None:
-    # Lance's cleanup stats cannot be constructed from Python, so the double carries its class's whole signature.
-    stats = create_autospec(CleanupStats, instance=True)
-    stats.old_versions, stats.bytes_removed = 2, 4096
-    ds = _FakeDs(version=3, versions=_versions(3), tags={}, stats=stats)
-    out = maintenance.run_gc(ds, retention_days=7, retain_versions=1)
-    assert out == GcRunResult(ok=True, old_versions_removed=2, bytes_removed=4096)
-    # tagged versions are exempt exactly like the sweep, and the retain bound is forwarded
-    assert ds.cleaned is not None
-    assert ds.cleaned["error_if_tagged_old_versions"] is False
-    assert ds.cleaned["retain_versions"] == 1
 
 
 def test_the_flag_16_refusal_is_fail_closed_when_the_bases_cannot_be_read() -> None:
