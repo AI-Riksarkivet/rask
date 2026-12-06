@@ -2,6 +2,6 @@
 # `make k3s-pins TAGS=` and committed. Never hand-edit. See #135.
 image:
   tags:
-    lance-rest-catalog: "22801506e"
-    web-console: "da79493b2"
+    lance-rest-catalog: "1e10c488c"
+    web-console: "1e10c488c"
   digests: {}
