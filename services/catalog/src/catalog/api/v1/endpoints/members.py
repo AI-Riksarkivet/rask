@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 management_router = APIRouter(prefix="/management/v1/projects", tags=["members"])
 
 #: The tenant id shape, matching ``CONTROL_ID_RE`` (``core/identifiers.py``) — DNS-safe, 3–63 chars.
-#: Restated as a ``Path`` pattern so a malformed id is a 422 at the boundary rather than a 404 from a
+#: Restated as a ``Path`` pattern so a malformed id is a 400 at the boundary rather than a 404 from a
 #: registry lookup on a name that could never have existed.
 ProjectId = Annotated[str, Path(min_length=3, max_length=63, pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")]
 

@@ -813,7 +813,7 @@ def test_a_policy_the_door_does_not_admit_is_refused_and_nothing_is_written(
     del fake_ns
     answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json=body)
 
-    assert answer.status_code == 422, answer.text
+    assert answer.status_code == 400, answer.text
     assert answer.json()["code"] == 13
     assert [(error["field"], error["type"]) for error in answer.json()["errors"]] == refused
     described = client.post("/management/v1/namespace/lance_catalog$served/policy/describe")
@@ -991,7 +991,7 @@ def test_maintenance_policy_rejects_an_empty_policy(client: TestClient, fake_ns:
     fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://lance-test-root/u1_db1$users")
     users = claim_described("lance_catalog$db1$users")
     resp = client.post("/management/v1/table/lance_catalog$db1$users/policy/set", json={})
-    assert resp.status_code == 422  # a body that sets nothing changes nothing — the validator refuses
+    assert resp.status_code == 400  # a body that sets nothing changes nothing — the validator refuses
     unset = client.post("/management/v1/table/lance_catalog$db1$users/policy/describe")
     assert (unset.status_code, unset.json()) == (200, {"kind": "table", "id": "lance_catalog$db1$users", "uuid": users, "set": False}), (
         "a refused set wrote a policy"

@@ -227,7 +227,7 @@ def test_a_walk_stops_at_the_depth_asked_and_says_more_lies_beyond(catalog: Gove
 
     assert (_tables(two), two["complete"]) == ([(chain[2], True, 1), (chain[1], True, 2)], False)
     assert (_tables(three), three["complete"]) == ([(chain[2], True, 1), (chain[1], True, 2), (chain[0], True, 3)], True)
-    assert out_of_range == [422, 422]
+    assert out_of_range == [400, 400]
 
 
 def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnation(catalog: GovernedCatalog) -> None:

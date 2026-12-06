@@ -88,7 +88,7 @@ SessionTier = Tier | Literal["probe"]
 
 def requested_tier(query: Mapping[str, str]) -> Tier | None:
     """The tier a vend request's query asks for, as the vend door reads it: ``read`` when it names none, ``None`` for a
-    value that is no tier (the door answers that 422, and nothing reads it as a tier before then)."""
+    value that is no tier (the door answers that 400, and nothing reads it as a tier before then)."""
     match query.get("tier", "read"):
         case "read":
             return "read"

@@ -10466,7 +10466,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10522,7 +10522,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10578,7 +10578,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10634,7 +10634,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10686,7 +10686,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10741,7 +10741,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10796,7 +10796,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10852,7 +10852,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10913,7 +10913,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10969,7 +10969,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11025,7 +11025,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11083,7 +11083,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11137,7 +11137,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11195,7 +11195,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11247,7 +11247,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11302,7 +11302,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11362,7 +11362,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11418,7 +11418,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11474,7 +11474,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11529,7 +11529,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11583,7 +11583,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11638,7 +11638,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11692,7 +11692,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11746,7 +11746,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11798,7 +11798,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11854,7 +11854,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11910,7 +11910,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11965,7 +11965,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12017,7 +12017,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12075,7 +12075,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12133,7 +12133,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12187,7 +12187,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12241,7 +12241,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12295,7 +12295,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12353,7 +12353,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12407,7 +12407,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12465,7 +12465,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12523,7 +12523,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12577,7 +12577,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12635,7 +12635,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12689,7 +12689,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12743,7 +12743,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12801,7 +12801,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12855,7 +12855,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12913,7 +12913,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12969,7 +12969,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13028,7 +13028,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13082,7 +13082,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13136,7 +13136,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13194,7 +13194,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13249,7 +13249,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13305,7 +13305,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13363,7 +13363,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13417,7 +13417,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13471,7 +13471,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13529,7 +13529,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13583,7 +13583,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13641,7 +13641,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13700,7 +13700,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13755,7 +13755,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13809,7 +13809,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13863,7 +13863,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13921,7 +13921,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13975,7 +13975,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14033,7 +14033,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14091,7 +14091,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14149,7 +14149,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14203,7 +14203,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14261,7 +14261,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14316,7 +14316,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14371,7 +14371,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14430,7 +14430,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14489,7 +14489,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14547,7 +14547,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14605,7 +14605,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14659,7 +14659,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14713,7 +14713,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14767,7 +14767,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14825,7 +14825,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14900,21 +14900,21 @@ export interface operations {
                     "application/octet-stream": string;
                 };
             };
-            /** @description No byte the `Range` names lies in the payload; `Content-Range` gives its size. */
-            416: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
+            };
+            /** @description No byte the `Range` names lies in the payload; `Content-Range` gives its size. */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Service Unavailable */
             503: {
@@ -14962,7 +14962,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15020,7 +15020,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15078,7 +15078,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15132,7 +15132,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15186,7 +15186,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15246,7 +15246,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15304,7 +15304,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15360,7 +15360,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15420,7 +15420,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15479,7 +15479,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15534,7 +15534,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15588,7 +15588,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15646,7 +15646,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15704,7 +15704,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15760,7 +15760,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15818,7 +15818,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15878,7 +15878,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15938,7 +15938,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15992,7 +15992,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16046,7 +16046,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16104,7 +16104,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16158,7 +16158,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16216,7 +16216,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16274,7 +16274,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16330,7 +16330,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16389,7 +16389,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16445,7 +16445,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16500,7 +16500,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16555,7 +16555,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16614,7 +16614,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16669,7 +16669,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16727,7 +16727,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16781,7 +16781,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16835,7 +16835,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16893,7 +16893,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16947,7 +16947,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17005,7 +17005,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17060,7 +17060,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17116,7 +17116,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17170,7 +17170,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17230,7 +17230,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17284,7 +17284,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17338,7 +17338,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17396,7 +17396,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17455,7 +17455,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17509,7 +17509,7 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
-            422: {
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

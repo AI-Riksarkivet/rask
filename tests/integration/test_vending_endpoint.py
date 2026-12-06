@@ -114,4 +114,4 @@ def test_a_vend_whose_store_does_not_answer_the_open_is_refused_unavailable(
 
 
 def test_invalid_tier_is_rejected(client: TestClient) -> None:
-    assert client.post("/management/v1/table/lance_catalog$db$t/credentials?tier=admin").status_code == 422
+    assert client.post("/management/v1/table/lance_catalog$db$t/credentials?tier=admin").status_code == 400

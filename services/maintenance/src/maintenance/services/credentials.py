@@ -770,7 +770,7 @@ def _sent(body: BaseModel | None) -> dict[str, object] | None:
 
 
 def _not_a_request(exc: ValidationError, *, answer: str, asked_for: str) -> UnsendableRequest:
-    """What a request the door's own model refuses is: the door would answer it 422, so it is not sent. It names each
+    """What a request the door's own model refuses is: the door would answer it 400, so it is not sent. It names each
     field and why, never the value."""
     why = "; ".join(f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}" for problem in exc.errors(include_url=False, include_input=False))
     return UnsendableRequest(f"the catalog's door takes no such request for {answer} for {asked_for} ({why}), so none was sent")

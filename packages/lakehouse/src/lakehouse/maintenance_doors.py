@@ -11,7 +11,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field
 
 
-#: The most objects one request to a grant door names. A longer list is refused whole (422), so maintenance bounds what
+#: The most objects one request to a grant door names. A longer list is refused whole (400), so maintenance bounds what
 #: one run of its repair and its rebuild takes by it (``maintenance.core.config``).
 MAX_OBJECTS_PER_REQUEST: Final = 500
 

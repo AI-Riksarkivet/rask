@@ -158,7 +158,7 @@
 		// that flag withdraws precisely `manage_grants` and the grant option beneath it.
 		if (res.status === 401 || res.status === 403) return granting ? grantNeeds(r) : revokeReason;
 		// The catalog says which half it refused, the subject or the rung.
-		if (res.status === 400 || res.status === 422) return res.detail;
+		if (res.status === 400) return res.detail;
 		return `Failed (HTTP ${res.status}).`;
 	}
 

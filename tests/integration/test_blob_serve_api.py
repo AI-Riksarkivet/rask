@@ -145,9 +145,9 @@ def test_get_blob_missing_table_404(blob_client: TestClient) -> None:
     assert resp.status_code == 404
 
 
-def test_get_blob_negative_row_422(blob_client: TestClient) -> None:
+def test_get_blob_negative_row_400(blob_client: TestClient) -> None:
     resp = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": -1})
-    assert resp.status_code == 422
+    assert resp.status_code == 400
 
 
 def test_get_blob_zero_length_payload_200_empty(blob_client: TestClient) -> None:
@@ -197,7 +197,7 @@ def test_get_blob_version_param_over_http(blob_client: TestClient, tmp_path: Pat
     assert missing.json()["title"] == "TableVersionNotFoundError"
 
     zero = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 0, "version": 0})
-    assert zero.status_code == 422
+    assert zero.status_code == 400
 
 
 def test_get_blob_if_range_downgrades_stale_resume_to_200(blob_client: TestClient) -> None:

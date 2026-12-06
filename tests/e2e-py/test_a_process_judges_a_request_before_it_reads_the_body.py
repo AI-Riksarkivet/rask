@@ -95,7 +95,7 @@ def test_uploads_with_no_token_hold_no_write_seat(tenant: Tenant) -> None:
 
 
 def test_a_grant_whose_body_is_not_json_is_the_callers_error(tenant: Tenant) -> None:
-    """Sent as `text/plain`: a body declared JSON is parsed by FastAPI before any gate runs and answered 422, so only a
+    """Sent as `text/plain`: a body declared JSON is parsed by FastAPI before any gate runs and answered 400, so only a
     body the client did not declare JSON reaches the grant gate's own read of it, which is where C5 answered 500."""
     admin = tenant.admin
     namespace = namespace_uuid(CATALOG, tenant.namespace, dict(admin.http.headers))

@@ -13581,7 +13581,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13676,7 +13676,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13771,7 +13771,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13866,7 +13866,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13951,7 +13951,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14047,7 +14047,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14141,7 +14141,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14236,7 +14236,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14331,7 +14331,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14504,7 +14504,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14597,7 +14597,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14701,7 +14701,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14795,7 +14795,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14899,7 +14899,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14984,7 +14984,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15089,7 +15089,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15243,7 +15243,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15338,7 +15338,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15433,7 +15433,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15548,7 +15548,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15646,7 +15646,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15762,7 +15762,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15856,7 +15856,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15950,7 +15950,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16035,7 +16035,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16130,7 +16130,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16225,7 +16225,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16340,7 +16340,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16425,7 +16425,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16529,7 +16529,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16633,7 +16633,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16727,7 +16727,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16821,7 +16821,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16915,7 +16915,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17019,7 +17019,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17113,7 +17113,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17217,7 +17217,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17321,7 +17321,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17415,7 +17415,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17519,7 +17519,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17613,7 +17613,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17715,7 +17715,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17819,7 +17819,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17913,7 +17913,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18015,7 +18015,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18131,7 +18131,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18262,7 +18262,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18356,7 +18356,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18458,7 +18458,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18562,7 +18562,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18682,7 +18682,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18775,7 +18775,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18879,7 +18879,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18973,7 +18973,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19067,7 +19067,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19171,7 +19171,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19269,7 +19269,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19373,7 +19373,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19515,7 +19515,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19618,7 +19618,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19712,7 +19712,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19835,7 +19835,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19927,7 +19927,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20034,7 +20034,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20129,7 +20129,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20234,7 +20234,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20338,7 +20338,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20435,7 +20435,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20540,7 +20540,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20647,7 +20647,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20752,7 +20752,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20869,7 +20869,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20984,7 +20984,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21088,7 +21088,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21192,7 +21192,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21286,7 +21286,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21380,7 +21380,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21474,7 +21474,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21578,7 +21578,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21756,10 +21756,7 @@
             },
             "description": "The bytes a `Range` asked for, with `Content-Range`."
           },
-          "416": {
-            "description": "No byte the `Range` names lies in the payload; `Content-Range` gives its size."
-          },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21768,6 +21765,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "416": {
+            "description": "No byte the `Range` names lies in the payload; `Content-Range` gives its size."
           },
           "503": {
             "content": {
@@ -21853,7 +21853,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21957,7 +21957,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22062,7 +22062,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22156,7 +22156,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22250,7 +22250,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22356,7 +22356,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22479,7 +22479,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22587,7 +22587,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22709,7 +22709,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22822,7 +22822,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22928,7 +22928,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23022,7 +23022,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23126,7 +23126,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23230,7 +23230,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23342,7 +23342,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23446,7 +23446,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23568,7 +23568,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23690,7 +23690,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23784,7 +23784,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23886,7 +23886,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23990,7 +23990,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24084,7 +24084,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24186,7 +24186,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24310,7 +24310,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24426,7 +24426,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24557,7 +24557,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24665,7 +24665,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24772,7 +24772,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24879,7 +24879,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24996,7 +24996,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25103,7 +25103,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25207,7 +25207,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25301,7 +25301,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25395,7 +25395,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25499,7 +25499,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25593,7 +25593,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25697,7 +25697,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25817,7 +25817,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25910,7 +25910,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26053,7 +26053,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26145,7 +26145,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26239,7 +26239,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26333,7 +26333,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26437,7 +26437,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26584,7 +26584,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -26678,7 +26678,7 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/problem+json": {
                 "schema": {

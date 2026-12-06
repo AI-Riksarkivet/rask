@@ -3,8 +3,8 @@
 The grant doors' gate reads the rung being granted from the body, and the batch doors' gate the tables each operation
 names, both before the route's own model reads it, because the path does not say what is being authorized. A body that
 is not JSON, read unguarded there, raises past every handler and answers 500 code 18, a server fault, for what is the
-caller's malformed request. FastAPI parses a body itself only when it is declared JSON (fastapi 0.140.13 answers that
-one 422 before any gate runs), so the gate's read is the first a body of another type meets. Driven against the catalog
+caller's malformed request. FastAPI parses a body itself only when it is declared JSON (the validation handler answers that
+one 400 before any gate runs), so the gate's read is the first a body of another type meets. Driven against the catalog
 with authorization on: a loopback Dex signs alice in and a real OpenFGA decides on a store of the test's own.
 """
 

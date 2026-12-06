@@ -47,8 +47,8 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/create", json={}, headers=alice), 200)
 
     # A NUL is text the catalog's database cannot store, so a role naming one is refused as the input it is.
-    _status(catalog.client.post(ROLES, json={"name": "ana\u0000lysts"}, headers=alice), 422, INVALID_INPUT)
-    _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads\u0000the lake"}, headers=alice), 422, INVALID_INPUT)
+    _status(catalog.client.post(ROLES, json={"name": "ana\u0000lysts"}, headers=alice), 400, INVALID_INPUT)
+    _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads\u0000the lake"}, headers=alice), 400, INVALID_INPUT)
     role = _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=alice), 201).json()
     assignees, member = f"{ROLES}/{role['id']}/assignees", f"role:{role['id']}#assignee"
 

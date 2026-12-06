@@ -502,7 +502,7 @@ def problem(response: httpx.Response) -> str:
     title = str(body.get("title") or "")
     detail = str(body.get("detail") or body.get("error") or "")
     if errors := body.get("errors"):
-        # The 422 validation shape carries no `detail` — the field errors ARE the message.
+        # The validation failure's shape carries no `detail` — the field errors ARE the message.
         detail = "; ".join(f"{e.get('field')}: {e.get('message')}" for e in errors if isinstance(e, dict))
     code = body.get("code")
     head = f"{title} [code {code}]" if code is not None and title else title

@@ -1,6 +1,6 @@
 # 0226. Every lakehouse door answers the spec's ErrorResponse (2026-11-22)
 
-**Status:** accepted; ends the deferral [ADR 0224](0224-the-library-holds-what-two-services-share.md) § "The answers
+**Status:** accepted; §7's rask-only 422 is amended by [ADR 0232](0232-a-request-no-door-can-read-is-400-at-every-door.md) (400 at every door); ends the deferral [ADR 0224](0224-the-library-holds-what-two-services-share.md) § "The answers
 group" recorded ("Giving the domain body the spec's `code` changes what a rask-only door answers, and is decided on its
 own"). Source: LH-578 (#805), decided by the owner on 2026-11-22: "every failure uses the one format with the Lance
 failure number".

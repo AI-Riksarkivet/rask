@@ -69,7 +69,7 @@ def problem_body(
 
     ``slug`` overrides the ``type`` suffix for a site whose existing URI does not match its title. That
     is not cosmetic: adding a missing key must not silently RENAME a body clients already parse, and
-    the 422 handler is exactly that case — its title is "Validation Error" and its type has always
+    the validation handler is exactly that case — its title is "Validation Error" and its type has always
     ended in ``/validation``. Deriving the slug from the title would have put a space in the URI, and
     changing the title to fit the deriver is a wire change dressed up as a fix.
 

@@ -122,7 +122,7 @@ def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
 
 def test_every_error_the_catalogs_document_publishes_is_the_problem_body(client: TestClient) -> None:
     """Every door of the catalog answers a failure in the one body (`install_problem_handlers`), so the published document
-    says so: a rask-only door's 422 is the problem body with its ``errors``, every operation's ``default`` names it, and
+    says so: a rask-only door's 400 is the problem body with its ``errors``, every operation's ``default`` names it, and
     every door's 503, the outage a retry may clear, names the ``Retry-After`` it carries."""
     document = app_of(client).openapi()
 

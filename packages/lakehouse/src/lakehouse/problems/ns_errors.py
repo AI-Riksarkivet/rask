@@ -264,22 +264,14 @@ def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        # ONE CODE MUST NOT ARRIVE AT TWO STATUSES. This module maps `INVALID_INPUT` to 400 in both
-        # directions (`_STATUS`, `_STATUS_CODE_FALLBACK`), and a generated Lance client dispatches on
-        # the CODE — so serving that same code at 422 made one server answer one condition two ways.
-        # The vendored spec contains zero 422s (checked against the re-vendored copy, 2026-09-14), so
-        # on a spec operation 422 is a status no generated client has a contract for.
-        #
-        # Narrowed to SPEC routes rather than flipped estate-wide: a rask-only door (`/credentials`,
-        # the registries) has no lance-ns contract to honour, and FastAPI's 422 is what its callers —
-        # this estate's own clients and tests — already expect. `spec_routes` is committed data because
-        # no image carries `lance_docs/`; a test re-derives it from the spec so it cannot drift.
-        route = request.scope.get("route")
-        status = 400 if is_spec_route(request.method, getattr(route, "path_format", "") or "") else 422
+        # One code arrives at one status. `INVALID_INPUT` is 400 in both directions here (`_STATUS`,
+        # `_STATUS_CODE_FALLBACK`), a generated Lance client dispatches on the code, and the spec names no 422
+        # (`lance_docs/ns_catalog/spec.yaml`), so a body or parameter no door can read is 400 at every door (ADR 0232).
+        del request
         # The shared envelope PLUS the field list as an extension member.
         errors = [{"field": ".".join(str(p) for p in e["loc"]), "message": e["msg"], "type": e["type"]} for e in exc.errors()]
         return problem_response(
-            ErrorCode.INVALID_INPUT, status=status, title="Validation Error", detail="Validation Error", slug="validation", extensions={"errors": errors}
+            ErrorCode.INVALID_INPUT, status=400, title="Validation Error", detail="Validation Error", slug="validation", extensions={"errors": errors}
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -377,7 +369,7 @@ _PROBLEM_RESPONSE_SCHEMA_NAME: Final = "ProblemDetails"
 _PROBLEM_CONTENT: Final = frozendict(
     {"application/problem+json": frozendict({"schema": frozendict({"$ref": f"#/components/schemas/{_PROBLEM_RESPONSE_SCHEMA_NAME}"})})}
 )
-#: FastAPI's own validation schemas, which no operation names once every 422 names the problem body.
+#: FastAPI's own validation schemas, which no operation names: a validation failure's 400 names the problem body.
 _FRAMEWORK_VALIDATION_SCHEMAS: Final = ("HTTPValidationError", "ValidationError")
 #: The header a door's 503 carries (:data:`_RETRY`) as the published schema names it: optional, since a request past its
 #: deadline is answered 503 without one, its outcome perhaps unknown.
@@ -390,9 +382,9 @@ def _declare_problem_responses(app: FastAPI) -> None:
     """Make the published schema say what every operation answers on failure: the problem body.
 
     A spec operation declares each error status ``spec.yaml`` lists for it and the 406 any of them may answer
-    (:data:`lakehouse.problems.spec_routes.SPEC_ERROR_STATUSES`, :data:`UNSUPPORTED_STATUS`), and no 422, which a spec
-    operation answers 400. Any other operation's 422 is the problem body with its ``errors``, which
-    `handle_validation_error` serves, not FastAPI's validation schema. Every operation declares a 503 naming the
+    (:data:`lakehouse.problems.spec_routes.SPEC_ERROR_STATUSES`, :data:`UNSUPPORTED_STATUS`). No operation declares the
+    422 FastAPI gives one that takes a body or a parameter: `handle_validation_error` answers 400, the problem body with
+    its ``errors``, which any other operation declares in its place. Every operation declares a 503 naming the
     ``Retry-After`` it carries, since every door may meet an outage, and a ``default`` naming the problem body for the
     statuses it does not list. A status an operation declares itself (a probe's 503) is kept.
     """
@@ -429,8 +421,8 @@ def _declare(method: str, path: str, responses: dict[str, Any]) -> None:
         responses.pop("422", None)
         for status in sorted(SPEC_ERROR_STATUSES.get((method.upper(), structural(path)), frozenset()) | {UNSUPPORTED_STATUS}):
             responses[status] = _problem(status)
-    elif "422" in responses:
-        responses["422"] = {"description": "Validation Error", "content": _PROBLEM_CONTENT}
+    elif responses.pop("422", None) is not None:
+        responses["400"] = {"description": "Validation Error", "content": _PROBLEM_CONTENT}
     responses.setdefault("503", _problem("503"))
     responses["default"] = {"description": "Error", "content": _PROBLEM_CONTENT}
 

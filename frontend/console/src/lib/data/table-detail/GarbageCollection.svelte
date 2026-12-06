@@ -24,7 +24,6 @@
 	function gcFail(status: number, detail: string): void {
 		if (status === 401) gcError = 'Sign in to run garbage collection.';
 		else if (status === 403) gcError = 'Denied: GC needs the modifier rung (can_drop).';
-		else if (status === 422) gcError = 'Set a retention-days and/or keep-last bound first.';
 		else gcError = detail;
 	}
 

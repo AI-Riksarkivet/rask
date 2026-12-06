@@ -342,7 +342,7 @@ write shed) with `envelope.send_problem`; a request past its deadline is answere
 `Readiness`, whose `components` name the catalog's database, a reported dependency (`degraded` while it is down).
 The published OpenAPI declares on every spec operation the error statuses `spec.yaml` lists for it, with the problem
 body, and 406, which any of them may answer (`lakehouse.problems.spec_routes.UNSUPPORTED_STATUS`, ADR 0020 row 11);
-every other operation's 422 names the same `ProblemDetails`, every operation's 503 names the optional `Retry-After` it
+every other operation's 400 for a body or parameter it cannot read names the same `ProblemDetails` (ADR 0232: no door answers a 422), every operation's 503 names the optional `Retry-After` it
 carries (a probe's own 503 is kept), and every operation's `default` names the problem body.
 The branch codes were MISSING until 2026-08-04 — a missing branch answered 500 on endpoints rask
 ships. `packages/lakehouse/tests/test_ns_errors_contract.py` now pins the map against the ENUM, so the next

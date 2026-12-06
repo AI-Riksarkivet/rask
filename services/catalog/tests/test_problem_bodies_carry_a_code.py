@@ -53,12 +53,12 @@ def test_the_maintenance_refusal_carries_a_code_and_keeps_retry_after() -> None:
 
 @pytest.mark.parametrize(
     ("path", "expected"),
-    [("/v1/validate", 422), ("/v1/boom", 500)],
+    [("/v1/validate", 400), ("/v1/boom", 500)],
 )
 def test_the_installed_handlers_also_carry_a_code(path: str, expected: int) -> None:
     """The finding names seven hand-built sites; the two handlers in `ns_errors` had the same hole.
 
-    They are the bodies a generated client is MOST likely to meet — a 422 on a malformed request and a
+    They are the bodies a generated client is MOST likely to meet — a 400 on a malformed request and a
     500 on a fault — and both are served on the `/v1` routes those clients call, so `code` being absent
     made them raise exactly as the hand-built four-key bodies did. Fixing the seven and leaving these
     would have left the contract test that pins them passing over a surface that still breaks clients.
@@ -84,10 +84,10 @@ def test_the_installed_handlers_also_carry_a_code(path: str, expected: int) -> N
         raise RuntimeError("fault")
 
     client = TestClient(app, raise_server_exceptions=False)
-    response = client.post("/v1/validate", json={"n": "not-an-int"}) if expected == 422 else client.get("/v1/boom")
+    response = client.post("/v1/validate", json={"n": "not-an-int"}) if expected == 400 else client.get("/v1/boom")
 
     assert response.status_code == expected
     body = response.json()
     assert set(body) >= REQUIRED_KEYS, f"{path} body omits {REQUIRED_KEYS - set(body)}"
-    if expected == 422:
+    if expected == 400:
         assert body["errors"], "the field list must survive alongside the envelope"
