@@ -421,21 +421,10 @@ class TestTheLiveFilesThatLookLikeGarbage:
         assert not [p for p in _scan(indexed_dataset) if p.startswith(f"_indices/{old}/")]
 
 
-class TestKindClassification:
-    @pytest.mark.parametrize(
-        ("rel", "kind"),
-        [
-            ("data/x.lance", "data"),
-            ("_deletions/1.arrow", "deletions"),
-            ("_indices/uuid/index.idx", "indices"),
-            ("_transactions/3-uuid.txn", "transactions"),
-            ("_versions/2.manifest", "versions"),
-            ("_refs/tags/stable.json", "refs"),
-            (".lance-reserved", "other"),
-        ],
-    )
-    def test_each_area_is_named(self, rel: str, kind: str) -> None:
-        assert orphans._kind_of(rel) == kind
+def test_a_file_outside_every_dataset_area_is_named_other() -> None:
+    """The known areas are named by the scans that find a real orphan in them
+    (``test_an_orphan_says_whether_lance_can_still_see_it.py``); a path under none of them is ``other``."""
+    assert orphans._kind_of(".lance-reserved") == "other"
 
 
 class _RaisesOnLayoutProbe:

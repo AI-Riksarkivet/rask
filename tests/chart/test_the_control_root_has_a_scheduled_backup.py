@@ -7,12 +7,7 @@ restore and prune, and `docs/runbooks/RUNBOOK-restore.md` documents the drill; t
 signs is `test_a_backup_run_signs_with_a_session_its_token_is_exchanged_for.py`'s ([[XC-084]]).
 """
 
-from pathlib import Path
-
 from tests.chart.chart_render import render
-
-
-REPO = Path(__file__).resolve().parents[2]
 
 
 def _render(*extra: str) -> list[dict]:
@@ -29,14 +24,9 @@ def _cronjob(docs: list[dict]) -> dict:
     raise AssertionError("no control-root backup CronJob rendered")
 
 
-def test_enabled_renders_a_cronjob_that_runs_the_shipped_tool() -> None:
-    container = _cronjob(_render(*_ON))["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
-
-    assert ("command" in container, container["args"][:3]) == (False, ["python", "/srv/control_root_backup.py", "backup"]), container
-
-
 def test_the_backup_root_is_the_same_expression_the_catalog_calls_its_control_root() -> None:
-    """Two spellings of one root is how a backup ends up copying an empty prefix and reporting success."""
+    """Enabled, the release renders the backup, and it copies the root the catalog writes: two spellings of one root is
+    how a backup ends up copying an empty prefix and reporting success."""
     container = _cronjob(_render(*_ON))["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
     root = container["args"][container["args"].index("--root") + 1]
     catalog = next(

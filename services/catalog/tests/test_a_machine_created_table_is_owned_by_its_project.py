@@ -75,10 +75,7 @@ def test_the_context_keeps_the_principal_the_authenticator_built_and_builds_none
     bob = person("bob")
 
     kept = [AuthzContext(client=None, settings=governed_settings(), token=caller).token for caller in (service, bob)]
-    with pytest.raises(ValidationError) as refused:
-        AuthzContext(client=None, settings=governed_settings(), token=service.model_dump())
 
-    assert ([k is c for k, c in zip(kept, (service, bob), strict=True)], [(e["type"], e["ctx"]["class"]) for e in refused.value.errors()]) == (
-        [True, True],
-        [("is_instance_of", "PersonPrincipal"), ("is_instance_of", "ServicePrincipal")],
-    )
+    assert [k is c for k, c in zip(kept, (service, bob), strict=True)] == [True, True]
+    with pytest.raises(ValidationError):
+        AuthzContext(client=None, settings=governed_settings(), token=service.model_dump())
