@@ -382,6 +382,7 @@ def _missing_sidecar(sidecar_id: int) -> Callable[[_Staged], list[dict[str, Any]
     [
         pytest.param(_plain, _bigger_than_written, "declare a file_size_bytes the object does not have", id="file-size-plus-100"),
         pytest.param(_plain, _garbage_file, "is not a readable Lance file", id="64-byte-garbage-file"),
+        pytest.param(_plain, _with_file(path="0absent.lance"), "data file(s) not present under the table location", id="data-file-absent"),
         pytest.param(_plain, _rows(+1), "rows and the fragment declares physical_rows=3", id="physical-rows-over"),
         pytest.param(_plain, _rows(-1), "rows and the fragment declares physical_rows=1", id="physical-rows-under"),
         pytest.param(_plain, _with_file(column_indices=[5, 6, 7]), "its footer has 3 columns", id="column-indices-past-the-file"),

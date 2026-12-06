@@ -1,13 +1,13 @@
-"""#3-B — Lance multi-base DATA distribution (unit).
+"""#3-B — Lance multi-base DATA distribution.
 
-The write path (`tables.creation._write_blob`) is the only place multi-base touches Lance, so patch
-`lance.write_dataset` and assert the base wiring (initial_bases + target_bases) — and,
-critically, that the #5a invariant (2.2 + stable-row-ids) SURVIVES multi-base. Config allowlist parsing
-mirrors the external-blob-bases property.
+The write path (`tables.creation._write_blob`) is the only place multi-base touches Lance, so it is driven on real
+pylance over local directories and the manifest it commits is read back: the bases it registers, where each data file
+landed, and that the #5a invariant (2.2 + stable row ids) survives multi-base. Config allowlist parsing mirrors the
+external-blob-bases property.
 """
 
+from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import lance
 import pyarrow as pa
@@ -22,69 +22,47 @@ def _table() -> pa.Table:
     return pa.table({"id": pa.array([1, 2], pa.int64())})
 
 
-_SO = StorageOptions.from_flat({"endpoint": "http://rf:9000", "access_key_id": "k", "secret_access_key": "s", "region": "us-east-1"})
+#: One row past Lance's default rows per file, so a write makes two data files and round-robins them across two bases.
+_TWO_FILES = 1024 * 1024 + 1
 
 
-def _capture_write() -> tuple[dict[str, Any], Any]:
-    captured: dict[str, Any] = {}
-
-    def fake_write(_table_obj: Any, _uri: str, **kw: Any) -> Any:
-        captured.update(kw)
-        return MagicMock(version=1)
-
-    return captured, fake_write
+def _registered(dataset: lance.LanceDataset) -> dict[str, int]:
+    """Each base ``dataset``'s manifest registers, its path to its id."""
+    return {base.path: base_id for base_id, base in dataset.base_paths().items()}
 
 
-def test_write_threads_data_bases_into_write_dataset() -> None:
-    captured, fake_write = _capture_write()
-    with patch.object(lance, "write_dataset", fake_write):
-        creation._write_blob(
-            _table(),
-            "s3://root/tbl",
-            _SO,
-            mode="create",
-            external_blob_bases=[],
-            data_bases=creation.table_data_bases(["s3://b1", "s3://b2/data"], "t-1"),
-        )
-    # [[LH-252]] each base registers the TABLE'S OWN directory beneath it, never the approved base itself
-    assert [base.path for base in captured["initial_bases"]] == ["s3://b1/t-1", "s3://b2/data/t-1"]
-    assert captured["target_bases"] == ["b1", "b2-data"]  # round-robin targets, referenced by the approved base's NAME
-    # #5a invariant MUST survive multi-base (the whole point of routing creates through this 2.2 path):
-    assert captured["enable_stable_row_ids"] is True
-    assert captured["data_storage_version"] == "2.2"
+def _bases_holding_data(dataset: lance.LanceDataset) -> list[int | None]:
+    """The base id of each data file of ``dataset``, in fragment order; ``None`` is the table's root."""
+    return [data_file.base_id for fragment in dataset.get_fragments() for data_file in fragment.data_files()]
 
 
-def test_external_and_data_bases_compose() -> None:
-    captured, fake_write = _capture_write()
-    with patch.object(lance, "write_dataset", fake_write):
-        creation._write_blob(
-            _table(),
-            "s3://root/tbl",
-            _SO,
-            mode="create",
-            external_blob_bases=["s3://media"],
-            data_bases=creation.table_data_bases(["s3://b1"], "t-1"),
-        )
-    assert len(captured["initial_bases"]) == 2  # external-blob base + data base both registered
-    assert captured["target_bases"] == ["b1"]  # only the DATA base is a write target
+def test_a_create_registers_its_bases_and_writes_its_data_only_to_its_own_directories_and_an_overwrite_keeps_them(tmp_path: Path) -> None:
+    """[[LH-252]] Each approved data base registers the TABLE'S OWN directory beneath it, never the approved base, and
+    the fragments round-robin across those directories; an external blob base is registered and written to never. An
+    overwrite that re-supplies the bases registers nothing new and still writes to them, rather than concentrating its
+    fragments in the root (audit F1). The table stays at file format 2.2 with stable row ids (#5a)."""
+    location = str(tmp_path / "tbl")
+    media = str(tmp_path / "media")
+    approved = [str(tmp_path / "b1"), str(tmp_path / "b2" / "data")]
+    rows = pa.table({"id": pa.array(range(_TWO_FILES), pa.int64())})
 
+    creation._write_blob(rows, location, StorageOptions(), mode="create", external_blob_bases=[media], data_bases=creation.table_data_bases(approved, "t-1"))
 
-def test_overwrite_registers_none_but_targets_when_resupplied() -> None:
-    # audit F1: base REGISTRATION (initial_bases) is create-only, but the WRITE TARGET (target_bases) applies
-    # on a re-supplied overwrite too — so a re-sent overwrite still distributes rather than silently
-    # concentrating the new fragments in the primary root.
-    captured, fake_write = _capture_write()
-    with patch.object(lance, "write_dataset", fake_write):
-        creation._write_blob(
-            _table(),
-            "s3://root/tbl",
-            _SO,
-            mode="overwrite",
-            external_blob_bases=[],
-            data_bases=[creation.DataBase(path="s3://b1/t-1", name="b1")],
-        )
-    assert captured["initial_bases"] is None  # registration is create-only (pylance rejects re-register)
-    assert captured["target_bases"] == ["b1"]  # ...but the write still targets the registered base
+    created = lance.dataset(location)
+    registered = _registered(created)
+    assert set(registered) == {media, f"{approved[0]}/t-1", f"{approved[1]}/t-1"}
+    data_ids = [registered[f"{approved[0]}/t-1"], registered[f"{approved[1]}/t-1"]]
+    assert _bases_holding_data(created) == data_ids, "the fragments were not round-robined across the table's own directories"
+    assert (created.data_storage_version, created.has_stable_row_ids) == ("2.2", True)
+
+    creation._write_blob(
+        _table(), location, StorageOptions(), mode="overwrite", external_blob_bases=[], data_bases=creation.registered_data_bases(approved, created)
+    )
+
+    overwritten = lance.dataset(location)
+    assert _registered(overwritten) == registered, "an overwrite registered a base"
+    assert _bases_holding_data(overwritten) == data_ids[:1], "the overwrite's fragment did not land under the re-supplied base"
+    assert (overwritten.data_storage_version, overwritten.has_stable_row_ids) == ("2.2", True)
 
 
 def test_colliding_data_base_names_rejected() -> None:

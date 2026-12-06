@@ -1,12 +1,12 @@
-"""Unit tests for the estate-admin FGA administration API (``/management/v1/access``, endpoints/access_admin.py).
+"""The estate-admin FGA administration doors (``/management/v1/access``, endpoints/access_admin.py).
 
-Drives the handlers directly (no TestClient) with fake settings + monkeypatched ``fga`` wrappers,
-mirroring ``test_events_endpoint.py``. Pins the frozen contract: the ``/management/v1/events``-style estate gate
-(``can_administer_authz`` on the fixed root object), pagination pass-through, the
-model-true write validation (only directly-assignable relations; a derived ``can_*`` write must never
-reach OpenFGA where its 400 would be swallowed as idempotent success), and the write/delete audit on top
-of the gate's allow. Relation/type validation runs against the REAL compiled model.json (never a fake),
-the ``test_fga_model_contract`` posture. The read door's filters are pinned against a real OpenFGA, by
+Drives the handlers directly (the estate gate is a router dependency, held where the route runs it) against a real
+OpenFGA store of the test's own (root conftest ``openfga_store``): what a read, list, expand, check or simulate answers is
+the pinned server's answer on the bundled model, and a write is read back from the store. The model-true write
+validation (only directly-assignable relations; a derived ``can_*`` write must never reach OpenFGA, where its 400 would
+be swallowed as idempotent success) runs against the real compiled model.json. An outage leg, and the legs that pin
+what the door hands the store when the store could not refuse it, replace the ``ep.fga_reads`` / ``ep.fga_writes``
+wrapper. The read door's filters are pinned in
 ``services/catalog/tests/test_the_tuple_browser_answers_only_a_filter_openfga_reads.py``.
 """
 
@@ -72,13 +72,9 @@ def _settings() -> Settings:
     return governed_settings(fga_root_object="warehouse:lance_catalog")
 
 
-def _fga_client(stub: Any = None) -> Any:
-    """A stand-in for the injected `OpenFgaClient`.
-
-    The handlers take the client as a DEPENDENCY now rather than getting it back from the gate, so the
-    tests pass one explicitly. Typed loosely on purpose: every test that needs real behaviour
-    monkeypatches the module-level `ep.fga_reads.*` and `ep.fga_writes.*` functions, and the ones that do not never touch it.
-    """
+def _fga_client(stub: Any = None) -> Any:  # noqa: ANN401 — a door's injected OpenFgaClient, or a leg's own double
+    """The client a door is handed on a leg that never reaches OpenFGA: a refusal before the call, or a leg that
+    replaces the ``ep.fga_reads`` / ``ep.fga_writes`` wrapper it would call."""
     return stub if stub is not None else object()
 
 
@@ -290,32 +286,30 @@ def test_check_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
 # than one that does not exist.
 
 
-def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_answer(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+@pytest.mark.parametrize(
+    "granted",
+    [pytest.param(2, id="a-whole-answer"), pytest.param(fga_reads.LIST_OBJECTS_SERVER_CAP + 1, id="past-the-servers-ceiling")],
+)
+def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_answer(
+    rec: _AuditRecorder,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    granted: int,
+) -> None:
+    """A principal key is asked as its one user, and an answer the server cut at its ListObjects ceiling says so: a reach
+    review that reads a cut answer as whole is wrong ([[LH-576]]). The estate gate is a router dependency, held where
+    the route runs it."""
+    tables = [f"table:t{index:05d}" for index in range(granted)]
+    openfga_store.write(*[("user:dex~alice", "reader", table) for table in tables])
+    body = AccessListObjectsRequest(user="dex~alice", relation="can_read_data", type="table")
 
-    async def _fake(_client: Any, **kwargs: Any) -> Any:
-        seen.update(kwargs)
-        return ep.fga_reads.ObjectListing(objects=[TABLE, OTHER_TABLE], truncated=True)
+    response = _on(openfga_store, lambda client: _door(ep.list_access_objects)(settings=_settings(), client=client, token=person("root_admin"), body=body))
 
-    monkeypatch.setattr(ep.fga_reads, "list_fga_user_objects", _fake)
-    response = asyncio.run(
-        _door(ep.list_access_objects)(
-            settings=_settings(),
-            client=_fga_client(),
-            token=person("root_admin"),
-            body=AccessListObjectsRequest(user="dex~alice", relation="can_read_data", type="table"),
-        )
-    )
-    # The estate gate is a router dependency, which a direct handler call does not run: this test holds what it is
-    # named for, and the gate is held where the route runs it.
-    # A pre-resolved subject, sent verbatim — the same double-prefix guard `check_fga_user` carries.
-    assert seen == {"fga_user": "user:dex~alice", "relation": "can_read_data", "object_type": "table"}
-    assert response.objects == [TABLE, OTHER_TABLE]
-    # OpenFGA's ListObjects stops at its ceiling: a reach review that reads a cut answer as whole is wrong ([[LH-576]]).
-    assert response.truncated is True
-    assert (response.user, response.type) == ("user:dex~alice", "table")
+    cut = granted > fga_reads.LIST_OBJECTS_SERVER_CAP
+    assert (response.user, response.type, response.truncated) == ("user:dex~alice", "table", cut)
+    assert len(response.objects) == (fga_reads.LIST_OBJECTS_SERVER_CAP if cut else granted)
+    assert set(response.objects) <= set(tables)
     assert rec.calls[0][:2] == ("access_list_objects", "success")
-    assert rec.calls[0][2]["delivered"] == 2
+    assert rec.calls[0][2]["delivered"] == len(response.objects)
 
 
 def test_list_objects_rejects_an_unknown_type_and_a_phantom_relation(rec: _AuditRecorder) -> None:
@@ -350,50 +344,56 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
     assert rec.calls[0][:2] == ("access_list_objects", "failure")
 
 
-def test_list_users_returns_qualified_subjects_and_flags_truncation(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+@pytest.mark.parametrize(
+    ("held", "asked", "answered", "cut"),
+    [
+        pytest.param(
+            [("user:dex~alice", "reader", TABLE)],
+            AccessListUsersRequest(object=TABLE, relation="can_read_data"),
+            ["user:dex~alice"],
+            False,
+            id="a-whole-answer",
+        ),
+        pytest.param(
+            [(f"user:dex~u{index:05d}", "reader", TABLE) for index in range(fga_reads.LIST_USERS_SERVER_CAP + 1)],
+            AccessListUsersRequest(object=TABLE, relation="can_read_data"),
+            None,
+            True,
+            id="past-the-servers-ceiling",
+        ),
+        pytest.param(
+            [("role:stewards#assignee", "classifier", NAMESPACE), ("user:dex~alice", "classifier", NAMESPACE)],
+            AccessListUsersRequest(object=NAMESPACE, relation="classifier", user_type="role", user_relation="assignee"),
+            ["role:stewards#assignee"],
+            False,
+            id="a-userset-filter",
+        ),
+    ],
+)
+def test_list_users_answers_the_subjects_the_filter_names_and_says_when_openfga_cut_the_answer(  # noqa: PLR0913 — the case and the fixtures it reads
+    rec: _AuditRecorder,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    held: list[tuple[str, str, str]],
+    asked: AccessListUsersRequest,
+    answered: list[str] | None,
+    cut: bool,
+) -> None:
+    """The subjects are the real model's for the filter asked, users by default and a role's userset when named, and an
+    answer the server cut at its ListUsers ceiling says so: ListUsers has no pagination, and an under-reported access
+    review must never read as a complete one."""
+    openfga_store.write(*held)
 
-    async def _fake(_client: Any, **kwargs: Any) -> list[str]:
-        seen.update(kwargs)
-        return [f"user:u{i}" for i in range(fga_reads.LIST_USERS_SERVER_CAP)]
-
-    monkeypatch.setattr(ep.fga_reads, "list_fga_users", _fake)
-    response = asyncio.run(
-        _door(ep.list_access_users)(
-            resolver=_RESOLVER,
-            settings=_settings(),
-            client=_fga_client(),
-            token=person("root_admin"),
-            body=AccessListUsersRequest(object=TABLE, relation="can_read_data"),
-        )
+    response = _on(
+        openfga_store,
+        lambda client: _door(ep.list_access_users)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=asked),
     )
-    assert seen["user_type"] == "user"
-    # ListUsers has no pagination; a result at the server ceiling is likely truncated, and an
-    # under-reported access review must never render as a complete one.
-    assert response.truncated is True
+
+    assert response.truncated is cut
+    if answered is None:
+        assert len(response.users) == fga_reads.LIST_USERS_SERVER_CAP
+    else:
+        assert response.users == answered
     assert rec.calls[0][:2] == ("access_list_users", "success")
-
-
-def test_list_users_passes_a_userset_filter_through(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
-
-    async def _fake(_client: Any, **kwargs: Any) -> list[str]:
-        seen.update(kwargs)
-        return ["role:stewards#assignee"]
-
-    monkeypatch.setattr(ep.fga_reads, "list_fga_users", _fake)
-    response = asyncio.run(
-        _door(ep.list_access_users)(
-            resolver=_RESOLVER,
-            settings=_settings(),
-            client=_fga_client(),
-            token=None,
-            body=AccessListUsersRequest(object=NAMESPACE, relation="classifier", user_type="role", user_relation="assignee"),
-        )
-    )
-    assert (seen["user_type"], seen["user_relation"]) == ("role", "assignee")
-    assert response.users == ["role:stewards#assignee"]
-    assert response.truncated is False
 
 
 def test_list_users_rejects_a_phantom_subject_filter(rec: _AuditRecorder) -> None:
@@ -419,27 +419,27 @@ def test_list_users_rejects_a_phantom_subject_filter(rec: _AuditRecorder) -> Non
         )
 
 
-def test_expand_returns_the_tree_and_records_the_depth(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+def test_expand_returns_the_tree_and_records_the_depth(
+    rec: _AuditRecorder,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+) -> None:
+    """The derivation of a derived rung is the real model's, followed through its computed usersets down to the grant
+    that answers it, and the depth asked is the depth recorded."""
+    openfga_store.write(("user:dex~alice", "reader", TABLE))
+    body = AccessExpandRequest(object=TABLE, relation="can_read_data", depth=3)
 
-    async def _fake(_client: Any, **kwargs: Any) -> dict[str, Any]:
-        seen.update(kwargs)
-        return {"name": f"{TABLE}#reader", "leaf": {"users": ["user:dex~alice"], "computed": None, "tuple_to_userset": None}}
-
-    monkeypatch.setattr(ep.fga_reads, "expand_tree", _fake)
-    response = asyncio.run(
-        _door(ep.expand_access)(
-            resolver=_RESOLVER,
-            settings=_settings(),
-            client=_fga_client(),
-            token=person("root_admin"),
-            body=AccessExpandRequest(object=TABLE, relation="reader", depth=3),
-        )
+    response = _on(
+        openfga_store, lambda client: _door(ep.expand_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=body)
     )
-    assert (seen["relation"], seen["obj"], seen["max_depth"]) == ("reader", TABLE, 3)
-    assert response.tree is not None and response.tree.leaf is not None
-    assert response.tree.leaf.users == ["user:dex~alice"]
+
     assert response.depth == 3
+    assert response.tree is not None
+    tree = response.tree.model_dump(exclude_none=True)
+    assert tree["leaf"]["computed"] == f"{TABLE}#reader_effective"
+    reader, from_writer, _ = tree["leaf"]["expanded"][0]["union"]
+    assert reader["leaf"]["expanded"] == [{"name": f"{TABLE}#reader", "leaf": {"users": ["user:dex~alice"]}}]
+    # The third level is where the depth asked ends the walk: the writer rungs below it are marked, not followed.
+    assert [branch["leaf"]["continues"] for branch in from_writer["leaf"]["expanded"][0]["union"]] == [True, True, True]
     assert rec.calls[0][:2] == ("access_expand", "success")
 
 

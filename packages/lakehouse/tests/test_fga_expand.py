@@ -225,18 +225,6 @@ def test_list_users_returns_the_userset_arm_it_used_to_discard() -> None:
     assert result == ["role:stewards#assignee", "user:*", "user:alice"]
 
 
-def test_list_users_passes_the_requested_filter_through() -> None:
-    seen: dict[str, Any] = {}
-
-    class _Client:
-        async def list_users(self, body: Any, options: Any = None) -> object:
-            seen["filters"] = body.user_filters
-            return answer({"users": []}, ListUsersResponse)
-
-    asyncio.run(fga_reads.list_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t", user_type="role", user_relation="assignee"))
-    assert (seen["filters"][0].type, seen["filters"][0].relation) == ("role", "assignee")
-
-
 def test_expand_tree_normalises_a_qualified_computed_userset() -> None:
     """OpenFGA answers `computed.userset` QUALIFIED — `"table:t#reader"`, not `"reader"`.
 

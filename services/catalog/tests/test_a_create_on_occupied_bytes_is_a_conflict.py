@@ -28,7 +28,7 @@ for a request they are already authorized to make. The rule bites on paths the A
 tracebacks, server filesystem, driver internals — not on a resource location the contract names.
 """
 
-from typing import Any
+from pathlib import Path
 
 import lance
 import pyarrow as pa
@@ -43,31 +43,24 @@ def _arrow_table() -> pa.Table:
     return pa.table({"id": pa.array([1, 2, 3], pa.int64())})
 
 
-def _write_raising(message: str) -> Any:
-    def _raise(*args: object, **kwargs: object) -> None:
-        raise OSError(message)
-
-    return _raise
-
-
-def test_a_collision_answers_conflict_and_names_the_location(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The measured message, verbatim from the live 500."""
-    uri = "s3://bind86-wh/medallion/silver"
-    monkeypatch.setattr(lance, "write_dataset", _write_raising(f"Dataset already exists: {uri}"))
+def test_a_collision_answers_conflict_and_names_the_location(tmp_path: Path) -> None:
+    """A dataset pylance itself wrote at the location, so the phrase the translation matches is the installed Lance's."""
+    location = str(tmp_path / "silver")
+    lance.write_dataset(_arrow_table(), location)
 
     with pytest.raises(TableAlreadyExistsError) as caught:
-        creation._write_blob(_arrow_table(), uri, StorageOptions(), mode="create", external_blob_bases=[])
+        creation._write_blob(_arrow_table(), location, StorageOptions(), mode="create", external_blob_bases=[])
 
-    detail = str(caught.value)
-    assert uri in detail, f"the conflict does not name the location it collided on: {detail!r}"
+    assert location in str(caught.value), f"the conflict does not name the location it collided on: {caught.value!s}"
 
 
-def test_an_unrelated_os_error_is_still_a_500(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A translation that swallows every OSError turns real infra failures into client errors — the
-    reason the sibling leg in this handler matches a phrase rather than a word."""
-    monkeypatch.setattr(lance, "write_dataset", _write_raising("Connection reset by peer"))
+def test_an_unrelated_os_error_is_still_a_500(tmp_path: Path) -> None:
+    """A translation that swallows every OSError turns real infra failures into client errors — the reason the sibling
+    leg in this handler matches a phrase rather than a word. A location beneath a regular file fails Lance's walk with
+    "Not a directory" (measured on pylance 15.0.0)."""
+    (tmp_path / "a-file").write_text("not a directory")
 
-    with pytest.raises(OSError, match=r"^Connection reset by peer$") as caught:
-        creation._write_blob(_arrow_table(), "s3://b/t", StorageOptions(), mode="create", external_blob_bases=[])
+    with pytest.raises(OSError, match="Not a directory") as caught:
+        creation._write_blob(_arrow_table(), str(tmp_path / "a-file" / "silver"), StorageOptions(), mode="create", external_blob_bases=[])
 
     assert not isinstance(caught.value, TableAlreadyExistsError), "an infra OSError was mislabelled a conflict"
