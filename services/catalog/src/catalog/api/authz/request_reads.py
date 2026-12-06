@@ -140,8 +140,9 @@ def _require_query_parameters_the_door_defines(request: Request) -> None:
         return
     defined = {field.alias for field in get_flat_params(route.dependant) if isinstance(field.field_info, params.Query)} | {"delimiter"}
     if undefined := sorted(set(request.query_params) - defined):
-        takes = f"it takes {', '.join(sorted(defined))}" if defined else "it takes none"
-        raise InvalidInputError(f"this door defines no query parameter {', '.join(map(repr, undefined))}: {takes}, and anything else rides the body")
+        raise InvalidInputError(
+            f"this door defines no query parameter {', '.join(map(repr, undefined))}: it takes {', '.join(sorted(defined))}, and anything else rides the body"
+        )
 
 
 def _require_a_name_inside_a_warehouse(request: Request) -> None:

@@ -32275,7 +32275,7 @@
     },
     "/v1/table/{id}/index/{index_name}/stats": {
       "post": {
-        "description": "Report stats for a named index on a table \u2014 wraps the native ``describe_table_index_stats`` op.\n\n``branch`` is declared to be refused, for the same reason as the listing beside it: an index of the\nsame name can exist on both refs with different coverage, so answering from main is a plausible\nwrong number rather than a visible failure.",
+        "description": "Report stats for a named index on a table \u2014 wraps the native ``describe_table_index_stats`` op.\n\nA ``branch`` in the body is refused, for the same reason as the listing beside it: an index of the\nsame name can exist on both refs with different coverage, so answering from main is a plausible\nwrong number rather than a visible failure.",
         "operationId": "describe_table_index_stats_v1_table__id__index__index_name__stats_post",
         "parameters": [
           {
@@ -32294,24 +32294,6 @@
             "schema": {
               "title": "Index Name",
               "type": "string"
-            }
-          },
-          {
-            "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-            "in": "query",
-            "name": "branch",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-              "title": "Branch"
             }
           },
           {
@@ -33923,7 +33905,7 @@
     },
     "/v1/table/{id}/stats": {
       "post": {
-        "description": "Return storage/row statistics for the table at ``id`` via ``get_table_stats``.\n\n``branch`` is DECLARED here only so it can be refused, and the numbers are why. Verified live\n2026-08-31 on a table whose branch held 1 row while main held 4: this door reported\n``num_rows: 4`` when asked for the branch, and again for a branch that had never been created \u2014\nthrough both the query string and the body. A row count is the most quoted number a catalog\nproduces; returning main's under a branch's name is the defect class at its most quotable.\n\nRefused rather than served because the response cannot be assembled honestly from a branch handle:\n``FragmentStats.lengths`` and the per-index ``status``/``size_bytes`` are not what\n``dataset_stats()`` reports, and inventing them to fill a required field is the same failure in\nminiature. Serving it properly is named in the lakehouse register, row O1 (drained 2026-09-10; in git history).",
+        "description": "Return storage/row statistics for the table at ``id`` via ``get_table_stats``.\n\nA ``branch`` in the body is refused, and the numbers are why. Verified live\n2026-08-31 on a table whose branch held 1 row while main held 4: this door reported\n``num_rows: 4`` when asked for the branch, and again for a branch that had never been created. A row count is the most quoted number a catalog\nproduces; returning main's under a branch's name is the defect class at its most quotable.\n\nRefused rather than served because the response cannot be assembled honestly from a branch handle:\n``FragmentStats.lengths`` and the per-index ``status``/``size_bytes`` are not what\n``dataset_stats()`` reports, and inventing them to fill a required field is the same failure in\nminiature. Serving it properly is named in the lakehouse register, row O1 (drained 2026-09-10; in git history).",
         "operationId": "get_table_stats_v1_table__id__stats_post",
         "parameters": [
           {
@@ -33933,24 +33915,6 @@
             "schema": {
               "title": "Id",
               "type": "string"
-            }
-          },
-          {
-            "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-            "in": "query",
-            "name": "branch",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-              "title": "Branch"
             }
           },
           {

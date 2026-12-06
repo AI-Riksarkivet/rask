@@ -108,6 +108,21 @@ def test_a_check_naming_a_relation_the_model_does_not_define_is_the_callers_inva
     assert (answer.status_code, answer.json()["code"]) == (400, 13), answer.text
 
 
+def test_a_project_admin_is_not_revoked_at_the_access_door_which_leaves_it_to_the_members_door(administered: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its emitter double
+    """The members door keeps a project's last administrator and its admin revision, so the access door, which the model's
+    ``can_grant_admin`` would otherwise reach, refuses the project's ``admin`` and ``member`` as no rung of its own."""
+    catalog, _ = administered
+    created = catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root"))
+    assert created.status_code in (200, 201), created.text
+    held = {t for t in catalog.store.tuples() if t[1] == "admin" and t[2] == "project:acme"}
+    assert held == {(catalog.person("root"), "admin", "project:acme")}, held
+
+    answer = catalog.client.post("/management/v1/projects/acme/access/revoke", json={"user": "dex~root", "relation": "admin"}, headers=catalog.bearer("root"))
+
+    left = {t for t in catalog.store.tuples() if t[1] == "admin" and t[2] == "project:acme"}
+    assert (answer.status_code, answer.json()["code"], left) == (400, 13, held), answer.text
+
+
 def test_the_auth_off_answer_stays_unsupported() -> None:
     """The capability statement ("this stack runs auth-off") is genuinely UNSUPPORTED — it must NOT be
     swept into 400 by the bad-relation fix: the caller's request is well-formed, the deployment lacks

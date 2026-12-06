@@ -101,22 +101,15 @@ def describe_table_index_stats(
     index_name: str,
     table: DoorTableDep,
     body: DescribeTableIndexStatsRequest | None = None,
-    branch: Annotated[
-        str | None,
-        Query(
-            description="REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref."
-        ),
-    ] = None,
 ) -> DescribeTableIndexStatsResponse:
     """Report stats for a named index on a table — wraps the native ``describe_table_index_stats`` op.
 
-    ``branch`` is declared to be refused, for the same reason as the listing beside it: an index of the
+    A ``branch`` in the body is refused, for the same reason as the listing beside it: an index of the
     same name can exist on both refs with different coverage, so answering from main is a plausible
     wrong number rather than a visible failure."""
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     index_name = _index_named(index_name, body.index_name if body else None)
-    if body is not None and "branch" in body.model_fields_set:
-        branch = body.branch
+    branch = body.branch if body else None
     req = DescribeTableIndexStatsRequest(id=segments, index_name=index_name, branch=branch, version=body.version if body else None)
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="describe_table_index_stats")
     stats = table.read_natively("describe_table_index_stats", req)

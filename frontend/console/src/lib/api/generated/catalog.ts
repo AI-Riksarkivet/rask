@@ -3890,7 +3890,7 @@ export interface paths {
          * Describe Table Index Stats
          * @description Report stats for a named index on a table — wraps the native ``describe_table_index_stats`` op.
          *
-         *     ``branch`` is declared to be refused, for the same reason as the listing beside it: an index of the
+         *     A ``branch`` in the body is refused, for the same reason as the listing beside it: an index of the
          *     same name can exist on both refs with different coverage, so answering from main is a plausible
          *     wrong number rather than a visible failure.
          */
@@ -4133,10 +4133,9 @@ export interface paths {
          * Get Table Stats
          * @description Return storage/row statistics for the table at ``id`` via ``get_table_stats``.
          *
-         *     ``branch`` is DECLARED here only so it can be refused, and the numbers are why. Verified live
+         *     A ``branch`` in the body is refused, and the numbers are why. Verified live
          *     2026-08-31 on a table whose branch held 1 row while main held 4: this door reported
-         *     ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created —
-         *     through both the query string and the body. A row count is the most quoted number a catalog
+         *     ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created. A row count is the most quoted number a catalog
          *     produces; returning main's under a branch's name is the defect class at its most quotable.
          *
          *     Refused rather than served because the response cannot be assembled honestly from a branch handle:
@@ -20957,8 +20956,6 @@ export interface operations {
     describe_table_index_stats_v1_table__id__index__index_name__stats_post: {
         parameters: {
             query?: {
-                /** @description REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref. */
-                branch?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
             };
@@ -21840,8 +21837,6 @@ export interface operations {
     get_table_stats_v1_table__id__stats_post: {
         parameters: {
             query?: {
-                /** @description REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref. */
-                branch?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
             };

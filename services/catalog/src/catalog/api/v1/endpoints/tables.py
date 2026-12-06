@@ -5,11 +5,11 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
-from typing import Annotated, Any, NoReturn
+from typing import Any, NoReturn
 from uuid import uuid4
 
 import lance
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     ConcurrentModificationError,
@@ -1778,19 +1778,12 @@ def get_table_stats(
     table: DoorTableDep,
     so: StorageOptionsDep,
     body: GetTableStatsRequest | None = None,
-    branch: Annotated[
-        str | None,
-        Query(
-            description="REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref."
-        ),
-    ] = None,
 ) -> GetTableStatsResponse:
     """Return storage/row statistics for the table at ``id`` via ``get_table_stats``.
 
-    ``branch`` is DECLARED here only so it can be refused, and the numbers are why. Verified live
+    A ``branch`` in the body is refused, and the numbers are why. Verified live
     2026-08-31 on a table whose branch held 1 row while main held 4: this door reported
-    ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created —
-    through both the query string and the body. A row count is the most quoted number a catalog
+    ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created. A row count is the most quoted number a catalog
     produces; returning main's under a branch's name is the defect class at its most quotable.
 
     Refused rather than served because the response cannot be assembled honestly from a branch handle:
@@ -1799,8 +1792,7 @@ def get_table_stats(
     miniature. Serving it properly is named in the lakehouse register, row O1 (drained 2026-09-10; in git history).
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
-    if body is not None and "branch" in body.model_fields_set:
-        branch = body.branch
+    branch = body.branch if body else None
     req = GetTableStatsRequest(id=segments, branch=branch)
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="get_table_stats")
     # The request carries no version to pin, so the native read opens the table again after this judgement. No door

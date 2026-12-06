@@ -1,4 +1,4 @@
-"""The eight remaining spec ops must read their REQUIRED JSON request body.
+"""The spec ops whose fields ride a REQUIRED JSON request body read them from the body.
 
 The Lance Namespace spec declares a REQUIRED `application/json` body and NO query parameters for
 `DescribeNamespace`, `NamespaceExists`, `TableExists`, `DeregisterTable`, `DescribeTransaction`,
@@ -7,20 +7,11 @@ The Lance Namespace spec declares a REQUIRED `application/json` body and NO quer
 shipped client — pylance's Rust `RestNamespace`, lancedb `namespace_client_impl="rest"` in
 namespace mode, and the generated urllib3 client — sends those fields in the body.
 
-rask declared none of them, so FastAPI bound rask's own aliases as QUERY parameters and dropped the
-body on the floor. `DescribeTable` was fixed in `4c64046c`; these eight were not.
-
-TWO CONSEQUENCES, and the second is why this test exists now. A spec client's `version`, `branch`,
-`page_token` and `limit` were silently ignored — an unpaged listing, main's stats, the latest version.
-And it reopened a hole in the branch work of 2026-09-01: `stats`, `index/list` and `index/{n}/stats`
-were given a `branch` QUERY parameter so they could REFUSE a branch-scoped read, but a spec client
-sends `branch` in the body, so the refusal never fired and the door answered from main exactly as
-before. A guard on one of two channels is not a guard — the same lesson `explain_plan` and `describe`
-each taught in turn.
-
-THE PRECEDENCE RULE, matching `describe_table`: a field PRESENT in the body wins; rask's query aliases
-remain as a fallback so existing callers keep working. `reconcile_body_id` runs on every one of them,
-so a body `id` that contradicts the path is a 400 rather than silently ignored (spec duality rule).
+A field these eight doors read from the body only is a field no second channel can carry past its guard: a `branch` a
+branch-scoped refusal reads, a `version`, a page size. Each of them takes `delimiter` in the query and nothing else, and
+refuses any other query parameter by name (400 code 13). `index/{name}/drop`, also driven here, is not one of them: the
+spec gives it a `branch` query parameter. `reconcile_body_id` runs on every one of them, so a body `id`
+that contradicts the path is a 400 rather than silently ignored (spec duality rule).
 """
 
 from typing import Any
