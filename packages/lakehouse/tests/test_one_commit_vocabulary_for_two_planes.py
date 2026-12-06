@@ -19,6 +19,7 @@ from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_fai
     ("message", "expected"),
     [
         ("Retryable commit conflict for version 2: this Merge transaction was preempted by concurrent transaction", CommitVerdict.RETRYABLE_CONFLICT),
+        ("Commit failed: incompatible transaction — a concurrent Overwrite replaced the table", CommitVerdict.INCOMPATIBLE),
         ("Append with different schema: `s` should have type string but type was int64", CommitVerdict.CLIENT_ERROR),
         ("Dataset must already exist unless mode is create", CommitVerdict.NO_BASE),
         ("connection reset by peer", CommitVerdict.STORE_UNAVAILABLE),

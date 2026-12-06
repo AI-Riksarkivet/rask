@@ -33,8 +33,10 @@ _PROJECT_ELSEWHERE = {"kind": "project", "id": "acme", "buckets": ["acme-archive
     [
         pytest.param([_OWN, _OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 1, id="its-own-beats-every-other"),
         pytest.param([_OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 3, id="its-nearest-namespaces-beats-an-outer-one-and-its-projects"),
+        pytest.param([_PROJECT], True, 4, id="its-projects-where-it-names-the-bucket"),
         pytest.param([_PROJECT_ELSEWHERE], True, None, id="none-where-its-projects-names-another-bucket"),
         pytest.param([_PROJECT], False, None, id="none-where-no-warehouse-holds-its-bucket"),
+        pytest.param([], True, None, id="none-where-none-is-kept"),
     ],
 )
 def test_the_policy_that_governs_a_table_is_its_own_else_its_nearest_namespaces_else_its_projects(

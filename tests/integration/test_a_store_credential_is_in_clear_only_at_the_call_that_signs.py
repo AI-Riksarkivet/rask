@@ -28,6 +28,7 @@ from catalog.api import idempotency
 from catalog.core.config import Settings
 from catalog.services import table_claims
 from lakehouse.process.log_handler import DiagnosticFormatter
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import TableHistory
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
@@ -117,6 +118,11 @@ def _control_root(rig: _Rig) -> BaseModel:
     return table_claims.control_root(rig.catalog)
 
 
+def _base_registry(rig: _Rig) -> BaseModel:
+    """As the table doors build it."""
+    return ControlRoot(control_root=rig.catalog.registry_root, storage_options=rig.catalog.storage_options())
+
+
 def _keyed_door(rig: _Rig) -> BaseModel:
     """As `idempotency.keyed_door` builds it, holding the claim `KeyedDoor.begin` answers a keyless request with."""
     door = idempotency.KeyedDoor(scope="caller", key=None)
@@ -138,6 +144,7 @@ def _expiry_target(rig: _Rig) -> BaseModel:
     "holder",
     [
         pytest.param(_control_root, id="catalog control root"),
+        pytest.param(_base_registry, id="catalog base registry"),
         pytest.param(_keyed_door, id="catalog keyed door"),
         pytest.param(_expiry_target, id="maintenance expiry target"),
     ],

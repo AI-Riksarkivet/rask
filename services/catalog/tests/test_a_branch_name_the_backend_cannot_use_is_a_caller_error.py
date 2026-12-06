@@ -26,6 +26,7 @@ def test_the_reserved_main_ref_cannot_be_created() -> None:
 @pytest.mark.parametrize(
     "name",
     [
+        pytest.param("a" * 250, id="ascii"),
         # Each ä is two UTF-8 bytes, so six once percent-encoded: 4 + 41 * 6 + 5 = 255.
         pytest.param("aaaa" + "ä" * 41, id="non-ascii"),
     ],

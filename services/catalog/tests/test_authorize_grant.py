@@ -78,6 +78,7 @@ _GRANTED_ON = "lance_catalog$db"
             None,
             id="and-is-refused-the-rung-above-it",
         ),
+        pytest.param("mallory", [], "grant", {"user": "dex~bob", "relation": "owner"}, 403, None, id="a-caller-holding-nothing-is-refused"),
         pytest.param("alice", [], "grant", {"user": "dex~alice", "relation": "owner"}, 200, None, id="re-granting-yourself-what-you-hold-is-allowed"),
         pytest.param(
             "judy",

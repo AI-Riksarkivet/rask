@@ -231,6 +231,7 @@ def test_a_server_too_old_for_the_conflict_option_fails_closed() -> None:
     ("table_id", "expected"),
     [
         ("$", None),  # delimiter-only root collapses to None (grant/check agree)
+        ("db1", None),  # single top-level segment has no parent namespace
         ("a$b$c", "a$b"),  # two levels deep
     ],
 )

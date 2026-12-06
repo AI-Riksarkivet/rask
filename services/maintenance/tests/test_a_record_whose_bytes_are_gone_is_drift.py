@@ -37,7 +37,14 @@ ROOT = "s3://lance-catalog"
 @pytest.mark.parametrize(
     ("registered", "discovered", "trashed", "absent"),
     [
-        # Without the present cases, the absent ones pass on a detector that reports everything.
+        pytest.param(
+            {"bronze$events": (ROOT, "s3://lance-catalog/medallion/bronze")},
+            {"s3://lance-catalog/bronze/pages"},
+            set(),
+            [("bronze$events", "s3://lance-catalog/medallion/bronze")],
+            id="location-absent",
+        ),
+        # The control: without it the case above passes on a detector that reports everything.
         pytest.param({"bronze$pages": (ROOT, "s3://lance-catalog/bronze/pages")}, {"s3://lance-catalog/bronze/pages"}, set(), [], id="bytes-present"),
         # `lance_docs/ns_catalog/catalog/dir/index.md:109` — "Relative path to the table directory within the root". Found under
         # its root it is present, and missing it is reported RESOLVED, or nobody can go and look.

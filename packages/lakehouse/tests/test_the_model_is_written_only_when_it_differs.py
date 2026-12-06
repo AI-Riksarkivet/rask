@@ -25,6 +25,7 @@ def needs_write(stored: dict[str, Any] | None, desired: dict[str, Any]) -> bool:
 
 _READER: dict[str, Any] = {"computedUserset": {"relation": "reader"}}
 _PASS_GRANTS: dict[str, Any] = {"computedUserset": {"relation": "pass_grants"}}
+_READER_OR_PASS_GRANTS: dict[str, Any] = {"union": {"child": [_READER, _PASS_GRANTS]}}
 
 
 def _model(**relations: list[str]) -> dict[str, Any]:
@@ -96,6 +97,7 @@ def test_a_missing_relation_on_an_existing_type_is_a_difference() -> None:
 @pytest.mark.parametrize(
     ("stored", "desired"),
     [
+        pytest.param(_warehouse(_READER), _warehouse(_READER_OR_PASS_GRANTS), id="a-rewrite-WIDENED"),
         pytest.param(
             _warehouse(_READER),
             _warehouse(_READER, reader_types=[{"type": "user"}, {"type": "team", "relation": "member"}]),

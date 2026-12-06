@@ -65,7 +65,11 @@ def test_an_absent_value_is_the_spec_default(vocabulary: type[StrEnum], default:
 @pytest.mark.parametrize(
     ("vocabulary", "raw"),
     [
+        pytest.param(CreateMode, "Overwrit", id="create-typo"),
         pytest.param(CreateMode, " create", id="create-padded"),
+        pytest.param(RegisterMode, "ExistOk", id="register-create-only-word"),
+        pytest.param(InsertMode, "create", id="insert-pylance-only-word"),
+        pytest.param(DropMode, "PURGE", id="drop-query-param-in-the-body"),
         pytest.param(DropBehavior, "Cascde", id="behavior-typo"),
     ],
 )

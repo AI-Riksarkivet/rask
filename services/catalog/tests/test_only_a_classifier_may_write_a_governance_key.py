@@ -90,6 +90,7 @@ def _field_metadata(location: str) -> dict[str, dict[bytes, bytes]]:
         pytest.param(
             {"classifier", "apply:pii"}, _RELABEL_BY_REPLACE, 403, {"payload": "pii", "note": None}, id="a-classifier-cannot-replace-a-fields-metadata"
         ),
+        pytest.param(set(), _LABEL_NOTE_RESTRICTED, 403, {"payload": "pii", "note": None}, id="a-caller-holding-nothing-is-refused"),
     ],
 )
 def test_only_a_classifier_may_write_a_governance_key(

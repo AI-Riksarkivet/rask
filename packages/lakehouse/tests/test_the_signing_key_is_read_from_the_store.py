@@ -100,6 +100,7 @@ def _held_kid(holder: SigningKeyHolder[_Key]) -> str | None:
     ("seed", "keys", "kid"),
     [
         pytest.param(httpx.Response(500), _found("keys", "PUB-a"), None, id="a-seed-the-store-cannot-answer"),
+        pytest.param(_found("seed", ""), _found("keys", "PUB-a"), None, id="an-empty-seed"),
         pytest.param(_found("seed", "not-a-seed"), _found("keys", "PUB-a"), None, id="a-seed-that-is-no-key"),
     ],
 )

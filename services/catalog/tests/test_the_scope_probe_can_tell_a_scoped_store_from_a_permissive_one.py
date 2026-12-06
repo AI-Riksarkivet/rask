@@ -361,6 +361,7 @@ class TestTheDoorGatesBeforeItWrites:
     @pytest.mark.parametrize(
         ("held", "admitted"),
         [
+            pytest.param(None, False, id="a-caller-holding-nothing"),
             pytest.param("member", False, id="a-member-of-the-warehouses-project"),
             pytest.param("admin", True, id="the-projects-admin"),
         ],

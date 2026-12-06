@@ -99,7 +99,7 @@ class TestAReplayIsAnsweredNotReExecuted:
 
 
 class TestTheHeaderIsConstrainedAtTheDoor:
-    @pytest.mark.parametrize("bad", ["retry-1"])
+    @pytest.mark.parametrize("bad", ["..", "retry-1"])
     def test_a_key_that_is_not_a_uuid_is_refused(self, real_ns_client: TestClient, bad: str) -> None:
         """It becomes part of an object key, so it is a UUID, a segment no spelling turns into a path. Refused at the
         header AND at the seam: the door's refusal is the better error, and the seam's `ValueError` is what protects

@@ -122,6 +122,7 @@ def test_a_namespace_dropped_mid_walk_is_left_out_of_the_listing(monkeypatch: py
     "media",
     [
         pytest.param(_DirLike(_MEDIA, _MEDIA_CHILDREN, unreadable="media$silver", fault=_NO_ANSWER), id="a-namespace"),
+        pytest.param(_NO_ANSWER, id="a-warehouse"),
         pytest.param(_DirLike(_MEDIA, _MEDIA_CHILDREN, unreadable="media$silver", fault=_REFUSED), id="a-namespace-the-store-refuses"),
         pytest.param(RuntimeError("warehouse deactivated"), id="a-warehouse-that-cannot-be-reached"),
     ],
