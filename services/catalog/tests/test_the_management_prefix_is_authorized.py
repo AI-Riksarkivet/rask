@@ -17,12 +17,6 @@ from lance_namespace import InternalError
 from catalog.api.authz.rungs import action_relation, route_suffix
 
 
-def test_erasure_clears_the_owner_rung() -> None:
-    """It removes a subject from every ref, drops the tags pinning the versions that held them, and
-    reclaims history. `can_drop` is the highest rung there is."""
-    assert action_relation("table", "erasure", method="POST") == "can_drop"
-
-
 def test_a_suffix_the_parser_cannot_strip_is_refused() -> None:
     """The RESOLVER half: `route_suffix` yields `""` for a path no mount strips, and `""` names no door, so
     `action_relation` refuses it rather than handing out a rung nobody chose.

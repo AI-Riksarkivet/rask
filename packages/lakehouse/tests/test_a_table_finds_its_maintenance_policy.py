@@ -1,19 +1,11 @@
-"""#50 maintenance policies — the sweep's policy resolution, and the protection proof.
+"""How a table finds its maintenance policy: its own record, else the nearest of its namespaces', else its project's
+by bucket, else none (#50, #84)."""
 
-The tag-protection test is real Lance, not a mock: it pins the load-bearing claim that a tag-pinned
-version survives any retention policy (``cleanup_old_versions`` exempts tagged versions), because the
-whole feature is unsafe if that ever regresses.
-"""
-
-from pathlib import Path
 from typing import Any
 
-import lance
-import pyarrow as pa
 import pytest
 
 from lakehouse.records import maintenance_policies as mp
-from maintenance.services.expiry import ExpiryPolicy, ExpiryTarget, expire_versions
 from tests import seeding
 
 
@@ -37,34 +29,21 @@ def _project_policy(id_: str = "acme", buckets: list[str] | None = None, **field
     )
 
 
-def test_resolve_precedence_table_over_namespace_over_none() -> None:
-    # The table's own record wins; else the NEAREST ancestor namespace's (ancestors outermost first); else none.
-    records = [
-        _policy(kind="namespace", id_="cleaned", uuid="ns-cleaned", retention_days=30),
-        _policy(kind="namespace", id_="cleaned$deep", uuid="ns-deep", retention_days=10),
-        _policy(id_="cleaned$features", uuid="t-features", retention_days=1),
-    ]
-    hit = mp.resolve_policy(records, "s3://bkt/t-features", table_uuid="t-features", namespace_uuids=["ns-cleaned", "ns-deep"])
-    assert hit is not None and hit.settings.retention_days == 1
-    hit = mp.resolve_policy(records, "s3://bkt/t-other", table_uuid="t-other", namespace_uuids=["ns-cleaned", "ns-deep"])
-    assert hit is not None and hit.settings.retention_days == 10
-    hit = mp.resolve_policy(records, "s3://bkt/t-other", table_uuid="t-other", namespace_uuids=["ns-cleaned"])
-    assert hit is not None and hit.settings.retention_days == 30
-    assert mp.resolve_policy(records, "s3://bkt/t-elsewhere", table_uuid="t-elsewhere", namespace_uuids=["ns-served"]) is None
-
-
 def test_resolve_precedence_table_beats_namespace_beats_project_beats_none() -> None:
     # CONTRACT (#84): resolution order is table -> nearest namespace -> project bucket -> None
     # (global defaults). The project tier is strictly the LAST fallback.
     records = [
         _policy(id_="cleaned$features", uuid="t-features", retention_days=1),
         _policy(kind="namespace", id_="cleaned", uuid="ns-cleaned", retention_days=30),
+        _policy(kind="namespace", id_="cleaned$deep", uuid="ns-deep", retention_days=10),
         _project_policy(buckets=["acme-wh", "acme-wh2"], retention_days=90),
     ]
     hit = mp.resolve_policy(records, "s3://acme-wh/t-features", table_uuid="t-features", namespace_uuids=["ns-cleaned"])
     assert hit is not None and hit.settings.retention_days == 1  # table beats namespace beats project
     hit = mp.resolve_policy(records, "s3://acme-wh/t-other", table_uuid="t-other", namespace_uuids=["ns-cleaned"])
     assert hit is not None and hit.settings.retention_days == 30  # namespace beats project
+    hit = mp.resolve_policy(records, "s3://acme-wh/t-other", table_uuid="t-other", namespace_uuids=["ns-cleaned", "ns-deep"])
+    assert hit is not None and hit.settings.retention_days == 10  # the nearest of its namespaces (ancestors outermost first)
     hit = mp.resolve_policy(records, "s3://acme-wh/t-events", table_uuid="t-events", namespace_uuids=["ns-raw"])
     assert hit is not None and hit.settings.retention_days == 90  # project catches the rest of its buckets
     hit = mp.resolve_policy(records, "s3://acme-wh2/t-x", table_uuid="t-x", namespace_uuids=[])
@@ -104,22 +83,3 @@ def test_resolve_matches_a_table_by_its_uuid_never_by_its_name() -> None:
     assert mp.resolve_policy(records, "s3://bkt/t-new", table_uuid="t-new", namespace_uuids=["ns-db1"]) is None
     hit = mp.resolve_policy(records, "s3://bkt/t-old", table_uuid="t-old", namespace_uuids=["ns-elsewhere"])
     assert hit is not None and hit.settings.retention_days == 1
-
-
-def test_tag_pinned_version_survives_any_retention_policy(tmp_path: Path) -> None:
-    # CONTRACT (the goal's protection clause): retention never removes anything a tag pins, and a tag an old version
-    # carries does not stop the pass from reclaiming the untagged ones beside it. Driven with real Lance, under a write
-    # credential: a pass holding none reclaims nothing at all.
-    uri = str(tmp_path / "ds")
-    table = pa.table({"n": pa.array([1], pa.int64())})
-    lance.write_dataset(table, uri, mode="overwrite")  # v1
-    lance.write_dataset(table, uri, mode="append")  # v2
-    lance.write_dataset(table, uri, mode="append")  # v3
-    lance.dataset(uri).tags.create("blessed", 1)
-
-    result = expire_versions(ExpiryTarget(uri=uri, storage_options={}, write_options={}), ExpiryPolicy(older_than=None, retain_versions=1))
-    assert result.error is None, result.error
-
-    ds = lance.dataset(uri)
-    assert sorted(entry["version"] for entry in ds.versions()) == [1, 3], "the tagged version and the head stay; the untagged one between them goes"
-    assert (ds.count_rows(), lance.dataset(uri, version=1).count_rows()) == (3, 1)

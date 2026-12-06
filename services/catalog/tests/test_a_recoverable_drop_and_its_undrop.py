@@ -180,31 +180,6 @@ class _TrashableNamespace(_RecordingNamespace):
         return RegisterTableResponse(location=request.location)
 
 
-def test_purge_true_still_destroys_immediately(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """The explicit opt-out: a caller who means 'destroy the bytes now' says so, and no trash is filed."""
-    settings = _settings(tmp_path, grace_days=7)
-    ns: Any = _TrashableNamespace()
-    from catalog.api.v1.endpoints import tables as t_ep
-
-    _with_database(
-        lambda database: t_ep.drop_table(
-            database=database,
-            id="bronze$pages",
-            keyed=KeyedDoor(scope="anonymous", key=None),
-            ns=ns,
-            table=_resolved(catalog_database.url),
-            context=AuthzContext(client=None, settings=settings, token=None),
-            announcer=unfiled(NoControl()),
-            so=StorageOptions(),
-            force=False,
-            purge=True,
-            uuids=NO_OBJECT_UUIDS,
-        )
-    )
-    assert "deregister_table" in ns.calls
-    assert seeding.trashed(catalog_database.url) == []
-
-
 def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """An expired or never-trashed drop is genuinely unrecoverable — say so, rather than a 200 that
     recovers nothing."""

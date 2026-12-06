@@ -139,3 +139,19 @@ def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_
         "a location was freed with a destroyed table's bytes still at it"
     )
     assert {t for t in governed.store.tuples() if t[2] == trashed} == kept, "a trashed table lost the grants its undrop needs"
+
+
+def test_a_purge_of_a_table_holding_no_dataset_revokes_its_grants_at_once(governed: GovernedCatalog) -> None:
+    """A declared table holds only its reservation, which the purge has nothing to take: the drop ends it there, so its
+    grants go with the drop, and the answer names no transaction the purge would finish."""
+    client = governed.client
+    _ok(client, "/v1/namespace/lance_catalog$db/create", json={})
+    _ok(client, "/v1/table/lance_catalog$db$declared/declare", json={})
+    table = f"table:{_uuid(client, 'table', 'lance_catalog$db$declared')}"
+    assert governed.naming([table]), "the declared table was seeded no grant, so the revoke below would pass vacuously"
+
+    dropped = client.post("/v1/table/lance_catalog$db$declared/drop", params={"purge": "true"}, json={})
+
+    assert dropped.status_code == 200, dropped.text
+    assert dropped.json().get("transaction_id") is None, "a drop that left nothing for the purge answered a transaction"
+    assert [t for t in governed.store.tuples() if t[2] == table] == [], "a grant outlived the table the drop ended"

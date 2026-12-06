@@ -26,7 +26,6 @@ from lance_namespace import (
     LanceNamespaceError,
     NamespaceNotFoundError,
     ServiceUnavailableError,
-    TableBranchNotFoundError,
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
@@ -450,28 +449,14 @@ class DoorTable:
         # Asked after the open: a row unchanged since the resolution means no other table took the location in
         # between, so the handle holds the manifest of the table the router authorized. Asked when the open fails too,
         # since a table destroyed since its resolution fails the open first, and the change is what the caller needs.
-        # Lance opens a branch's directory by name whether or not its reference file stands (measured on pylance 14.0.3),
-        # so a branch a recoverable delete hid is refused here as the missing branch it lists as.
-        if branch is not None and self.is_hidden(branch, so):
-            raise TableBranchNotFoundError(f"branch {branch!r} not found")
+        # A branch a recoverable delete hid has no reference file, and Lance refuses its checkout "Ref not found"
+        # (measured on pylance 15.0.0), which the open answers as the missing branch it lists as.
         return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), self.require_held)
 
     @property
     def database(self) -> Database:
         """The catalog's database the door reads and writes its table's rows through."""
         return self._database
-
-    def is_hidden(self, name: str, so: StorageOptions) -> bool:
-        """Whether a recoverable delete keeps the branch ``name`` hidden now ([[LH-429]],
-        :func:`catalog.services.hidden_branch_rows.hidden_now`); a table no uuid identifies hides none.
-
-        Raises:
-            ServiceUnavailableError: The catalog's database did not answer.
-        """
-        if self._resolved.uuid is None:
-            return False
-        hidden = self._database.read_blocking(partial(hidden_branch_rows.get, table_uuid=self._resolved.uuid, name=name))
-        return hidden is not None and hidden_branch_rows.hidden_now(hidden, so)
 
     def hidden_branches(self) -> list[HiddenBranch]:
         """Every branch of the table a recoverable delete keeps a row for, by name, whatever step it owes.

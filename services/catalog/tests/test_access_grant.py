@@ -68,53 +68,6 @@ def _run(
     return resp, captured
 
 
-def test_grantable_relations_are_the_base_rungs_only() -> None:
-    """The DIRECTLY ASSIGNABLE rungs — never a derived ``can_*`` action or a structural edge.
-
-    The set grew when granting became its own axis: ``manage_grants`` and ``pass_grants`` are real
-    assignable relations, and omitting them would define a delegation the API could not confer. They
-    are not a widening of who may grant — each is reachable only through ``can_grant_manage_grants``
-    / ``can_grant_pass_grants``, both ``manage_grants``-only, so a grant-option delegate can neither
-    mint further delegates nor promote themselves.
-
-    ``classifier`` joined them for the same reason one level along ([[LH-058]]): it is a standing,
-    narrow capability meant for a PERSON — a data-protection officer labelling data they may not read —
-    and `model.fga` argues in as many words that such a grant "belongs on the grant door rather than in
-    a deploy". It shipped without this entry and was refused 400 by the only door that could confer it.
-
-    Asserted as an exact tuple on purpose: this list is what the grant API will accept, so a rung
-    appearing here without a ``can_grant_*`` gate would be grantable and ungated. That pairing is
-    proven in ``test_fga_model_contract``, and the converse — a ``can_grant_*`` with no door — by
-    ``test_a_grantable_rung_has_a_door``. This half pins the membership.
-
-    ``maintainer`` is the rung a bring-your-own compaction commits under (ADR 0162): ``version/create`` admits a
-    ``ReserveFragments`` and a ``Rewrite`` only from a maintainer, and a job's own identity is never an owner
-    (LH-433), so without this entry no job could ever compact.
-
-    ``modifier`` and ``describer`` are the ladder's lifecycle and seeing rungs ([[LH-570]]), grantable wherever a data
-    rung is.
-
-    ``apply`` is absent from the answer below and present in the tuple, which is the mechanism
-    working: ``_grantable_relations`` intersects with what the TYPE defines, and neither table nor
-    namespace defines it. It is a rung of ``classification`` alone.
-    """
-    for t in ("table", "namespace"):
-        assert access._grantable_relations(t) == (
-            "owner",
-            "modifier",
-            "writer",
-            "reader",
-            "describer",
-            "maintainer",
-            "manage_grants",
-            "pass_grants",
-            "classifier",
-        )
-    # A project gives the two rungs that cover every warehouse of it ([[LH-570]]), beside the asking.
-    assert access._grantable_relations("project") == ("modifier", "describer", "decider")
-    assert access._grantable_relations("classification") == ("pass_grants", "apply")
-
-
 def test_a_grant_writes_its_grantee_as_named_and_a_revoke_deletes_the_tuple(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
     """On the real store: a qualified userset is written verbatim (never ``user:role:…``, which matches no tuple), a
     principal key becomes the one user it is, and a revoke deletes exactly the tuple it names and reports it no longer

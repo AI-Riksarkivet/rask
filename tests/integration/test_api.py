@@ -27,7 +27,6 @@ from lance_namespace import (
     DescribeTableResponse,
     DescribeTableVersionResponse,
     LanceNamespace,
-    ListTableVersionsResponse,
     TableVersion,
     TableVersionNotFoundError,
 )
@@ -192,14 +191,27 @@ def test_merge_insert_reads_its_query_params_as_the_spec_states_them(real_ns_cli
     ]
 
 
-def test_list_table_versions_maps_descending_and_branch(client: TestClient, fake_ns: MagicMock, monkeypatch) -> None:
-    fake_ns.list_table_versions.return_value = ListTableVersionsResponse(versions=[])
-    # The door opens the named branch before the native call ([[LH-406]]); the table here has it.
-    monkeypatch.setattr("catalog.services.table_claims.open_resolved_dataset_unchecked", lambda *a, **k: MagicMock())
-    client.post("/v1/table/lance_catalog$db$t/version/list?descending=true&branch=exp")
-    req = fake_ns.list_table_versions.call_args.args[0]
-    assert req.descending is True
-    assert req.branch == "exp"
+def test_a_branchs_version_list_serves_its_own_versions_in_the_order_asked(real_ns_client: TestClient) -> None:
+    """Main holds 1-4 and `exp`, cut at 2, holds its own 3: `exp` lists from where it was cut (measured on pylance
+    15.0.0, `dir` backend: `[2, 3]`), so a door that dropped the branch serves main's four, and one that dropped the
+    order serves them rising."""
+
+    def one_row(value: int) -> bytes:
+        return encode_arrow_stream(pa.table({"id": pa.array([value], pa.int64())}))
+
+    table = "/v1/table/lance_catalog$db$t"
+    assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
+    assert real_ns_client.post(f"{table}/create", content=one_row(1), headers=ARROW_STREAM).status_code == 200
+    assert real_ns_client.post(f"{table}/insert", content=one_row(2), headers=ARROW_STREAM).status_code == 200
+    assert real_ns_client.post(f"{table}/branches/create", json={"name": "exp"}).status_code == 200
+    for value in (3, 4):
+        assert real_ns_client.post(f"{table}/insert", content=one_row(value), headers=ARROW_STREAM).status_code == 200
+    assert real_ns_client.post(f"{table}/insert?branch=exp", content=one_row(30), headers=ARROW_STREAM).status_code == 200
+
+    listed = real_ns_client.post(f"{table}/version/list?descending=true&branch=exp")
+
+    assert listed.status_code == 200, listed.text
+    assert [v["version"] for v in listed.json()["versions"]] == [3, 2]
 
 
 # --- response shaping / content types (our logic) -------------------------- #
@@ -315,17 +327,6 @@ def _judge_as_single_version(monkeypatch) -> None:
     monkeypatch.setattr(
         "catalog.services.table_bases.registered_dataset_facts", lambda _location, _storage_options: RegisteredDataset(mixed=False, stable_row_ids=True)
     )
-
-
-def _capture_measured_emit(monkeypatch) -> dict[str, object]:
-    """Patch the shared trailer's emit_write_event to record what a measured op finally emits."""
-    captured: dict[str, object] = {}
-
-    async def _cap(_emitter: object, _segments: object, **kwargs: object) -> None:
-        captured.update(kwargs)
-
-    monkeypatch.setattr("catalog.api.lineage_deps.emit_write_event", _cap)
-    return captured
 
 
 class _NativePanic(BaseException):

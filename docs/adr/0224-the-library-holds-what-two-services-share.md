@@ -428,7 +428,7 @@ A module's logger is named by its path, so twelve logger names follow the group:
 `location_claims`, `trash`, `maintenance_policies`, `maintenance_due`, `history_fences`, `commit_turns`,
 `base_registry`, `clone_sources`, `file_identities` and `data_directories` log as `lakehouse.records.<module>`. No alert
 rule, dashboard, collector route or runbook names them; two tests read one with `caplog` by its name
-(`tests/unit/test_maintenance_policies.py`, `packages/lakehouse/tests/test_a_release_frees_only_the_claim_it_read.py`)
+(`packages/lakehouse/tests/test_a_table_finds_its_maintenance_policy.py`, `packages/lakehouse/tests/test_a_release_frees_only_the_claim_it_read.py`)
 and name the new one. No module of the group has a tracer or a meter.
 
 `ns_errors` declared `__all__` without `PartiallyApplied` and `as_unsupported_if_stub`, which it defines and the

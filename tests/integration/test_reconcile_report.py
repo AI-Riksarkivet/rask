@@ -321,27 +321,22 @@ def test_an_openfga_outage_degrades_only_the_categories_that_needed_it(stores: _
 _TUPLES_AND_PROJECTS = {"ghost_projects", "unreferenced_projects"}
 
 
-def test_categories_over_the_same_two_sources_report_the_same_reason() -> None:
+@pytest.mark.parametrize(
+    ("tuples_error", "reason"),
+    [
+        pytest.param("openfga: ServiceUnavailableError", "openfga: ServiceUnavailableError", id="both-down-names-one"),
+        pytest.param(None, "registry: PermissionError", id="one-down-names-it"),
+    ],
+)
+def test_categories_over_the_same_two_sources_report_the_same_reason(tuples_error: str | None, reason: str) -> None:
     sources = mod.Sources()
-    sources.tuples_error = "openfga: ServiceUnavailableError"
+    sources.tuples_error = tuples_error
     sources.project_records_error = "registry: PermissionError"
 
     report = mod.build_report(sources, served={}, platform_buckets=set())
 
     reasons = {u.category: u.reason for u in report.unavailable if u.category in _TUPLES_AND_PROJECTS}
-    assert set(reasons) == _TUPLES_AND_PROJECTS, f"a category over these two sources went missing: {reasons}"
-    assert len(set(reasons.values())) == 1, f"the same outage was explained {len(set(reasons.values()))} different ways: {reasons}"
-
-
-def test_a_single_failing_source_is_still_the_reason_every_time() -> None:
-    """The control: with only ONE of the pair down, every category must name that one."""
-    sources = mod.Sources()
-    sources.project_records_error = "registry: PermissionError"
-
-    report = mod.build_report(sources, served={}, platform_buckets=set())
-
-    reasons = {u.reason for u in report.unavailable if u.category in _TUPLES_AND_PROJECTS}
-    assert reasons == {"registry: PermissionError"}
+    assert reasons == dict.fromkeys(_TUPLES_AND_PROJECTS, reason)
 
 
 def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

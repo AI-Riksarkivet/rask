@@ -409,14 +409,15 @@ class TestEveryDoorARetryWouldApplyAgainConverges:
     """The roster of the rule `catalog.api.idempotency` states: every door that mints or retires an object, and every
     table write.
 
-    Pinned as a ROSTER rather than one test each, because the failure this guards is a door ADDED later
-    without the key — and a per-door test cannot notice a door nobody wrote a test for.
+    Held as an exact set: each door the rule names declares the key, and no other door does, since the rule gives every
+    other door a retry that is refused or converges. The set is kept by hand, so a door added later that the rule would
+    name fails nothing here until it is written into the set.
 
     A project's and a warehouse's create are not on it: a re-POST converges on the record, carrying the first one's
     identity forward.
     """
 
-    def test_the_full_roster_declares_the_header(self, real_ns_client: TestClient) -> None:
+    def test_the_doors_the_rule_names_and_no_other_declare_the_key(self, real_ns_client: TestClient) -> None:
         want = {
             "POST /v1/table/{id}/create",
             "POST /v1/table/{id}/declare",
@@ -438,4 +439,4 @@ class TestEveryDoorARetryWouldApplyAgainConverges:
         }
         keyed, _ = _keyed_doors(real_ns_client.app)
 
-        assert want <= keyed, f"these doors a retry would apply again take no idempotency key: {sorted(want - keyed)}"
+        assert keyed == want, f"take no key: {sorted(want - keyed)}; take a key the rule gives them no reason to: {sorted(keyed - want)}"

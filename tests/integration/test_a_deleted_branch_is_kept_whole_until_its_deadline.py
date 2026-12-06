@@ -99,6 +99,7 @@ def _create(name: str) -> Callable[[httpx.Client], httpx.Response]:
             (404, 22),
             id="opened by no write",
         ),
+        pytest.param(lambda catalog: catalog.post(f"/v1/table/{_TABLE}/version/list", params={"branch": _BRANCH}, json={}), (404, 22), id="opened by no read"),
         pytest.param(_create(_BRANCH), (409, 19), id="its name is not created over"),
         pytest.param(_create("team"), (409, 19), id="no branch is created around it"),
         pytest.param(_create(f"{_BRANCH}/x"), (409, 19), id="no branch is created inside it"),

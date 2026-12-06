@@ -1739,10 +1739,9 @@ governing their data. The project-scoped surface is the console's project page, 
   clears the row's step (`tables.hidden_branches.hide`; the file's name is `branch_layout.ref_file_name`). Lance's own
   delete removes `tree/<branch>/`, and a branch recreated where it was cut holds none of its commits; without the tag
   the parent's cleanup deletes files the hidden branch reads (both measured on pylance 14.0.3; the format says nothing
-  of a directory without its reference file). A branch is hidden when its row owes nothing or owes its purge, or a hide
-  or restore is in flight and its reference file is gone (`hidden_branch_rows.hidden_now`): it is refused as missing
-  wherever a door opens a branch (`DoorTable._opened`, 404 code 22), and a create under its name, around it or inside it
-  answers 409. A branch it was cut from is not deleted meanwhile (409 naming it). `POST
+  of a directory without its reference file). A hidden branch has no reference file, so Lance refuses its checkout
+  ("Ref not found", measured on pylance 15.0.0) wherever a door opens it (404 code 22), and a create under its name,
+  around it or inside it answers 409. A branch it was cut from is not deleted meanwhile (409 naming it). `POST
   /management/v1/table/{id}/branches/restore` (`can_drop`) claims the rows in one statement (owing nothing, inside the
   deadline) and puts each back with each hidden branch inside it. `POST /management/v1/table/{id}/branches/deleted/list`
   (a metadata read, by its last segment) lists the rows owing nothing inside their deadline, with the cut point and the

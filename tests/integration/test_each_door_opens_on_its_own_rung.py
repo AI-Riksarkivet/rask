@@ -153,6 +153,10 @@ _DOORS: Final = frozendict(
         "a-table-policy-is-the-owners": Door(path=f"/management/v1/table/{TABLE}/policy/set", body={"retention_days": 7}, rung="owner", below="writer"),
         "a-table-policy-is-read-by-a-reader": Door(path=f"/management/v1/table/{TABLE}/policy/describe", rung="reader", below=None),
         "a-table-review-is-the-owners": Door(path=f"/management/v1/table/{TABLE}/access/list", rung="owner", below="writer"),
+        # An erasure reclaims the history the table's owner kept, so a data writer is refused it.
+        "a-table-erasure-is-the-owners": Door(
+            path=f"/management/v1/table/{TABLE}/erasure", body={"predicate": "id = 1"}, rung="owner", below="writer", answers=202
+        ),
         "a-table-deadline-is-a-metadata-read": Door(method="get", path=f"/management/v1/table/{TABLE}/tasks", rung="reader", below=None),
         "a-table-undrop-is-the-drops-rung": Door(path=f"/management/v1/table/{TABLE}/undrop", rung="owner", below="writer", setup="drop_table"),
         "a-namespace-drop-is-the-owners": Door(path=f"/v1/namespace/{SUB}/drop", body={}, rung="owner", below="writer", on=(SUB,)),

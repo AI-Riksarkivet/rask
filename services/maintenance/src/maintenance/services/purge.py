@@ -1,7 +1,7 @@
 """The expired-trash purge (#79) — the ONLY module in this service that reclaims a dropped object.
 
 Everything mutating for reclamation lives here so that :mod:`maintenance.services.reconcile` stays
-report-only and its AST gate (``tests/unit/test_reconcile_report.py``) stays green. The split is the
+report-only. The split is the
 design, not a filing convention: the report is what earns the delete permission, and a reporter that can
 delete cannot be trusted to have earned it.
 

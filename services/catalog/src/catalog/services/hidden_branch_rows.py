@@ -16,11 +16,10 @@ first delete the tag").
 A hide, a restore and a purge each change the object store, which no transaction spans (ADR 0230 §10), so each writes its
 step on the row first (``owed_step``), takes its steps in the store, and then clears the step or deletes the row. What a
 request cut part-way leaves is a row still owing its step, which the catalog's branch-trash timer completes or undoes
-(`catalog.api.branch_trash`). Whether a branch is hidden is therefore the row's answer where it owes nothing or owes its
-purge, and the store's where a hide or a restore is in flight: hidden once the reference file is gone
-(:func:`hidden_now`).
+(`catalog.api.branch_trash`). A door that opens a hidden branch is refused by Lance itself, which checks out no branch
+whose reference file is gone ("Ref not found", measured on pylance 15.0.0).
 
-Every function but :func:`hidden_now` runs in the session its caller's one transaction holds.
+Every function runs in the session its caller's one transaction holds.
 """
 
 import hashlib
@@ -35,9 +34,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.core import branch_refs
 from catalog.core.rows import HiddenBranchRow, HiddenStep
-from lakehouse.storage.options import StorageOptions
 
 
 __all__ = [
@@ -47,7 +44,6 @@ __all__ = [
     "due",
     "end",
     "get",
-    "hidden_now",
     "left_owed",
     "new_request",
     "of_table",
@@ -106,14 +102,6 @@ def new_request() -> str:
 def tag_of(name: str) -> str:
     """The tag the catalog holds on the version the branch ``name`` was cut from while it is hidden."""
     return f"{TAG_PREFIX}{hashlib.sha256(name.encode()).hexdigest()[:32]}"
-
-
-def hidden_now(hidden: HiddenBranch, so: StorageOptions) -> bool:
-    """Whether the branch ``hidden`` records is hidden now: its row owes nothing or owes its purge, or a hide or restore
-    in flight has its reference file gone. BLOCKING IO where a step is in flight; callers threadpool it."""
-    if hidden.owed_step in (None, "purge"):
-        return True
-    return not branch_refs.reference_stands(hidden.location, so, hidden.name)
 
 
 def _of(row: HiddenBranchRow) -> HiddenBranch:
