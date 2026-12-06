@@ -118,18 +118,21 @@ def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uu
 
 @pytest.mark.parametrize(("mode", "status"), [pytest.param("ExistOk", 200, id="exist-ok-keeps-it"), pytest.param("Create", 409, id="create-conflicts")])
 def test_a_create_over_a_standing_namespace_keeps_it_and_grants_its_caller_nothing(governed: GovernedCatalog, mode: str, status: int) -> None:
-    """[[LH-416]] ExistOk over a namespace directly in a warehouse keeps it, and Create answers the conflict. The
-    namespace is alice's either way: bob, who may create one, gains no tuple by asking for hers."""
+    """[[LH-416]] ExistOk over a namespace directly in a warehouse keeps it and answers it as it stands, never the
+    properties asked for, and Create answers the conflict. The namespace is alice's either way: bob, who may create one,
+    gains no tuple by asking for hers."""
     _create_top_level(governed.client, "kept")
-    kept = _properties(governed.client, "kept")[UUID_PROPERTY]
+    standing = _properties(governed.client, "kept")
     governed.store.write((governed.person("bob"), "writer", WAREHOUSE_OBJECT))
     held = governed.store.tuples()
     governed.act_as("bob")
 
-    resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}$kept/create", json={"mode": mode})
+    resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}$kept/create", json={"mode": mode, "properties": {"asked": "by bob"}})
 
     assert resp.status_code == status, resp.text
-    assert _properties(governed.client, "kept")[UUID_PROPERTY] == kept
+    assert _properties(governed.client, "kept") == standing
+    if status == 200:
+        assert resp.json()["properties"] == standing, "a kept namespace is answered as it stands, not as it was asked for"
     assert governed.store.tuples() == held, f"the create changed who holds what: {governed.store.tuples() ^ held}"
 
 

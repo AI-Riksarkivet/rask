@@ -6,6 +6,7 @@ conftest's `dex_issuer`), so a token is verified as the estate verifies it. Ever
 `packages/lakehouse/tests/test_every_verifier_failure_is_a_401_or_a_503.py`'s.
 """
 
+import logging
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from catalog.api.dependencies import request_settings
 from catalog.core.config import Settings
+from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.governed.auth_lifespan import person_verifier
 from lakehouse.governed.idp_identity import IdpVerifier
 from tests.app_state import app_of
@@ -50,13 +52,20 @@ def _verifier(settings: Settings) -> IdpVerifier:
         pytest.param("POST", "/v1/namespace/ns/create", b"{not json", id="a-body-it-never-reads"),
     ],
 )
-def test_oidc_enabled_missing_token_is_401_problem_json(client: TestClient, method: str, path: str, body: bytes | None) -> None:
+def test_oidc_enabled_missing_token_is_401_problem_json(
+    client: TestClient, caplog: pytest.LogCaptureFixture, method: str, path: str, body: bytes | None
+) -> None:
+    """No bearer is 401 problem+json, and the governance trail records the refusal as a missing token, apart from a
+    token the verifier refused."""
     app_of(client).dependency_overrides[request_settings] = _enabled_settings
     app_of(client).state.oidc = _verifier(_enabled_settings())
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     resp = client.request(method, path, content=body, headers={"Content-Type": "application/json"} if body else {})
     assert resp.status_code == 401, resp.text
     assert resp.headers["content-type"].startswith("application/problem+json")
     assert resp.json()["code"] == 16  # UNAUTHENTICATED
+    reasons = [record.__dict__.get("audit.reason") for record in caplog.records if record.name == AUDIT_LOGGER]
+    assert reasons == ["missing_token"], f"the trail does not say the caller presented no token: {reasons}"
 
 
 @pytest.mark.parametrize("missing", ["issuer", "audience"])

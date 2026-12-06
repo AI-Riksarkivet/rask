@@ -19,8 +19,8 @@ import aiohttp
 import pytest
 from lance_namespace import ServiceUnavailableError
 from openfga_sdk import ApiException, OpenFgaClient
-from openfga_sdk.client.models import ClientCheckRequest, ClientTuple, ClientWriteRequest, ClientWriteResponse
-from openfga_sdk.models import CheckResponse, ListObjectsResponse, ListUsersResponse
+from openfga_sdk.client.models import ClientTuple, ClientWriteRequest, ClientWriteResponse
+from openfga_sdk.models import ListObjectsResponse, ListUsersResponse
 
 from lakehouse.governed import fga_ids, fga_provision, fga_reads, fga_resilience, fga_writes
 from tests.fga_answers import answer
@@ -71,34 +71,6 @@ def test_check_fails_closed_on_network_error() -> None:
                 retry=fga_resilience.RetryPolicy(attempts=1, backoff_seconds=0.0, max_backoff_seconds=0.0),
             )
         )
-
-
-class _CapturingCheck:
-    """Fake client that records the exact subject string sent to OpenFGA Check."""
-
-    def __init__(self) -> None:
-        self.seen: list[str] = []
-
-    async def check(self, request: ClientCheckRequest, options: object = None) -> CheckResponse:
-        self.seen.append(request.user)
-        return answer({"allowed": True}, CheckResponse)
-
-
-def test_check_fga_user_sends_subject_verbatim() -> None:
-    """The access simulator (#68) passes a FULL subject: ``check_fga_user`` must send it verbatim — never
-    double-prefix a user (``user:user:alice`` → always denies) and let a userset be Checked at all
-    (audit 2026-07-20 caught the double-prefix bug that made every simulated Check falsely deny)."""
-    c = _CapturingCheck()
-    asyncio.run(fga_reads.check_fga_user(cast(OpenFgaClient, c), fga_user="user:alice", relation="can_drop", obj="table:t"))
-    asyncio.run(
-        fga_reads.check_fga_user(
-            cast(OpenFgaClient, c),
-            fga_user="role:project_admin#member",
-            relation="can_drop",
-            obj="table:t",
-        )
-    )
-    assert c.seen == ["user:alice", "role:project_admin#member"]
 
 
 def test_list_users_extracts_subjects_and_wildcard() -> None:

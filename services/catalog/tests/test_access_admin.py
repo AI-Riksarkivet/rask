@@ -236,18 +236,24 @@ def _on(store: Any, call: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN4
 
 
 @pytest.mark.parametrize(
-    ("subject", "allowed"), [pytest.param("dex~alice", True, id="the-subject-the-tuple-names"), pytest.param("dex~bob", False, id="another")]
+    ("subject", "checked", "allowed"),
+    [
+        pytest.param("dex~alice", "user:dex~alice", True, id="the-subject-the-tuple-names"),
+        pytest.param("dex~bob", "user:dex~bob", False, id="another"),
+        pytest.param("role:r1#assignee", "role:r1#assignee", True, id="a-role-userset-as-given"),
+    ],
 )
-def test_check_probes_any_defined_relation_with_qualified_subject(
+def test_check_probes_any_defined_relation_with_qualified_subject(  # noqa: PLR0913 — the case and the fixtures it reads
     rec: _AuditRecorder,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     subject: str,
+    checked: str,
     allowed: bool,
 ) -> None:
     """The verdict is the real model's for the subject as the store holds it: a principal key becomes its one user once
-    (a second ``user:`` prefix, the 2026-07-20 double-prefix regression, names nobody and answers false for everyone),
-    and the verdict echoes the exact tuple probed."""
-    openfga_store.write(("user:dex~alice", "writer", NAMESPACE))
+    and a role's userset is asked as given (a second ``user:`` prefix, the 2026-07-20 double-prefix regression, names
+    nobody and answers false for everyone), and the verdict echoes the exact tuple probed."""
+    openfga_store.write(("user:dex~alice", "writer", NAMESPACE), ("role:r1#assignee", "writer", NAMESPACE))
     body = AccessCheckBody(user=subject, relation="writer", object=NAMESPACE)
 
     response = _on(
@@ -255,7 +261,7 @@ def test_check_probes_any_defined_relation_with_qualified_subject(
     )
 
     assert response.allowed is allowed
-    assert (response.checked.user, response.checked.relation) == (f"user:{subject}", "writer")
+    assert (response.checked.user, response.checked.relation) == (checked, "writer")
     assert rec.calls == [("access_simulate", "success", {"subject": "dex~root_admin", "resource": NAMESPACE})]
 
 

@@ -1,19 +1,10 @@
-"""`exist_ok` is not honoured by the backend, so every caller that wants it must supply it.
+"""The catalog keeps a standing namespace on the backend's own refusal of the create, and absorbs only that refusal.
 
-Driven 2026-09-13 against a real `dir` namespace: `create_namespace` raises
-`NamespaceAlreadyExistsError` for EVERY mode — default, `ExistOk`, `exist_ok` and `Overwrite` alike.
-The catalog forwards `mode` faithfully and the backend ignores it.
-
-TWO CALLERS WANT THOSE SEMANTICS FOR DIFFERENT REASONS, which is why the seam is shared rather than
-inlined twice. The create door wants them because the spec says so. `undrop` wants them because its
-whole resumability rests on them — its docstring promises "a rerun after a mid-recovery failure
-finishes the job instead of 409-ing on what the first attempt already rebuilt", and that was prose
-asserting a mechanism the backend does not have. A cascade undrop that failed halfway would raise on
-the first namespace it had already rebuilt and abandon the rest of the subtree in the trash.
-
-CATCHING, NEVER PRE-CHECKING. An `exists?` read followed by a create leaves a window another caller can
-create the namespace in, and on the create door the loser of that race would then seed ownership over
-somebody else's object. The backend's own refusal is the only answer that cannot be stale.
+The create door judges the mode itself (`lance_docs/PROVENANCE.md`: lance-namespace 0.13.0's `dir` backend honours
+`ExistOk`, and the door does not rely on it), and undrop's rerun relies on the same keep. Catching, never pre-checking:
+an `exists?` read before a create leaves a window another caller can create the namespace in. What the keep answers is
+held at the door by `tests/integration/test_a_namespace_mode_does_what_the_spec_says.py`; here, that any other failure of
+the describe after the refusal propagates rather than reading as a keep.
 """
 
 from typing import Any, cast
@@ -54,19 +45,6 @@ def _native(backend: _Backend):
         raise AssertionError(f"unexpected op {op!r}")
 
     return call
-
-
-@pytest.mark.anyio
-async def test_an_existing_id_is_kept_and_described(monkeypatch: pytest.MonkeyPatch) -> None:
-    """THE GATE. The backend refuses; `exist_ok` means keep, and the caller gets what is really there."""
-    backend = _Backend(conflicts=True)
-    monkeypatch.setattr(ns_ep.native, "call", _native(backend))
-
-    response, kept = await ns_ep.create_or_keep_namespace(cast(LanceNamespace, object()), ["acme"], CreateNamespaceRequest(id=["acme"], mode="exist_ok"))
-
-    assert kept is True, "the caller must be able to tell a keep from a create — ownership depends on it"
-    assert backend.ops == ["create_namespace", "describe_namespace"]
-    assert response.properties == {"kept": "true"}, "a kept namespace is described, never echoed"
 
 
 @pytest.mark.anyio

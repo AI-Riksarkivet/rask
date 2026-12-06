@@ -15,11 +15,13 @@ reading the source: drive the real `reconcile()` and require the recorded keys t
 keys. A future pass that adds a category after the recorder reds this the same day.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from tests.exported_points import Exported
 from tests.postgres_fixtures import OpenedPool
 
 from maintenance.core import metrics
@@ -27,19 +29,20 @@ from maintenance.core.config import MaintenanceSettings
 from maintenance.services import reconcile as mod
 
 
-class _NoBuckets:
-    """Enough S3 for `orphan_buckets` to be CHECKED, so the store half is provably present."""
+class _StrayBuckets:
+    """Two buckets no warehouse claims, so `orphan_buckets` is checked and counts 2, and a gauge that carried a category
+    without its count would differ from the report."""
 
     def list_buckets(self) -> dict[str, Any]:
-        return {"Buckets": []}
+        return {"Buckets": [{"Name": "stray-a"}, {"Name": "stray-b"}]}
 
 
 @pytest.fixture
-def recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, int]]:
-    seen: list[dict[str, int]] = []
-    monkeypatch.setattr(metrics, "record_drift", lambda counts: seen.append(dict(counts)))
-    monkeypatch.setattr(mod.metrics, "record_drift", lambda counts: seen.append(dict(counts)))
-    return seen
+def drift(monkeypatch: pytest.MonkeyPatch) -> Callable[[], dict[str, int | float]]:
+    """The gauge's exported series, each category its label names and the value it carries."""
+    exported = Exported()
+    monkeypatch.setattr(metrics, "_drift_items", exported.meter.create_gauge("maintenance.drift.items"))
+    return lambda: {str(labels["lance.maintenance.category"]): value for labels, value in exported.points("maintenance.drift.items")}
 
 
 def _run(tmp_path: Path, maintenance: OpenedPool, *, walk: bool) -> mod.ReconcileReport:
@@ -52,28 +55,32 @@ def _run(tmp_path: Path, maintenance: OpenedPool, *, walk: bool) -> mod.Reconcil
         None,
         control_root=f"file://{tmp_path / 'control'}",
         namespace_root=f"file://{tmp_path / 'data'}",
-        bucket_client=_NoBuckets(),
+        bucket_client=_StrayBuckets(),
     ).report
 
 
-def test_the_gauge_receives_exactly_what_the_report_carries(tmp_path: Path, recorded: list[dict[str, int]], opened_maintenance_pool: OpenedPool) -> None:
+def test_the_gauge_receives_exactly_what_the_report_carries(
+    tmp_path: Path, drift: Callable[[], dict[str, int | float]], opened_maintenance_pool: OpenedPool
+) -> None:
     report = _run(tmp_path, opened_maintenance_pool, walk=True)
 
-    assert len(recorded) == 1, f"the drift gauge was written {len(recorded)} times, expected once per tick"
-    assert recorded[0].keys() == report.counts.keys(), (
+    series = drift()
+    assert report.counts["orphan_buckets"] == 2, "the stray buckets were not counted, so the values below would compare zeros"
+    assert series.keys() == report.counts.keys(), (
         "the metric and the report disagree about which categories were checked: "
-        f"only-report={sorted(report.counts.keys() - recorded[0].keys())}, only-metric={sorted(recorded[0].keys() - report.counts.keys())}"
+        f"only-report={sorted(report.counts.keys() - series.keys())}, only-metric={sorted(series.keys() - report.counts.keys())}"
     )
-    assert recorded[0] == report.counts, "the metric carries different VALUES than the report"
+    assert series == report.counts, "the metric carries different VALUES than the report"
 
 
 def test_a_run_that_walks_no_storage_still_records_what_was_checked(
-    tmp_path: Path, recorded: list[dict[str, int]], opened_maintenance_pool: OpenedPool
+    tmp_path: Path, drift: Callable[[], dict[str, int | float]], opened_maintenance_pool: OpenedPool
 ) -> None:
     """The recorder's own discipline: a category that was not checked is OMITTED, never zeroed. The hourly audit walks
     no storage, and must not turn the walk's categories into a false zero on the series an alert fires from."""
     report = _run(tmp_path, opened_maintenance_pool, walk=False)
 
-    assert recorded, "nothing was recorded on a run that walks no storage"
-    assert {"unregistered_datasets", "absent_datasets"}.isdisjoint(recorded[0]), "an unwalked category was recorded as zero, which reads as clean"
-    assert recorded[0].keys() == report.counts.keys(), "the metric and the report disagree on a run that walks no storage"
+    series = drift()
+    assert series, "nothing was recorded on a run that walks no storage"
+    assert {"unregistered_datasets", "absent_datasets"}.isdisjoint(series), "an unwalked category was recorded as zero, which reads as clean"
+    assert series.keys() == report.counts.keys(), "the metric and the report disagree on a run that walks no storage"

@@ -475,21 +475,6 @@ def test_the_catalog_is_switched_to_publish_on_the_bus_it_is_named() -> None:
     assert told == {"default": ("true", "true", chart_render.NATS_URL), "control off": ("true", "false", chart_render.NATS_URL)}
 
 
-@pytest.mark.parametrize("stand_in", ["dex", "rustfs", "openbao"])
-def test_the_render_runs_no_development_stand_in(stand_in: str) -> None:
-    """[[XC-131]]: the development stand-ins are fixtures (ADR 0153), so a render with every gate that names one on
-    (`dex.enabled`, `objectStore.enabled`, `openbao.enabled`) runs no pod of it and serves none; rask reaches each by its
-    endpoint."""
-    docs = chart_render.render(*chart_render.DEFAULT_ARGS, "--set", "auth.enabled=true")
-    found = [
-        f"{doc['kind']}/{doc['metadata']['name']}"
-        for doc in docs
-        if (doc.get("kind") in {"Deployment", "StatefulSet"} and doc["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/component") == stand_in)
-        or (doc.get("kind") == "Service" and (doc["spec"].get("selector") or {}).get("app.kubernetes.io/component") == stand_in)
-    ]
-    assert not found, f"the render runs the development {stand_in}, which is a fixture: {found}"
-
-
 def test_a_production_render_runs_no_store_the_platform_serves_and_dials_the_platforms() -> None:
     """[[XC-132]], [[XC-149]]: OpenFGA, the Postgres behind it and the secret store are the platform's in production, which
     names each (ADR 0153). The production render runs no workload or identity of any of

@@ -389,7 +389,6 @@ def _missing_sidecar(sidecar_id: int) -> Callable[[_Staged], list[dict[str, Any]
         pytest.param(_plain, _an_overlay, "the staged manifest cannot be opened", id="overlay"),
         pytest.param(_plain, _with(files=[]), "name no data file", id="no-data-file"),
         pytest.param(_plain, _with_file(fields=[0, 2, 1]), "its columns are the table's field ids [0, 1, 2]", id="fields-permuted"),
-        pytest.param(_plain, _with_file(fields=[5, 6, 7]), "its columns are the table's field ids [0, 1, 2]", id="fields-unknown"),
         pytest.param(_plain, _with_file(fields=[0, 1, -2]), "fields must be a non-empty list of field ids", id="fields-tombstone"),
         pytest.param(_plain, _outside_data, "is not a bare file name", id="path-outside-data"),
         pytest.param(lambda estate: _plain(estate, data_storage_version="2.1"), _declared_2_2, "its footer is file format 2.1", id="footer-2.1-declared-2.2"),

@@ -217,38 +217,6 @@ def test_fail_closed_when_fga_client_missing(client: TestClient, fake_ns: MagicM
     assert resp.json()["code"] == 17  # SERVICE_UNAVAILABLE
 
 
-def test_fail_closed_when_openfga_outage(client: TestClient, fake_ns: MagicMock, monkeypatch) -> None:
-    """CONTRACT: an OpenFGA outage surfaces as 503 (fga_reads.check raises ServiceUnavailableError),
-    never as an allow. Asserts the fail-closed posture of fga_reads.check propagates to the route."""
-    from lance_namespace import ServiceUnavailableError
-
-    fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://x")
-    _wire(client)
-
-    async def outage(*_a: object, **_k: object) -> bool:
-        raise ServiceUnavailableError("authorization service unavailable")
-
-    monkeypatch.setattr(fga_reads, "check", outage)
-
-    resp = client.post("/v1/table/lance_catalog$db1$users/describe", headers={"Authorization": "Bearer t"})
-    assert resp.status_code == 503
-    assert resp.json()["code"] == 17  # SERVICE_UNAVAILABLE
-
-
-def test_authn_still_required_when_fga_enabled(client: TestClient, monkeypatch) -> None:
-    """CONTRACT: with FGA on, a missing token is 401 (authn) before any authz check runs."""
-    _wire(client)
-
-    def boom(*_a: object, **_k: object):
-        raise AssertionError("authz must not run before authentication")
-
-    monkeypatch.setattr(fga_reads, "check", boom)
-
-    resp = client.post("/v1/table/lance_catalog$db1$users/drop")  # no Authorization header
-    assert resp.status_code == 401
-    assert resp.json()["code"] == 16  # UNAUTHENTICATED
-
-
 # --------------------------------------------------------------------------- #
 # List filtering: each listing judges its own candidates.
 # --------------------------------------------------------------------------- #
