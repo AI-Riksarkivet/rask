@@ -276,7 +276,7 @@ def _client(**changes: object) -> dict[str, object]:
             'bucket "client-exports" is declared by another client',
             id="another-clients-bucket",
         ),
-        pytest.param(_client(actions=["s3:*"]), (), "actions/0", id="an-action-outside-the-vocabulary"),
+        pytest.param(_client(actions=["s3:*"]), (), "s3:ListMultipartUploadParts", id="an-action-outside-the-vocabulary"),
         pytest.param(
             {"client": _CLIENT},
             ("--set", "objectStore.enabled=false", "--set", "objectStore.externalEndpoint=https://s3.example"),
