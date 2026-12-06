@@ -176,7 +176,9 @@ the bucket again is refused until its operator removes it or tags it as the root
 bucket and marks it with the bucket tag `rask.client=<id>`, which only the root may write, and refuses, before any policy,
 a client bucket that stands without its client's mark (a warehouse's the catalog made, measured: RustFS 1.0.3 answers
 CreateBucket on a standing bucket with success, so the run reads existence with HeadBucket); the catalog reserves every
-client bucket (`LANCE_RESERVED_BUCKETS`), so no warehouse is created over one later. Pinned against a real RustFS by
+client bucket (`LANCE_RESERVED_BUCKETS`), so no warehouse is created over one later. A client's exchange names any role ARN of
+20 characters or more, as rask's own does (`arn:aws:iam::000000000000:role/rask`): the store ignores it, and botocore
+refuses a shorter one before it sends anything. Pinned against a real RustFS by
 `tests/e2e-py/test_a_policy_the_store_refuses_fails_the_provisioning_hook.py`. The user rows in the table above are
 the admin API as measured; the hook calls only list and remove on users.
 
