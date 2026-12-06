@@ -654,11 +654,11 @@ def test_a_branch_nested_in_an_explain_query_is_refused_like_the_outer_one(estat
 
 
 @pytest.mark.parametrize(
-    ("door", "query"),
-    [("stats", "branch=work"), ("index/list", "branch=work"), ("index/id_idx/stats", "branch=work")],
+    ("door", "query", "body"),
+    [("stats", "branch=work", None), ("index/list", "", {"branch": "work"}), ("index/id_idx/stats", "branch=work", None)],
     ids=["table-stats", "index-list", "index-stats"],
 )
-def test_a_read_door_that_never_offered_a_branch_now_refuses_one(estate: Estate, door: str, query: str) -> None:
+def test_a_read_door_that_never_offered_a_branch_now_refuses_one(estate: Estate, door: str, query: str, body: dict[str, str] | None) -> None:
     """Three doors did not ACCEPT `branch` at all, which read as safe and was not.
 
     A route that declares no branch parameter still receives the request — it just ignores it — so a
@@ -681,7 +681,8 @@ def test_a_read_door_that_never_offered_a_branch_now_refuses_one(estate: Estate,
     name = f"readrefuse_{door.replace('/', '_')}"
     estate.create(name, _rowed(("a", "one"), ("b", "two")))
     estate.branch(name, "work")
-    response = requests.post(f"{CATALOG}/v1/table/{estate.table_id(name)}/{door}?{query}", headers=_auth(), timeout=60)
+    # `index/list` takes its ref in the spec's body and refuses any query parameter (ADR 0232).
+    response = requests.post(f"{CATALOG}/v1/table/{estate.table_id(name)}/{door}?{query}", json=body, headers=_auth(), timeout=60)
     assert response.status_code == 406, f"/{door} answered a branch-scoped read with {response.status_code} instead of 406: {response.text[:200]}"
 
 
