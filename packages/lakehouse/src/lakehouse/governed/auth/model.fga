@@ -143,9 +143,9 @@ type estate
         # `... from project` — so it would be a relation carried because the precedent has it. It is
         # also not free: a project object in the USER position is invisible to `revoke_object_tuples`,
         # which reads BY OBJECT, so deleting a project would strand `estate:X#project@project:Y` with
-        # no lifecycle answering for it. `test_no_new_object_as_user_shape_slips_past_revoke` refuses
-        # exactly that, and it refused this. Add the edge when a rule needs to traverse it, with the
-        # cleanup decided in the same change.
+        # no lifecycle answering for it. `test_a_dropped_object_is_named_by_no_tuple.py` refuses an
+        # object-as-user shape over a type it neither builds and drops nor names as never dropped. Add
+        # the edge when a rule needs to traverse it, with the cleanup decided in the same change.
         define admin: [user, role#assignee]
         # A machine identity is a RELATION on the top type, never a principal type — the ruling is
         # explicit, and `type user` carries no relations for the same reason.
@@ -807,8 +807,8 @@ type classification
         define can_grant_apply: curator or (apply and pass_grants)
         define can_revoke_grant: curator
         define pass_grants: [user, role#assignee] or curator
-        # `pass_grants` is itself grantable here because `_GRANTABLE_BASE` carries it, so it needs its
-        # own gate or the delegation option is handed out ungated. `curator` alone, never
+        # This gate is what makes `pass_grants` grantable at the access door, which hands out each rung a
+        # `can_grant_<rung>` gates. `curator` alone, never
         # `… and pass_grants`: a delegate who could mint further delegates turns a narrow, expiring
         # classification grant into a permanent tree nobody issued.
         define can_grant_pass_grants: curator

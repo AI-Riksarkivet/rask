@@ -79,9 +79,9 @@
 		rung('pass_grants', 'pass_grants — may re-grant what they hold'),
 		rung('manage_grants', 'manage_grants — may grant anything, reads nothing'),
 	];
-	// Per kind, the rungs the catalog's grant door takes: `_GRANTABLE_BASE` in the catalog's
-	// `access.py` intersected with the relations `model.fga` defines on the type (read 2026-11-23).
-	// A project defines only `describer`, `modifier` and `decider` of them, and its two data rungs
+	// Per kind, the rungs the catalog's grant door takes: each rung `model.fga` gives a
+	// `can_grant_<rung>` on the type, less a project's `admin` and `member`, which the members door
+	// serves (`access.py`'s `_grantable_relations`, read 2026-12-06). A project's two data rungs
 	// reach every warehouse of the project.
 	const ENTRIES: Record<GrantKind, readonly Entry[]> = {
 		table: [...LADDER, MAINTAINER, STEWARD, ...GRANT_AXIS],

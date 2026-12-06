@@ -6,10 +6,8 @@ exactly two things in the estate could write them: ``seed_project_admin`` at cre
 ``POST /management/v1/access/tuples`` — the raw tuple editor, which is estate-admin gated. So the person who
 created a project, and holds ``admin`` on it, could not invite a single colleague into it.
 
-The per-object grant surface could not substitute, and the reason is precise: ``_GRANTABLE_BASE`` in
-``access.py`` is the DATA rungs, and ``type project`` defines none of them, so the grantable set on a
-``project:`` object is empty and the endpoint would reject any relation a caller named. That is
-correct as a guard and wrong as the only path.
+The per-object grant surface does not substitute: ``access.py`` hands out the data-plane rungs a ``can_grant_<rung>``
+gates, and leaves the project's ``admin`` and ``member`` to this door (``access._MEMBERS_DOOR_RUNGS``).
 
 Deliberately NOT a generalization of ``access.py``. That surface is keyed on the data-plane rungs and
 should stay that way; this one writes ``admin``/``member`` on exactly one project object.

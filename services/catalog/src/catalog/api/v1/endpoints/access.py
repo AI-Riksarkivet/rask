@@ -27,7 +27,7 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache
-from typing import Literal
+from typing import Final, Literal
 
 from fastapi import APIRouter, Depends, Request
 from lance_namespace import InvalidInputError, NamespaceNotFoundError, ServiceUnavailableError, TableNotFoundError, UnauthenticatedError
@@ -84,39 +84,9 @@ project_router = APIRouter(prefix="/management/v1/projects", tags=["access"])
 classification_router = APIRouter(prefix="/management/v1/classification", tags=["access"])
 
 
-# The base rungs an admin may directly assign. The model defines each as directly assignable
-# (lakehouse/governed/auth/model.fga) — a real user/userset grant, unlike the derived ``can_*`` actions or the
-# structural ``parent``/``child`` edges, none of which may be hand-granted. Intersected with the model below so a
-# renamed rung drops out (and test_fga_model_contract would catch the drift).
-#
-# ``manage_grants`` and ``pass_grants`` are here because grant power is now its own axis rather than a
-# side-effect of ``owner``: leaving them out would define the delegation the model describes and provide
-# no way to confer it. They are not more dangerous than ``owner`` — both are reachable only through
-# ``can_grant_manage_grants`` / ``can_grant_pass_grants``, which are ``manage_grants``-only, so a
-# grant-option delegate can neither mint further delegates nor promote themselves.
-#: The rungs this surface may hand out: every one the model gives a `can_grant_<rung>`, other than the tenancy rungs
-#: the members door serves. A service's own identity is granted here like a person's ([[LH-563]]): `maintainer` for a
-#: bring-your-own compaction job, `decider` on a project or a warehouse for a service asking the decision door there.
-#: `tagger` and the warehouse's `maintenance` have no grant action in the model, so this surface hands out neither.
-#:
-#: IT MUST COVER EVERY `can_grant_<rung>` THE MODEL DECLARES, and did not — `classifier` shipped with
-#: its grant action and the argument for it written into `model.fga`, while this hand-kept tuple
-#: refused the rung 400 at the only door that could delegate it. `grant_authority.grant_actions` reads the
-#: model and this does not, so the two drifted in silence.
-#: `services/catalog/tests/test_a_grantable_rung_has_a_door.py` compares them now.
-_GRANTABLE_BASE: tuple[str, ...] = (
-    "owner",
-    "modifier",
-    "writer",
-    "reader",
-    "describer",
-    "maintainer",
-    "manage_grants",
-    "pass_grants",
-    "classifier",
-    "apply",
-    "decider",
-)
+#: The rungs delegated at the members door (`members.py`), the tenancy door, rather than here: this surface is keyed on
+#: the data-plane rungs.
+_MEMBERS_DOOR_RUNGS: Final[frozendict[str, frozenset[str]]] = frozendict({"project": frozenset({"admin", "member"})})
 
 
 async def _target(resolver: Resolver, fga_type: str, segments: list[str]) -> tuple[str, str | None]:
@@ -138,11 +108,21 @@ async def _target(resolver: Resolver, fga_type: str, segments: list[str]) -> tup
 
 @lru_cache
 def _grantable_relations(fga_type: str) -> tuple[str, ...]:
-    """The base rungs grantable on ``fga_type`` — ``_GRANTABLE_BASE`` restricted to what the model defines."""
+    """The rungs this surface hands out on ``fga_type``: each one the compiled model gives a ``can_grant_<rung>`` there,
+    other than the tenancy rungs the members door serves.
+
+    A ``can_grant_<rung>`` is the model's promise that someone other than an estate admin may delegate the rung, and
+    this door keeps it, so the set is read off the model the grant gate checks (``grant_authority.grant_actions``) and
+    cannot drift from it. A service's own identity is granted here like a person's ([[LH-563]]): ``maintainer`` for a
+    bring-your-own compaction job, ``decider`` on a project or a warehouse for a service asking the decision door there.
+    The derived ``can_*`` actions and the structural ``parent``/``child`` edges carry no grant action, so none is ever
+    hand-granted.
+    """
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] == fga_type:
             defined = td.get("relations") or {}
-            return tuple(r for r in _GRANTABLE_BASE if r in defined)
+            gated = {action.removeprefix("can_grant_") for action in grant_authority.grant_actions(fga_type)}
+            return tuple(r for r in defined if r in gated and r not in _MEMBERS_DOOR_RUNGS.get(fga_type, frozenset()))
     return ()
 
 

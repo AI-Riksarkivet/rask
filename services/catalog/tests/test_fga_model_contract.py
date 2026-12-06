@@ -301,22 +301,14 @@ def test_grant_routes_are_intercepted_before_the_resolver(monkeypatch: pytest.Mo
     dropped. It now pins the interception itself, which is the thing that must not regress.
 
     ``authorize`` returns inside the ``GRANT_SUFFIXES`` branch before ``action_relation`` is ever
-    consulted. Three things are asserted here: the suffixes are declared intercepted, every rung the grant API accepts
-    has a ``can_grant_*`` gate to be checked against, and every type a revoke route serves defines the relation the
-    revoke gate checks on it. A rung without a grant gate is refused by ``authorize_grant``, so it cannot silently
-    open; it would simply make the rung ungrantable. A type without the revoke gate's relation fails the other way:
-    OpenFGA answers a check on a relation the type does not define with a 400, which fails closed to a 503 for every
-    revoke there, the curator's included."""
-    from catalog.api.authz.grant_authority import grant_actions
+    consulted. Three things are asserted here: the suffixes are declared intercepted, every type a grant route serves
+    admits some rung, and every type a revoke route serves defines the relation the revoke gate checks on it. A type
+    without the revoke gate's relation fails closed: OpenFGA answers a check on a relation the type does not define
+    with a 400, which is a 503 for every revoke there, the curator's included."""
     from catalog.api.authz.rungs import GRANT_SUFFIXES
     from catalog.api.v1.endpoints.access import _grantable_relations
 
     assert frozenset({"access/grant", "access/revoke"}) == GRANT_SUFFIXES
-    # WHAT THE DOOR ADMITS, on the TYPES THE DOOR SERVES — and neither half is a hand-kept list any
-    # more. They stopped agreeing when `_GRANTABLE_BASE` grew type-specific rungs ([[LH-055]]:
-    # `classifier` on the data types, `apply` on `classification` alone), so iterating the base tuple
-    # against three named types began asking `warehouse` about a rung only `classification` defines.
-    #
     # The SUBJECTS come from the routes that exist, because a rung is only grantable if something
     # serves it: `estate` declares `owner` and has no grant route, so demanding
     # `can_grant_owner` there would be a gate on an unreachable door. A new `<type>_router` carrying
@@ -324,11 +316,7 @@ def test_grant_routes_are_intercepted_before_the_resolver(monkeypatch: pytest.Mo
     served = _types_served_by("access/grant")
     assert served == {"table", "namespace", "warehouse", "project", "classification"}, f"the grant doors changed: {sorted(served)}"
     for fga_type in sorted(served):
-        grantable = _grantable_relations(fga_type)
-        assert grantable, f"{fga_type} has a grant route and no grantable rung — the door admits nothing"
-        actions = grant_actions(fga_type)
-        for rung in grantable:
-            assert f"can_grant_{rung}" in actions, f"{fga_type}: {rung} is grantable with no can_grant_{rung} gate"
+        assert _grantable_relations(fga_type), f"{fga_type} has a grant route and no grantable rung — the door admits nothing"
 
     # THE REVOKE HALF IS DRIVEN, not restated: the gate asks one revoke permission on every type it serves, so the
     # relation is read off the gate itself, for every rung the door admits. A grant door with no revoke door beside it
@@ -349,79 +337,3 @@ def test_grant_routes_are_intercepted_before_the_resolver(monkeypatch: pytest.Mo
     model = _model_relations()
     undefined = sorted(f"{t}#{r}" for t, r in checked if r not in model[t])
     assert not undefined, f"the revoke gate checks {undefined}, which the model does not define: OpenFGA refuses each, and every revoke there answers 503"
-
-
-# --------------------------------------------------------------------------- #
-# diff2 F10 item 9 — every shape where a governed OBJECT is the user on another object
-# --------------------------------------------------------------------------- #
-
-#: Shapes that place a governed object in the USER position, and how each one gets cleaned up when
-#: that object is dropped. `revoke_object_tuples` reads tuples BY OBJECT, so a tuple whose *user* is
-#: the dropped object is invisible to it — it reconstructs exactly ONE such tuple, the inverse
-#: `child` edge, from the `parent` relation it just read.
-#:
-#: value = why this shape does not leave a dangling tuple on drop.
-_OBJECT_AS_USER_SHAPES: dict[tuple[str, str, str], str] = {
-    # The parent/child pairs: `revoke_object_tuples` rebuilds `<obj> child <parent>` from the
-    # `parent` tuple, which is the one case it explicitly handles.
-    ("namespace", "child", "namespace"): "inverse child edge, reconstructed on revoke",
-    ("namespace", "child", "table"): "inverse child edge, reconstructed on revoke",
-    ("namespace", "child", "materialized_view"): "inverse child edge, reconstructed on revoke",
-    ("warehouse", "child", "namespace"): "inverse child edge, reconstructed on revoke",
-    # The forward `parent` edges live ON the dropped object, so a read-by-object sees them.
-    ("namespace", "parent", "namespace"): "tuple's object IS the dropped object",
-    ("namespace", "parent", "warehouse"): "tuple's object IS the dropped object",
-    ("table", "parent", "namespace"): "tuple's object IS the dropped object",
-    ("materialized_view", "parent", "namespace"): "tuple's object IS the dropped object",
-    # A tag's parent edge ([[LH-055]]). Same shape as the rows above — dropping a TAG reads by object
-    # and finds it — and the estate side cannot dangle for a second reason: there is exactly one
-    # `estate:` object, seeded at bootstrap, and no door deletes it.
-    ("classification", "parent", "estate"): "tuple's object IS the dropped object; the estate is never dropped",
-    # A project's admin revision ([[LH-434]]): `revision` has no relations and no door makes or drops one, and the
-    # project's delete removes the tuple with every other tuple on the project.
-    ("project", "admin_revision", "revision"): "revision is a bookkeeping subject, not a droppable object",
-    ("namespace", "managed_access", "role"): "role is a subject type, not a droppable object",
-    ("warehouse", "managed_access", "role"): "role is a subject type, not a droppable object",
-    # A project cannot be deleted while a warehouse claims it — `projects.py`'s emptiness refusal
-    # 409s naming every held warehouse, and a warehouse's own delete revokes this edge with it.
-    ("warehouse", "project", "project"): "unreachable: project delete refuses while warehouses exist",
-    # A project's delete ends each of its roles, every tuple on and naming the role with it, this edge included
-    # ([[LH-557]]); a role the raw tuple editor scoped stays pointing at its gone project, which the grant door
-    # reads to refuse it everywhere rather than as estate-wide.
-    ("role", "project", "project"): "project delete ends its roles",
-}
-
-
-def test_no_new_object_as_user_shape_slips_past_revoke() -> None:
-    """A new model shape that puts an object in the USER position must force a revoke review.
-
-    `revoke_object_tuples` deletes every tuple whose OBJECT is the dropped object, plus the single
-    inverse `child` edge it can reconstruct. Any OTHER shape where the dropped object appears as the
-    *user* survives the drop — a dangling grant or edge pointing at something that no longer exists,
-    which is the stale-tuple privilege-bleed class the revoke exists to prevent.
-
-    The model cannot express "clean this up on delete", so this test is the tripwire: adding such a
-    shape fails HERE, at the point of the model edit, with the reason it must be triaged. Extending
-    the dict is a fine resolution — but only after deciding, and recording, which of the four
-    categories the new shape falls into.
-    """
-    model = fga_model.load_model()
-    governed = {td["type"] for td in model["type_definitions"]} - {"user"}
-    found: set[tuple[str, str, str]] = set()
-    for td in model["type_definitions"]:
-        for relation, info in ((td.get("metadata") or {}).get("relations") or {}).items():
-            for direct in info.get("directly_related_user_types") or []:
-                # `relation`-qualified (`role#assignee`) and wildcard entries are usersets/public
-                # grants, not an object standing in the user position.
-                if direct.get("type") in governed and not direct.get("relation") and not direct.get("wildcard"):
-                    found.add((td["type"], relation, str(direct["type"])))
-
-    unreviewed = found - set(_OBJECT_AS_USER_SHAPES)
-    assert not unreviewed, (
-        f"new object-as-user shape(s) {sorted(unreviewed)} — a dropped object in the USER position is "
-        "invisible to revoke_object_tuples (it reads BY OBJECT). Decide how each is cleaned up, then "
-        "add it to _OBJECT_AS_USER_SHAPES with that reason."
-    )
-    # And the reverse: a shape removed from the model must not linger here pretending to be reviewed.
-    stale = set(_OBJECT_AS_USER_SHAPES) - found
-    assert not stale, f"_OBJECT_AS_USER_SHAPES lists {sorted(stale)}, which the model no longer defines"
