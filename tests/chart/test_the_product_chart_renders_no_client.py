@@ -71,14 +71,14 @@ def _strings(value: Any, path: str) -> Iterator[tuple[str, str]]:
         yield path, value
 
 
-@pytest.mark.parametrize("client", list(_CLIENTS))
 @pytest.mark.parametrize("overlay", list(_OVERLAYS))
-def test_nothing_the_product_chart_renders_names_a_client(overlay: str, client: str) -> None:
+def test_nothing_the_product_chart_renders_names_a_client(overlay: str) -> None:
     docs = render(*_OVERLAYS[overlay])
     named = sorted(
-        f"{doc.get('kind')}/{doc.get('metadata', {}).get('name')} {path}: {value[:120]!r}"
+        f"{client}: {doc.get('kind')}/{doc.get('metadata', {}).get('name')} {path}: {value[:120]!r}"
         for doc in docs
         for path, value in _strings(doc, "")
-        if _CLIENTS[client].search(value)
+        for client, names_it in _CLIENTS.items()
+        if names_it.search(value)
     )
-    assert not named, f"the product chart renders {client}'s object, scope, identity or secret:\n" + "\n".join(named)
+    assert named == [], "the product chart renders a client's object, scope, identity or secret:\n" + "\n".join(named)

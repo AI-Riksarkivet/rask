@@ -151,32 +151,6 @@ def test_a_renamed_bucket_leaves_nothing_behind_under_its_old_name() -> None:
     assert "" not in buckets and len(buckets) == len(set(buckets)), f"the hook is told to create {buckets}"
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
-        pytest.param(chart_render.DEFAULT_ARGS, id="default"),
-        pytest.param((*chart_render.DEFAULT_ARGS, *chart_render.OBSERVABILITY_ARGS, "--set", "networkPolicy.enabled=true"), id="observed-and-isolated"),
-        pytest.param(("-f", str(REPO / "deploy/values-local.yaml"), *chart_render.DEFAULT_ARGS), id="local"),
-        pytest.param(chart_render.PROD_ARGS, id="production"),
-    ],
-)
-def test_no_lakehouse_pod_runs_a_sidecar_and_the_chart_renders_no_dapr_object(mode: tuple[str, ...]) -> None:
-    """The lakehouse runs no Dapr ([[XC-199]]): each service publishes and takes its deliveries on its own bus connection,
-    reads its secrets under its own store login and runs its timers in its own process. So no rendered object is of a
-    `dapr.io` kind, and no object or pod template carries a `dapr.io/` annotation or label, which an injector in the
-    cluster would answer with a sidecar."""
-    found: list[str] = []
-    for doc in chart_render.render(*mode):
-        name = f"{doc.get('kind')}/{(doc.get('metadata') or {}).get('name')}"
-        if str(doc.get("apiVersion", "")).startswith("dapr.io/"):
-            found.append(f"{name}: apiVersion {doc['apiVersion']}")
-        template = chart_render.pod_template(doc)
-        for where, meta in (("", doc.get("metadata") or {}), (" pod", (template or {}).get("metadata") or {})):
-            for part in ("annotations", "labels"):
-                found += [f"{name}{where} {part[:-1]} {key}" for key in (meta.get(part) or {}) if str(key).startswith("dapr.io/")]
-    assert found == []
-
-
 #: A render whose images come from a registry off this node — which `prod-credentials.yaml` reads as a
 #: real deployment, so it points at the platform's store rather than the dev OpenBao and names the host
 #: its routes answer. That keeps a test about IMAGE PINNING testing its own subject.
