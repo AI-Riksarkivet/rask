@@ -3,7 +3,9 @@
 from collections.abc import Iterator, Mapping
 from typing import Annotated
 
-from fastapi import Query, Request
+from fastapi import Query, Request, params
+from fastapi.dependencies.utils import get_flat_params
+from fastapi.routing import APIRoute
 from lance_namespace import InvalidInputError
 
 from catalog.api.authz.rungs import BATCH_PATHS, CREATE_ON_PARENT_SUFFIXES, MOST_TABLES_IN_A_BATCH, WAREHOUSE_NAME_SUFFIXES, resource_for, route_suffix
@@ -97,6 +99,7 @@ async def require_request_names(request: Request, delimiter: DelimiterQuery = No
     - ``delimiter``, how the caller split its identifier. A request naming none uses ``$``
       (``lance_docs/ns_catalog/spec.yaml:2314-2318``), the one the catalog splits on (``CATALOG_DELIMITER``), so a
       request naming another is refused rather than split wrongly;
+    - every query parameter, which the door must define (:func:`_require_query_parameters_the_door_defines`);
     - every identifier a door is asked to give an object, which must be made of names (``identifiers.require_names``):
       the path id of a door that makes a table, namespace or view, a rename's destination and a batch's ids, of which
       one request names a bounded number. Any other
@@ -105,7 +108,7 @@ async def require_request_names(request: Request, delimiter: DelimiterQuery = No
     Router-level, never per route: a per-route check is the one the next route added forgets.
 
     Raises:
-        InvalidInputError: ``delimiter`` is not ``$``, an identifier names nothing or holds a segment that is not a name,
+        InvalidInputError: ``delimiter`` is not ``$``, a query parameter is one the door does not define, an identifier names nothing or holds a segment that is not a name,
             or a batch names more tables than :data:`MOST_TABLES_IN_A_BATCH`.
     """
     if delimiter is not None and delimiter != CATALOG_DELIMITER:
@@ -113,11 +116,32 @@ async def require_request_names(request: Request, delimiter: DelimiterQuery = No
             f"this catalog splits identifiers with {CATALOG_DELIMITER!r}, not {delimiter!r}. "
             f"Send the identifier separated by {CATALOG_DELIMITER!r}, or omit `delimiter`."
         )
+    _require_query_parameters_the_door_defines(request)
     for segments in await _identifiers_given(request):
         if not segments:
             raise InvalidInputError("an object is given a name: an empty identifier names the root namespace, which no door makes")
         require_names(segments)
     _require_a_name_inside_a_warehouse(request)
+
+
+def _require_query_parameters_the_door_defines(request: Request) -> None:
+    """Refuse a query parameter the route does not declare (ADR 0232).
+
+    A parameter no door reads is dropped unread by the framework, so a version pin or a page size sent in the query of a
+    door that takes it in the body would be answered 200 for the latest version or the whole listing. The spec's
+    operations name their query parameters (``lance_docs/ns_catalog/spec.yaml``), and a rask door's are the ones its
+    route declares.
+
+    Raises:
+        InvalidInputError: The request carries a query parameter the route does not declare.
+    """
+    route = request.scope.get("route")
+    if not isinstance(route, APIRoute):
+        return
+    defined = {field.alias for field in get_flat_params(route.dependant) if isinstance(field.field_info, params.Query)} | {"delimiter"}
+    if undefined := sorted(set(request.query_params) - defined):
+        takes = f"it takes {', '.join(sorted(defined))}" if defined else "it takes none"
+        raise InvalidInputError(f"this door defines no query parameter {', '.join(map(repr, undefined))}: {takes}, and anything else rides the body")
 
 
 def _require_a_name_inside_a_warehouse(request: Request) -> None:

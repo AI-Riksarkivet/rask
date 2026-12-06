@@ -203,18 +203,3 @@ def test_a_table_door_refuses_a_body_contradicting_its_path(
     assert resp.status_code == 400, resp.text
     if backend is not None:
         getattr(fake_ns, backend).assert_not_called()
-
-
-# --- the query aliases must keep working, or this "fix" is a break ---------------------------------
-
-
-@pytest.mark.parametrize(
-    ("path", "query", "attr", "value"),
-    [
-        ("/v1/table/lance_catalog$db$t/index/list", {"limit": 2}, "limit", 2),
-    ],
-)
-def test_the_query_alias_still_works(client: TestClient, fake_ns: MagicMock, path: str, query: dict[str, Any], attr: str, value: Any) -> None:
-    fake_ns.list_table_indices.return_value = ListTableIndicesResponse(indexes=[])
-    assert client.post(path, params=query).status_code == 200
-    assert getattr(_sent(fake_ns.list_table_indices), attr) == value

@@ -3700,25 +3700,20 @@ export interface paths {
          * @description Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally
          *     pinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).
          *
-         *     TWO DOORS, ONE MEANING. The Lance Namespace spec puts ``with_table_uri`` / ``load_detailed_metadata`` /
-         *     ``check_declared`` in the QUERY and ``version`` / ``tag`` / ``vend_credentials`` in a
-         *     ``DescribeTableRequest`` BODY (``lance_docs/ns_catalog/catalog/rest/index.md`` §DescribeTable; the generated client's
-         *     ``_describe_table_serialize`` sends exactly that split). This route once bound all six as bare scalars,
-         *     so FastAPI made them all query params and the body was dropped unread — a spec-conformant client
-         *     (a stock client calling ``describe_table(DescribeTableRequest(id=...))`` and merging
-         *     ``storage_options``) got a location and NO credentials, and any version pin silently read latest.
-         *     Both forms are now accepted: **a field present in the body wins**, because the body is the spec's form
-         *     and the query is rask's own older shorthand that existing callers and its tests speak. Presence is decided by
-         *     the JSON keys actually sent, not by the model's defaults. The body is OPTIONAL here (the spec marks it
-         *     required) so those existing query-only callers keep working — a superset, not a deviation in meaning.
+         *     The spec puts ``with_table_uri`` / ``load_detailed_metadata`` / ``check_declared`` in the query and ``version`` /
+         *     ``tag`` / ``vend_credentials`` in a ``DescribeTableRequest`` body (``lance_docs/ns_catalog/spec.yaml``; the generated
+         *     client's ``_describe_table_serialize`` sends that split), and each is read where the spec puts it: the router refuses
+         *     a query parameter this door does not define (ADR 0232). A body field also named in the query wins, by the JSON keys
+         *     actually sent, not the model's defaults. The body is optional here (the spec marks it required), so a caller
+         *     wanting the defaults sends none.
          *
-         *     ``tag`` is resolved to its version HERE via the dataplane's tag store, from either door: the native
+         *     ``tag`` is resolved to its version HERE via the dataplane's tag store: the native
          *     backend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 — a nonexistent
          *     tag described the LATEST version with no error), so forwarding it would lie; the catalog resolves
          *     (404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag
          *     on a branch is refused as ``branch`` is: its version lives in that branch's history.
          *
-         *     ``branch``, in the body or the query, is REFUSED unless it names main — see the site below. ``identity`` and ``context``
+         *     ``branch`` is REFUSED unless it names main — see the site below. ``identity`` and ``context``
          *     are ignored: the caller is the verified bearer token, not a field of the request body.
          *
          *     CREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets
@@ -3838,11 +3833,9 @@ export interface paths {
          * List Table Indices
          * @description List the indices defined on a table (paged) — wraps the native ``list_table_indices`` op.
          *
-         *     ``branch`` is DECLARED here only so it can be refused. The route did not accept it at all, which
-         *     read as safe and was not: a caller who asked for a branch's indices got 200 and MAIN's list.
-         *     Verified live 2026-08-31 against a table whose branch carried a BTREE on `id` that main did not —
-         *     this door reported an empty list for the branch, for main, and for a branch never created. Being
-         *     told "no indices" about the wrong dataset is a worse answer than an error, because it is actionable.
+         *     The page, the pin and the ref ride the spec's body, and the router refuses them in the query (ADR 0232). A
+         *     ``branch`` is refused: the native op answers from main whatever ref it is given, so honouring one would return
+         *     main's list labelled as the branch's (measured live 2026-08-31 on a table whose branch carried a BTREE main did not).
          */
         post: operations["list_table_indices_v1_table__id__index_list_post"];
         delete?: never;
@@ -20239,11 +20232,6 @@ export interface operations {
                 with_table_uri?: boolean | null;
                 load_detailed_metadata?: boolean | null;
                 check_declared?: boolean | null;
-                version?: number | null;
-                tag?: string | null;
-                /** @description The ref to describe. Omit for main. */
-                branch?: string | null;
-                vend_credentials?: boolean | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
             };
@@ -20758,13 +20746,8 @@ export interface operations {
     list_table_indices_v1_table__id__index_list_post: {
         parameters: {
             query?: {
-                page_token?: string | null;
-                /** @description REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref. */
-                branch?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
-                limit?: number | null;
             };
             header?: never;
             path: {

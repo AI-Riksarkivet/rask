@@ -101,13 +101,25 @@ def test_a_body_flag_is_honoured(
     assert _sent(fake_ns).with_table_uri is with_table_uri
 
 
-def test_the_query_form_still_works(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor) -> None:
-    # rask's own callers (lakehouse's catalog.remote.ts, the e2e suites) send query params and no body.
-    resp = client.post("/v1/table/lance_catalog$db$t/describe?vend_credentials=true&version=3&with_table_uri=true")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["storage_options"] == _VENDED_OPTIONS
-    sent = _sent(fake_ns)
-    assert (sent.version, sent.with_table_uri) == (3, True)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/table/lance_catalog$db$t/describe?version=3",
+        "/v1/table/lance_catalog$db$t/describe?vend_credentials=true",
+        "/v1/table/lance_catalog$db$t/describe?tag=stable",
+        "/v1/table/lance_catalog$db$t/describe?branch=work",
+        "/v1/table/lance_catalog$db$t/index/list?limit=2",
+        "/v1/table/lance_catalog$db$t/index/list?page_token=abc",
+    ],
+)
+def test_a_query_parameter_the_door_does_not_define_is_refused(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor, path: str) -> None:
+    """The spec gives ``describe`` three query parameters and ``index/list`` none; a pin or a page size rides the body.
+    One sent in the query is refused by name, where dropping it unread would answer for the latest version or the whole listing."""
+    resp = client.post(path)
+
+    name = path.partition("?")[2].partition("=")[0]
+    assert (resp.status_code, resp.json()["code"], name in resp.json()["detail"]) == (400, 13, True), resp.text
+    assert (fake_ns.describe_table.called, fake_ns.list_table_indices.called, vendor.calls) == (False, False, [])
 
 
 def test_an_absent_body_field_does_not_clobber_its_query_value(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor) -> None:
@@ -119,15 +131,8 @@ def test_an_absent_body_field_does_not_clobber_its_query_value(client: TestClien
     assert (sent.version, sent.with_table_uri) == (2, True)
 
 
-def test_the_body_wins_where_both_are_sent(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor) -> None:
-    resp = client.post("/v1/table/lance_catalog$db$t/describe?version=9&vend_credentials=false", json={"version": 4, "vend_credentials": True})
-    assert resp.status_code == 200, resp.text
-    assert _sent(fake_ns).version == 4
-    assert resp.json()["storage_options"] == _VENDED_OPTIONS
-
-
-def test_a_body_tag_and_a_query_version_still_conflict(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor) -> None:
-    resp = client.post("/v1/table/lance_catalog$db$t/describe?version=2", json={"tag": "stable"})
+def test_a_tag_and_a_version_together_are_refused(client: TestClient, fake_ns: MagicMock, vendor: RecordingVendor) -> None:
+    resp = client.post("/v1/table/lance_catalog$db$t/describe", json={"tag": "stable", "version": 2})
     assert resp.status_code == 400, resp.text
 
 

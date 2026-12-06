@@ -31062,7 +31062,7 @@
     },
     "/v1/table/{id}/describe": {
       "post": {
-        "description": "Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally\npinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).\n\nTWO DOORS, ONE MEANING. The Lance Namespace spec puts ``with_table_uri`` / ``load_detailed_metadata`` /\n``check_declared`` in the QUERY and ``version`` / ``tag`` / ``vend_credentials`` in a\n``DescribeTableRequest`` BODY (``lance_docs/ns_catalog/catalog/rest/index.md`` \u00a7DescribeTable; the generated client's\n``_describe_table_serialize`` sends exactly that split). This route once bound all six as bare scalars,\nso FastAPI made them all query params and the body was dropped unread \u2014 a spec-conformant client\n(a stock client calling ``describe_table(DescribeTableRequest(id=...))`` and merging\n``storage_options``) got a location and NO credentials, and any version pin silently read latest.\nBoth forms are now accepted: **a field present in the body wins**, because the body is the spec's form\nand the query is rask's own older shorthand that existing callers and its tests speak. Presence is decided by\nthe JSON keys actually sent, not by the model's defaults. The body is OPTIONAL here (the spec marks it\nrequired) so those existing query-only callers keep working \u2014 a superset, not a deviation in meaning.\n\n``tag`` is resolved to its version HERE via the dataplane's tag store, from either door: the native\nbackend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 \u2014 a nonexistent\ntag described the LATEST version with no error), so forwarding it would lie; the catalog resolves\n(404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag\non a branch is refused as ``branch`` is: its version lives in that branch's history.\n\n``branch``, in the body or the query, is REFUSED unless it names main \u2014 see the site below. ``identity`` and ``context``\nare ignored: the caller is the verified bearer token, not a field of the request body.\n\nCREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets\nthe server decide (``lance_docs/ns_catalog/spec.yaml`` \u00a7 DescribeTableRequest), and a stock client opening\nthrough the namespace that gets none signs with whatever its environment holds. The tier is the highest FGA\ngrants the caller (:func:`_vend_on_spec_door`, ADR 0156 C3): the router admitted a metadata reader, and a\nwrite credential is decided by the write judge like every write.",
+        "description": "Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally\npinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).\n\nThe spec puts ``with_table_uri`` / ``load_detailed_metadata`` / ``check_declared`` in the query and ``version`` /\n``tag`` / ``vend_credentials`` in a ``DescribeTableRequest`` body (``lance_docs/ns_catalog/spec.yaml``; the generated\nclient's ``_describe_table_serialize`` sends that split), and each is read where the spec puts it: the router refuses\na query parameter this door does not define (ADR 0232). A body field also named in the query wins, by the JSON keys\nactually sent, not the model's defaults. The body is optional here (the spec marks it required), so a caller\nwanting the defaults sends none.\n\n``tag`` is resolved to its version HERE via the dataplane's tag store: the native\nbackend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 \u2014 a nonexistent\ntag described the LATEST version with no error), so forwarding it would lie; the catalog resolves\n(404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag\non a branch is refused as ``branch`` is: its version lives in that branch's history.\n\n``branch`` is REFUSED unless it names main \u2014 see the site below. ``identity`` and ``context``\nare ignored: the caller is the verified bearer token, not a field of the request body.\n\nCREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets\nthe server decide (``lance_docs/ns_catalog/spec.yaml`` \u00a7 DescribeTableRequest), and a stock client opening\nthrough the namespace that gets none signs with whatever its environment holds. The tier is the highest FGA\ngrants the caller (:func:`_vend_on_spec_door`, ADR 0156 C3): the router admitted a metadata reader, and a\nwrite credential is decided by the write judge like every write.",
         "operationId": "describe_table_v1_table__id__describe_post",
         "parameters": [
           {
@@ -31120,72 +31120,6 @@
                 }
               ],
               "title": "Check Declared"
-            }
-          },
-          {
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Version"
-            }
-          },
-          {
-            "in": "query",
-            "name": "tag",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Tag"
-            }
-          },
-          {
-            "description": "The ref to describe. Omit for main.",
-            "in": "query",
-            "name": "branch",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The ref to describe. Omit for main.",
-              "title": "Branch"
-            }
-          },
-          {
-            "in": "query",
-            "name": "vend_credentials",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Vend Credentials"
             }
           },
           {
@@ -31976,7 +31910,7 @@
     },
     "/v1/table/{id}/index/list": {
       "post": {
-        "description": "List the indices defined on a table (paged) \u2014 wraps the native ``list_table_indices`` op.\n\n``branch`` is DECLARED here only so it can be refused. The route did not accept it at all, which\nread as safe and was not: a caller who asked for a branch's indices got 200 and MAIN's list.\nVerified live 2026-08-31 against a table whose branch carried a BTREE on `id` that main did not \u2014\nthis door reported an empty list for the branch, for main, and for a branch never created. Being\ntold \"no indices\" about the wrong dataset is a worse answer than an error, because it is actionable.",
+        "description": "List the indices defined on a table (paged) \u2014 wraps the native ``list_table_indices`` op.\n\nThe page, the pin and the ref ride the spec's body, and the router refuses them in the query (ADR 0232). A\n``branch`` is refused: the native op answers from main whatever ref it is given, so honouring one would return\nmain's list labelled as the branch's (measured live 2026-08-31 on a table whose branch carried a BTREE main did not).",
         "operationId": "list_table_indices_v1_table__id__index_list_post",
         "parameters": [
           {
@@ -31986,40 +31920,6 @@
             "schema": {
               "title": "Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "page_token",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Page Token"
-            }
-          },
-          {
-            "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-            "in": "query",
-            "name": "branch",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref.",
-              "title": "Branch"
             }
           },
           {
@@ -32038,25 +31938,6 @@
               ],
               "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
               "title": "Delimiter"
-            }
-          },
-          {
-            "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
-              "title": "Limit"
             }
           }
         ],

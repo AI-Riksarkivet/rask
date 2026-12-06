@@ -124,7 +124,7 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
             # The spec door mints through its own call of the vendor, so its credential is held to the same scope. It
             # vends the caller's highest tier, which deletes nothing.
             deletes = False
-            vended = two_store_catalog.post(f"/v1/table/{sibling}/describe", params={"vend_credentials": "true"})
+            vended = two_store_catalog.post(f"/v1/table/{sibling}/describe", json={"vend_credentials": True})
             assert vended.status_code == 200, vended.text
             assert "aws_session_token" in (vended.json().get("storage_options") or {}), vended.text
         else:

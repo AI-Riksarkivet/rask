@@ -599,33 +599,24 @@ async def describe_table(
     with_table_uri: bool | None = None,
     load_detailed_metadata: bool | None = None,
     check_declared: bool | None = None,
-    version: int | None = None,
-    tag: str | None = None,
-    branch: Annotated[str | None, Query(description="The ref to describe. Omit for main.")] = None,
-    vend_credentials: bool | None = None,
 ) -> DescribeTableResponse:
     """Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally
     pinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).
 
-    TWO DOORS, ONE MEANING. The Lance Namespace spec puts ``with_table_uri`` / ``load_detailed_metadata`` /
-    ``check_declared`` in the QUERY and ``version`` / ``tag`` / ``vend_credentials`` in a
-    ``DescribeTableRequest`` BODY (``lance_docs/ns_catalog/catalog/rest/index.md`` §DescribeTable; the generated client's
-    ``_describe_table_serialize`` sends exactly that split). This route once bound all six as bare scalars,
-    so FastAPI made them all query params and the body was dropped unread — a spec-conformant client
-    (a stock client calling ``describe_table(DescribeTableRequest(id=...))`` and merging
-    ``storage_options``) got a location and NO credentials, and any version pin silently read latest.
-    Both forms are now accepted: **a field present in the body wins**, because the body is the spec's form
-    and the query is rask's own older shorthand that existing callers and its tests speak. Presence is decided by
-    the JSON keys actually sent, not by the model's defaults. The body is OPTIONAL here (the spec marks it
-    required) so those existing query-only callers keep working — a superset, not a deviation in meaning.
+    The spec puts ``with_table_uri`` / ``load_detailed_metadata`` / ``check_declared`` in the query and ``version`` /
+    ``tag`` / ``vend_credentials`` in a ``DescribeTableRequest`` body (``lance_docs/ns_catalog/spec.yaml``; the generated
+    client's ``_describe_table_serialize`` sends that split), and each is read where the spec puts it: the router refuses
+    a query parameter this door does not define (ADR 0232). A body field also named in the query wins, by the JSON keys
+    actually sent, not the model's defaults. The body is optional here (the spec marks it required), so a caller
+    wanting the defaults sends none.
 
-    ``tag`` is resolved to its version HERE via the dataplane's tag store, from either door: the native
+    ``tag`` is resolved to its version HERE via the dataplane's tag store: the native
     backend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 — a nonexistent
     tag described the LATEST version with no error), so forwarding it would lie; the catalog resolves
     (404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag
     on a branch is refused as ``branch`` is: its version lives in that branch's history.
 
-    ``branch``, in the body or the query, is REFUSED unless it names main — see the site below. ``identity`` and ``context``
+    ``branch`` is REFUSED unless it names main — see the site below. ``identity`` and ``context``
     are ignored: the caller is the verified bearer token, not a field of the request body.
 
     CREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets
@@ -635,6 +626,7 @@ async def describe_table(
     write credential is decided by the write judge like every write.
     """
     segments = parse_identifier(id)
+    version = tag = vend_credentials = None
     if body is not None:
         # PRESENCE, not value, decides. `DescribeTableRequest` defaults `with_table_uri`/`check_declared`
         # to False, so merging on the parsed model would let a body carrying only `{"version": 1}` reset a
@@ -651,17 +643,7 @@ async def describe_table(
             load_detailed_metadata = body.load_detailed_metadata
         if "check_declared" in sent:
             check_declared = body.check_declared
-        if "version" in sent:
-            version = body.version
-        if "tag" in sent:
-            tag = body.tag
-        if "vend_credentials" in sent:
-            vend_credentials = body.vend_credentials
-    # THE QUERY CHANNEL, which the body refusal below did not cover. `branch` was body-only, so a caller
-    # who wrote `?branch=work` reached a route that does not declare it: FastAPI dropped it and the door
-    # answered for MAIN with a 200 — including for a branch that had never been created (verified live
-    # 2026-08-31). A refusal that covers one of two channels is why this door read as settled.
-    _refuse_a_branch_describe_cannot_honour(branch)
+        version, tag, vend_credentials = body.version, body.tag, body.vend_credentials
     if tag is not None and version is not None:
         raise InvalidInputError("`tag` cannot be used together with `version` (spec 0.9)")
     response = await run_in_threadpool(

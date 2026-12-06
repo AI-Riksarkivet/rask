@@ -29,7 +29,7 @@ from lance_namespace import (
 
 from catalog.api import lineage_deps
 from catalog.api.dependencies import DoorTableDep, LineageEmitterDep, ObjectUuidsDep, SettingsDep, StorageOptionsDep
-from catalog.api.pagination import ListLimit, page_limit
+from catalog.api.pagination import page_limit
 from catalog.api.security import CurrentToken
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.core.lineage_emit import DROP_INDEX
@@ -78,32 +78,18 @@ def list_table_indices(
     *,
     id: str,
     table: DoorTableDep,
-    limit: ListLimit,
     body: ListTableIndicesRequest | None = None,
-    page_token: str | None = None,
-    branch: Annotated[
-        str | None,
-        Query(
-            description="REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref."
-        ),
-    ] = None,
 ) -> ListTableIndicesResponse:
     """List the indices defined on a table (paged) — wraps the native ``list_table_indices`` op.
 
-    ``branch`` is DECLARED here only so it can be refused. The route did not accept it at all, which
-    read as safe and was not: a caller who asked for a branch's indices got 200 and MAIN's list.
-    Verified live 2026-08-31 against a table whose branch carried a BTREE on `id` that main did not —
-    this door reported an empty list for the branch, for main, and for a branch never created. Being
-    told "no indices" about the wrong dataset is a worse answer than an error, because it is actionable.
+    The page, the pin and the ref ride the spec's body, and the router refuses them in the query (ADR 0232). A
+    ``branch`` is refused: the native op answers from main whatever ref it is given, so honouring one would return
+    main's list labelled as the branch's (measured live 2026-08-31 on a table whose branch carried a BTREE main did not).
     """
-    sent = body.model_fields_set if body else frozenset()
-    segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
-    if body is not None:
-        page_token = body.page_token if "page_token" in sent else page_token
-        limit = page_limit(body.limit) if "limit" in sent else limit
-        branch = body.branch if "branch" in sent else branch
-    req = ListTableIndicesRequest(id=segments, page_token=page_token, limit=limit, branch=branch, version=body.version if body else None)
-    reads.refuse_a_branch_this_door_cannot_honour(branch, door="list_table_indices")
+    asked = body or ListTableIndicesRequest()
+    segments = reconcile_body_id(parse_identifier(id), asked.id)
+    req = ListTableIndicesRequest(id=segments, page_token=asked.page_token, limit=page_limit(asked.limit), branch=asked.branch, version=asked.version)
+    reads.refuse_a_branch_this_door_cannot_honour(asked.branch, door="list_table_indices")
     listed = table.read_natively("list_table_indices", req)
     return listed
 

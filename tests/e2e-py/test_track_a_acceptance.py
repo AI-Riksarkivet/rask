@@ -712,12 +712,12 @@ def test_describe_refuses_a_branch_on_both_channels_and_an_impossible_version(es
     # The assertion is on the CODE-BEARING status rather than the sentence, so a reworded remedy does
     # not red this.
     query_branch = requests.post(f"{CATALOG}/v1/table/{table}/describe?branch=work", headers=_auth(), timeout=60)
-    assert query_branch.status_code == 406, f"?branch=work answered {query_branch.status_code}: {query_branch.text[:180]}"
+    assert query_branch.status_code == 400, f"?branch=work, which the door does not define, answered {query_branch.status_code}: {query_branch.text[:180]}"
 
     body_branch = requests.post(f"{CATALOG}/v1/table/{table}/describe", json={"branch": "work"}, headers=_auth(), timeout=60)
     assert body_branch.status_code == 406, f"the body channel regressed: {body_branch.status_code} {body_branch.text[:180]}"
 
-    absent = requests.post(f"{CATALOG}/v1/table/{table}/describe?version=9999", headers=_auth(), timeout=60)
+    absent = requests.post(f"{CATALOG}/v1/table/{table}/describe", json={"version": 9999}, headers=_auth(), timeout=60)
     assert absent.status_code == 404, (
         f"describing version 9999 of a table that has 1 answered {absent.status_code}: {absent.text[:180]}. "
         "A version that does not exist must not be confirmed."
@@ -726,4 +726,4 @@ def test_describe_refuses_a_branch_on_both_channels_and_an_impossible_version(es
     # The unpinned and validly-pinned describes must still work — a validation that refuses everything
     # would satisfy the assertions above.
     assert requests.post(f"{CATALOG}/v1/table/{table}/describe", headers=_auth(), timeout=60).status_code == 200
-    assert requests.post(f"{CATALOG}/v1/table/{table}/describe?version=1", headers=_auth(), timeout=60).status_code == 200
+    assert requests.post(f"{CATALOG}/v1/table/{table}/describe", json={"version": 1}, headers=_auth(), timeout=60).status_code == 200

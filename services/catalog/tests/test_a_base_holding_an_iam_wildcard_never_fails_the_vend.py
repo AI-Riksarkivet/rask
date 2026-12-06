@@ -47,14 +47,14 @@ def _capture_policy(client: TestClient) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "door", [("/management/v1/table/{table}/credentials", {}), ("/v1/table/{table}/describe", {"vend_credentials": "true"})], ids=["credentials", "describe"]
+    "door", [("/management/v1/table/{table}/credentials", None), ("/v1/table/{table}/describe", {"vend_credentials": True})], ids=["credentials", "describe"]
 )
 @pytest.mark.parametrize(("where", "direct"), [("own-root", True), ("data-base", False)])
 def test_a_base_holding_a_wildcard_never_fails_the_vend(
     two_store_catalog: TestClient,
     two_stores: Any,  # noqa: ANN401 — conftest.TwoStores
     plain_base: str,
-    door: tuple[str, dict[str, str]],
+    door: tuple[str, dict[str, bool] | None],
     where: str,
     direct: bool,
 ) -> None:
@@ -73,9 +73,9 @@ def test_a_base_holding_a_wildcard_never_fails_the_vend(
     registered = two_store_catalog.post(f"/v1/table/{table}/register", json={"location": location})
     assert registered.status_code == 200, f"precondition: the register door admits the base on its location: {registered.text}"
     sent = _capture_policy(two_store_catalog)
-    path, params = door
+    path, body = door
 
-    answered = TestClient(two_store_catalog.app, raise_server_exceptions=False).post(path.format(table=table), params=params)
+    answered = TestClient(two_store_catalog.app, raise_server_exceptions=False).post(path.format(table=table), json=body)
 
     assert answered.status_code == 200, answered.text
     assert ("policy" in sent) is direct, f"vended {'server-mediated' if direct else 'direct'}: {answered.text}"

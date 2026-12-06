@@ -279,7 +279,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     _splice(estate, planted)
 
     _refused(estate.client.post("/management/v1/table/lance_catalog$db$attacker/credentials"), _INVALID_TABLE_STATE)
-    _refused(estate.client.post("/v1/table/lance_catalog$db$attacker/describe", params={"vend_credentials": "true"}), _INVALID_TABLE_STATE)
+    _refused(estate.client.post("/v1/table/lance_catalog$db$attacker/describe", json={"vend_credentials": True}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$attacker/query", json=_QUERY), _INVALID_TABLE_STATE)
     catalog = TestClient(estate.client.app, raise_server_exceptions=False)
     assert _maintained_through(catalog, estate, tmp_path / "rask-catalog-token").refused_by == "vend_denied", "the refusal became an ambient-key pass"
@@ -314,7 +314,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     )
     assert "222-victim" in estate.open(escape).to_table().column("ssn").to_pylist(), "precondition: the encoded-dot base reads the victim through db$escape"
     _refused(estate.client.post("/management/v1/table/lance_catalog$db$escape/credentials"), _INVALID_TABLE_STATE)
-    _refused(estate.client.post("/v1/table/lance_catalog$db$escape/describe", params={"vend_credentials": "true"}), _INVALID_TABLE_STATE)
+    _refused(estate.client.post("/v1/table/lance_catalog$db$escape/describe", json={"vend_credentials": True}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$escape/query", json=_QUERY), _INVALID_TABLE_STATE)
 
     # A `?` names no location: the store keeps a `?` spelling under a re-encoded name (measured on pylance 13.0.0, [[LH-435]]),
@@ -325,7 +325,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     declared = [ref.path for ref in manifest_base_path_refs(estate.open(marked))]
     assert any(path.rstrip("/").endswith(("sub?x", "sub%3Fx")) for path in declared), f"precondition: the base must be declared, got {declared}"
     _refused(estate.client.post("/management/v1/table/lance_catalog$db$marked/credentials"), _INVALID_TABLE_STATE)
-    _refused(estate.client.post("/v1/table/lance_catalog$db$marked/describe", params={"vend_credentials": "true"}), _INVALID_TABLE_STATE)
+    _refused(estate.client.post("/v1/table/lance_catalog$db$marked/describe", json={"vend_credentials": True}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$marked/query", json=_QUERY), _INVALID_TABLE_STATE)
 
     # The catalog's database not answering the record the judge must read: a typed, retryable 503, and the pass stops as

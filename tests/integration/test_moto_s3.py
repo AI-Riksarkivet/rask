@@ -321,21 +321,21 @@ def test_describe_at_tag_resolves_via_the_catalog(moto_client: TestClient) -> No
     assert moto_client.post("/v1/table/lance_catalog$dtag$t/insert?branch=work", content=on_work, headers=ARROW).status_code == 200
     assert moto_client.post("/v1/table/lance_catalog$dtag$t/tags/create", json={"tag": "keep", "version": 2, "branch": "work"}).status_code == 200
 
-    tagged = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?tag=stable&load_detailed_metadata=true", json={})
+    tagged = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={"tag": "stable"})
     assert tagged.status_code == 200, tagged.text
     assert tagged.json()["version"] == 1  # the TAGGED version, not the latest
     latest = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={})
     assert latest.json()["version"] == 2  # untagged describe unchanged
 
     # The response has no field to name a branch, so a described work@2 would read as main@2 to its caller.
-    on_branch = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?tag=keep&load_detailed_metadata=true", json={})
+    on_branch = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={"tag": "keep"})
     assert on_branch.status_code == 406, on_branch.text
     assert on_branch.json()["code"] == 0
     assert "tag 'keep' names version 2 of branch 'work'" in on_branch.json()["detail"]
 
-    missing = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?tag=nope", json={})
+    missing = moto_client.post("/v1/table/lance_catalog$dtag$t/describe", json={"tag": "nope"})
     assert missing.status_code == 404, missing.text  # unknown tag is an ERROR, never silently latest
-    both = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?tag=stable&version=2", json={})
+    both = moto_client.post("/v1/table/lance_catalog$dtag$t/describe", json={"tag": "stable", "version": 2})
     assert both.status_code == 400, both.text  # spec 0.9: tag and version are mutually exclusive
 
 

@@ -27,10 +27,21 @@ What the references answer, each read from source on 2026-12-06:
 `errors` list, unchanged. The published document declares that 400 on every operation that takes a body or a parameter,
 and no operation declares a 422.
 
+A query parameter a door does not define is refused the same way: 400, code 13, naming the parameter and the ones the
+door takes (`catalog.api.authz.request_reads`, the router's shape rung, read off each route's own declaration). The
+framework drops an undeclared parameter unread, so `describe?version=3` answered 200 for the latest version. With the
+refusal in place the query forms of `version`, `tag`, `vend_credentials` and `branch` on `describe`, and of `limit`,
+`page_token` and `branch` on `index/list`, are removed: the spec gives `describe` three query parameters
+(`with_table_uri`, `load_detailed_metadata`, `check_declared`) and `index/list` none, and the rest ride the body.
+Lakekeeper, Polaris and Gravitino ignore an unknown query parameter, as their frameworks do; rask refuses it because a
+pin read as absent is a wrong answer at 200.
+
 ## Consequences
 
 - One code arrives at one status, on the spec's operations and the catalog's own alike.
 - A client that read a 422 from a management door reads a 400. The console read it in two places; a client in a
   repository of its own changes there.
+- A caller that sent a pin or a page size in the query of those two doors sends it in the body. `describe`'s body
+  stays optional, where the spec marks it required.
 - A 400 from a management door is a validation failure when its body carries `errors`, and a refusal the door raised
   itself (`InvalidInputError`) when it does not.
