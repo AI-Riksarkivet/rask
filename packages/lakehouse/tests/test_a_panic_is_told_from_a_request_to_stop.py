@@ -24,6 +24,7 @@ class _Panic(BaseException):
         pytest.param(RuntimeError("a fault"), False, id="an-exception"),
         pytest.param(asyncio.CancelledError(), False, id="a-cancellation"),
         pytest.param(SystemExit(70), False, id="an-exit"),
+        pytest.param(_Panic("called `Option::unwrap()` on a `None` value"), True, id="a-native-panic"),
         pytest.param(BaseExceptionGroup("in a task group", [_Panic("a panic")]), True, id="a-group-of-a-panic"),
         pytest.param(BaseExceptionGroup("in a task group", [_Panic("a panic"), asyncio.CancelledError()]), False, id="a-group-with-a-stop"),
     ],

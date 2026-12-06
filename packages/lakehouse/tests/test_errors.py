@@ -9,11 +9,14 @@ from typing import Any
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError, ParamValidationError
+from botocore.exceptions import ClientError, EndpointConnectionError, ParamValidationError
 from moto import mock_aws
 
 from lakehouse.storage.errors import (
+    BucketExistsError,
+    BucketNotFoundError,
     ObjectNotFoundError,
+    PreconditionFailedError,
     StorageError,
     StoreRefusedError,
     StoreUnansweredError,
@@ -21,6 +24,28 @@ from lakehouse.storage.errors import (
     store_call,
 )
 from tests.store_answers import answered
+
+
+def _get_from_a_missing_bucket(client: Any) -> None:
+    client.get_object(Bucket="ghost", Key="k")
+
+
+def _get_a_missing_key(client: Any) -> None:
+    client.create_bucket(Bucket="bkt")
+    client.get_object(Bucket="bkt", Key="k")
+
+
+def _put_over_a_moved_record(client: Any) -> None:
+    client.create_bucket(Bucket="bkt")
+    client.put_object(Bucket="bkt", Key="k", Body=b"{}")
+    client.put_object(Bucket="bkt", Key="k", Body=b"{}", IfMatch='"not-its-etag"')
+
+
+def _create_a_bucket_it_owns(_client: Any) -> None:
+    # Outside us-east-1, where S3 answers a second create of one's own bucket 200.
+    west = boto3.client("s3", region_name="eu-west-1")
+    for _ in range(2):
+        west.create_bucket(Bucket="bkt", CreateBucketConfiguration={"LocationConstraint": "eu-west-1"})
 
 
 def _delete_a_bucket_holding_an_object(client: Any) -> None:
@@ -32,6 +57,10 @@ def _delete_a_bucket_holding_an_object(client: Any) -> None:
 @pytest.mark.parametrize(
     ("call", "raised"),
     [
+        pytest.param(_get_from_a_missing_bucket, BucketNotFoundError, id="no-such-bucket"),
+        pytest.param(_get_a_missing_key, ObjectNotFoundError, id="no-such-key"),
+        pytest.param(_put_over_a_moved_record, PreconditionFailedError, id="precondition-failed"),
+        pytest.param(_create_a_bucket_it_owns, BucketExistsError, id="bucket-already-there"),
         pytest.param(_delete_a_bucket_holding_an_object, StoreRefusedError, id="bucket-not-empty"),
     ],
 )
@@ -47,6 +76,7 @@ def test_each_answer_the_store_gives_is_its_own_class_chained_to_the_clients(cal
 @pytest.mark.parametrize(
     ("failure", "raised"),
     [
+        pytest.param(answered(503, "SlowDown"), StoreUnansweredError, id="a-server-error"),
         pytest.param(answered(501, "NotImplemented"), StoreRefusedError, id="a-capability-the-store-lacks"),
         pytest.param(answered(400, "RequestTimeout"), StoreUnansweredError, id="a-request-the-store-gave-up-receiving"),
     ],
@@ -70,6 +100,14 @@ def test_a_409_is_a_write_that_met_another_in_flight_whatever_code_names_it() ->
         raise failure
 
     assert type(caught.value) is WriteConflictError
+    assert caught.value.__cause__ is failure
+
+
+def test_no_connection_is_no_answer() -> None:
+    failure = EndpointConnectionError(endpoint_url="http://store:9000")
+    with pytest.raises(StoreUnansweredError) as caught, store_call("reading b/k"):
+        raise failure
+
     assert caught.value.__cause__ is failure
 
 

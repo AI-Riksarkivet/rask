@@ -23,6 +23,8 @@ from lakehouse.storage.objectfs import lance_storage_options
 @pytest.mark.parametrize(
     ("endpoint", "expected"),
     [
+        ("http://rustfs:9000", "true"),
+        ("https://rustfs:9000", "false"),
         # AWS proper: callers pass "" and drop the key, leaving botocore's regional https endpoint.
         ("", "false"),
     ],

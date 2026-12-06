@@ -251,6 +251,7 @@ def _in_the_trash(*, task: Task, database_url: str, **_: Any) -> None:
 @pytest.mark.parametrize(
     ("ran_at", "shape", "registered", "another_uuid", "next_check"),
     [
+        pytest.param(24, _clean, True, False, (48, 2 * DAY), id="a-clean-table-doubles-its-interval"),
         pytest.param(24 * 20, _clean, True, False, (24 * 30, 30 * DAY), id="a-clean-table-at-the-ceiling-stays-there"),
         pytest.param(24, _a_data_file, True, False, (48, 2 * DAY), id="files-lance-reclaims-itself-double-it-too"),
         pytest.param(24 * 8, _a_transaction_file, True, False, (24, DAY), id="a-stranded-file-holds-it-at-the-floor"),

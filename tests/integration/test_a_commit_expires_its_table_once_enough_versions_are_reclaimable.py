@@ -136,6 +136,7 @@ def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Ite
     ("versions", "kept"),
     [
         pytest.param(THRESHOLD, THRESHOLD, id="one-short-reclaims-nothing"),
+        pytest.param(THRESHOLD + 1, 1, id="at-the-threshold-reclaims"),
     ],
 )
 def test_a_commits_pass_expires_its_table_only_at_the_threshold(
