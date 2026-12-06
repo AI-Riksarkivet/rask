@@ -45,8 +45,7 @@ def _version_exists(monkeypatch: pytest.MonkeyPatch) -> None:
     spec error 11 rather than confirming every number a caller tries. These tests pin versions the one-version table the
     double describes does not hold, so every pinned case would answer 404 before the body binding under test is reached.
     Stubbing the check keeps this file about the one thing it is for: which channel the fields are read from. The check
-    itself is driven against a real dataset by
-    `tests/e2e-py/test_track_a_acceptance.py::test_describe_refuses_a_branch_on_both_channels_and_an_impossible_version`.
+    itself is driven against a real dataset by `tests/integration/test_api.py::test_a_version_nobody_wrote_is_the_specs_version_not_found`.
     """
     from catalog.api.v1.endpoints import tables
 

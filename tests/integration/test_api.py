@@ -290,12 +290,14 @@ def test_a_branch_is_listed_with_the_version_it_was_cut_from(forked: tuple[TestC
     assert {name: branch["parentVersion"] for name, branch in listed.json()["branches"].items()} == {"exp": 2}
 
 
-def test_a_version_nobody_wrote_is_the_specs_version_not_found(forked: tuple[TestClient, str]) -> None:
-    """``TableVersionNotFound`` (11), not the table's absence: the table stands. A version the table holds is described
-    to every stock client's commit, whose tests hold it."""
+@pytest.mark.parametrize("door", ["version/describe", "describe"])
+def test_a_version_nobody_wrote_is_the_specs_version_not_found(forked: tuple[TestClient, str], door: str) -> None:
+    """``TableVersionNotFound`` (11), not the table's absence: the table stands. ``describe`` answers off the namespace's
+    manifest, which confirms any number it is handed, so a pinned describe opens the version it names. A version the
+    table holds is described to every stock client's commit, whose tests hold it."""
     client, _location = forked
 
-    described = client.post("/v1/table/lance_catalog$db$t/version/describe", json={"version": 99})
+    described = client.post(f"/v1/table/lance_catalog$db$t/{door}", json={"version": 99})
 
     assert (described.status_code, described.json()["code"]) == (404, 11), described.text
 

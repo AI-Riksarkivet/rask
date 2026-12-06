@@ -80,6 +80,7 @@ def table(real_ns_client: TestClient) -> tuple[TestClient, str]:
         # Served by the upstream op, which reports a missing branch as TableNotFound; the door opens the ref first ([[LH-406]]).
         pytest.param("/version/list?branch=ghost", {"json": {}}, 404, _BRANCH_NOT_FOUND, id="version_list"),
         pytest.param("/version/describe", {"json": {"branch": "ghost", "version": 1}}, 404, _BRANCH_NOT_FOUND, id="version_describe"),
+        pytest.param("/count_rows", {"json": {"branch": "ghost", "predicate": "id >= 0"}}, 404, _BRANCH_NOT_FOUND, id="count_rows"),
     ],
 )
 def test_a_branch_the_table_lacks_is_never_answered_from_main(
