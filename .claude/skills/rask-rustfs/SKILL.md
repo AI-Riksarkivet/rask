@@ -164,7 +164,16 @@ THE STORE'S IDENTITIES ARE WHAT GIT DECLARES (ADR 0170). The hook's install run 
 since no workload signs as one, then every canned policy rask owns (`rask-*`, or named after a ServiceAccount,
 `scripts/rustfs_admin.py` `OWNED_POLICY_PREFIXES`) that it does not create; a policy rask does not own is never
 touched. The pre-upgrade run prunes nothing, because the previous release's pods still present what it would remove. A
-user or policy made by hand on the dev store is therefore gone at the next upgrade. Pinned against a real RustFS by
+user or policy made by hand on the dev store is therefore gone at the next upgrade. A client in a namespace of its own
+declares its buckets and policies in the values it supplies (`objectStore.provisioning.clients.<id>: {buckets, policies:
+{<name>: {subject, prefixes, actions}}}`, XC-232), and the hook writes them with the lakehouse's: the subject a
+ServiceAccount outside the release's namespace, the buckets none the lakehouse owns or declares, the prefixes inside its
+own buckets, and only object actions plus `s3:ListBucket` on its own bucket (`lance.storeClients`, which refuses anything
+else at the render). The prune removes a client's policy once its values drop it, and never its bucket. The run makes a client's
+bucket and marks it with the bucket tag `rask.client=<id>`, which only the root may write, and refuses, before any policy,
+a client bucket that stands without its client's mark (a warehouse's the catalog made, measured: RustFS 1.0.3 answers
+CreateBucket on a standing bucket with success, so the run reads existence with HeadBucket); the catalog reserves every
+client bucket (`LANCE_RESERVED_BUCKETS`), so no warehouse is created over one later. Pinned against a real RustFS by
 `tests/e2e-py/test_a_policy_the_store_refuses_fails_the_provisioning_hook.py`. The user rows in the table above are
 the admin API as measured; the hook calls only list and remove on users.
 

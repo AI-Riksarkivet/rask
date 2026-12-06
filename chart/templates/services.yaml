@@ -91,7 +91,8 @@ spec:
             - { name: LANCE_COMMIT_FEED_VERDICTS_KEPT, value: {{ required "catalog.commitFeed.verdictsKept is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.verdictsKept | int | quote }} }
             - { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catalog.trashGraceDays 7 | quote }} }
 
-            - { name: LANCE_RESERVED_BUCKETS, value: {{ include "lance.platformBuckets" . | quote }} }
+            {{- /* A client's bucket on the development store is reserved too: a warehouse over it would hand its tables to the client's own store identity. */}}
+            - { name: LANCE_RESERVED_BUCKETS, value: {{ join "," (compact (concat (splitList "," (include "lance.platformBuckets" .)) (include "lance.storeClients" . | fromJson).buckets)) | quote }} }
             - { name: LANCE_MULTIBASE_DATA_BASES, value: {{ .Values.catalog.multibase.dataBases | default (list) | join "," | quote }} }
 
             {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}

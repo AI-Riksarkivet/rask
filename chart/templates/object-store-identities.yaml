@@ -1,3 +1,5 @@
+{{- /* Checked in every mode: a client declared on a release that provisions no development store is refused here. */ -}}
+{{- $_ := include "lance.storeClients" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

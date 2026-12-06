@@ -859,6 +859,65 @@ buckets as the estate's reads already are. */ -}}
 {{- toJson $names -}}
 {{- end -}}
 
+{{- /* objectStore.provisioning.clients as `[{subject, policy}]` and `buckets`, each checked: the subject a ServiceAccount
+outside the release's namespace and held by no other entry, a bucket no lakehouse bucket and no other client's, a prefix
+inside the client's own buckets. Each policy is its object actions on its prefixes, and `s3:ListBucket` on each of its
+buckets only for keys its prefixes match (the `s3:prefix` condition, measured on RustFS 1.0.3 2026-10-18). */ -}}
+{{- define "lance.storeClients" -}}
+{{- $root := . -}}
+{{- $clients := .Values.objectStore.provisioning.clients | default dict -}}
+{{- if and $clients (not .Values.objectStore.enabled) }}{{- fail "objectStore.provisioning.clients declares a client on the development store, which this release does not provision: a platform store's operator provisions a client" }}{{- end -}}
+{{- $lakehouse := concat (list .Values.objectStore.bucket) (splitList "," (include "lance.maintenancePlatformBuckets" .)) -}}
+{{- range $id, $warehouse := ((.Values.catalog).declared).warehouses | default dict }}{{- $lakehouse = append $lakehouse ($warehouse.bucket | default $id) }}{{- end -}}
+{{- if (.Values.backups.controlRoot).dest }}{{- $lakehouse = append $lakehouse (first (splitList "/" (trimPrefix "s3://" .Values.backups.controlRoot.dest))) }}{{- end -}}
+{{- $subjects := list -}}
+{{- range $name := include "lance.extraStoreIdentities" . | fromJsonArray }}{{- $subjects = append $subjects (printf "system:serviceaccount:%s:%s" $root.Release.Namespace $name) }}{{- end -}}
+{{- $buckets := list -}}{{- $owners := list -}}{{- $identities := list -}}
+{{- range $client, $entry := $clients }}
+{{- $own := $entry.buckets | default list -}}
+{{- range $own }}
+{{- /* `rustfs` is a name the store reserves for itself and refuses as a bucket (rustfs@1.0.3:crates/ecstore/src/bucket/utils.rs:26-65). */ -}}
+{{- if or (has . $lakehouse) (eq . "rustfs") }}{{- fail (printf "objectStore.provisioning.clients.%s: bucket %q is the lakehouse's, which no client is granted" $client .) }}{{- end -}}
+{{- if has . $buckets }}{{- fail (printf "objectStore.provisioning.clients.%s: bucket %q is declared by another client" $client .) }}{{- end -}}
+{{- $buckets = append $buckets . -}}{{- $owners = append $owners (printf "%s=%s" . $client) -}}
+{{- end -}}
+{{- range $name, $policy := $entry.policies | default dict }}
+{{- $subject := $policy.subject -}}
+{{- if not (regexMatch "^system:serviceaccount:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$" ($subject | default "")) }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: subject %q names no ServiceAccount" $client $name $subject) }}{{- end -}}
+{{- if hasPrefix (printf "system:serviceaccount:%s:" $root.Release.Namespace) $subject }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: subject %q is in the release's namespace, whose store identities the chart alone grants" $client $name $subject) }}{{- end -}}
+{{- if has $subject $subjects }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: subject %q holds another entry's policy" $client $name $subject) }}{{- end -}}
+{{- $subjects = append $subjects $subject -}}
+{{- $objects := list -}}{{- $listed := false -}}
+{{- range $policy.actions | default list }}
+{{- if eq . "s3:ListBucket" }}{{- $listed = true }}{{- else if has . (list "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:ListMultipartUploadParts") }}{{- $objects = append $objects . }}{{- else }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: action %q is not an object action a client may hold" $client $name .) }}{{- end -}}
+{{- end -}}
+{{- if not (or $objects $listed) }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s names no action" $client $name) }}{{- end -}}
+{{- $keys := dict -}}{{- $resources := list -}}
+{{- range $policy.prefixes | default list }}
+{{- $bucket := first (splitList "/" .) -}}{{- $key := trimPrefix (printf "%s/" $bucket) . -}}
+{{- if or (not (has $bucket $own)) (eq $key "") (eq $key .) }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: prefix %q is not a key pattern in one of the client's own buckets" $client $name .) }}{{- end -}}
+{{- $resources = append $resources (printf "arn:aws:s3:::%s" .) -}}
+{{- /* A listing of `x/` sends that prefix, which `x/*` does not match on the store (a trailing `*` matches no empty suffix there), so a key pattern under a folder grants the folder's own listing too. */ -}}
+{{- $listedKeys := ternary (list (trimSuffix "*" $key) $key) (list $key) (and (hasSuffix "/*" $key) (ne $key "*")) -}}
+{{- $_ := set $keys $bucket (concat (get $keys $bucket | default list) $listedKeys) -}}
+{{- end -}}
+{{- if not $resources }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s names no prefix" $client $name) }}{{- end -}}
+{{- $statements := list -}}
+{{- if $objects }}{{- $statements = append $statements (dict "Sid" "Objects" "Effect" "Allow" "Action" $objects "Resource" $resources) }}{{- end -}}
+{{- if $listed }}
+{{- range $index, $bucket := keys $keys | sortAlpha }}{{- $patterns := get $keys $bucket -}}
+{{- $listing := dict "Sid" (printf "ListBucket%d" $index) "Effect" "Allow" "Action" (list "s3:ListBucket") "Resource" (list (printf "arn:aws:s3:::%s" $bucket)) -}}
+{{- /* A prefix of the whole bucket lists it unconditioned: `StringLike` on `s3:prefix` matches no listing that sends no prefix. */ -}}
+{{- if not (has "*" $patterns) }}{{- $_ := set $listing "Condition" (dict "StringLike" (dict "s3:prefix" $patterns)) }}{{- end -}}
+{{- $statements = append $statements $listing -}}
+{{- end -}}
+{{- end -}}
+{{- $identities = append $identities (dict "subject" $subject "policy" (dict "Version" "2012-10-17" "Statement" $statements)) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "buckets" $buckets "owners" $owners "identities" $identities) -}}
+{{- end -}}
+
 {{- define "lance.extraStorePolicy" -}}
 {{- toPrettyJson (dict "Version" "2012-10-17" "Statement" (index (index . 0).Values.objectStore.identity.extra (index . 1))) -}}
 {{- end -}}

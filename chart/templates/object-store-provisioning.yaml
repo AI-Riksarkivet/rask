@@ -59,8 +59,13 @@ spec:
             {{- range $.Values.catalog.multibase.dataBases | default list }}
             {{- $buckets = append $buckets (first (splitList "/" (trimPrefix "s3://" .))) }}
             {{- end }}
+            {{- $clients := include "lance.storeClients" $ | fromJson }}
             {{- range compact $buckets | uniq }}
             - --bucket
+            - {{ . | quote }}
+            {{- end }}
+            {{- range $clients.owners }}
+            - --client-bucket
             - {{ . | quote }}
             {{- end }}
             {{- range $component := include "lance.objectStoreIdentities" $ | fromJsonArray }}
@@ -70,6 +75,10 @@ spec:
             {{- range $name := include "lance.extraStoreIdentities" $ | fromJsonArray }}
             - --policy
             - {{ printf "system:serviceaccount:%s:%s=%s" $.Release.Namespace $name (include "lance.extraStorePolicy" (list $ $name) | fromJson | toJson) | quote }}
+            {{- end }}
+            {{- range $clients.identities }}
+            - --policy
+            - {{ printf "%s=%s" .subject (toJson .policy) | quote }}
             {{- end }}
             {{- if $prune }}
             - --prune

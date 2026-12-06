@@ -1114,6 +1114,73 @@
                 "port": {
                     "description": "S3 API port of the development store's Service.",
                     "type": "integer"
+                },
+                "provisioning": {
+                    "type": "object",
+                    "properties": {
+                        "clients": {
+                            "description": "A client's buckets and store identities on the development store, `{\u003cclient\u003e: {buckets: [\u003cbucket\u003e], policies: {\u003cname\u003e: {subject: system:serviceaccount:\u003cnamespace\u003e:\u003caccount\u003e, prefixes: [\u003cbucket\u003e/\u003ckey pattern\u003e], actions: [\u003cs3 action\u003e]}}}}`, each client keyed by an id its values file chooses so several files merge. A subject is a ServiceAccount outside the release's namespace, a bucket one the lakehouse neither owns nor declares, a prefix inside the client's own buckets, and an action one of `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` and `s3:ListBucket` (granted on the prefix's keys only). The hook makes and marks each bucket as its client's and refuses one that stands without that mark, and the catalog reserves it from every warehouse. Empty: no client holds a bucket or a session on the store.",
+                            "type": "object",
+                            "patternProperties": {
+                                "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
+                                    "type": "object",
+                                    "properties": {
+                                        "buckets": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+                                            }
+                                        },
+                                        "policies": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "object",
+                                                "required": [
+                                                    "subject",
+                                                    "prefixes",
+                                                    "actions"
+                                                ],
+                                                "properties": {
+                                                    "actions": {
+                                                        "type": "array",
+                                                        "minItems": 1,
+                                                        "items": {
+                                                            "type": "string",
+                                                            "enum": [
+                                                                "s3:GetObject",
+                                                                "s3:PutObject",
+                                                                "s3:DeleteObject",
+                                                                "s3:AbortMultipartUpload",
+                                                                "s3:ListMultipartUploadParts",
+                                                                "s3:ListBucket"
+                                                            ]
+                                                        }
+                                                    },
+                                                    "prefixes": {
+                                                        "type": "array",
+                                                        "minItems": 1,
+                                                        "items": {
+                                                            "type": "string",
+                                                            "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/[A-Za-z0-9!_.*'()/-]+$"
+                                                        }
+                                                    },
+                                                    "subject": {
+                                                        "type": "string",
+                                                        "pattern": "^system:serviceaccount:[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$"
+                                                    }
+                                                },
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false

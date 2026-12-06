@@ -5,8 +5,11 @@ ONLY holder of the store's root pair besides the store itself (rask's runtime ma
 
 1. wait for the store to serve S3, bounded;
 2. create each named bucket (S3 CreateBucket, idempotent);
-3. create or replace each canned policy (`PUT /rustfs/admin/v3/add-canned-policy?name=`, body = the policy JSON);
-4. with `--prune`, remove every regular user but the root (`GET list-users`, `DELETE remove-user`), then every canned
+3. create each client's bucket and mark it as that client's (a bucket tag only the root may write), or refuse a run whose
+   client bucket already exists without that client's mark, before any policy is written: a bucket made otherwise (a
+   warehouse's, which the catalog creates, or another client's) is never handed to a client's identity;
+4. create or replace each canned policy (`PUT /rustfs/admin/v3/add-canned-policy?name=`, body = the policy JSON);
+5. with `--prune`, remove every regular user but the root (`GET list-users`, `DELETE remove-user`), then every canned
    policy rask owns that it does not create (`GET list-canned-policies`, `DELETE remove-canned-policy`), so the store's
    identities are what git declares ([[XC-083]], [[XC-084]]).
 
@@ -61,6 +64,9 @@ DELAY_SECONDS = 2.0
 #: Admin calls get a short retry of their own for a 5xx: RustFS answers `iam is not initialized` while its IAM
 #: store loads, which can trail the first S3 answer.
 ADMIN_ATTEMPTS = 10
+#: The bucket tag that marks a client's bucket as that client's. A client's identity holds no bucket action, so only the
+#: root that provisions it writes the mark.
+CLIENT_TAG = "rask.client"
 #: The canned policies a run owns, by name: rask's own, and the ones named after a ServiceAccount (ADR 0170).
 OWNED_POLICY_PREFIXES = ("rask-", "system:serviceaccount:")
 
@@ -82,6 +88,8 @@ class Plan(BaseModel):
     root_access_key: str
     root_secret_file: Path
     buckets: tuple[str, ...]
+    #: Each client's bucket and the client it is declared for.
+    client_buckets: dict[str, str] = {}
     #: Each canned policy's name and its document, as the JSON text the run was handed.
     policies: dict[str, str]
     prune: bool = False
@@ -93,6 +101,8 @@ class Plan(BaseModel):
         """
         if not self.root_secret_file.is_file():
             raise ProvisionError(f"{self.root_secret_file} is not a readable file")
+        if shared := sorted(set(self.buckets) & set(self.client_buckets)):
+            raise ProvisionError(f"bucket {shared[0]} is named both as the lakehouse's and as a client's")
         documents: dict[str, bytes] = {}
         for name, text in self.policies.items():
             try:
@@ -218,6 +228,35 @@ def _ensure_buckets(client: S3Client, buckets: Sequence[str]) -> None:
             print(f"rustfs_admin: bucket {bucket} already exists")
 
 
+def _ensure_client_buckets(client: S3Client, owners: dict[str, str]) -> None:
+    """Create each client's absent bucket and mark it, or refuse one that stands without its client's mark.
+
+    Existence is read with HeadBucket: RustFS 1.0.3 answers CreateBucket on a bucket that exists with success (measured
+    2026-12-06), so a create cannot tell a new bucket from an adopted one.
+    """
+    from botocore.exceptions import ClientError
+
+    for bucket, owner in owners.items():
+        try:
+            client.head_bucket(Bucket=bucket)
+        except ClientError as exc:
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                raise ProvisionError(f"HeadBucket {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
+            client.create_bucket(Bucket=bucket)
+            client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": [{"Key": CLIENT_TAG, "Value": owner}]})
+            print(f"rustfs_admin: created bucket {bucket} for client {owner}")
+            continue
+        try:
+            tags = {tag["Key"]: tag["Value"] for tag in client.get_bucket_tagging(Bucket=bucket)["TagSet"]}
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchTagSet":
+                raise ProvisionError(f"GetBucketTagging {bucket} refused: {exc.response.get('Error', {}).get('Code')}") from exc
+            tags = {}
+        if tags.get(CLIENT_TAG) != owner:
+            raise ProvisionError(f"bucket {bucket} exists and is not marked as client {owner}'s, so no identity of that client is granted it")
+        print(f"rustfs_admin: bucket {bucket} is client {owner}'s")
+
+
 def prune(admin: AdminClient, plan: Plan) -> None:
     """Remove every regular user but the root, then every policy rask owns that the plan does not create.
 
@@ -240,6 +279,7 @@ def provision(plan: Plan) -> None:
     s3 = _s3(plan, root_secret)
     _await_store(s3)
     _ensure_buckets(s3, plan.buckets)
+    _ensure_client_buckets(s3, plan.client_buckets)
 
     admin = AdminClient(plan.endpoint, plan.root_access_key, root_secret)
     for name, body in documents.items():
@@ -255,6 +295,13 @@ def _plan(argv: Sequence[str]) -> Plan:
     parser.add_argument("--root-access-key", required=True, help="the root access key ID (an identifier, not a secret)")
     parser.add_argument("--root-secret-file", required=True, type=Path, help="file holding the root secret key")
     parser.add_argument("--bucket", action="append", default=[], help="a bucket to create if absent (repeatable)")
+    parser.add_argument(
+        "--client-bucket",
+        action="append",
+        default=[],
+        type=lambda raw: _pair(raw, "--client-bucket"),
+        help="BUCKET=CLIENT: a client's bucket, made and marked if absent, refused if it stands unmarked (repeatable)",
+    )
     parser.add_argument("--policy", action="append", default=[], type=lambda raw: _pair(raw, "--policy"), help="NAME=JSON: a policy, inline (repeatable)")
     parser.add_argument("--prune", action="store_true", help="remove every user but the root, and every rask policy the run does not create")
     args = parser.parse_args(argv)
@@ -263,6 +310,7 @@ def _plan(argv: Sequence[str]) -> Plan:
         root_access_key=args.root_access_key,
         root_secret_file=args.root_secret_file,
         buckets=tuple(args.bucket),
+        client_buckets=dict(args.client_bucket),
         policies=dict(args.policy),
         prune=args.prune,
     )

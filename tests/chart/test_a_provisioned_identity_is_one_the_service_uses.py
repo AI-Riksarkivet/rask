@@ -8,6 +8,7 @@ store does not trust is refused at verification; a key pair in the environment i
 and a role policy grants its policy to every ServiceAccount token in the cluster.
 """
 
+import itertools
 import json
 import subprocess
 from pathlib import Path
@@ -191,4 +192,111 @@ def test_a_dex_client_declared_wrongly_is_refused_at_the_render(browser: object,
     a trusted peer no client of this Dex declares, which would trust whoever later registers that id."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_fixture("dex", "--set-json", f"clients={json.dumps(browser)}")
+    assert refusal in refused.value.stderr
+
+
+#: A client's policy: objects under a folder of its own bucket.
+_WRITER: dict[str, object] = {
+    "subject": "system:serviceaccount:client:client-writer",
+    "prefixes": ["client-exports/out/*"],
+    "actions": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:DeleteObject"],
+}
+_CLIENT: dict[str, object] = {"buckets": ["client-exports"], "policies": {"writer": _WRITER}}
+_VALUES = ("--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml"))
+
+
+def test_a_clients_declared_bucket_and_policy_are_what_the_hook_converges_on() -> None:
+    """XC-232. A client's values declare its bucket and the canned policy its ServiceAccount's token is granted. Both
+    hook Jobs hand the bucket to the run as the client's, which makes and marks it or refuses one standing unmarked, and
+    write the policy beside the lakehouse's; the catalog reserves the bucket, so no warehouse is created over it. The
+    policy grants the declared object actions on the declared keys, and lists only that folder of the client's bucket:
+    `out/` as well as `out/*`, since a listing of the folder itself sends a prefix `out/*` does not match on the store."""
+    docs = render(*_VALUES, "--set-json", f"objectStore.provisioning.clients={json.dumps({'client': _CLIENT})}")
+
+    hooks = {
+        workload: container["args"]
+        for workload, name, container in containers(docs)
+        if workload.startswith("Job/rask-object-store-provisioning-") and name == "provision"
+    }
+    assert sorted(hooks) == ["Job/rask-object-store-provisioning-prune-r1", "Job/rask-object-store-provisioning-r1"]
+    for args in hooks.values():
+        pairs = list(itertools.pairwise(args))
+        assert [arg for flag, arg in pairs if flag == "--client-bucket"] == ["client-exports=client"]
+        assert "client-exports" not in [arg for flag, arg in pairs if flag == "--bucket"]
+        policies = {arg.split("=", 1)[0]: json.loads(arg.split("=", 1)[1]) for flag, arg in pairs if flag == "--policy"}
+        assert policies["system:serviceaccount:client:client-writer"] == {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "Objects",
+                    "Effect": "Allow",
+                    "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                    "Resource": ["arn:aws:s3:::client-exports/out/*"],
+                },
+                {
+                    "Sid": "ListBucket0",
+                    "Effect": "Allow",
+                    "Action": ["s3:ListBucket"],
+                    "Resource": ["arn:aws:s3:::client-exports"],
+                    "Condition": {"StringLike": {"s3:prefix": ["out/", "out/*"]}},
+                },
+            ],
+        }
+    catalog = next(container for workload, name, container in containers(docs) if workload == "Deployment/rask-catalog" and name == "catalog")
+    assert env_of(catalog)["LANCE_RESERVED_BUCKETS"] == "client-exports"
+
+
+def _client(**changes: object) -> dict[str, object]:
+    return {"client": {**_CLIENT, "policies": {"writer": {**_WRITER, **changes}}}}
+
+
+@pytest.mark.parametrize(
+    ("clients", "values", "refusal"),
+    [
+        pytest.param(
+            _client(subject="system:serviceaccount:default:rask-sa-catalog"),
+            (),
+            'subject "system:serviceaccount:default:rask-sa-catalog" is in the release\'s namespace',
+            id="the-lakehouses-own-account",
+        ),
+        pytest.param({"client": {**_CLIENT, "buckets": ["lance-catalog"]}}, (), 'bucket "lance-catalog" is the lakehouse\'s', id="the-lakehouses-root-bucket"),
+        pytest.param({"client": {**_CLIENT, "buckets": ["acme"]}}, (), 'bucket "acme" is the lakehouse\'s', id="a-declared-warehouses-bucket"),
+        pytest.param(
+            {"client": {**_CLIENT, "buckets": ["rask-backups"]}},
+            ("--set", "backups.controlRoot.enabled=true", "--set", "backups.controlRoot.dest=s3://rask-backups/control"),
+            'bucket "rask-backups" is the lakehouse\'s',
+            id="the-control-roots-backup-bucket",
+        ),
+        pytest.param(
+            _client(prefixes=["acme/*"]), (), 'prefix "acme/*" is not a key pattern in one of the client\'s own buckets', id="a-prefix-outside-its-buckets"
+        ),
+        pytest.param(
+            {"client": _CLIENT, "other": {"buckets": ["client-exports"]}},
+            (),
+            'bucket "client-exports" is declared by another client',
+            id="another-clients-bucket",
+        ),
+        pytest.param(_client(actions=["s3:*"]), (), "actions/0", id="an-action-outside-the-vocabulary"),
+        pytest.param(
+            {"client": _CLIENT},
+            ("--set", "objectStore.enabled=false", "--set", "objectStore.externalEndpoint=https://s3.example"),
+            "which this release does not provision",
+            id="a-release-on-a-platform-store",
+        ),
+    ],
+)
+def test_a_client_declared_beyond_its_own_store_objects_is_refused_at_the_render(clients: dict[str, object], values: tuple[str, ...], refusal: str) -> None:
+    """A client is granted only object actions on buckets it declares, none the lakehouse owns or declares, under a subject
+    no lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy, and one naming
+    a warehouse's or the backups' bucket would read and write it around the catalog. A warehouse a door created holds a
+    bucket the render cannot see; the hook refuses that one (`scripts/rustfs_admin.py`, its client-bucket mark)."""
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        render(
+            *_VALUES,
+            "--set-json",
+            'catalog.declared.warehouses={"acme": {"project": "acme"}}',
+            "--set-json",
+            f"objectStore.provisioning.clients={json.dumps(clients)}",
+            *values,
+        )
     assert refusal in refused.value.stderr

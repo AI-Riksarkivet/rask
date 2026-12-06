@@ -16,6 +16,10 @@ declares: no workload signs as a user, so every regular user but the root goes (
 `rask-maintenance`), and so does a rask policy the run no longer creates, while a policy rask does not own is left.
 Removing a user ends every credential it signs, so the assert is the store refusing the retired key.
 
+XC-232. A client's bucket is made and marked by the run, and a run naming as a client's a bucket that stands without that
+client's mark (a warehouse's, which the catalog made) fails before it writes the client's policy, so no client identity
+is granted a bucket the lakehouse holds.
+
 Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`), which binds a throwaway RustFS to the exec and
 names it in the `RASK_RUSTFS_PROVISIONING_*` variables; nothing else sets them, so no other run touches a store's IAM.
 """
@@ -47,7 +51,9 @@ FINDS_THE_BUCKET = _policy({"Effect": "Allow", "Action": ["s3:GetBucketLocation"
 NAMES_NO_RESOURCE = _policy({"Effect": "Allow", "Action": ["s3:GetBucketLocation"]})
 
 
-def _provision(store: ThrowawayStore, *, policies: dict[str, dict[str, object]], prune: bool = False) -> subprocess.CompletedProcess[str]:
+def _provision(
+    store: ThrowawayStore, *, policies: dict[str, dict[str, object]], prune: bool = False, client_buckets: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """One run of the hook's provisioning step, with the arguments the hook passes it: each policy inline."""
     argv = [
         sys.executable, str(SCRIPT),
@@ -56,6 +62,8 @@ def _provision(store: ThrowawayStore, *, policies: dict[str, dict[str, object]],
         "--root-secret-file", str(store.root_secret_file),
         "--bucket", BUCKET,
     ]  # fmt: skip
+    for bucket, client in (client_buckets or {}).items():
+        argv += ["--client-bucket", f"{bucket}={client}"]
     for name, document in policies.items():
         argv += ["--policy", f"{name}={json.dumps(document)}"]
     if prune:
@@ -97,3 +105,21 @@ def test_a_pruning_run_removes_every_user_and_every_rask_policy_it_does_not_crea
     assert gone.value.response["Error"]["Code"] == "InvalidAccessKeyId"
     policies = set(store_admin.get("list-canned-policies"))
     assert (held in policies, dropped in policies, foreign in policies) == (True, False, True), sorted(policies)
+
+
+def test_a_client_is_granted_only_a_bucket_the_run_made_for_it(rustfs_store: ThrowawayStore) -> None:
+    suffix = uuid.uuid4().hex[:8]
+    made, held = f"client-made-{suffix}", f"warehouse-held-{suffix}"
+    s3_client(rustfs_store, rustfs_store.root_access_key, rustfs_store.root_secret()).create_bucket(Bucket=held)
+    subject = f"system:serviceaccount:client-{suffix}:writer"
+    grant = _policy({"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": [f"arn:aws:s3:::{held}/*"]})
+
+    first = _provision(rustfs_store, policies={}, client_buckets={made: "client"})
+    again = _provision(rustfs_store, policies={}, client_buckets={made: "client"})
+    other = _provision(rustfs_store, policies={}, client_buckets={made: "another"})
+    refused = _provision(rustfs_store, policies={subject: grant}, client_buckets={held: "client"})
+
+    assert (first.returncode, again.returncode, other.returncode, refused.returncode) == (0, 0, 1, 1), first.stderr + again.stderr
+    assert f"bucket {made} exists and is not marked as client another's" in other.stderr
+    assert f"bucket {held} exists and is not marked as client client's" in refused.stderr
+    assert subject not in admin(rustfs_store).get("list-canned-policies")
