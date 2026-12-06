@@ -35600,7 +35600,7 @@
     },
     "/v1/table/{id}/version/describe": {
       "post": {
-        "description": "Describe one table version (the latest when ``version`` is omitted).\n\nBacked by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``\n/ ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the\nbinding expects. A missing version raises the backend's ``TableVersionNotFoundError`` \u2192 404. The answer names the\ntable, so it is served only while the name still resolves to the door's location ([[LH-530]]).",
+        "description": "Describe one table version (the latest when the body names none).\n\nBacked by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``\n/ ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the\nbinding expects. A missing version raises the backend's ``TableVersionNotFoundError`` \u2192 404. The answer names the\ntable, so it is served only while the name still resolves to the door's location ([[LH-530]]).",
         "operationId": "describe_table_version_v1_table__id__version_describe_post",
         "parameters": [
           {
@@ -35610,22 +35610,6 @@
             "schema": {
               "title": "Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Version"
             }
           },
           {

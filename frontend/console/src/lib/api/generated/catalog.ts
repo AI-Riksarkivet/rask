@@ -4388,7 +4388,7 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Version
-         * @description Describe one table version (the latest when ``version`` is omitted).
+         * @description Describe one table version (the latest when the body names none).
          *
          *     Backed by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``
          *     / ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the
@@ -22897,7 +22897,6 @@ export interface operations {
     describe_table_version_v1_table__id__version_describe_post: {
         parameters: {
             query?: {
-                version?: number | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
             };

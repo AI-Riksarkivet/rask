@@ -479,6 +479,28 @@ def test_a_tables_lifecycle_door_that_stopped_after_its_change_is_announced_by_t
     assert estate.filed() == []
 
 
+def test_a_deregister_whose_revoke_failed_has_told_lineage_before_it_answers(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The detach is told to lineage before the owner's grants are revoked: a revoke OpenFGA did not answer ends the
+    request, and the feed then already reads the table as detached rather than live until the relay's lease passes. The
+    control event the door had yet to send stays filed for the relay."""
+    from lance_namespace import ServiceUnavailableError
+
+    from catalog.api.authz import object_grants
+
+    async def unanswered(*_args: object, **_kwargs: object) -> None:
+        raise ServiceUnavailableError("authorization service did not answer")
+
+    _created(estate.catalog)
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        during.setattr(object_grants, "revoke_ownership", unanswered)
+        status = estate.catalog.client.post("/v1/table/lance_catalog$db$t/deregister", headers=estate.catalog.bearer(ADMIN)).status_code
+
+    assert status == 503
+    assert [(operation, table) for operation, table, _id, _time in estate.markers()] == [("deregister_table", "lance_catalog$db$t")]
+    assert (estate.told(), list(estate.standing().values())) == ([], ["control"])
+
+
 def test_a_registration_stopped_before_its_admission_was_recorded_is_announced_by_nobody(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """A registration whose process ended once it had filed its announcements and before its row recorded the dataset
     admitted is the catalog's to undo, though its name resolves: the relay leaves its filings while the step is owed, the

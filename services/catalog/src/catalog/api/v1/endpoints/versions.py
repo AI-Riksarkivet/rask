@@ -436,10 +436,9 @@ def describe_table_version(
     id: str,
     table: DoorTableDep,
     so: StorageOptionsDep,
-    version: int | None = None,
     body: DescribeTableVersionRequest | None = None,
 ) -> DescribeTableVersionResponse:
-    """Describe one table version (the latest when ``version`` is omitted).
+    """Describe one table version (the latest when the body names none).
 
     Backed by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``
     / ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the
@@ -448,8 +447,6 @@ def describe_table_version(
     """
     req = body or DescribeTableVersionRequest()
     req.id = reconcile_body_id(parse_identifier(id), req.id)
-    if version is not None:
-        req.version = version
     table.open_unchecked(so, branch=version_retention.recorded_branch(req.branch))
     described = table.read_natively("describe_table_version", req)
     return described

@@ -1,10 +1,8 @@
-"""Integration tests for *our* REST layer.
+"""The catalog's REST layer: identifier parsing, routing, request assembly, response serialization and the spec's error
+mapping.
 
-The namespace backend is faked, so every assertion is about code we wrote:
-identifier parsing from the path, routing to the correct operation, request
-assembly (query params / headers / body), response serialization and
-content-types, and error → HTTP / Problem-Details mapping. No lance operations
-are exercised.
+A test on ``real_ns_client`` drives a real pylance ``dir`` namespace, so what Lance writes is read back. A test on ``client``
+answers from a faked namespace backend, so its claim is only about what the catalog does with an answer it was handed.
 """
 
 import json
@@ -13,7 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -25,15 +23,11 @@ from fastapi.testclient import TestClient
 from lance_namespace import (
     CreateNamespaceResponse,
     DescribeTableResponse,
-    DescribeTableVersionResponse,
     LanceNamespace,
-    TableVersion,
-    TableVersionNotFoundError,
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import table_bases
-from catalog.services.tables.versions import CommitReadback
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.lancekit.features import DATA_STORAGE_VERSION_KEY, STABLE_ROW_IDS_KEY
@@ -246,16 +240,6 @@ def test_backend_stub_message_maps_to_unsupported(client: TestClient, fake_ns: M
     assert resp.json()["status"] == 406
 
 
-def test_list_branches_routes_to_dataset_branches(client: TestClient, monkeypatch) -> None:
-    # Branches are now backed in-process via pylance `ds.branches` (was a native Unsupported).
-    dataset = MagicMock()
-    dataset.branches.list.return_value = {"exp": {"parent_branch": None, "parent_version": 2, "create_at": 1, "manifest_size": 9}}
-    monkeypatch.setattr("catalog.services.table_claims.open_resolved_dataset_unchecked", lambda *a, **k: dataset)
-    resp = client.post("/v1/table/lance_catalog$db1$users/branches/list")
-    assert resp.status_code == 200
-    assert resp.json()["branches"]["exp"]["parentVersion"] == 2  # serialized with the spec's camelCase alias
-
-
 @pytest.fixture
 def forked(real_ns_client: TestClient) -> tuple[TestClient, str]:
     """``db$t`` on real pylance: main at v3 holding 1, 2, 3, and ``exp`` forked from main's v2 and moved to its own v3 holding
@@ -294,6 +278,26 @@ def test_a_ref_is_made_on_the_version_its_request_names(
 
     assert made.status_code == 200, made.text
     assert sorted(lance.dataset(location).checkout_version(ref).to_table(columns=["id"]).column("id").to_pylist()) == ids
+
+
+def test_a_branch_is_listed_with_the_version_it_was_cut_from(forked: tuple[TestClient, str]) -> None:
+    """Under the spec's camelCase names: ``exp`` was cut from main's v2."""
+    client, _location = forked
+
+    listed = client.post("/v1/table/lance_catalog$db$t/branches/list", json={})
+
+    assert listed.status_code == 200, listed.text
+    assert {name: branch["parentVersion"] for name, branch in listed.json()["branches"].items()} == {"exp": 2}
+
+
+def test_a_version_nobody_wrote_is_the_specs_version_not_found(forked: tuple[TestClient, str]) -> None:
+    """``TableVersionNotFound`` (11), not the table's absence: the table stands. A version the table holds is described
+    to every stock client's commit, whose tests hold it."""
+    client, _location = forked
+
+    described = client.post("/v1/table/lance_catalog$db$t/version/describe", json={"version": 99})
+
+    assert (described.status_code, described.json()["code"]) == (404, 11), described.text
 
 
 # --- #110 lineage-emit coverage: schema-evolution / index / restore / register / declare now emit, ---
@@ -536,54 +540,23 @@ def test_a_door_whose_read_after_its_commit_panics_answers_committed(
     assert counted is None or any(record.getMessage() == counted for record in caplog.records), [record.getMessage() for record in caplog.records]
 
 
-def test_create_exist_ok_reads_schema_back_instead_of_trusting_payload(real_ns_client: TestClient, monkeypatch) -> None:
+def test_an_exist_ok_create_that_keeps_a_table_announces_the_tables_own_schema(real_ns_client: TestClient) -> None:
+    """ExistOk keeps a standing table and writes nothing, so the payload's schema describes no table: lineage is told the
+    kept table's schema at its own version."""
+    from catalog.api.dependencies import get_lineage_emitter
+    from tests.lineage_emitter_double import LineageEmitterDouble
+
     _ensure_namespace(real_ns_client, "lance_catalog$db")
-    # ExistOk KEEPS an existing table (nothing written, response.version = the existing version): the
-    # payload's schema may then belong to a table that was never created — the true schema must be read back
-    # PINNED at that version, never parsed from the payload. Now driven for real: the table genuinely exists.
-    body = encode_arrow_stream(pa.table({"id": [1]}))
-    assert real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=body, headers=ARROW_STREAM).status_code == 200
+    assert real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=_ONE_ROW, headers=ARROW_STREAM).status_code == 200
+    told = LineageEmitterDouble()
+    app_of(real_ns_client).dependency_overrides[get_lineage_emitter] = lambda: told
 
-    seen: dict[str, object] = {}
+    kept = real_ns_client.post(
+        "/v1/table/lance_catalog$db$t/create?mode=exist_ok", content=encode_arrow_stream(pa.table({"other": ["x"]})), headers=ARROW_STREAM
+    )
 
-    def _readback(_ns: object, _so: object, _segments: object, pin_version: object = None, branch: object = None, **_judged_by: object) -> object:
-        seen["pin"] = pin_version
-        return CommitReadback(version=cast(int, pin_version), schema_fields=[{"name": "true_col", "type": "int64"}], uri="s3://bucket/abc12345_db$t")
-
-    def _payload_bomb(*_a: object, **_k: object) -> object:
-        raise AssertionError("ExistOk create must not trust the request payload's schema")
-
-    # Patch the enrichment functions only AFTER the setup create, so the bomb guards the exist_ok call alone.
-    monkeypatch.setattr("catalog.services.tables.versions.read_version_and_schema", _readback)
-    monkeypatch.setattr("catalog.services.tables.versions.payload_schema_fields", _payload_bomb)
-
-    resp = real_ns_client.post("/v1/table/lance_catalog$db$t/create?mode=exist_ok", content=body, headers=ARROW_STREAM)
-    assert resp.status_code == 200
-    assert "pin" in seen  # the readback path was taken (not the payload path)
-    assert seen["pin"] == 1  # schema read back pinned at the EXISTING (freshly-created) table's version
-
-
-def test_deregister_emits_marker_before_revoking_tuples(client: TestClient, fake_ns: MagicMock, monkeypatch, claim_described: Callable[[str], str]) -> None:
-    # The DEREGISTER_TABLE marker must publish BEFORE revoke_ownership: a revoke that fails ends the request, and a
-    # marker that waited for it would leave the feed showing the table as live.
-    from lance_namespace import DeregisterTableResponse
-
-    fake_ns.deregister_table.return_value = DeregisterTableResponse()
-    order: list[str] = []
-
-    async def _emit(*_a: object, **_k: object) -> None:
-        order.append("emit")
-
-    async def _revoke(*_a: object, **_k: object) -> None:
-        order.append("revoke")
-
-    monkeypatch.setattr("catalog.api.announcing.seal_marker", _emit)
-    monkeypatch.setattr("catalog.api.authz.object_grants.revoke_ownership", _revoke)
-    claim_described("lance_catalog$db$t")
-
-    resp = client.post("/v1/table/lance_catalog$db$t/deregister")
-    assert resp.status_code == 200
-    assert order == ["emit", "revoke"]  # marker first, while the caller's grant still authorizes ingest
+    assert (kept.status_code, kept.json()["version"]) == (200, 1), kept.text
+    assert [(write["version"], [field["name"] for field in write["schema_fields"]]) for write in told.writes] == [(1, ["id"])]
 
 
 def test_register_emits_the_resolved_location_not_the_relative_one(client: TestClient, fake_ns: MagicMock, monkeypatch, tmp_path: Path) -> None:
@@ -614,25 +587,6 @@ def test_declare_emits_versionless_marker(client: TestClient, fake_ns: MagicMock
     assert resp.status_code == 200
     assert captured["operation"] == "declare_table"
     assert captured["source_uri"] == "s3://bucket/t"
-
-
-# --- version describe: the native binding is `request: dict`-typed; native.call must marshal the pydantic ---
-# --- request to a dict, else a TypeError surfaces as a fake 501. These guard that fix (audit finding). ---
-
-
-def test_describe_version_marshals_request_to_a_dict(client: TestClient, fake_ns: MagicMock) -> None:
-    fake_ns.describe_table_version.return_value = DescribeTableVersionResponse(version=TableVersion(version=2, manifest_path="_versions/2.manifest"))
-    resp = client.post("/v1/table/lance_catalog$db$t/version/describe?version=2")
-    assert resp.status_code == 200
-    assert resp.json()["version"]["version"] == 2
-    arg = fake_ns.describe_table_version.call_args.args[0]
-    assert isinstance(arg, dict) and arg["id"] == ["lance_catalog", "db", "t"] and arg["version"] == 2  # a dict, not the model
-
-
-def test_describe_version_missing_maps_to_404(client: TestClient, fake_ns: MagicMock) -> None:
-    fake_ns.describe_table_version.side_effect = TableVersionNotFoundError("version 99 not found")
-    resp = client.post("/v1/table/lance_catalog$db$t/version/describe?version=99")
-    assert resp.status_code == 404
 
 
 def test_request_validation_on_a_spec_route_maps_to_400_problem_json(client: TestClient) -> None:
