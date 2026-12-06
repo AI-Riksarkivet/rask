@@ -149,11 +149,16 @@ def served_without_the_write_cap(tmp_path: Path) -> Iterator[Served]:
     """``served`` with the catalog's bulk-write cap off (``LANCE_MAX_CONCURRENT_WRITES=0``), for a claim about the commit
     turn rather than the cap, which `services/catalog/tests/test_load_shed.py` holds. The cap is read when the app is built, so the
     module is reloaded with it, and reloaded again without it once the test is done, under the environment the suite's own
-    fixtures set (the catalog's database among it)."""
+    fixtures set (the catalog's database among it).
+
+    Its pool is sized as the chart sizes one for the writes it admits at once (`chart/templates/services.yaml`: the cap
+    plus 4), for the fifty writers its test admits: on the suite's pool of one, a writer's transaction waits out the
+    acquire timeout behind the others and is answered 503 (measured: at a 200 ms timeout every case failed on a pool of
+    one and passed on fifty-four)."""
     import catalog.main
     from catalog.core.config import get_settings
 
-    env = {**_local_root(tmp_path), "LANCE_REST_IMPL": "dir", "LANCE_MAX_CONCURRENT_WRITES": "0"}
+    env = {**_local_root(tmp_path), "LANCE_REST_IMPL": "dir", "LANCE_MAX_CONCURRENT_WRITES": "0", "RASK_DATABASE_POOL_SIZE": "54"}
     try:
         with pytest.MonkeyPatch.context() as without_the_cap:
             for key, value in env.items():
