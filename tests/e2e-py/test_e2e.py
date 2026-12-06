@@ -82,8 +82,14 @@ def test_full_lifecycle(base: str, namespace: str) -> None:
     assert query.headers["content-type"].startswith("application/vnd.apache.arrow.file")
     assert pa.ipc.open_file(pa.BufferReader(query.content)).read_all().num_rows == 3
 
-    assert requests.post(f"{base}/v1/table/{table}/update", json={"predicate": "id = 1", "updates": [["name", "'X'"]]}, headers=AUTH).status_code == 200
+    updated = requests.post(f"{base}/v1/table/{table}/update", json={"predicate": "id = 1", "updates": [["name", "'X'"]]}, headers=AUTH)
+    assert (updated.status_code, updated.json()["updated_rows"]) == (200, 1), updated.text
+    row = requests.post(f"{base}/v1/table/{table}/query", json={"k": 10, "filter": "id = 1", "vector": {}}, headers=AUTH)
+    assert pa.ipc.open_file(pa.BufferReader(row.content)).read_all().column("name").to_pylist() == ["X"]
+
     assert requests.post(f"{base}/v1/table/{table}/tags/create", json={"tag": "v1", "version": 1}, headers=AUTH).status_code == 200
+    tagged = requests.post(f"{base}/v1/table/{table}/tags/version", json={"tag": "v1"}, headers=AUTH)
+    assert (tagged.status_code, tagged.json()["version"]) == (200, 1), tagged.text
 
     # Cleanup, and `purge=true` is what makes it cleanup: an unpurged drop leaves a live trash record
     # holding the id and its grants for the whole grace window.

@@ -95,30 +95,17 @@ def test_derived_can_relation_is_rejected(monkeypatch: pytest.MonkeyPatch) -> No
         _run(monkeypatch, user="dex~bob", relation="can_read_data")
 
 
-# --------------------------------------------------------------------------- #
-# catalog-api-10 — an unknown relation NAME is the CLIENT's error on the check door too
-# --------------------------------------------------------------------------- #
-# The check door guards the body's ``relation`` against the compiled model, exactly as the estate-admin
-# door does (``access_admin.py`` raises ``InvalidInputError`` → 400). ``UnsupportedOperationError`` maps
-# to HTTP 406 in the spec taxonomy (``ns_errors.py``): a "not implemented" answer to a caller's typo, and a
-# different spec code than the sibling surface gives the identical mistake.
+def test_a_check_naming_a_relation_the_model_does_not_define_is_the_callers_invalid_input(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """The relation is the caller's input, so a name the model lacks is 400 code 13, as the estate admin's door answers it,
+    not the 406 a deployment without the feature gives."""
+    catalog = governed_catalog
+    assert catalog.create_in_the_estate("alice", "db").status_code == 200
 
+    answer = catalog.client.post(
+        "/management/v1/namespace/lance_catalog$db/access/check", json={"user": "dex~gina", "relation": "not_a_real_relation"}, headers=catalog.bearer("alice")
+    )
 
-def test_check_with_an_unknown_relation_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``access/check`` with a relation the model does not define answers InvalidInput (400), not 406."""
-    monkeypatch.setattr(access, "_can_relations", lambda fga_type: ("can_get_metadata", "can_read_data"))
-    body = access.AccessCheckRequest(user="dex~gina", relation="not_a_real_relation")
-    # The injected OpenFGA client is never used: the check refuses before any call.
-    client = cast(OpenFgaClient, object())
-    settings = governed_settings()
-    token = person("alice")
-    with pytest.raises(InvalidInputError) as exc:
-        asyncio.run(
-            access._access_check(
-                AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type="table", id="db1$users", body=body
-            )
-        )
-    assert status_for(int(exc.value.code)) == 400, "a client-supplied bad relation must surface as the client's error"
+    assert (answer.status_code, answer.json()["code"]) == (400, 13), answer.text
 
 
 def test_the_auth_off_answer_stays_unsupported() -> None:

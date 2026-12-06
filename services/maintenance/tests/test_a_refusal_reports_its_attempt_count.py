@@ -11,10 +11,6 @@ queue looks stuck: is this record being retried and demoted, or refused afresh e
 Measured on the first real purge (2026-09-20): `purged=7 refused=18 capped=859`, and every refused
 entry in the log read `{'id': …, 'reason': …}` with no attempt count — so the reorder could be
 inferred from the next tick's behaviour and from nothing in the tick that performed it.
-
-`attempts` is None on a DRY RUN by construction and the test asserts that too: `_refuse` withholds
-`trash.note_refusal` on a preview, because annotating the stuck records an operator is inspecting
-would inflate the evidence the preview exists to show. A null there is the preview working.
 """
 
 from maintenance.services.purge import RefusedRecord, refusal_log_entry
@@ -23,5 +19,4 @@ from maintenance.services.purge import RefusedRecord, refusal_log_entry
 def test_a_recorded_refusal_reports_its_attempt_count() -> None:
     entry = refusal_log_entry(RefusedRecord(kind="table", id="ns$t", reason="outside the maintained estate", attempts=3))
 
-    assert entry["attempts"] == 3, f"the attempt count that decides drain order is missing from the line an operator reads: {entry}"
-    assert entry["id"] == "table:ns$t"
+    assert entry == {"id": "table:ns$t", "reason": "outside the maintained estate", "attempts": 3}

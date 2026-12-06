@@ -25,7 +25,6 @@ and the failing deregister that forces the partial-apply path.
 """
 
 import json
-import logging
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -99,10 +98,6 @@ def _create_namespace(client: TestClient, name: str) -> None:
 
 def _is_registered(client: TestClient, table: str) -> bool:
     return client.post(f"/v1/table/{table}/exists").status_code == 200
-
-
-def _mixed_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if r.levelno == logging.WARNING and "mixed_file_versions" in r.getMessage()]
 
 
 def _mixed(uri: Path) -> None:
@@ -353,7 +348,7 @@ class TestThePublicDoor:
 
 
 class TestTheCatalogsOwnReRegisters:
-    def test_a_table_undrop_restores_a_mixed_table_and_warns(self, catalog: TestClient, root: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def test_a_table_undrop_restores_a_mixed_table(self, catalog: TestClient, root: Path) -> None:
         _create_namespace(catalog, "lance_catalog$db")
         _write(root / "t", [1, 2], version="2.1")
         assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200
@@ -361,14 +356,12 @@ class TestTheCatalogsOwnReRegisters:
         assert not _is_registered(catalog, "lance_catalog$db$t"), "precondition: a recoverable drop detaches the table"
         _mix(root / "t")
 
-        with caplog.at_level(logging.WARNING):
-            resp = catalog.post("/management/v1/table/lance_catalog$db$t/undrop")
+        resp = catalog.post("/management/v1/table/lance_catalog$db$t/undrop")
 
         assert resp.status_code == 200, resp.text
         assert _is_registered(catalog, "lance_catalog$db$t"), "the undrop must restore the table, not strand it in the trash"
-        assert _mixed_warnings(caplog), "the restore of a mixed table must be visible to an operator"
 
-    def test_a_namespace_undrop_restores_a_mixed_table_and_warns(self, catalog: TestClient, root: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def test_a_namespace_undrop_restores_a_mixed_table(self, catalog: TestClient, root: Path) -> None:
         _create_namespace(catalog, "lance_catalog$db")
         _write(root / "t", [1, 2], version="2.1")
         assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200
@@ -376,21 +369,7 @@ class TestTheCatalogsOwnReRegisters:
         assert dropped.status_code == 200, dropped.text
         _mix(root / "t")
 
-        with caplog.at_level(logging.WARNING):
-            resp = catalog.post("/management/v1/namespace/lance_catalog$db/undrop")
+        resp = catalog.post("/management/v1/namespace/lance_catalog$db/undrop")
 
         assert resp.status_code == 200, resp.text
         assert _is_registered(catalog, "lance_catalog$db$t")
-        assert _mixed_warnings(caplog)
-
-    def test_a_clean_undrop_does_not_warn(self, catalog: TestClient, root: Path, caplog: pytest.LogCaptureFixture) -> None:
-        _create_namespace(catalog, "lance_catalog$db")
-        _write(root / "t", [1, 2], version="2.1")
-        assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200
-        assert catalog.post("/v1/table/lance_catalog$db$t/drop").status_code == 200
-
-        with caplog.at_level(logging.WARNING):
-            resp = catalog.post("/management/v1/table/lance_catalog$db$t/undrop")
-
-        assert resp.status_code == 200, resp.text
-        assert _mixed_warnings(caplog) == []

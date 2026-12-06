@@ -1,59 +1,36 @@
-"""`app.dependency_overrides` must reach the settings a dependency actually uses.
+"""An override of the catalog's settings reaches the namespace a route is handed.
 
-open_fastapi-audit — "`get_settings()` is called directly inside a dependency and across service code,
-so `app.dependency_overrides` silently is not the seam".
-
-`get_namespace` took only `request` and then called `get_settings()` in its body. FastAPI's override
-map is keyed on the DEPENDENCY CALLABLE, so overriding `request_settings` reached every route that
-declared `SettingsDep` — and not this one, which read the real env-derived settings regardless. A test
-that overrode settings and exercised a warehouse-routed path would have been silently green against
-the wrong configuration.
-
-`dependencies.md`: "`app.dependency_overrides` swaps a dep at the registration key — no monkey-patching
-of internals, no global state". A dependency that calls the provider directly opts out of that
-guarantee without saying so.
-
-WHAT THIS IS AND IS NOT, because the audit is careful and the gate should be too: there is no current
-victim. No catalog test exercises `get_namespace` under an override today, so nothing is green on an
-unexecuted branch right now. This is a latent DI-seam defect — the kind that is cheap now and
-expensive the first time someone trusts the override.
-
-FastAPI caches `request_settings` per request, so a route already declaring `SettingsDep` pays nothing for
-the injection.
+FastAPI keys ``app.dependency_overrides`` on the dependency callable, so a dependency that called ``get_settings()``
+in its body would read the process's settings whatever a test overrode. ``get_namespace`` takes ``request_settings``
+as a dependency of its own, and this drives that through FastAPI's own resolution.
 """
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from catalog.api import dependencies as deps
+from catalog.core.config import Settings
 from tests.catalog_settings import catalog_settings
 
 
-def test_an_override_actually_changes_what_the_dependency_sees() -> None:
-    """End to end through FastAPI's own resolution, which is the only proof that matters."""
-    from fastapi.testclient import TestClient
-
-    from catalog.core.config import Settings
-
+def test_an_override_of_the_settings_is_what_the_namespace_is_opened_with() -> None:
     app = FastAPI()
 
     @app.get("/probe/{id}")
-    async def probe(request: Request, ns: deps.NamespaceDep) -> dict[str, bool]:  # noqa: ARG001
+    async def probe(ns: deps.NamespaceDep) -> dict[str, bool]:  # noqa: ARG001
         return {"ok": True}
 
-    seen: dict[str, object] = {}
-
-    def _settings() -> Settings:
-        s = catalog_settings(LANCE_REST_IMPL="dir")
-        seen["settings"] = s
-        return s
+    overridden = catalog_settings(LANCE_REST_IMPL="dir")
+    opened_with: list[Settings] = []
 
     class _Connections:
-        def connection(self, _settings: Settings, **_: object) -> object:
+        def connection(self, settings: Settings, **_: object) -> object:
+            opened_with.append(settings)
             return object()
 
-    app.dependency_overrides[deps.request_settings] = _settings
+    app.dependency_overrides[deps.request_settings] = lambda: overridden
     app.state.connections = _Connections()
 
     response = TestClient(app).get("/probe/lance_catalog$thing")
-    assert response.status_code == 200, response.text
-    assert seen, "the override was never consulted — `get_namespace` read the process settings instead, which is exactly the seam this finding is about"
+
+    assert (response.status_code, [settings is overridden for settings in opened_with]) == (200, [True])

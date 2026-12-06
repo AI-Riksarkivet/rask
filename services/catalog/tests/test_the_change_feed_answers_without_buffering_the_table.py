@@ -55,7 +55,7 @@ def client(namespace: LanceNamespace, tmp_path: Path) -> Iterator[TestClient]:
         yield test_client
 
 
-def test_a_column_the_table_does_not_have_is_a_4xx_and_not_a_truncated_200(client: TestClient) -> None:
+def test_a_column_the_table_does_not_have_is_refused_as_invalid_input_and_not_a_truncated_200(client: TestClient) -> None:
     """The reason the first batch is pulled inside `caller_sql` rather than inside the generator.
 
     MEASURED on the installed pylance: `dataset.scanner(columns=["not_a_column"])` CONSTRUCTS without
@@ -73,4 +73,4 @@ def test_a_column_the_table_does_not_have_is_a_4xx_and_not_a_truncated_200(clien
         json={"begin_version": 0, "kind": "inserted", "columns": ["not_a_column"]},
     )
 
-    assert 400 <= response.status_code < 500, f"an unknown column answered {response.status_code}, not a client error"
+    assert (response.status_code, response.json()["code"]) == (400, 13), response.text

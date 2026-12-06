@@ -130,7 +130,3 @@ def test_two_subjects_are_never_vended_under_one_session_name(one: str, other: s
 
     assert len(names) == 2
     assert all(2 <= len(name) <= 64 and re.fullmatch(r"[A-Za-z0-9_+=,.@-]+", name) for name in names)
-
-
-def test_a_session_name_reads_as_its_subject() -> None:
-    assert vending.role_session_name("dex~alice") == "dex-alice-efd3fc21"

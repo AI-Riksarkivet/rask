@@ -1,61 +1,37 @@
-"""The object-store and Kubernetes legs must appear in a trace.
+"""A call the catalog hands its namespace backend appears in a trace, as a span named for the operation.
 
-open_fastapi-audit — "Every object-store, S3 and Kubernetes leg in the estate is untraced — no
-botocore or urllib3 instrumentor exists, and 8 of the 14 apps open no span of their own".
-
-The services' instrumentation covered fastapi, httpx, logging, requests, grpc (both variants) and aiohttp, and
-neither botocore nor urllib3, whose instrumentors were in no lock. boto3 is live in four
-places — `catalog/core/vending.py`, `catalog/services/warehouses.py`, `lakehouse/storage/conditional_records.py`
-and `storage/client.py` — and the Kubernetes client rides urllib3. So every S3 call and every k8s call
-in the estate is invisible in a trace.
-
-WHY THAT IS WORSE THAN A HOLE: it is a MISLEADING trace, the same failure the `requests` instrumentor
-comment already describes. The cheap httpx reads carry client spans while the expensive object-store
-legs appear instantaneous, so a request that spent four seconds in S3 and one that spent none look
-identical. That is diagnostic blindness — longer MTTR — rather than an open door, which is why the
-audit grades it medium.
-
-WHAT THIS DOES NOT FIX, deliberately. pyarrow's `S3FileSystem` is C++ and unreachable from Python
-instrumentation at all; no instrumentor can ever cover it. For those legs the answer is a span around
-the BUSINESS OPERATION, which is what `observability.md` reserves manual spans for ("only for domain
-operations the framework can't see"). That
-half is a separate, larger change and is tracked in the audit entry; this gate covers the half an
-instrumentor can actually reach.
+The backend reads and writes the object store from Rust, which no Python instrumentor reaches, so without a span of
+the catalog's own a request that spent seconds in the store and one that spent none look the same in a trace.
+``catalog.core.native.call`` is the one seam every such call passes, and it opens a span per operation: a manual span
+for a domain operation the framework cannot see.
 """
 
 from typing import TYPE_CHECKING, cast
+
+import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from catalog.core import native
 
 
 if TYPE_CHECKING:
     from lance_namespace import LanceNamespace
 
 
-def test_the_native_seam_names_the_operation_and_really_emits() -> None:
-    """A span named for the method, proven against a real exporter rather than by grep."""
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+class _Backend:
+    def describe_table(self, _request: object) -> str:
+        return "ok"
 
-    from catalog.core import native
 
+def test_a_backend_call_is_exported_as_a_span_named_for_its_operation(monkeypatch: pytest.MonkeyPatch) -> None:
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(native, "tracer", trace.get_tracer(__name__, tracer_provider=provider))
 
-    class _Backend:
-        def describe_table(self, _request: object) -> str:
-            return "ok"
+    answered = native.call(cast("LanceNamespace", _Backend()), "describe_table", object())
 
-    original = native.tracer
-    native.tracer = trace.get_tracer(__name__, tracer_provider=provider)
-    try:
-        # A cast rather than a suppression comment: the fake stands in for the backend protocol, and
-        # narrowing is the honest statement of that. (Writing the suppression form even inside a
-        # comment makes ty parse it as a malformed directive — which is how this line was found.)
-        assert native.call(cast("LanceNamespace", _Backend()), "describe_table", object()) == "ok"
-    finally:
-        native.tracer = original
-
-    names = [span.name for span in exporter.get_finished_spans()]
-    assert names == ["catalog.describe_table"], f"expected one operation-named span, got {names}"
+    assert (answered, [span.name for span in exporter.get_finished_spans()]) == ("ok", ["catalog.describe_table"])

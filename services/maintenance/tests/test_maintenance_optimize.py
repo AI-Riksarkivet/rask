@@ -18,7 +18,7 @@ from lance.blob import Blob
 from lakehouse.records.maintenance_due import CompactionDue
 from lakehouse.storage.options import StorageOptions
 from maintenance.services.due import DueQuestion, compaction_due
-from maintenance.services.expiry import DatasetResult, ExpiryPolicy, ExpiryTarget, expire_versions
+from maintenance.services.expiry import DatasetResult, ExpiryPolicy, ExpiryTarget, FailedAt, expire_versions
 
 
 def _expire(uri: str, *, older_than: timedelta | None = None, retain_versions: int | None = None) -> DatasetResult:
@@ -29,11 +29,11 @@ def _compaction_due(uri: str) -> CompactionDue | None:
     return compaction_due(lance.dataset(uri), DueQuestion(table="ns$t", uuid=str(uuid4()), location=uri), StorageOptions())
 
 
-def test_expiry_open_error_prefix_for_a_missing_dataset(tmp_path: Path) -> None:
-    # The sweep's FAIL selection keys on these prefixes: an unopenable dir is "open:" (transient
-    # non-dataset noise → never a FAIL event). Pin the prefix so a reword can't silently flip selection.
+def test_a_dataset_that_will_not_open_fails_at_the_open_step(tmp_path: Path) -> None:
+    """The step decides the lineage lane: a dataset that would not open emits nothing, where a failed maintenance emits FAIL."""
     result = _expire(str(tmp_path / "nope.lance"), older_than=timedelta(days=7))
-    assert result.error is not None and result.error.startswith("open:")
+
+    assert (result.failed_at, result.error_type) == (FailedAt.OPEN, "ValueError")
 
 
 def test_sweep_buckets_unions_primary_and_extras() -> None:
