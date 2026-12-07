@@ -19,7 +19,7 @@ from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import delete_runs
-from catalog.services.registries import GIT, Claim, ListingKey, NotDeclaredByGitError, ProtectionChange, declared_in_git, protection_values
+from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim, protection_values
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 
 
@@ -97,28 +97,13 @@ async def establish(session: AsyncSession, project_id: str, *, created_by: str |
         raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was created; retry")
     if record.is_being_deleted:
         raise ConcurrentModificationError(f"project {project_id!r} is being deleted; create it once its delete has finished")
-    judge_claim(record, claim)
+    judge_claim(record.managed_by, claim, obj=f"project:{project_id}")
     if claim is Claim.ADOPT and record.managed_by != GIT:
         adopted = await set_manager(session, project_id, manager=GIT)
         if adopted is None:
             raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was adopted; retry")
         record = adopted
     return record, row is not None
-
-
-def judge_claim(stands: ProjectRecord, claim: Claim | None) -> None:
-    """Refuse a create whose ``claim`` the project that ``stands`` does not admit, before anything of it is written.
-
-    Raises:
-        NotDeclaredByGitError: ``claim`` declares without adopting, and git does not declare the project.
-        PermissionDeniedError: No ``claim``, and git declares the project.
-    """
-    if claim is None and stands.managed_by == GIT:
-        raise declared_in_git(f"project:{stands.id}")
-    if claim is Claim.DECLARE and stands.managed_by != GIT:
-        raise NotDeclaredByGitError(
-            f"project {stands.id!r} exists and git does not declare it; nothing was changed. Declare it with `adopt: true` to take it over as it stands"
-        )
 
 
 async def set_protection(session: AsyncSession, project_id: str, *, change: ProtectionChange, judged: ProjectRecord | None = None) -> ProjectRecord | None:

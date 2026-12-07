@@ -212,6 +212,7 @@ _DOORS: list[_Door] = [
         body={"protected": False},
         refused=_NOT_FOUND,
     ),
+    _Refusing(method="POST", route="/management/v1/warehouses/{warehouse_id}/release", params={"warehouse_id": WAREHOUSE}, body={}, refused=_NOT_FOUND),
     _Refusing(method="POST", route="/management/v1/warehouses/{warehouse_id}/validate", params={"warehouse_id": WAREHOUSE}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/trash", params={"warehouse_id": WAREHOUSE}),
     # Maintenance's reclaim of a trash record, every door asked before any record is read, so the uuid names none.

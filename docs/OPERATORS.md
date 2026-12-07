@@ -88,14 +88,20 @@ A file that cannot be read as a declaration converges nothing and releases nothi
 **`managed_by: git` and the lock.** Each declared project and warehouse carries `managed_by: git` on its record. A
 door asked to change what git declares of it answers 403 code 15 naming the declaration, audited as a denial with reason
 `managed_by_git`: for a warehouse, a re-`POST /management/v1/warehouses` of its id, `deactivate`, `activate`,
-`protection` and `DELETE`; for a project, a plain re-`POST /management/v1/projects` of its id, `protection`, `DELETE` and `release`. The lock is asked after the door's own
+`protection`, `DELETE` and `release`; for a project, a plain re-`POST /management/v1/projects` of its id, `protection`, `DELETE` and `release`. The lock is asked after the door's own
 authorization, so only a caller who could otherwise make the change learns that git owns it, and it holds on a stack
-that authenticates nobody. A project's doors admit one caller past the lock: the account holding `operator` on the
-estate root (the rask operator's ServiceAccount, declared with the chart's `operator.enabled`, ADR 0235), which also
-makes a project as git's (`POST /management/v1/projects` with `managed_by: "git"`; `adopt: true` to take over one that
-stands, which is otherwise refused 409 and left as it stood), reads one git declares, and releases one (`POST
-/management/v1/projects/{id}/release`). The estate's administrator does not hold that role, and a plain create of a
-project git declares is refused like any other change to it. Grants, namespaces and tables beneath a declared object stay with their doors. A warehouse is
+that authenticates nobody. A project's and a warehouse's doors admit one caller past the lock: the account holding
+`operator` on the estate root (the rask operator's ServiceAccount, declared with the chart's `operator.enabled`, ADR
+0235), which also makes a project or a warehouse as git's (`POST /management/v1/projects` or `/management/v1/warehouses`
+with `managed_by: "git"`; `adopt: true` to take over one that stands, which is otherwise refused 409 and left as it
+stood), reads one git declares, and releases one (`POST /management/v1/projects/{id}/release`,
+`/management/v1/warehouses/{id}/release`). A warehouse it makes grants it nothing: the project's admins own it through
+the project. Its delete ends only what is empty and unprotected: `force` on a declared project, and `cascade`,
+`purge_bucket` or `force` on a declared warehouse, are refused 400, a declared warehouse whose trash still holds a
+dropped table is refused 409 naming it, and a warehouse deleted with its bucket kept leaves that bucket to its project's
+admin to purge (it comes back as git's only with `adopt: true`). A declared warehouse whose delete started and stopped
+is still released, and its project's admin then finishes the delete. The estate's administrator does not hold that role, and a plain create of
+a project or warehouse git declares is refused like any other change to it. Grants, namespaces and tables beneath a declared object stay with their doors. A warehouse is
 marked only once the catalog has established it to the end (its record, its row in its own catalog, its grants), so
 one whose establish failed part-way is established again by the next tick and is not locked meanwhile.
 

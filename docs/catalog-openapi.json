@@ -4659,6 +4659,11 @@
       "CreateWarehouseRequest": {
         "additionalProperties": false,
         "properties": {
+          "adopt": {
+            "default": false,
+            "title": "Adopt",
+            "type": "boolean"
+          },
           "bucket": {
             "anyOf": [
               {
@@ -4694,6 +4699,18 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "managed_by": {
+            "anyOf": [
+              {
+                "const": "git",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managed By"
           },
           "primary": {
             "default": false,
@@ -25978,7 +25995,7 @@
         ]
       },
       "post": {
-        "description": "Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.\n\nOrder (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` \u2014 404 naming\n``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so\nit runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`\nmakes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is, and the catalog converges\nit. A re-run with the same id is idempotent.",
+        "description": "Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.\n\nOrder (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` \u2014 404 naming\n``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so\nit runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`\nmakes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is\nidempotent.\n\n**A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on\n``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's\ndeclaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new\nwarehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409\nand left as it stood, unless the create says ``adopt``.",
         "operationId": "create_warehouse_management_v1_warehouses_post",
         "parameters": [
           {
@@ -26073,7 +26090,7 @@
     },
     "/management/v1/warehouses/{warehouse_id}": {
       "delete": {
-        "description": "Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET\ngoes only if asked, and its row with it.\n\nGated on ``project#can_administer``, NOT on a relation of the\nwarehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own\nadmin bar rather than a rung someone could hold on this one warehouse.\n\nOrder, and every step is load-bearing:\n\n1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an\n   earlier delete ended with its bytes kept, whose purge this delete is.\n2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized\n   caller never learns whether the warehouse is protected or what it holds \u2014 a 409 listing another\n   tenant's namespace names is a disclosure a 403 must beat to.\n3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the\n   PROTECTION ONLY \u2014 step 2 has already run, identically, with or without it.\n4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not\n   say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with\n   everything in them. Before anything is removed, every namespace's subtree is enumerated and held to\n   its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless\n   ``force=true``, and that refusal changes nothing.\n5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge\n   (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction\n   that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).\n   The warehouse's own trash is ended first\n   (``warehouses.trash_owned_by``): each trashed object's kept grants,\n   policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the\n   warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each\n   namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before\n   the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the\n   namespaces dropped deepest first, and only then what each object held ended, its records before its grants\n   (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.\n   ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a\n   namespace Restrict whatever ``behavior`` says (measured: ``behavior=\"Cascade\"`` is ignored, not\n   refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not\n   yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,\n   so re-issuing the call finishes it.\n6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no\n   other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,\n   with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the\n   delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in\n   one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves\n   the warehouse marked for the re-issue that finishes it.\n7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two\n   never share a default. A purge of reserved platform storage refuses BEFORE the cascade\n   (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked\n   deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds\n   this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.\n\nRouting reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its\nbucket.",
+        "description": "Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET\ngoes only if asked, and its row with it.\n\nGated on ``project#can_administer``, NOT on a relation of the\nwarehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own\nadmin bar rather than a rung someone could hold on this one warehouse.\n\nOrder, and every step is load-bearing:\n\nA warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only\nwhile it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is\na warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.\n\n1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an\n   earlier delete ended with its bytes kept, whose purge this delete is.\n2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized\n   caller never learns whether the warehouse is protected or what it holds \u2014 a 409 listing another\n   tenant's namespace names is a disclosure a 403 must beat to.\n3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the\n   PROTECTION ONLY \u2014 step 2 has already run, identically, with or without it.\n4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not\n   say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with\n   everything in them. Before anything is removed, every namespace's subtree is enumerated and held to\n   its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless\n   ``force=true``, and that refusal changes nothing.\n5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge\n   (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction\n   that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).\n   The warehouse's own trash is ended first\n   (``warehouses.trash_owned_by``): each trashed object's kept grants,\n   policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the\n   warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each\n   namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before\n   the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the\n   namespaces dropped deepest first, and only then what each object held ended, its records before its grants\n   (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.\n   ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a\n   namespace Restrict whatever ``behavior`` says (measured: ``behavior=\"Cascade\"`` is ignored, not\n   refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not\n   yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,\n   so re-issuing the call finishes it.\n6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no\n   other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,\n   with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the\n   delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in\n   one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves\n   the warehouse marked for the re-issue that finishes it.\n7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two\n   never share a default. A purge of reserved platform storage refuses BEFORE the cascade\n   (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked\n   deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds\n   this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.\n\nRouting reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its\nbucket.",
         "operationId": "delete_warehouse_management_v1_warehouses__warehouse_id__delete",
         "parameters": [
           {
@@ -26214,7 +26231,7 @@
         ]
       },
       "get": {
-        "description": "One warehouse \u2014 reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage).",
+        "description": "One warehouse \u2014 reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also\nread by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused\nevery other warehouse as any caller without the rung is.",
         "operationId": "get_warehouse_management_v1_warehouses__warehouse_id__get",
         "parameters": [
           {
@@ -26593,6 +26610,100 @@
           }
         ],
         "summary": "Set Warehouse Protection",
+        "tags": [
+          "warehouse"
+        ]
+      }
+    },
+    "/management/v1/warehouses/{warehouse_id}/release": {
+      "post": {
+        "description": "Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,\nits data, its grants, its status and its deletion protection.\n\nThe one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops\nnaming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose\ndelete started and stopped is released too, and its project's admin finishes that delete.",
+        "operationId": "release_warehouse_management_v1_warehouses__warehouse_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "warehouse_id",
+            "required": true,
+            "schema": {
+              "title": "Warehouse Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarehouseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Release Warehouse",
         "tags": [
           "warehouse"
         ]

@@ -150,14 +150,16 @@ class _Converger:
                 "a warehouse does not move between projects"
             )
         changed = False
-        # The mark is written only once an establish has run to its end, so a warehouse whose establish failed is
-        # established again by the next tick and is not locked meanwhile.
+        # The mark is written with the warehouse's row, its catalog row and its grants, so a warehouse whose establish
+        # failed is established again by the next tick and is not locked meanwhile.
         if record is None or record.managed_by != GIT or _spec_drifted(record, declared):
             body = CreateWarehouseRequest(
                 id=declared.id,
                 project=declared.project,
                 bucket=declared.bucket,
                 delete_profile=declared.delete_profile or DeleteProfile(mode=DeleteMode.ESTATE),
+                managed_by=GIT,
+                adopt=True,
             )
             wanted = warehouse_doors.wanted_warehouse(self._settings, body)
             await hierarchy.require_project_exists(self._database, declared.project)
@@ -174,9 +176,6 @@ class _Converger:
                     vendor=self._vendor,
                     author=DECLARATION,
                 )
-            if record.managed_by != GIT:
-                async with self._database.writing() as session:
-                    await warehouses.set_manager(session, declared.id, manager=GIT)
             changed = True
         status = WarehouseStatus.ACTIVE if declared.active else WarehouseStatus.DEACTIVATED
         if record.is_deactivated != (status is WarehouseStatus.DEACTIVATED):

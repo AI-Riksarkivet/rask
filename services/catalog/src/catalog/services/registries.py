@@ -30,7 +30,7 @@ class Claim(StrEnum):
 
     #: Make it as git's; one that stands and git does not declare is left as it stood.
     DECLARE = "declare"
-    #: Make it as git's, or take over one that stands and git does not declare, as it stands.
+    #: Make it as git's, or take over one that stands and git does not declare.
     ADOPT = "adopt"
 
 
@@ -40,6 +40,20 @@ def declared_in_git(obj: str) -> PermissionDeniedError:
         f"{obj} is declared in git, which owns its status, deletion protection, delete profile and existence. Change its declaration in "
         "git; a door admits only the identity that reconciles it."
     )
+
+
+def judge_claim(manager: str | None, claim: Claim | None, *, obj: str) -> None:
+    """Refuse a create whose ``claim`` the standing ``obj`` does not admit, ``manager`` being who its record says owns
+    its declaration, before anything of it is written.
+
+    Raises:
+        NotDeclaredByGitError: ``claim`` declares without adopting, and git does not declare the object.
+        PermissionDeniedError: No ``claim``, and git declares the object.
+    """
+    if claim is None and manager == GIT:
+        raise declared_in_git(obj)
+    if claim is Claim.DECLARE and manager != GIT:
+        raise NotDeclaredByGitError(f"{obj} exists and git does not declare it; nothing was changed. Declare it with `adopt: true` to take it over")
 
 
 class ProtectionChange(BaseModel):

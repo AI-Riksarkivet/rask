@@ -84,7 +84,7 @@ from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl, owe_control
-from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange
+from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim
 from catalog.services.row_holds import DeleteRun
 from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
@@ -207,7 +207,7 @@ async def create_project(
     if stands is not None:
         if claim is None:
             refuse_what_git_declares(stands.managed_by, obj=fga_ids.project_object(project_id), token=context.token)
-        project_registry.judge_claim(stands, claim)
+        judge_claim(stands.managed_by, claim, obj=fga_ids.project_object(project_id))
     record = await establish_project(
         context.settings, context.client, announcer, database=database, project_id=project_id, admin=admin, author=author_of(context.token), claim=claim
     )
@@ -738,6 +738,11 @@ async def delete_project(
     if converge.replay is not None:
         return DeleteProjectResponse.model_validate(converge.replay.body)
     record = await project_to_delete(project_id, context, database)
+    if record.managed_by == GIT and force:
+        # Only the identity that reconciles the declaration reaches here: its delete ends an unprotected project.
+        raise InvalidInputError(
+            f"project {project_id!r} is declared in git, so its delete takes no `force`: clear its deletion protection in its declaration first"
+        )
     so = context.settings.storage_options()
     # Asked before the delete is recorded, so a deployment whose client is not wired refuses with nothing started.
     authz = decisions.wired(context.settings, context.client)

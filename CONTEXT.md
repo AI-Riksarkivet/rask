@@ -62,7 +62,7 @@ _Avoid_: manifest, desired state, custom resource
 **Managed by git**:
 A declared project or warehouse, marked `managed_by: git` on its record: its doors refuse a change to what git declares
 of it (its status, deletion protection, delete profile and existence), so it changes only in git. Its doors admit one
-caller past that refusal, the **declaring identity**. A project is marked by the declaration's converge, which takes
+caller past that refusal, the **declaring identity**. A project or warehouse is marked by the declaration's converge, which takes
 over one that stands, or by a create that declares it (an existing one only with `adopt`). Its mark ends at its release
 door, or, while the declaration names no declaring identity, when the declaration stops listing it; either way its data
 is kept. A declared grant removed is revoked, and only one

@@ -738,6 +738,19 @@ class CreateWarehouseRequest(RequestBody):
     #: `LANCE_TRASH_GRACE_DAYS` on a warehouse that never named one; `{"mode": "estate"}` returns a
     #: warehouse to the estate's, so a declaration that drops its profile converges by naming that.
     delete_profile: DeleteProfile | None = None
+    #: `git` declares the warehouse as git's (ADR 0235), which only the identity that reconciles the estate's declaration
+    #: may: its doors then admit that identity alone, and the create grants its caller nothing. A warehouse that stands
+    #: and git does not declare is refused 409 and left as it stood, unless `adopt` is set.
+    managed_by: Literal["git"] | None = None
+    #: Take over a warehouse that stands and git does not declare; the fields this create names converge on it. Only with
+    #: `managed_by: git`.
+    adopt: bool = False
+
+    @model_validator(mode="after")
+    def _only_a_declared_create_adopts(self) -> Self:
+        if self.managed_by is None and self.adopt:
+            raise ValueError("`adopt` takes a warehouse over for git, so it is sent only with `managed_by: git`")
+        return self
 
 
 class WarehouseResponse(BaseModel):

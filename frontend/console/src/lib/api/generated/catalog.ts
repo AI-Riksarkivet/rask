@@ -2810,8 +2810,14 @@ export interface paths {
          *     Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
          *     ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
          *     it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-         *     makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is, and the catalog converges
-         *     it. A re-run with the same id is idempotent.
+         *     makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+         *     idempotent.
+         *
+         *     **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
+         *     ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
+         *     declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+         *     warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+         *     and left as it stood, unless the create says ``adopt``.
          */
         post: operations["create_warehouse_management_v1_warehouses_post"];
         delete?: never;
@@ -2829,7 +2835,9 @@ export interface paths {
         };
         /**
          * Get Warehouse
-         * @description One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage).
+         * @description One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
+         *     read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
+         *     every other warehouse as any caller without the rung is.
          */
         get: operations["get_warehouse_management_v1_warehouses__warehouse_id__get"];
         put?: never;
@@ -2844,6 +2852,10 @@ export interface paths {
          *     admin bar rather than a rung someone could hold on this one warehouse.
          *
          *     Order, and every step is load-bearing:
+         *
+         *     A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
+         *     while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
+         *     a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
          *
          *     1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
          *        earlier delete ended with its bytes kept, whose purge this delete is.
@@ -2958,6 +2970,31 @@ export interface paths {
          *     ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
          */
         post: operations["set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/warehouses/{warehouse_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Warehouse
+         * @description Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
+         *     its data, its grants, its status and its deletion protection.
+         *
+         *     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+         *     naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
+         *     delete started and stopped is released too, and its project's admin finishes that delete.
+         */
+        post: operations["release_warehouse_management_v1_warehouses__warehouse_id__release_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6532,6 +6569,11 @@ export interface components {
         };
         /** CreateWarehouseRequest */
         CreateWarehouseRequest: {
+            /**
+             * Adopt
+             * @default false
+             */
+            adopt?: boolean;
             /** Bucket */
             bucket?: string | null;
             delete_profile?: components["schemas"]["DeleteProfile"] | null;
@@ -6539,6 +6581,8 @@ export interface components {
             endpoint?: string | null;
             /** Id */
             id: string;
+            /** Managed By */
+            managed_by?: "git" | null;
             /**
              * Primary
              * @default false
@@ -17471,6 +17515,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProtectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    release_warehouse_management_v1_warehouses__warehouse_id__release_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                warehouse_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarehouseResponse"];
                 };
             };
             /** @description Validation Error */

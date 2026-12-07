@@ -38,7 +38,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core import native
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services import delete_runs
-from catalog.services.registries import ListingKey, ProtectionChange, protection_values
+from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim, protection_values
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
@@ -79,7 +79,8 @@ class WantedWarehouse(BaseModel):
     ``endpoint`` names the store the bucket is in ([[LH-067]]), the empty string re-pointing a warehouse at the estate's;
     ``delete_mode`` is its delete profile (ADR 0146), :attr:`DeleteMode.ESTATE` clearing it back to the estate's grace
     period, with ``trash_grace_days`` beside a soft one; ``protection`` arms or clears its deletion protection
-    ([[LH-548]]); ``primary`` arms the project's primary mark, which a create naming nothing carries forward.
+    ([[LH-548]]); ``primary`` arms the project's primary mark, which a create naming nothing carries forward; ``claim``
+    makes it, or takes it over, as git's (ADR 0235).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -92,6 +93,7 @@ class WantedWarehouse(BaseModel):
     trash_grace_days: float | None = None
     protection: ProtectionChange | None = None
     primary: bool = False
+    claim: Claim | None = None
 
 
 def grace_days(record: WarehouseRecord | None, *, estate: float) -> float:
@@ -197,6 +199,7 @@ async def add(session: AsyncSession, wanted: WantedWarehouse) -> WarehouseRecord
         "bucket": wanted.bucket,
         "endpoint": wanted.endpoint or None,
         "is_primary": wanted.primary,
+        "managed_by": GIT if wanted.claim is not None else None,
         **_profile_values(wanted),
     }
     if wanted.protection is not None and wanted.protection.protected:
@@ -211,7 +214,12 @@ async def converge(session: AsyncSession, wanted: WantedWarehouse) -> tuple[Ware
 
     Only the fields the create names are written, each against the row as it stands under its lock, so a deactivation,
     an arming or a mark landing beside the create is kept: ``endpoint``, the delete profile and protection where named,
-    and the primary mark where armed.
+    and the primary mark where armed. Every create is judged against that row (``registries.judge_claim``), so one
+    that read the warehouse before another marked or released it changes nothing, and a create that adopts marks it.
+
+    Raises:
+        NotDeclaredByGitError: ``wanted`` claims the warehouse without adopting it, and it stands unmarked.
+        PermissionDeniedError: ``wanted`` claims nothing, and git declares the warehouse.
     """
     statement = select(WarehouseRow).where(
         col(WarehouseRow.id) == wanted.id,
@@ -224,7 +232,10 @@ async def converge(session: AsyncSession, wanted: WantedWarehouse) -> tuple[Ware
     if standing is None:
         return None
     replaced = warehouse_record(standing)
+    judge_claim(replaced.managed_by, wanted.claim, obj=f"warehouse:{wanted.id}")
     values: dict[str, Any] = _profile_values(wanted)
+    if wanted.claim is Claim.ADOPT and replaced.managed_by != GIT:
+        values["managed_by"] = GIT
     if wanted.endpoint is not None:
         values["endpoint"] = wanted.endpoint or None
     if wanted.protection is not None:
@@ -239,41 +250,67 @@ async def converge(session: AsyncSession, wanted: WantedWarehouse) -> tuple[Ware
     return replaced, written
 
 
-async def _updated(session: AsyncSession, warehouse_id: str, values: dict[str, Any], *, project: str | None = None) -> WarehouseRecord | None:
-    """Write ``values`` on the standing warehouse ``warehouse_id`` (of ``project``, where named); the row as written, or
-    ``None`` when no such warehouse stands.
+async def _updated(
+    session: AsyncSession, warehouse_id: str, values: dict[str, Any], *, project: str | None = None, judged: WarehouseRecord | None = None
+) -> WarehouseRecord | None:
+    """Write ``values`` on the standing warehouse ``warehouse_id`` (of ``project``, where named), only while ``judged``'s
+    party still owns its declaration where one is given; the row as written, or ``None`` when no such warehouse stands.
 
     Raises:
-        ConcurrentModificationError: The warehouse's delete has started; no change but its delete's lands until it has ended.
+        ConcurrentModificationError: The warehouse's delete has started; no change but its delete's lands until it has
+            ended. Or its declaration changed hands since ``judged`` was read.
     """
     standing = [col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None)]
     if project is not None:
         standing.append(col(WarehouseRow.project) == project)
-    written = await session.exec(update(WarehouseRow).where(*standing, col(WarehouseRow.deleting_by).is_(None)).values(**values).returning(*_COLUMNS))
+    changeable = [col(WarehouseRow.deleting_by).is_(None)]
+    if judged is not None:
+        changeable.append(col(WarehouseRow.managed_by).is_not_distinct_from(judged.managed_by))
+    written = await session.exec(update(WarehouseRow).where(*standing, *changeable).values(**values).returning(*_COLUMNS))
     if (row := written.mappings().first()) is not None:
         return _written(row)
-    if (await session.exec(select(WarehouseRow.id).where(*standing))).first() is not None:
+    stands = (await session.exec(select(col(WarehouseRow.id), col(WarehouseRow.deleting_by)).where(*standing))).first()
+    if stands is None:
+        return None
+    _id, deleting_by = stands
+    if deleting_by is not None:
         raise ConcurrentModificationError(f"warehouse {warehouse_id!r} is being deleted; nothing changes it until its delete has ended it")
-    return None
+    raise ConcurrentModificationError(f"warehouse {warehouse_id!r} changed hands between git and its doors while it was changed; retry")
 
 
-async def set_status(session: AsyncSession, warehouse_id: str, *, status: WarehouseStatus) -> WarehouseRecord | None:
+async def set_status(session: AsyncSession, warehouse_id: str, *, status: WarehouseStatus, judged: WarehouseRecord | None = None) -> WarehouseRecord | None:
     """Deactivate or activate the warehouse; the row as written, or ``None`` when it does not stand. Only the status is
-    written, so a create converging beside it keeps it and it keeps the create's fields."""
-    return await _updated(session, warehouse_id, {"status": status.value})
+    written, so a create converging beside it keeps it and it keeps the create's fields. With ``judged``, the record its
+    caller was admitted on, the write lands only while the same party owns the warehouse's declaration."""
+    return await _updated(session, warehouse_id, {"status": status.value}, judged=judged)
 
 
-async def set_protection(session: AsyncSession, warehouse_id: str, *, project: str, change: ProtectionChange) -> WarehouseRecord | None:
+async def set_protection(
+    session: AsyncSession, warehouse_id: str, *, project: str, change: ProtectionChange, judged: WarehouseRecord | None = None
+) -> WarehouseRecord | None:
     """Apply ``change`` to ``project``'s warehouse ``warehouse_id``; the row as written, or ``None`` when no such warehouse
-    of ``project`` stands."""
+    of ``project`` stands. With ``judged``, the record its caller was admitted on, the write lands only while the same
+    party owns the warehouse's declaration."""
     values = protection_values(change, protected=col(WarehouseRow.protected), protected_by=col(WarehouseRow.protected_by))
-    return await _updated(session, warehouse_id, values, project=project)
+    return await _updated(session, warehouse_id, values, project=project, judged=judged)
 
 
-async def set_manager(session: AsyncSession, warehouse_id: str, *, manager: str | None) -> WarehouseRecord | None:
-    """Record who owns the warehouse's declaration ([[XC-213]]): ``git``, or its own doors for ``None``; the row as written,
-    or ``None`` when it does not stand."""
-    return await _updated(session, warehouse_id, {"managed_by": manager})
+async def release(session: AsyncSession, warehouse_id: str) -> WarehouseRecord | None:
+    """Hand the standing warehouse ``warehouse_id`` back to its own doors; the row as written, or ``None`` when it does
+    not stand. A warehouse whose delete started and stopped is released too, so the delete its declaring identity could
+    not finish is its project's to finish.
+
+    Raises:
+        ConcurrentModificationError: An attempt runs the warehouse's delete; retry once it has ended or stopped.
+    """
+    standing = (col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None))
+    idle = delete_runs.free_for_another(col(WarehouseRow.deleting_attempt), col(WarehouseRow.deleting_since))
+    written = await session.exec(update(WarehouseRow).where(*standing, idle).values(managed_by=None).returning(*_COLUMNS))
+    if (row := written.mappings().first()) is not None:
+        return _written(row)
+    if (await session.exec(select(col(WarehouseRow.id)).where(*standing))).first() is None:
+        return None
+    raise ConcurrentModificationError(f"a delete of warehouse {warehouse_id!r} is running; retry once it has ended")
 
 
 async def mark_deleting(session: AsyncSession, read: WarehouseRecord, *, by: str, purging: bool, attempt: str) -> WarehouseRecord | None:
@@ -329,11 +366,14 @@ async def hold_for_ending(session: AsyncSession, warehouse_id: str, attempt: str
 
 async def mark_deleted(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
     """End the standing warehouse ``warehouse_id`` whose delete ``attempt`` runs and keep its row as its bucket's claim, the
-    bytes being kept, clearing the mark; whether it did."""
+    bytes being kept, clearing the mark; whether it did.
+
+    The kept row is its project's own, whoever declared the warehouse: git's declaration of it ends with it, so the
+    project's admin can purge the bucket or bring the warehouse back at its doors."""
     ended = await session.exec(
         update(WarehouseRow)
         .where(col(WarehouseRow.id) == warehouse_id, col(WarehouseRow.deleted_at).is_(None), col(WarehouseRow.deleting_attempt) == attempt)
-        .values(deleted_at=func.now(), deleting_by=None, deleting_attempt=None, deleting_since=None)
+        .values(deleted_at=func.now(), deleting_by=None, deleting_attempt=None, deleting_since=None, managed_by=None)
         .returning(col(WarehouseRow.id))
     )
     return ended.first() is not None

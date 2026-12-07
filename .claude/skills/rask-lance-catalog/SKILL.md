@@ -653,11 +653,11 @@ tables are never declared.
   its grants) is completed by the next tick. One whose record names another project than git does is refused whole
   (`InvalidInputError`, counted), nothing about it touched.
 - **`managed_by: git` and the lock.** The tick marks each declared project and warehouse `managed_by: git`
-  (`catalog.services.registries.GIT` in the row's `managed_by`, `projects.set_manager`, `warehouses.set_manager`), and
+  (`catalog.services.registries.GIT` in the row's `managed_by`, `projects.set_manager`; a warehouse's is written with its row by `warehouses.add` and `warehouses.converge`), and
   `ProjectResponse.managed_by`/`WarehouseResponse.managed_by` answer it (`git`, else `self`). `catalog.api.declared.refuse_what_git_declares`
   refuses a door's change, after that door's own authorization, 403 code 15 audited `managed_by_git`: on a warehouse its
-  re-`POST /management/v1/warehouses` (whoever makes it but the declaration, a stack with no caller included), `deactivate`, `activate`, `protection` and `DELETE`
-  (`warehouse_its_doors_manage`), on a project its `protection`, `DELETE` and `release` (`administered_project`,
+  plain re-`POST /management/v1/warehouses` (whoever makes it but the declaration, a stack with no caller included), `deactivate`, `activate`, `protection`, `DELETE` and `release`
+  (`changeable_warehouse`, `_set_warehouse_status`, `_to_delete`, each through `declared.admit_change`), on a project its `protection`, `DELETE` and `release` (`administered_project`,
   `project_to_delete`, both through `declared.admit_change`), and its plain re-`POST`, which would re-assert an admin
   (refused before the create files what it announces, and again in `projects.establish`).
 - **The declaring identity** (ADR 0235, [[XC-234]]). The rask operator's account holds `operator` on the estate root
@@ -671,7 +671,19 @@ tables are never declared.
   (`registries.NotDeclaredByGitError`, nothing changed and nothing announced) unless `adopt: true` (`projects.establish`
   with a `registries.Claim`); `GET` admits it on a marked project only; `POST .../release` clears the mark and keeps
   everything else. A protection write lands only while the party its caller was admitted under still owns the
-  declaration (`set_protection(judged=)`, 409 otherwise).
+  declaration (`set_protection(judged=)`, 409 otherwise). A warehouse's doors do the same under `can_declare_warehouses`
+  (`WantedWarehouse.claim`; the row is inserted marked, and `warehouses.converge` judges the claim against the row it
+  locks and marks one it adopts): the declared create seeds the project edge and the maintainers and no creator's
+  grant, `GET` admits the identity on a marked warehouse only, status and protection writes carry `judged=`, and
+  `POST .../release` clears the mark, also on a warehouse whose delete started and stopped
+  (`warehouses.release`, refused 409 only while an attempt runs it), so its project's admin finishes that delete. The identity's `DELETE` of a marked warehouse takes no `cascade`, `purge_bucket`
+  or `force` (400 code 13), and of a marked project no `force`: it ends only what is empty and unprotected, and a
+  marked warehouse whose trash holds a dropped object refuses it 409 naming them. Every create is judged against the
+  row it locks (`warehouses.converge`), so one that read the warehouse before a mark or a release changes nothing; a
+  warehouse deleted with its bytes kept comes back as git's only with `adopt`. The catalog's own converge creates with
+  `managed_by: git, adopt: true`, so the mark commits with the row, its catalog row and its grants. A delete
+  that keeps the bucket clears the mark on the kept row (`warehouses.mark_deleted`), so the project's admin can purge it
+  or bring the warehouse back. The claim's rule is one function, `registries.judge_claim`.
   `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py`.
 - **Release on removal.** A row still `managed_by: git` that the chart's declaration no longer names has the marker
   cleared and keeps its data, records and doors (`_release`: `projects.release_undeclared`,
