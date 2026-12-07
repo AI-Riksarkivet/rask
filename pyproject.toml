@@ -44,8 +44,8 @@ dev = [
     "requests>=2.32",
     # scripts/smoke_rustfs.py loads a developer's `.env` before it reads the store's settings.
     "python-dotenv>=1.0",
-    "ruff",
-    "ty",
+    "ruff>=0.17.6",
+    "ty>=1.2.0",
     "pylance>=15.0.0",
     "lancedb>=0.42.1",
     # Test-only, for a pylance defect: pylance 15.0.0's `lance/arrow.py` imports `PandasBFloat16Array`, which

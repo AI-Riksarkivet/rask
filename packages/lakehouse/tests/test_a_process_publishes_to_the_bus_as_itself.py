@@ -677,7 +677,7 @@ async def test_a_session_that_ends_while_it_connects_ends_whatever_releasing_the
 
     assert client.close.await_count == 1
     failed = [r for r in caplog.records if r.name == "lakehouse.process.lifecycle" and r.getMessage() == "client_close_failed"]
-    assert [(r.levelno, r.exc_info is not None and isinstance(r.exc_info[1], OSError)) for r in failed] == [(logging.DEBUG, True)]
+    assert [(r.levelno, isinstance(r.exc_info, tuple) and isinstance(r.exc_info[1], OSError)) for r in failed] == [(logging.DEBUG, True)]
 
 
 @pytest.mark.asyncio

@@ -64,7 +64,7 @@ async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeyp
         raise _Ended(event)
 
     async with Supervisor(end=end) as loops:
-        queue = await TaskQueue.connect("nats://bus:4222", BusSettings(session_seconds=300), name="maintenance-worker", loops=loops)
+        queue = await TaskQueue.connect("nats://bus:4222", BusSettings(), name="maintenance-worker", loops=loops)
         async with asyncio.timeout(5):
             while not ended and not client.force_reconnect.await_count:
                 await asyncio.sleep(0.01)

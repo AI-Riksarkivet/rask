@@ -82,7 +82,7 @@ def test_an_item_openfga_could_not_answer_is_a_503_not_a_deny(fault: CheckError,
         _ask(client, ["table:answered", "table:unanswered"])
 
     [record] = [r for r in caplog.records if r.getMessage() == "openfga_batch_check_unavailable"]
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     logged = str(record.exc_info[1])
     code = fault.input_error or fault.internal_error
     assert "table:unanswered" in logged and str(code) in logged, logged

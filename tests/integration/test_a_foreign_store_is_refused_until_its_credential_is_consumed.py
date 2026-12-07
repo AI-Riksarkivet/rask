@@ -50,11 +50,11 @@ class _ForeignStore(ThreadingHTTPServer):
 class _Recorder(BaseHTTPRequestHandler):
     """Records the method, path and the credential a request was signed with, then answers 403 so no client retries."""
 
-    server: _ForeignStore
-
     def _refuse(self) -> None:
         signed_with = self.headers.get("Authorization", "").split(",")[0]
-        self.server.seen.append(f"{self.command} {self.path} {signed_with}")
+        store = self.server
+        assert isinstance(store, _ForeignStore)
+        store.seen.append(f"{self.command} {self.path} {signed_with}")
         self.send_response(403)
         self.send_header("Content-Type", "application/xml")
         self.send_header("Content-Length", str(len(_DENIED)))
