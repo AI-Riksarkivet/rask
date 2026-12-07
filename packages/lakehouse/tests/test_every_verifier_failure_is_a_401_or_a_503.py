@@ -624,7 +624,7 @@ def test_a_key_set_url_that_redirects_is_ours_and_the_redirect_is_not_followed(
     assert _audited_reasons(audit_trail) == ["verifier_unavailable"]
 
 
-@pytest.mark.parametrize("fault", [_Fault.RESET_MID_BODY])
+@pytest.mark.parametrize("fault", [_Fault.BODY_CUT_SHORT, _Fault.RESET_MID_BODY])
 def test_a_key_set_the_idp_drops_mid_answer_is_ours(fault: _Fault, idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture) -> None:
     """Named unreachable, not unusable: the set never arrived, so nothing is known about its keys."""
     idp.faults[JWKS_PATH] = fault

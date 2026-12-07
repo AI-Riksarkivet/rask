@@ -58,11 +58,8 @@ _SCOPED = {
 _VEND = vended(_SCOPED, location=_URI)
 
 
-def _settings(catalog_url: str = CATALOG) -> MaintenanceSettings:
-    """One explicit keyword rather than a `**overrides` splat: pydantic-settings' own constructor
-    keywords (`_cli_settings_source`, `_case_sensitive`, …) are in the same namespace, so a splat of
-    `str` values type-checks against every one of them and `ty` reports 36 diagnostics for one call."""
-    return MaintenanceSettings(MAINTENANCE_CATALOG_URL=catalog_url)
+def _settings() -> MaintenanceSettings:
+    return MaintenanceSettings(MAINTENANCE_CATALOG_URL=CATALOG)
 
 
 @pytest.fixture

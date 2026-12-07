@@ -110,6 +110,14 @@ def test_a_manifest_manages_its_blobs_by_either_bit_of_its_flag(reader: int, wri
 @pytest.mark.parametrize(
     ("raised", "flags"),
     [
+        pytest.param(
+            ValueError(
+                "Not supported: This dataset cannot be read by this version of Lance. Please upgrade Lance to read this dataset. "
+                "Flags: 127, /home/runner/work/lance/lance/rust/lance-table/src/feature_flags.rs:373:20"
+            ),
+            127,
+            id="pylances-refusal",
+        ),
         pytest.param(ValueError("LanceError(IO): boom. Flags: 3 retries left"), None, id="another-error-naming-flags"),
     ],
 )

@@ -125,9 +125,7 @@ def test_a_field_name_under_a_registered_extension_type_is_decoded(_labelled_reg
 
 #: What a registered library's deserializer raises for extension metadata it refuses, by the metadata
 #: key the type below writes; `json.loads` on bad metadata is the ValueError.
-_DESERIALIZER_RAISES: Final[frozendict[bytes, type[Exception]]] = frozendict(
-    {b"value": ValueError, b"key": KeyError, b"type": TypeError, b"runtime": RuntimeError}
-)
+_DESERIALIZER_RAISES: Final[frozendict[bytes, type[Exception]]] = frozendict({b"value": ValueError, b"key": KeyError, b"runtime": RuntimeError})
 
 
 class _RefusesItsMetadata(pa.ExtensionType):
@@ -152,7 +150,7 @@ def _refusing_type_registered() -> Any:
     pa.unregister_extension_type("rask.test.refuses")
 
 
-@pytest.mark.parametrize("raises", [b"runtime"])
+@pytest.mark.parametrize("raises", [b"key", b"runtime"])
 def test_what_a_registered_deserializer_raises_is_a_refusal(_refusing_type_registered: Any, raises: bytes) -> None:
     """Reading a body runs every registered type's deserializer on metadata the caller chose, and each raises its own classes."""
     body = _stream(pa.table({"e": pa.ExtensionArray.from_storage(_RefusesItsMetadata(raises), pa.array([1]))}))

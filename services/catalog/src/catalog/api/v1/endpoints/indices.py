@@ -7,7 +7,6 @@ Lance version without changing data or columns, so it emits a best-effort versio
 (``drop_index``) naming the version its transaction committed (``tables.versions.committed_version``).
 """
 
-import logging
 from functools import partial
 from typing import Annotated
 
@@ -35,8 +34,6 @@ from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.core.lineage_emit import DROP_INDEX
 from catalog.services.tables import reads, versions, writes
 
-
-log = logging.getLogger(__name__)
 
 spec_router = APIRouter(prefix="/v1/table", tags=["index"])
 
@@ -138,13 +135,9 @@ async def drop_table_index(
     """Drop a named index from a table — the spec's ``drop_table_index``; emits a DROP_INDEX lineage event at the new
     version.
 
-    ``branch`` is DECLARED only so it can be REFUSED, the same rule the listing and the stats door
-    beside it already carry — and this door is the one where getting it wrong destroys something.
-    `DropTableIndexRequest` has a `branch` field in the spec ("Branch to target. When not specified,
-    the main branch is used"), and the route accepted no body at all, so a spec-conformant client
-    asking to drop `work`'s index was answered 200 having dropped MAIN's. Its siblings were fixed for
-    exactly this shape on 2026-08-31 — they returned main's LIST for a branch's request — and this
-    one was missed, where the consequence is a write rather than a read.
+    The spec gives this door a ``branch`` in the query and in the body (`DropTableIndexRequest.branch`: "Branch to
+    target. When not specified, the main branch is used"), and either is refused: the drop runs on main, so honouring
+    the name would answer 200 having dropped main's index for a request that named another ref's.
 
     Refused BEFORE the drop, because the whole point is that the drop would otherwise succeed against the wrong
     object. The drop is Lance's own on the handle opened at the door's location, committed with the door's stamp

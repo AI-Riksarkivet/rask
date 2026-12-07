@@ -108,18 +108,25 @@ def test_a_check_naming_a_relation_the_model_does_not_define_is_the_callers_inva
     assert (answer.status_code, answer.json()["code"]) == (400, 13), answer.text
 
 
-def test_a_project_admin_is_not_revoked_at_the_access_door_which_leaves_it_to_the_members_door(administered: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its emitter double
+@pytest.mark.parametrize(
+    ("door", "user", "relation"),
+    [
+        pytest.param("revoke", "dex~root", "admin", id="a-revoke-of-the-admin"),
+        pytest.param("grant", "dex~bob", "member", id="a-grant-of-member"),
+    ],
+)
+def test_a_projects_admin_and_member_are_no_rung_of_the_access_door(administered: Any, door: str, user: str, relation: str) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its emitter double
     """The members door keeps a project's last administrator and its admin revision, so the access door, which the model's
-    ``can_grant_admin`` would otherwise reach, refuses the project's ``admin`` and ``member`` as no rung of its own."""
+    ``can_grant_admin`` and ``can_grant_member`` would otherwise reach, refuses the project's ``admin`` and ``member``."""
     catalog, _ = administered
     created = catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root"))
     assert created.status_code in (200, 201), created.text
-    held = {t for t in catalog.store.tuples() if t[1] == "admin" and t[2] == "project:acme"}
-    assert held == {(catalog.person("root"), "admin", "project:acme")}, held
+    held = {t for t in catalog.store.tuples() if t[2] == "project:acme"}
+    assert (catalog.person("root"), "admin", "project:acme") in held, held
 
-    answer = catalog.client.post("/management/v1/projects/acme/access/revoke", json={"user": "dex~root", "relation": "admin"}, headers=catalog.bearer("root"))
+    answer = catalog.client.post(f"/management/v1/projects/acme/access/{door}", json={"user": user, "relation": relation}, headers=catalog.bearer("root"))
 
-    left = {t for t in catalog.store.tuples() if t[1] == "admin" and t[2] == "project:acme"}
+    left = {t for t in catalog.store.tuples() if t[2] == "project:acme"}
     assert (answer.status_code, answer.json()["code"], left) == (400, 13, held), answer.text
 
 

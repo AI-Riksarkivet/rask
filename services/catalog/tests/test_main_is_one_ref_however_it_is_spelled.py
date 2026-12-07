@@ -12,7 +12,7 @@ import pytest
 from catalog.core.version_retention import recorded_branch
 
 
-@pytest.mark.parametrize(("spelled", "recorded"), [("main", None), ("work", "work")])
+@pytest.mark.parametrize(("spelled", "recorded"), [(None, None), ("main", None), ("work", "work")])
 def test_a_ref_is_recorded_as_lance_records_it(spelled: str | None, recorded: str | None) -> None:
     assert recorded_branch(spelled) == recorded
 
