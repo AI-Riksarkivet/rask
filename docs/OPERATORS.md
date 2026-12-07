@@ -101,7 +101,18 @@ the project. Its delete ends only what is empty and unprotected: `force` on a de
 dropped table is refused 409 naming it, and a warehouse deleted with its bucket kept leaves that bucket to its project's
 admin to purge (it comes back as git's only with `adopt: true`). A declared warehouse whose delete started and stopped
 is still released, and its project's admin then finishes the delete. The estate's administrator does not hold that role, and a plain create of
-a project or warehouse git declares is refused like any other change to it. Grants, namespaces and tables beneath a declared object stay with their doors. A warehouse is
+a project or warehouse git declares is refused like any other change to it. Grants, namespaces and tables beneath a declared object stay with their doors.
+A role of a declared project is declared the same way (`POST /management/v1/projects/{id}/roles` with `managed_by: "git"`,
+`adopt: true` to take over a role of that name with whoever is in it; a declared create of a role git already declares
+answers it 200 as it stands, with the description it names or none, so the identity finds a role by its name; 409 code 14 means the role changed while it was claimed, and the create is sent again). While
+git declares a role, its `assignees`, its `DELETE` and its `release` (`POST .../roles/{role_id}/release`) admit that
+identity alone, and every other caller its own door would admit is answered 403 code 15; reading it and granting to
+it stay with their doors. So that nobody else decides who a declared role reaches or whether it stands: a declared
+create in a project git does not declare is refused 409 code 2; a declared role holds only people and declared roles
+(another role as its assignee is refused 400, and an adopt of a role holding one 409 code 2); and a role, or a
+project, is released only once no declared role is held by it (409, the roles in `holds`). Deleting a declared
+project ends every role of it. Once the declaration names no declaring identity, the catalog's converge hands every declared role back to its project's role doors, with the projects it releases. The identity may not put itself in a role, fills a role that administers a project on
+`can_declare_grants`, and is refused, like anyone, removing the last person a project's `admin` reaches (409 code 14). A warehouse is
 marked only once the catalog has established it to the end (its record, its row in its own catalog, its grants), so
 one whose establish failed part-way is established again by the next tick and is not locked meanwhile.
 

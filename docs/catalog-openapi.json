@@ -11948,6 +11948,15 @@
             "title": "Id",
             "type": "string"
           },
+          "managed_by": {
+            "default": "self",
+            "enum": [
+              "git",
+              "self"
+            ],
+            "title": "Managed By",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -11971,6 +11980,11 @@
         "additionalProperties": false,
         "description": "A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for.",
         "properties": {
+          "adopt": {
+            "default": false,
+            "title": "Adopt",
+            "type": "boolean"
+          },
           "description": {
             "anyOf": [
               {
@@ -11983,6 +11997,18 @@
               }
             ],
             "title": "Description"
+          },
+          "managed_by": {
+            "anyOf": [
+              {
+                "const": "git",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managed By"
           },
           "name": {
             "maxLength": 255,
@@ -12058,6 +12084,15 @@
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "managed_by": {
+            "default": "self",
+            "enum": [
+              "git",
+              "self"
+            ],
+            "title": "Managed By",
             "type": "string"
           },
           "name": {
@@ -20613,7 +20648,7 @@
         ]
       },
       "post": {
-        "description": "Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.\n\nA name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again\nwhen the row is not written, so a role is listed only once it can be governed; an edge left by a request that died\nbetween the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role\nstarts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from\nminting it.",
+        "description": "Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.\n\nA name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again\nwhen the row is not written, so a role is listed only once it can be governed; an edge left by a request that died\nbetween the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role\nstarts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from\nminting it.\n\nA create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)\nand makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the\ndescription the create names: one git declares already, and one it does not only when the create says ``adopt``,\nwhich marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.\nA role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.",
         "operationId": "create_role_management_v1_projects__project_id__roles_post",
         "parameters": [
           {
@@ -20720,7 +20755,7 @@
     },
     "/management/v1/projects/{project_id}/roles/{role_id}": {
       "delete": {
-        "description": "End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``\nreaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`).\n\nRefused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An\nending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it\ntook is announced though the ending failed after it ([[LH-576]]).",
+        "description": "End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``\nreaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares\nis ended by the declaring identity alone.\n\nRefused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An\nending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it\ntook is announced though the ending failed after it ([[LH-576]]).",
         "operationId": "delete_role_management_v1_projects__project_id__roles__role_id__delete",
         "parameters": [
           {
@@ -21047,7 +21082,7 @@
         ]
       },
       "put": {
-        "description": "Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on\nthe project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent.\n\nThe assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the\nread that found whether ``admin`` reaches the role.",
+        "description": "Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on\nthe project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git\ndeclares is the declaring identity's alone to change.\n\nThe assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the\nread that found whether ``admin`` reaches the role.",
         "operationId": "assign_role_management_v1_projects__project_id__roles__role_id__assignees_put",
         "parameters": [
           {
@@ -21157,6 +21192,113 @@
           }
         ],
         "summary": "Assign Role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/management/v1/projects/{project_id}/roles/{role_id}/release": {
+      "post": {
+        "description": "Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its\nassignees and every grant made to it.\n\nThe declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge\nreleases every declared role once git names no declaring identity.\nA role its own doors already manage is answered as it stands, to whoever may fill it.",
+        "operationId": "release_role_management_v1_projects__project_id__roles__role_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 63,
+              "minLength": 3,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Release Role",
         "tags": [
           "roles"
         ]

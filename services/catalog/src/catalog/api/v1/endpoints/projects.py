@@ -534,10 +534,17 @@ async def release_project(record: Annotated[ProjectRecord, Depends(administered_
     Raises:
         TableNotFoundError: The project is absent, its caller may not change it, or it was deleted before the write.
         PermissionDeniedError: Git declares the project, and its caller is not the identity that reconciles it.
+        ContainerHoldsError: The project holds a role git declares; it stays git's.
     """
     if record.managed_by is not None:
         async with database.writing() as session:
             released = await project_registry.set_manager(session, record.id, manager=None)
+            # Judged after the row's write, which waits for a declared role being made beneath it (`hold_declared`).
+            if held := await roles.declared_roles(session, project=record.id):
+                raise hierarchy.ContainerHoldsError(
+                    f"project {record.id!r} holds roles git declares, which belong to a project git declares; release or end them first",
+                    holds=[roles.role_object(role.id) for role in held],
+                )
         if released is None:
             raise TableNotFoundError(f"project not found: {record.id}")
         log.info("project_released", extra={"project": record.id, "by": caller_subject(context.token)})

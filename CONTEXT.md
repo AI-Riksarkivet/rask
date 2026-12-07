@@ -66,7 +66,9 @@ caller past that refusal, the **declaring identity**. A project or warehouse is 
 over one that stands, or by a create that declares it (an existing one only with `adopt`). Its mark ends at its release
 door, or, while the declaration names no declaring identity, when the declaration stops listing it; either way its data
 is kept. A declared grant removed is revoked, and only one
-the declaration wrote.
+the declaration wrote. A role of a declared project is marked the same way, by a create that declares it, and then who is in it and
+its end are the declaring identity's alone: it holds only people and other declared roles, and its project is released
+only once its declared roles are. With no declaring identity named in git, every declared role goes back to its project's role doors. It is granted to at the grant doors as any role is.
 _Avoid_: locked, read-only, operator-owned
 
 **Declaring identity**:

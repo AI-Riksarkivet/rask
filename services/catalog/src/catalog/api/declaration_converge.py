@@ -37,7 +37,7 @@ from catalog.api.v1.endpoints import warehouses as warehouse_doors
 from catalog.core.config import Settings
 from catalog.core.vending import CredentialVendor
 from catalog.schemas import CreateWarehouseRequest, DeleteProfile
-from catalog.services import declaration, project_admins, warehouses
+from catalog.services import declaration, project_admins, roles, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.declaration import Declaration, DeclaredProject, DeclaredWarehouse, GrantTuple
 from catalog.services.owed_control import CatalogControl
@@ -67,7 +67,7 @@ class ConvergeTick(BaseModel):
     skipped: bool = False
     #: Each project and warehouse made or corrected, as ``project:<id>`` / ``warehouse:<id>``.
     converged: list[str] = Field(default_factory=list)
-    #: Each one git stopped declaring, now its own doors' to change.
+    #: Each project and warehouse git stopped declaring, and each role released with them, now its own doors' to change.
     released: list[str] = Field(default_factory=list)
     grants_written: int = 0
     grants_revoked: int = 0
@@ -194,14 +194,18 @@ class _Converger:
         """Hand back to its own doors each project and warehouse git stopped declaring; its data and grants stay.
 
         Only while the declaration names no declaring identity (ADR 0235). Where it names one, that identity also marks
-        what this declaration never lists, and each of those is released at its own release door.
+        what this declaration never lists, and each of those is released at its own release door. Every role git
+        declares is that identity's, so with none named each goes back to its project's role doors, in the transaction
+        that releases the projects: no declared role is left in a project its doors may delete, or with nobody who may
+        fill it.
         """
         if declared.names_declaring_identity:
             return
         async with self._database.writing() as session:
             projects = await project_registry.release_undeclared(session, [project.id for project in declared.projects])
             released = await warehouses.release_undeclared(session, [warehouse.id for warehouse in declared.warehouses])
-        self.tick.released.extend([*map(fga_ids.project_object, projects), *map(fga_ids.warehouse_object, released)])
+            ended = await roles.release_declared(session)
+        self.tick.released.extend([*map(fga_ids.project_object, projects), *map(fga_ids.warehouse_object, released), *map(roles.role_object, ended)])
 
     async def _grants(self, declared: Declaration) -> None:
         """Write each declared tuple the store lacks, and revoke each one written from a declaration git no longer makes.

@@ -1585,6 +1585,12 @@ export interface paths {
          *     between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
          *     starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
          *     minting it.
+         *
+         *     A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
+         *     and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+         *     description the create names: one git declares already, and one it does not only when the create says ``adopt``,
+         *     which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
+         *     A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
          */
         post: operations["create_role_management_v1_projects__project_id__roles_post"];
         delete?: never;
@@ -1610,7 +1616,8 @@ export interface paths {
         /**
          * Delete Role
          * @description End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-         *     reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`).
+         *     reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
+         *     is ended by the declaring identity alone.
          *
          *     Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
          *     ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
@@ -1633,7 +1640,8 @@ export interface paths {
         /**
          * Assign Role
          * @description Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-         *     the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent.
+         *     the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
+         *     declares is the declaring identity's alone to change.
          *
          *     The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
          *     read that found whether ``admin`` reaches the role.
@@ -1648,6 +1656,31 @@ export interface paths {
          *     (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
          */
         delete: operations["unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/projects/{project_id}/roles/{role_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Role
+         * @description Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
+         *     assignees and every grant made to it.
+         *
+         *     The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
+         *     releases every declared role once git names no declaring identity.
+         *     A role its own doors already manage is answered as it stands, to whoever may fill it.
+         */
+        post: operations["release_role_management_v1_projects__project_id__roles__role_id__release_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -9737,6 +9770,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Managed By
+             * @default self
+             * @enum {string}
+             */
+            managed_by?: "git" | "self";
             /** Name */
             name: string;
             /** Project */
@@ -9747,8 +9786,15 @@ export interface components {
          * @description A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for.
          */
         RoleCreateRequest: {
+            /**
+             * Adopt
+             * @default false
+             */
+            adopt?: boolean;
             /** Description */
             description?: string | null;
+            /** Managed By */
+            managed_by?: "git" | null;
             /** Name */
             name: string;
         };
@@ -9785,6 +9831,12 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Managed By
+             * @default self
+             * @enum {string}
+             */
+            managed_by?: "git" | "self";
             /** Name */
             name: string;
             /** Project */
@@ -14600,6 +14652,61 @@ export interface operations {
                 "application/json": components["schemas"]["AssigneeRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    release_role_management_v1_projects__project_id__roles__role_id__release_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

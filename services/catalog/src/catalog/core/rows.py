@@ -50,9 +50,10 @@ class PrincipalRow(SQLModel, table=True):
 
 
 class RoleRow(SQLModel, table=True):
-    """A project's standing role: inserted by the role door, deleted by the role's ending, never updated. Its uuid is its
-    OpenFGA object (``role:<uuid>``); its name is unique in its project (:data:`ROLE_NAME_IN_PROJECT`), so of two creates
-    of one name the database admits one. ``created_at`` is the database's clock, read back with the insert."""
+    """A project's standing role: inserted by the role door and deleted by the role's ending; only who owns its
+    declaration, and the description a declaration gives it, are updated. Its uuid is its OpenFGA object
+    (``role:<uuid>``); its name is unique in its project (:data:`ROLE_NAME_IN_PROJECT`), so of two creates of one name
+    the database admits one. ``created_at`` is the database's clock, read back with the insert."""
 
     __tablename__ = "roles"
     __table_args__ = (UniqueConstraint("project", "name", name=ROLE_NAME_IN_PROJECT), {"schema": SCHEMA})
@@ -63,6 +64,8 @@ class RoleRow(SQLModel, table=True):
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     created_by: str = Field(sa_column=Column(Text, nullable=False))
+    #: Who owns the role's declaration (``git``, ADR 0235); ``None``, its project's role doors do.
+    managed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class ContractRow(SQLModel, table=True):

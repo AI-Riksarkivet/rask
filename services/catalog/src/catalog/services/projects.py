@@ -44,6 +44,13 @@ async def get_project(session: AsyncSession, project_id: str) -> ProjectRecord |
     return None if record is None or record.is_being_deleted else record
 
 
+async def hold_declared(session: AsyncSession, project_id: str) -> bool:
+    """Whether git declares the standing project ``project_id``, its row share-locked until the transaction ends, so a
+    release of the project waits for what this transaction writes beneath it, and judges it."""
+    row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id).with_for_update(read=True))).first()
+    return row is not None and row.deleting_by is None and row.managed_by == GIT
+
+
 async def get_project_record(session: AsyncSession, project_id: str) -> ProjectRecord | None:
     """The project's row as it stands, a delete it names included, or ``None``: what the delete door reads to start or
     finish a delete."""

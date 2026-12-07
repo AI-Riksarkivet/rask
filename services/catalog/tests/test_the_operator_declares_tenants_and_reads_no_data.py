@@ -16,7 +16,7 @@ import psycopg
 import pytest
 from announcement_filings import filed_doors
 
-from catalog.services import warehouses
+from catalog.services import roles, warehouses
 
 
 PROJECT = "acme"
@@ -257,3 +257,224 @@ def test_a_declared_warehouse_whose_delete_stopped_is_released_to_its_project(es
 
     assert (released.status_code, released.json().get("managed_by")) == (200, "self"), released.text
     assert ended.status_code == 200, ended.text
+
+
+ROLES = f"/management/v1/projects/{PROJECT}/roles"
+
+
+def _role_is_gits(role_id: str) -> tuple[int, int, str]:
+    return (
+        403,
+        15,
+        f"role:{role_id} is declared in git, which owns who is in it and its existence. Change its declaration in git; a door admits only the identity that reconciles it.",
+    )
+
+
+@pytest.fixture
+def declared_project(estate: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """The estate, holding a project alice made and administers and the operator then took over for git."""
+    estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
+    estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
+    return estate
+
+
+def _role_tuples(estate: Any, role_id: str) -> list[tuple[str, str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
+    return sorted(t for t in estate.store.tuples() if f"role:{role_id}" in (t[0].split("#")[0], t[2]))
+
+
+def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_nothing(declared_project: Any) -> None:  # noqa: ANN401
+    """The estate's administrator, who makes roles in the project, is refused a declared create; the operator's plain
+    create is the missing project's, and its declared one, sent again, answers the role as it stands with the
+    description it names."""
+    estate = declared_project
+    declared = {"name": "analysts", "managed_by": "git"}
+
+    by_root = estate.client.post(ROLES, json=declared, headers=estate.bearer(ROOT))
+    plain = estate.client.post(ROLES, json={"name": "analysts"}, headers=estate.bearer(OPERATOR))
+    made = estate.client.post(ROLES, json=declared, headers=estate.bearer(OPERATOR))
+    role = made.json()
+    filled = estate.client.put(f"{ROLES}/{role['id']}/assignees", json={"user": "dex~dave"}, headers=estate.bearer(OPERATOR))
+    again = estate.client.post(ROLES, json=declared | {"description": "reads the lake"}, headers=estate.bearer(OPERATOR))
+    read = estate.client.get(f"{ROLES}/{role['id']}", headers=estate.bearer(OPERATOR))
+
+    assert _refusal(by_root) == (403, 15, "can_declare_roles on estate:rask is required to declare a role as git's")
+    assert (plain.status_code, plain.json()["code"]) == (404, 4)
+    assert (made.status_code, role["name"], role["managed_by"], role["assignees"]) == (201, "analysts", "git", [])
+    assert (filled.status_code, filled.json()["assignees"]) == (200, [estate.person("dave")])
+    as_filled = role | {"description": "reads the lake", "assignees": [estate.person("dave")]}
+    assert (again.status_code, again.json()) == (200, as_filled)
+    assert (read.status_code, read.json()) == (200, as_filled)
+    assert _role_tuples(estate, role["id"]) == [
+        (f"project:{PROJECT}", "project", f"role:{role['id']}"),
+        (estate.person("dave"), "assignee", f"role:{role['id']}"),
+    ]
+
+
+def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(declared_project: Any) -> None:  # noqa: ANN401
+    """A role that stands is not the operator's to change: its declared create answers that git does not declare it,
+    and it may neither read, fill nor end it, before it adopts it and after it releases it. Adopted, the role keeps
+    whoever is in it and takes the description its declaration names, here none."""
+    estate = declared_project
+    stood = estate.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=estate.bearer(ROOT)).json()
+    role, assignees = f"{ROLES}/{stood['id']}", f"{ROLES}/{stood['id']}/assignees"
+    estate.client.put(assignees, json={"user": "dex~dave"}, headers=estate.bearer(ROOT))
+    as_made = stood | {"assignees": [estate.person("dave")]}
+
+    def refused_to_the_operator() -> list[int]:
+        operator = estate.bearer(OPERATOR)
+        return [
+            estate.client.get(role, headers=operator).status_code,
+            estate.client.put(assignees, json={"user": "dex~erin"}, headers=operator).status_code,
+            estate.client.delete(role, headers=operator).status_code,
+            estate.client.post(f"{role}/release", headers=operator).status_code,
+        ]
+
+    declared = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git"}, headers=estate.bearer(OPERATOR))
+    before = refused_to_the_operator()
+    after_creates = estate.client.get(role, headers=estate.bearer(ROOT)).json()
+    adopted = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git", "adopt": True}, headers=estate.bearer(OPERATOR))
+    released = estate.client.post(f"{role}/release", headers=estate.bearer(OPERATOR))
+    after = refused_to_the_operator()
+    refilled = estate.client.put(assignees, json={"user": "dex~erin"}, headers=estate.bearer(ROOT))
+
+    assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
+    assert before == after == [404] * 4
+    assert after_creates == as_made
+    as_declared = as_made | {"description": None}
+    assert (adopted.status_code, adopted.json()) == (200, as_declared | {"managed_by": "git"})
+    assert (released.status_code, released.json()) == (200, as_declared)
+    assert (refilled.status_code, refilled.json()["assignees"]) == (200, sorted([estate.person("dave"), estate.person("erin")]))
+
+
+def test_a_role_git_declares_refuses_every_caller_but_the_operator(declared_project: Any) -> None:  # noqa: ANN401
+    """alice administers the estate and the project, and is refused filling, emptying, ending and releasing the role;
+    she still reads it and grants to it, and the operator's delete ends it with every tuple of it."""
+    estate = declared_project
+    made = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git"}, headers=estate.bearer(OPERATOR)).json()
+    role, assignees = f"{ROLES}/{made['id']}", f"{ROLES}/{made['id']}/assignees"
+    estate.client.put(assignees, json={"user": "dex~dave"}, headers=estate.bearer(OPERATOR))
+    root = estate.bearer(ROOT)
+
+    refused = [
+        estate.client.put(assignees, json={"user": "dex~erin"}, headers=root),
+        estate.client.request("DELETE", assignees, json={"user": "dex~dave"}, headers=root),
+        estate.client.delete(role, headers=root),
+        estate.client.post(f"{role}/release", headers=root),
+    ]
+    stands = estate.client.get(role, headers=root)
+    ended = estate.client.delete(role, headers=estate.bearer(OPERATOR))
+
+    assert [_refusal(answer) for answer in refused] == [_role_is_gits(made["id"])] * 4
+    assert (stands.status_code, stands.json()["assignees"], stands.json()["managed_by"]) == (200, [estate.person("dave")], "git")
+    assert (ended.status_code, ended.json()["tuples_revoked"]) == (200, 2)
+    assert _role_tuples(estate, made["id"]) == []
+
+
+def test_the_operator_fills_a_role_that_administers_a_project_and_may_not_empty_it(declared_project: Any) -> None:  # noqa: ANN401
+    """The role is the project's only administrator. The operator, which holds no rung on the project, puts a person in
+    it on the verb it declares administrators by; the last person in it is nobody's to remove, the operator's
+    included, and the operator may not put itself in it."""
+    estate = declared_project
+    made = estate.client.post(ROLES, json={"name": "admins", "managed_by": "git"}, headers=estate.bearer(OPERATOR)).json()
+    assignees, members = f"{ROLES}/{made['id']}/assignees", f"/management/v1/projects/{PROJECT}/members"
+    operator = estate.bearer(OPERATOR)
+    first = estate.client.put(assignees, json={"user": "dex~dave"}, headers=operator)
+    handed = [
+        estate.client.put(members, json={"user": f"role:{made['id']}#assignee", "relation": "admin"}, headers=estate.bearer(ROOT)),
+        estate.client.request("DELETE", members, json={"user": f"dex~{ROOT}", "relation": "admin"}, headers=estate.bearer("dave")),
+    ]
+
+    itself = estate.client.put(assignees, json={"user": f"dex~{OPERATOR}"}, headers=operator)
+    second = estate.client.put(assignees, json={"user": "dex~erin"}, headers=operator)
+    emptied = [estate.client.request("DELETE", assignees, json={"user": f"dex~{person}"}, headers=operator) for person in ("erin", "dave")]
+
+    assert [answer.status_code for answer in (first, *handed)] == [200] * 3
+    assert (itself.status_code, itself.json()["code"]) == (403, 15)
+    assert (second.status_code, second.json()["assignees"]) == (200, sorted([estate.person("dave"), estate.person("erin")]))
+    assert [(answer.status_code, answer.json().get("code")) for answer in emptied] == [(200, None), (409, 14)]
+
+
+def test_nobody_but_the_operator_decides_who_a_declared_role_reaches_or_whether_it_stands(estate: Any) -> None:  # noqa: ANN401
+    """A declared role belongs to a project git declares and holds only roles git declares, so neither the admin of an
+    undeclared project, who may delete it, nor whoever fills an undeclared role decides anything of it: each way to
+    that is refused, and names what stands in its way."""
+    estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
+    operator, root = estate.bearer(OPERATOR), estate.bearer(ROOT)
+    declared = {"name": "analysts", "managed_by": "git"}
+    in_an_undeclared_project = estate.client.post(ROLES, json=declared, headers=operator)
+    estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
+    analysts = estate.client.post(ROLES, json=declared, headers=operator).json()["id"]
+    helpers = estate.client.post(ROLES, json={"name": "helpers"}, headers=root).json()["id"]
+    staff = estate.client.post(ROLES, json={"name": "staff"}, headers=root).json()["id"]
+    estate.client.put(f"{ROLES}/{staff}/assignees", json={"user": f"role:{helpers}#assignee"}, headers=root)
+
+    an_undeclared_role_in_it = estate.client.put(f"{ROLES}/{analysts}/assignees", json={"user": f"role:{helpers}#assignee"}, headers=operator)
+    adopting_its_holder = estate.client.post(ROLES, json={"name": "staff", "managed_by": "git", "adopt": True}, headers=operator)
+    estate.ok(ROLES, OPERATOR, json={"name": "helpers", "managed_by": "git", "adopt": True})
+    nested = estate.client.put(f"{ROLES}/{analysts}/assignees", json={"user": f"role:{helpers}#assignee"}, headers=operator)
+    releasing_the_nested = estate.client.post(f"{ROLES}/{helpers}/release", headers=operator)
+    releasing_the_project = estate.client.post(f"/management/v1/projects/{PROJECT}/release", json={}, headers=operator)
+
+    assert _refusal(in_an_undeclared_project)[:2] == (409, 2)
+    assert in_an_undeclared_project.json()["type"] == NOT_GITS
+    assert _refusal(an_undeclared_role_in_it) == (
+        400,
+        13,
+        "role 'analysts' is declared in git and holds only roles git declares: 'helpers' is filled at its own doors",
+    )
+    assert (adopting_its_holder.status_code, adopting_its_holder.json()["code"], adopting_its_holder.json()["type"]) == (409, 2, NOT_GITS)
+    assert estate.client.get(f"{ROLES}/{staff}", headers=root).json()["managed_by"] == "self"
+    assert (nested.status_code, nested.json()["assignees"]) == (200, [f"role:{helpers}#assignee"])
+    assert (releasing_the_nested.status_code, releasing_the_nested.json()["holds"]) == (409, [f"role:{analysts}"])
+    assert (releasing_the_project.status_code, releasing_the_project.json()["holds"]) == (409, [f"role:{analysts}", f"role:{helpers}"])
+    assert _project(estate, ROOT)["managed_by"] == "git"
+
+
+def test_a_declared_role_made_while_its_project_is_released_is_not_made(
+    declared_project: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The create reads its project while git declares it; the project's release lands before the role's row, which is
+    then judged against the project's row as it locks it, and leaves no role and no tuple of one."""
+    estate = declared_project
+    read_named = roles.read_named
+
+    async def released_then_read(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the read's own arguments and answer
+        with psycopg.connect(catalog_database.url, autocommit=True) as rival:
+            rival.execute("UPDATE rask.projects SET managed_by = NULL WHERE id = %s", (PROJECT,))
+        return await read_named(*args, **kwargs)
+
+    monkeypatch.setattr(roles, "read_named", released_then_read)
+
+    late = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git"}, headers=estate.bearer(OPERATOR))
+
+    assert (late.status_code, late.json()["code"], late.json()["type"]) == (409, 2, NOT_GITS)
+    assert estate.client.get(ROLES, headers=estate.bearer(ROOT)).json() == {"roles": []}
+    assert [t for t in estate.store.tuples() if t[2].startswith("role:")] == []
+
+
+def test_an_adopt_marks_only_the_role_it_judged(
+    declared_project: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The adopt reads a role git declares, so it reads nothing of what the role holds; the role's release lands before
+    the claim, which then finds another mark than the one judged and marks nothing."""
+    estate = declared_project
+    operator = estate.bearer(OPERATOR)
+    declared = {"name": "analysts", "managed_by": "git", "adopt": True}
+    role = estate.client.post(ROLES, json=declared, headers=operator).json()["id"]
+    claim_role = roles.claim_role
+
+    async def released_then_claimed(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the claim's own arguments and answer
+        with psycopg.connect(catalog_database.url, autocommit=True) as rival:
+            rival.execute("UPDATE rask.roles SET managed_by = NULL WHERE id = %s", (role,))
+        return await claim_role(*args, **kwargs)
+
+    monkeypatch.setattr(roles, "claim_role", released_then_claimed)
+
+    late = estate.client.post(ROLES, json=declared, headers=operator)
+
+    assert _refusal(late) == (409, 14, f"role:{role} changed while it was claimed; retry")
+    assert estate.client.get(f"{ROLES}/{role}", headers=estate.bearer(ROOT)).json()["managed_by"] == "self"

@@ -486,6 +486,27 @@ def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Es
     assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("git", "git")
 
 
+def test_a_role_the_declaring_identity_made_is_released_once_git_names_no_declaring_identity(estate: Estate) -> None:
+    """A declared role is the declaring identity's alone, so once git names none the tick hands it to its project's
+    role doors, where the project's admin fills it again."""
+    acme = {"projects": [_project("acme")], "warehouses": [_warehouse("acme", "acme")]}
+    estate.declare(**acme, estate={"roles": [{"relation": "operator", "principal": OPERATOR}]})
+    estate.tick()
+    estate.store.write((fga_ids.user_object(f"{IDP}~reconciler"), "operator", ROOT))
+    operator = estate.bearer("reconciler")
+    roles = "/management/v1/projects/acme/roles"
+    made = estate.client.post(roles, json={"name": "analysts", "managed_by": "git"}, headers=operator)
+    estate.declare(**acme)
+
+    answer = estate.tick()
+
+    alice = estate.bearer("alice")
+    role = made.json()["id"]
+    filled = estate.client.put(f"{roles}/{role}/assignees", json={"user": f"{IDP}~bob"}, headers=alice)
+    assert (made.status_code, answer.released, answer.failed) == (201, [f"role:{role}"], [])
+    assert (filled.status_code, filled.json()["managed_by"]) == (200, "self")
+
+
 def test_a_released_warehouse_is_changed_at_its_doors_again(estate: Estate) -> None:
     alice = _released_acme(estate)
     estate.tick()

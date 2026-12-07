@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, WithJsonSchema, field_validator, model_validator
 
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.owed_rows import EventTopic
@@ -1069,6 +1069,18 @@ class RoleCreateRequest(RequestBody):
 
     name: str = Field(min_length=1, max_length=255, pattern=STORABLE_TEXT)
     description: str | None = Field(default=None, max_length=1024, pattern=STORABLE_TEXT)
+    #: `git` declares the role as git's (ADR 0235), which only the identity that reconciles the estate's declaration
+    #: may: who is in it and its end are then that identity's alone. A role of that name that stands and git does not
+    #: declare is refused 409 and left as it stood, unless `adopt` is set.
+    managed_by: Literal["git"] | None = None
+    #: Take over a role that stands and git does not declare, with whoever is in it. Only with `managed_by: git`.
+    adopt: bool = False
+
+    @model_validator(mode="after")
+    def _only_a_declared_create_adopts(self) -> Self:
+        if self.managed_by is None and self.adopt:
+            raise ValueError("`adopt` takes a role over for git, so it is sent only with `managed_by: git`")
+        return self
 
 
 class RoleRecord(BaseModel):
@@ -1081,6 +1093,13 @@ class RoleRecord(BaseModel):
     created_at: AwareDatetime
     #: The principal that minted it.
     created_by: str
+    #: Who owns the role's declaration: `git` (ADR 0235), or `self`, its project's role doors.
+    managed_by: Literal["git", "self"] = "self"
+
+    @field_validator("managed_by", mode="before")
+    @classmethod
+    def _an_unmarked_row_is_its_doors(cls, value: object) -> object:
+        return "self" if value is None else value
 
 
 class Role(RoleRecord):

@@ -676,7 +676,20 @@ tables are never declared.
   locks and marks one it adopts): the declared create seeds the project edge and the maintainers and no creator's
   grant, `GET` admits the identity on a marked warehouse only, status and protection writes carry `judged=`, and
   `POST .../release` clears the mark, also on a warehouse whose delete started and stopped
-  (`warehouses.release`, refused 409 only while an attempt runs it), so its project's admin finishes that delete. The identity's `DELETE` of a marked warehouse takes no `cascade`, `purge_bucket`
+  (`warehouses.release`, refused 409 only while an attempt runs it), so its project's admin finishes that delete.
+  A project's role carries the mark too (`rask.roles.managed_by`, revision 0024; `RoleCreateRequest.managed_by` and
+  `adopt`, `can_declare_roles`): the declared create inserts the row marked, or claims the standing role of that name
+  under its row's lock (`roles.claim_role`, answered 200 with its assignees, its description set to the create's,
+  none included). A declared role belongs to a declared project: the gate refuses another 409 code 2, the role's write
+  share-locks the project's row (`projects.hold_declared`), and the project's release, which writes that row first,
+  refuses 409 naming the declared roles it holds. It holds only people and declared roles (`_assignee` 400; an adopt
+  of a role holding an undeclared one 409 code 2; a release of a role a declared role holds 409 `holds`). The converge's `_release`, which runs only while the declaration names no
+  declaring identity, releases every declared role in the transaction that releases the projects (`roles.release_declared`). And
+  `_changeable_role` puts `assignees` (PUT, DELETE), `DELETE` and `POST .../roles/{role_id}/release` behind
+  `declared.admit_change`. `GET` admits the identity on a marked role only. Where a project's `admin` reaches a marked
+  role the permit asks `can_declare_grants` on the root in place of the project's `can_grant_admin`; the
+  self-elevation refusal and the last-administrator rule hold for the identity as for anyone. The mark is judged on
+  the role as read: an assignment is a tuple, written under no row lock. The identity's `DELETE` of a marked warehouse takes no `cascade`, `purge_bucket`
   or `force` (400 code 13), and of a marked project no `force`: it ends only what is empty and unprotected, and a
   marked warehouse whose trash holds a dropped object refuses it 409 naming them. Every create is judged against the
   row it locks (`warehouses.converge`), so one that read the warehouse before a mark or a release changes nothing; a

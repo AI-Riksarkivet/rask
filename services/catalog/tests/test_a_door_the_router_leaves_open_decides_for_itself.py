@@ -185,6 +185,12 @@ _DOORS: list[_Door] = [
         body={"user": "dex~alice"},
         refused=_NOT_FOUND,
     ),
+    _Refusing(
+        method="POST",
+        route="/management/v1/projects/{project_id}/roles/{role_id}/release",
+        params={"project_id": PROJECT, "role_id": ROLE},
+        refused=_NOT_FOUND,
+    ),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/my-permissions", params={"id": PROJECT}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/list", params={"id": PROJECT}, body={}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/grant", params={"id": PROJECT}, body={"user": "dex~erin", "relation": "decider"}),
