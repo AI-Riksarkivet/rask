@@ -69,7 +69,10 @@ func (m *Rask) SmokeRustfs(
 // tests/e2e-py/test_a_reclaim_session_deletes_one_tables_bytes_and_nothing_else.py runs maintenance's purge under a session minted
 // with the policy the catalog builds for one trash record, which moto cannot enforce ([[XC-084]]); and
 // tests/e2e-py/test_the_store_answers_maintenance_which_buckets_send_store_events.py reads buckets' event configuration
-// under maintenance's rendered canned policy, as its hourly audit does.
+// under maintenance's rendered canned policy, as its hourly audit does; and
+// tests/e2e-py/test_a_bucket_at_its_quota_refuses_a_write_in_words_the_lakehouse_reads.py sets a hard quota on a bucket
+// and holds the store's refusal of a write past it to the words the lakehouse answers 507 for (ADR 0234), since moto
+// enforces no quota.
 //
 // The suite's Postgres server is laid out where `make postgres` puts it (`.localbin/postgres` under the source), as Test
 // lays it out: tests/e2e-py/test_maintenance_s3_e2e.py runs maintenance's real pass, which reads the policy that governs a
@@ -130,6 +133,7 @@ func (m *Rask) RustfsProvisioning(
 			"tests/e2e-py/test_a_writers_session_rewrites_a_table_holding_external_blob_pointers.py",
 			"tests/e2e-py/test_the_store_answers_maintenance_which_buckets_send_store_events.py",
 			"tests/e2e-py/test_maintenance_s3_e2e.py",
+			"tests/e2e-py/test_a_bucket_at_its_quota_refuses_a_write_in_words_the_lakehouse_reads.py",
 			"-m", "rustfs_provisioning", "-v", "-rs", "-p", "no:cacheprovider", "--timeout=300", "--timeout-method=thread", "--require-live",
 		}).
 		Stdout(ctx)

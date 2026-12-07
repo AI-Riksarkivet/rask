@@ -116,9 +116,10 @@ merge take transaction properties.
   expiry closes the client for good, so the client refreshes before expiry and rebuilds in-process on close, with no
   message lost across expiries, token rotation and a callout outage. mTLS mapped to users cannot work in operator mode.
   Until the callout runs, a credential read from the store into memory is the interim, and it is not short-lived.
-- **Two things wait on the owner and are in no package**: a public, per-project CloudEvents stream for clients (today
-  `docs/COMMIT-EVENTS.md` calls the bus topics internal and a client polls the feed), and whether projects, warehouses
-  and grants become resources declared in git.
+- **Two things waited on the owner and were in no package**: a public, per-project CloudEvents stream for clients
+  (decided 2026-12-07, [ADR 0233](0233-the-commit-feed-is-the-integration-contract-and-the-bus-stays-internal.md): the
+  commit feed is the contract and no stream is built), and whether projects, warehouses and grants become resources
+  declared in git (decided, [ADR 0206](0206-the-tenant-stays-above-the-warehouse-names-belong-to-the-warehouse-and-the-catalog-converges-what-git-declares.md)).
 
 ## Amendment (2026-11-14): the services take their deliveries on their own connections
 

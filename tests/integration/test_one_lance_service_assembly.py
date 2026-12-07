@@ -16,7 +16,7 @@ from contextlib import contextmanager
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from lance_namespace import ErrorCode, ServiceUnavailableError, UnauthenticatedError
+from lance_namespace import ErrorCode, InternalError, ServiceUnavailableError, UnauthenticatedError
 from starlette.types import Message, Scope
 
 from lakehouse.process.correlation import current_trace_id
@@ -156,6 +156,22 @@ def _a_guards_refusal() -> Exception:
     return refusal
 
 
+#: A write a store at its bucket quota refused, as pylance reports RustFS's answer (measured 2026-12-07 on RustFS 1.0.3).
+_STORE_IS_FULL = (
+    "LanceError(IO): single PUT of t/data/0011.lance failed after 3.787728ms (4000491 bytes, LANCE_INITIAL_UPLOAD_SIZE=5242880 bytes, "
+    "LANCE_UPLOAD_CONCURRENCY=10): Generic S3 error: Error performing PUT http://store:9000/b/t/data/0011.lance in 1.721584ms - Server returned "
+    'non-2xx status code: 400 Bad Request: <?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidRequest</Code><Message>Bucket quota '
+    "exceeded. Current usage: 1000787 bytes, limit: 1048576 bytes</Message></Error>"
+)
+
+
+def _a_doors_fault_at_a_full_store() -> Exception:
+    """A door's own report of a write that failed, raised from the store's refusal at its quota."""
+    fault = InternalError("the write failed")
+    fault.__cause__ = OSError(_STORE_IS_FULL)
+    return fault
+
+
 @pytest.mark.parametrize(("name", "module_path"), LANCE_APPS, ids=[row[0] for row in LANCE_APPS])
 @pytest.mark.parametrize(
     ("failure", "status", "code", "logged"),
@@ -167,6 +183,10 @@ def _a_guards_refusal() -> Exception:
         # A door that names the outage itself, as a guard does, raising its refusal from the store's own error: the same
         # retryable 503, recorded once as the outage it is, never as a crash with its traceback.
         pytest.param(_a_guards_refusal, 503, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_unavailable"], id="a-door-naming-the-outage"),
+        # A store at its bucket quota answered, and the service is not at fault: 507 with the spec's code 17, recorded once
+        # and never as a crash, whether the store's refusal arrives bare or as the cause of a door's own 500 (ADR 0234).
+        pytest.param(lambda: OSError(_STORE_IS_FULL), 507, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_full"], id="a-store-at-its-quota"),
+        pytest.param(_a_doors_fault_at_a_full_store, 507, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_full"], id="a-door-failing-at-a-full-store"),
     ],
 )
 def test_every_lance_app_answers_a_failure_once(

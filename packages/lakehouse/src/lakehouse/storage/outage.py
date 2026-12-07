@@ -73,7 +73,7 @@ is rather than becoming a 503 that invites a retry loop against a misconfigurati
 from lakehouse.storage.errors import no_answer
 
 
-__all__ = ["reads_as_store_outage"]
+__all__ = ["reads_as_store_full", "reads_as_store_outage"]
 
 #: Each marker in all three dialects: pylance's flattened `LanceError(IO)` text, the native backend's Debug form, and
 #: pyarrow's S3 error. An object-store failure, as opposed to one of Lance's own.
@@ -96,6 +96,26 @@ _THROTTLED_MARKERS = ("non-2xx status code: 429", "inner: Status { status: 429",
 _TIMED_OUT_MARKERS = ("<Code>RequestTimeout</Code>", "AWS Error REQUEST_TIMEOUT")
 #: Every way the store did not answer the call itself: no response, a server error, its rate limit or its own timeout.
 _NO_ANSWER_MARKERS = _TRANSPORT_MARKERS + _SERVER_ERROR_MARKERS + _THROTTLED_MARKERS + _TIMED_OUT_MARKERS
+
+
+#: The store refused a write because the bucket is at its quota. RustFS 1.0.3 answers 400 ``InvalidRequest`` with the
+#: message "Bucket quota exceeded. Current usage: N bytes, limit: M bytes", which pylance flattens into its
+#: ``LanceError(IO)`` text and the S3 client carries as the answer's message (measured 2026-12-07 on a bucket with a
+#: 1 MiB hard quota; pinned on a real store by
+#: `tests/e2e-py/test_a_bucket_at_its_quota_refuses_a_write_in_words_the_lakehouse_reads.py`). A platform on another
+#: store adds that store's words here, measured.
+_QUOTA_MARKERS = ("Bucket quota exceeded",)
+
+
+def reads_as_store_full(exc: BaseException) -> bool:
+    """Is this the object store refusing a write because its bucket is at its quota?
+
+    The store answered, and will answer the same until bytes are removed or the quota is raised, so it is neither an
+    outage nor a fault of the service that wrote. Read on the failure and on each cause beneath it, as an outage is.
+    """
+    if any(marker in str(exc) for marker in _QUOTA_MARKERS):
+        return True
+    return exc.__cause__ is not None and reads_as_store_full(exc.__cause__)
 
 
 def reads_as_store_outage(exc: BaseException) -> bool:

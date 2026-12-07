@@ -8,18 +8,24 @@ one WARN record under the service's logger (:func:`lakehouse.problems.ns_errors.
 on. Whether a failure is an outage is :func:`lakehouse.storage.outage.reads_as_store_outage`'s judgement, which reads any
 exception, so no handler keyed on a class could catch them all. Any other failure, and an outage met once the answer has
 begun, is raised on unchanged.
+
+A write the store refused because its bucket is at its quota is answered here the same way and for the same reason: the
+store answered, the service is not at fault, and a traceback at ERROR per request would report a full warehouse as a
+crash. It is the 507 of :func:`lakehouse.problems.ns_errors.store_full`, judged by
+:func:`lakehouse.storage.outage.reads_as_store_full`.
 """
 
 import logging
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from lakehouse.problems.ns_errors import store_unavailable
-from lakehouse.storage.outage import reads_as_store_outage
+from lakehouse.problems.ns_errors import store_full, store_unavailable
+from lakehouse.storage.outage import reads_as_store_full, reads_as_store_outage
 
 
 class StoreOutageMiddleware:
-    """Answer a request the object store did not answer with the spec's 503, logged once under ``log``."""
+    """Answer a request the object store did not answer with the spec's 503, and a write it refused at its quota with
+    507, each logged once under ``log``."""
 
     def __init__(self, app: ASGIApp, *, log: logging.Logger) -> None:
         self._app = app
@@ -39,7 +45,12 @@ class StoreOutageMiddleware:
         try:
             await self._app(scope, receive, tracked)
         except Exception as exc:
-            if started or not reads_as_store_outage(exc):
+            if started:
                 raise
-            answer = store_unavailable(exc, scope, log=self._log)
+            if reads_as_store_outage(exc):
+                answer = store_unavailable(exc, scope, log=self._log)
+            elif reads_as_store_full(exc):
+                answer = store_full(exc, scope, log=self._log)
+            else:
+                raise
             await answer(scope, receive, send)

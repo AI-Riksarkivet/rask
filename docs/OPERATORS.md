@@ -17,7 +17,7 @@ installs each from `deploy/fixtures`, its own Helm release, before rask's (`make
 | **Postgres** | the catalog's own database, always (§ 9: its migration Job, issued its credential by the store, and the catalog's and maintenance's pods with their credential files), and OpenFGA's config file (`<release>-infra-credentials`) while the chart runs OpenFGA: `postgres.externalHost` with `postgres.egress`, or in development the `postgres` fixture (`postgres.enabled`) |
 | **The OTLP gateway** | `observability.export.endpoint` and `observability.identity.audience`: each service exports to the gateway as itself with its ServiceAccount token ([ADR 0215](adr/0215-each-service-exports-its-telemetry-to-the-platforms-gateway-as-itself.md)); the gateway, store, dashboards and alerting are the platform's |
 
-**Two things the platform's edge owes the lakehouse**, since rask runs neither a gateway nor a telemetry store:
+**Three things the platform owes the lakehouse**, since rask runs no gateway, no telemetry store and no object store:
 
 - **A traffic policy on the Gateway that serves the chart's HTTPRoutes.** No lakehouse service limits a caller's
   request rate (the catalog sheds only concurrent writes). The door to limit first is the catalog's decision door,
@@ -27,6 +27,13 @@ installs each from `deploy/fixtures`, its own Helm release, before rask's (`make
 - **A count of the audit records the OTLP gateway admits**, as the metric `audit.records.admitted`
   ([architecture/deployment.md](architecture/deployment.md), "The trail's records are counted"). The rules in
   `deploy/alerting/rules.yml` compare it with what the services count, so a trail that loses records pages somebody.
+
+- **A byte quota on a warehouse, where one is wanted, as a hard quota on its bucket.** The lakehouse counts no bytes
+  and sets no quota ([ADR 0234](adr/0234-a-warehouses-byte-quota-is-the-platform-stores-and-a-full-store-is-answered-507.md)).
+  A write through the catalog's doors that the store refuses at its quota is answered 507 and recorded once at WARN as
+  `object_store_full`; a client writing on a vended credential reads the store's own refusal. The words the catalog
+  recognises are RustFS's ("Bucket quota exceeded", measured on 1.0.3): on another store, a full bucket reads as a 500
+  until that store's words are added to `lakehouse.storage.outage`.
 
 The lakehouse runs no compute and submits no job ([ADR 0155](adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)):
 KubeRay, Kueue, GPU operators and whatever orchestrates a pipeline belong to the user who runs that pipeline, and no

@@ -16,7 +16,7 @@ from lance_namespace import ErrorCode, InternalError, LanceNamespaceError, Servi
 
 from lakehouse.problems.envelope import problem_response
 from lakehouse.problems.spec_routes import SPEC_ERROR_STATUSES, UNSUPPORTED_STATUS, is_spec_route, structural
-from lakehouse.storage.outage import reads_as_store_outage
+from lakehouse.storage.outage import reads_as_store_full, reads_as_store_outage
 
 
 if TYPE_CHECKING:
@@ -35,6 +35,7 @@ __all__ = [
     "error_response",
     "install_problem_handlers",
     "status_for",
+    "store_full",
     "store_unavailable",
 ]
 
@@ -224,6 +225,25 @@ def store_unavailable(exc: BaseException, scope: Scope, *, log: logging.Logger) 
     return problem_response(ErrorCode.SERVICE_UNAVAILABLE, status=503, title="ServiceUnavailable", detail="Service Unavailable", headers=_RETRY)
 
 
+def store_full(exc: BaseException, scope: Scope, *, log: logging.Logger) -> JSONResponse:
+    """The answer to a write the object store refused because its bucket is at its quota (``exc``): 507 with code 17 and
+    no ``Retry-After``, after one WARN record under ``log`` that names the request (``scope``). The store's own text
+    reaches the log only.
+
+    507 is the status a quota refusal carries (RFC 4331 §6: "the destination resource does not have sufficient space"),
+    and the spec names no code for it, so it carries 17, the nearest the spec has: the service could not complete a
+    valid, authorized request, and nothing about the request or the caller's grants is at fault. It clears when bytes
+    are removed or the platform raises the quota, which no retry interval describes (ADR 0234).
+    """
+    log.warning("object_store_full", extra={"method": scope.get("method"), "path": scope.get("path"), "error": str(exc)[:300]})
+    return problem_response(
+        ErrorCode.SERVICE_UNAVAILABLE,
+        status=507,
+        title="InsufficientStorage",
+        detail="The warehouse's object store refused the write: its storage quota is reached",
+    )
+
+
 def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
     """Register the four problem+json exception handlers every service app shares: domain errors, validation, the
     framework's own HTTP errors, and crashes.
@@ -241,6 +261,9 @@ def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
         # it is the same outage `handle_unexpected_error` answers 503 for, in the backend's own dialect.
         if int(exc.code) == ErrorCode.INTERNAL and reads_as_store_outage(exc):
             return store_unavailable(exc, request.scope, log=log)
+        # A write the store refused at its quota, which the backend or a door reported as its own fault (500).
+        if int(exc.code) == ErrorCode.INTERNAL and reads_as_store_full(exc):
+            return store_full(exc, request.scope, log=log)
         status = status_for(int(exc.code))
         # Same split as the redaction: Unsupported is the backend answering "I don't do that", so it gets
         # a plain info line. A traceback at ERROR is for faults — spending one on a capability answer is
@@ -308,6 +331,8 @@ def install_problem_handlers(app: FastAPI, log: logging.Logger) -> None:
         # that layer, and is still recorded as the outage it is, never as a fault of this service.
         if reads_as_store_outage(exc):
             return store_unavailable(exc, request.scope, log=log)
+        if reads_as_store_full(exc):
+            return store_full(exc, request.scope, log=log)
         # Internals (native/Arrow/S3 error text, paths) leak via logs only — never the body.
         log.exception("unhandled_error", extra={"method": request.method, "path": request.scope["path"]})
         return problem_response(ErrorCode.INTERNAL, status=500, title="InternalError", detail=HTTPStatus.INTERNAL_SERVER_ERROR.phrase)

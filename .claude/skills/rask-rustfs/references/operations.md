@@ -99,8 +99,12 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
   (`rustfs@1.0.3:crates/ecstore/src/bucket/lifecycle/bucket_lifecycle_ops.rs:184-188`). Not in the docs.
 - **Quota**: a hard byte cap refused as `InvalidRequest "Bucket quota exceeded"`; a checker fault fails CLOSED with 503
   (`rustfs@1.0.3:rustfs/src/app/object/shared.rs:198-262`). The docs say it degrades to allow (contradiction:
-  `docs:administration/data/bucket/quota.md`). rask sets no quota; if a platform does, the catalog maps the refusal to a
-  typed error.
+  `docs:administration/data/bucket/quota.md`). rask sets no quota (ADR 0234); where a platform does
+  (`PUT /rustfs/admin/v3/quota/<bucket>`, body `{"quota": <bytes>, "quota_type": "hard"}`), a write through the catalog's
+  doors that the store refuses is answered 507 with code 17 (`lakehouse.storage.outage.reads_as_store_full`, measured
+  2026-12-07 on 1.0.3: a `PutObject` past the quota is 400 `InvalidRequest`, and the object is not stored). Until
+  the scanner has measured a bucket that carries a quota, every write to it is 503 "Bucket quota check temporarily
+  unavailable, please retry" (seen on a store booted seconds before); a test waits that out first.
 - **Replication**: asynchronous, one-way, needs versioning on both ends (`docs:administration/data/bucket/replication.md`).
   Per-object async copies have no cross-object order, so a replica can hold a manifest whose data files have not
   landed (inference): not a consistent Lance backup, and two writable sites would let two commits win.
