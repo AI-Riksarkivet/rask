@@ -587,7 +587,10 @@ func (m *Rask) ReleaseDryRun(
 		return "", err
 	}
 	run := time.Now().UTC().Format(time.RFC3339Nano)
-	registry := sessionRegistry(run)
+	registry, err := sessionRegistry(ctx, run)
+	if err != nil {
+		return "", err
+	}
 	signer, err := sessionSigner(ctx, registry, run)
 	if err != nil {
 		return "", err
@@ -681,7 +684,10 @@ func (m *Rask) ReleaseHandoff(
 		return "", err
 	}
 	run := time.Now().UTC().Format(time.RFC3339Nano)
-	registry := sessionRegistry(run)
+	registry, err := sessionRegistry(ctx, run)
+	if err != nil {
+		return "", err
+	}
 	signer, err := sessionSigner(ctx, registry, run)
 	if err != nil {
 		return "", err
@@ -1054,9 +1060,9 @@ func (m *Rask) Lakehouse(
 		return nil, fmt.Errorf("release %s's catalog image carries no signature from %s: %w", version, releaseIdentity(version), err)
 	}
 
-	registry, err := sessionRegistry(run).Start(ctx)
+	registry, err := sessionRegistry(ctx, run)
 	if err != nil {
-		return nil, fmt.Errorf("starting the session registry: %w", err)
+		return nil, err
 	}
 	if _, err := dag.Container().From(craneImage).WithServiceBinding("rask-registry", registry).
 		WithExec([]string{"copy", "--insecure", image, "rask-registry:5000/library/" + catalogImageName + ":dev"}, dagger.ContainerWithExecOpts{UseEntrypoint: true}).

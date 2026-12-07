@@ -33,12 +33,9 @@ func (m *Rask) GitopsFromEmpty(
 	src *dagger.Directory,
 ) (string, error) {
 	run := time.Now().UTC().Format(time.RFC3339Nano)
-	// Started here, so it runs until the session ends: a service no exec binds is stopped, and its storage with it, so a
-	// registry left to start on demand is a new, empty one by the time the cluster pulls (measured 2026-11-07: every
-	// rask image fell through to Docker Hub and sat in ImagePullBackOff).
-	registry, err := sessionRegistry(run).Start(ctx)
+	registry, err := sessionRegistry(ctx, run)
 	if err != nil {
-		return "", fmt.Errorf("starting the session registry: %w", err)
+		return "", err
 	}
 
 	tool := withRenderableChart(m.base(src))

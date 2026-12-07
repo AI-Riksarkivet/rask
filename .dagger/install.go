@@ -60,7 +60,10 @@ func (m *Rask) InstallFromEmpty(
 	src *dagger.Directory,
 ) (string, error) {
 	run := time.Now().UTC().Format(time.RFC3339Nano)
-	registry := sessionRegistry(run)
+	registry, err := sessionRegistry(ctx, run)
+	if err != nil {
+		return "", err
+	}
 
 	tool := withRenderableChart(m.base(src))
 	if err := m.pushSourceImages(ctx, src, tool, registry); err != nil {
@@ -101,14 +104,22 @@ func (m *Rask) pushSourceImages(ctx context.Context, src *dagger.Directory, tool
 	return nil
 }
 
-// sessionRegistry is the registry a run's cluster mirrors, keyed by `run`. Its storage lives only as long as the
-// service, so whatever fills it must run against this run's instance: keyed by the run, every exec that binds it is a
-// new cache key, where an unkeyed registry let a later session reuse an earlier one's cached push and pull from an empty
-// registry (measured 2026-11-03: the second `Lakehouse` of rc.2 ran its `crane copy` CACHED and every catalog pod went
-// ImagePullBackOff).
-func sessionRegistry(run string) *dagger.Service {
-	return dag.Container().From(registryImage).WithEnvVariable("RUN", run).WithExposedPort(5000).
-		AsService(dagger.ContainerAsServiceOpts{UseEntrypoint: true})
+// sessionRegistry starts the registry a run's lane pushes to and reads from, keyed by `run`, and returns it running. Its
+// storage lives only as long as the service, so whatever fills it must run against this run's instance: keyed by the
+// run, every exec that binds it is a new cache key, where an unkeyed registry let a later session reuse an earlier
+// one's cached push and pull from an empty registry (measured 2026-11-03: the second `Lakehouse` of rc.2 ran its
+// `crane copy` CACHED and every catalog pod went ImagePullBackOff). It is started here, so it runs until the session
+// ends: a service no exec binds is stopped, and its storage with it, so a registry left to start on demand is a new,
+// empty one for the step after a pause (measured 2026-11-07: every rask image fell through to Docker Hub and sat in
+// ImagePullBackOff; 2026-11-29, CI run 46265041806: the registry logged a second start between the push and cosign's
+// read, which answered "entity not found in registry").
+func sessionRegistry(ctx context.Context, run string) (*dagger.Service, error) {
+	registry, err := dag.Container().From(registryImage).WithEnvVariable("RUN", run).WithExposedPort(5000).
+		AsService(dagger.ContainerAsServiceOpts{UseEntrypoint: true}).Start(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("starting the session registry: %w", err)
+	}
+	return registry, nil
 }
 
 // emptyCluster is an empty k3s whose Docker Hub pulls go through `registry` first (k3sRegistries), writing its
