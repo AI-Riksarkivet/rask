@@ -3690,9 +3690,26 @@
             ],
             "title": "Admin"
           },
+          "adopt": {
+            "default": false,
+            "title": "Adopt",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "managed_by": {
+            "anyOf": [
+              {
+                "const": "git",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managed By"
           }
         },
         "required": [
@@ -18732,7 +18749,7 @@
         ]
       },
       "post": {
-        "description": "Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.\n\nThe gate is ``can_create_project`` on the fixed root object: the estate admin, or a provisioning identity\nholding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id keeps its ``created_at``/``created_by``\nand its deletion protection and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a retry converges\ninstead of erroring. The grant is audited and published like any other ACL change, only when it was actually\nwritten; what the create announces is filed before the row, so a create that fails after it still announces it\n([[LH-576]]).",
+        "description": "Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.\n\nThe gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing\nid keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate\nFGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other\nACL change, only when it was actually written; what the create announces is filed before the row, so a create that\nfails after it still announces it ([[LH-576]]).\n\n**A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``\nthere instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's\nadmins are grants git declares. A new project is made marked; one git already declares is answered as it stands;\none made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.",
         "operationId": "create_project_management_v1_projects_post",
         "parameters": [
           {
@@ -19764,7 +19781,7 @@
     },
     "/management/v1/projects/{project_id}": {
       "delete": {
-        "description": "Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,\nand drop its row.\n\nGated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate\nobserver's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:\nid shape (400) \u2192 existence and authz (both 404, :func:`project_to_delete`) \u2192 deletion protection (409) \u2192\nemptiness (409) \u2192 the delete recorded on the project's row \u2192 revoke tuples \u2192 end its roles \u2192 end its maintenance\npolicy \u2192 delete its row \u2192 audit + event.\n\n**A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started\nit, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has\nnot reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection\nand emptiness again as it records itself on the row: from the first record on, the project is absent to every other\ndoor (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.\n\n**One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt\nanother took over past its lease changes nothing more and answers 409.\n\n**Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to\nempty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no\nrole of a retired tenant keeps a grant.\n\n**Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's\nbytes kept among them, which its purge removes \u2014 a refusal that does not say what blocks it just moves the search to\nthe user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would\nreach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to\ndestroy a tenant's storage transitively. Emptying goes one rung at a time through\n``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.\n\n``force=true`` overrides deletion PROTECTION only (Decision 5) \u2014 the FGA gate above ran first and runs\nidentically with or without it, so forcing cannot delete a project the caller may not administer.",
+        "description": "Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,\nand drop its row.\n\nGated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that\nopen its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:\nid shape (400) \u2192 existence and authz (both 404, :func:`project_to_delete`) \u2192 deletion protection (409) \u2192\nemptiness (409) \u2192 the delete recorded on the project's row \u2192 revoke tuples \u2192 end its roles \u2192 end its maintenance\npolicy \u2192 delete its row \u2192 audit + event.\n\n**A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started\nit, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has\nnot reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection\nand emptiness again as it records itself on the row: from the first record on, the project is absent to every other\ndoor (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.\n\n**One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt\nanother took over past its lease changes nothing more and answers 409.\n\n**Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to\nempty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no\nrole of a retired tenant keeps a grant.\n\n**Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's\nbytes kept among them, which its purge removes \u2014 a refusal that does not say what blocks it just moves the search to\nthe user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would\nreach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to\ndestroy a tenant's storage transitively. Emptying goes one rung at a time through\n``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.\n\n``force=true`` overrides deletion PROTECTION only (Decision 5) \u2014 the FGA gate above ran first and runs\nidentically with or without it, so forcing cannot delete a project the caller may not administer.",
         "operationId": "delete_project_management_v1_projects__project_id__delete",
         "parameters": [
           {
@@ -19885,7 +19902,7 @@
         ]
       },
       "get": {
-        "description": "One tenant, in the list's shape, for the callers the list shows it to: the estate admin, or a member of it.\n\nAnyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule\n:func:`administered_project` states), and the trail records the refusal on each door it asked.",
+        "description": "One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one\ngit declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).\n\nAnyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule\n:func:`administered_project` states), and the trail records the refusal on each door it asked.",
         "operationId": "get_project_management_v1_projects__project_id__get",
         "parameters": [
           {
@@ -20286,7 +20303,7 @@
     },
     "/management/v1/projects/{project_id}/protection": {
       "post": {
-        "description": "Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.\n\nGated on the project's ``can_administer``: arming or clearing the lock on a tenant's destruction is the authority\nthat destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as\nthe delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.\nRe-arming an armed project keeps who armed it. Announced as ``project_protected`` or\n``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.",
+        "description": "Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.\n\nGated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the\nauthority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as\nthe delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.\nRe-arming an armed project keeps who armed it. Announced as ``project_protected`` or\n``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.",
         "operationId": "set_project_protection_management_v1_projects__project_id__protection_post",
         "parameters": [
           {
@@ -20383,6 +20400,100 @@
           }
         ],
         "summary": "Set Project Protection",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/management/v1/projects/{project_id}/release": {
+      "post": {
+        "description": "Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,\nits data, its grants and its deletion protection.\n\nThe one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops\nnaming the project and keeps it. A project its own doors already manage is answered as it stands.",
+        "operationId": "release_project_management_v1_projects__project_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Release Project",
         "tags": [
           "projects"
         ]

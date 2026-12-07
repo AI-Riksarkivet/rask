@@ -1186,6 +1186,10 @@ catalog
 {{- $out := dict -}}
 {{- if .Values.auth.enabled -}}
 {{- if .Values.maintenance.enabled }}{{- $_ := set $out (include "lance.saSubject" (list . "maintenance")) (list "reclaimer" "reconciler") -}}{{- end -}}
+{{- if .Values.operator.enabled -}}
+{{- $name := required "operator.serviceAccount.name names the rask operator's ServiceAccount, which operator.enabled declares the estate role for" .Values.operator.serviceAccount.name -}}
+{{- $_ := set $out (printf "kubernetes~system:serviceaccount:%s:%s" (.Values.operator.serviceAccount.namespace | default .Release.Namespace) $name) (list "operator") -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}

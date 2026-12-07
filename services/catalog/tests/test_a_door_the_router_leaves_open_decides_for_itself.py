@@ -150,6 +150,7 @@ _DOORS: list[_Door] = [
         body={"protected": True},
         refused=_NOT_FOUND,
     ),
+    _Refusing(method="POST", route="/management/v1/projects/{project_id}/release", params={"project_id": PROJECT}, body={}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/projects/{project_id}/members", params={"project_id": PROJECT}),
     _Refusing(
         method="PUT",

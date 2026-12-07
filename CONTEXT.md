@@ -61,10 +61,19 @@ _Avoid_: manifest, desired state, custom resource
 
 **Managed by git**:
 A declared project or warehouse, marked `managed_by: git` on its record: its doors refuse a change to what git declares
-of it (its status, deletion protection, delete profile and existence), so it changes only in git. Removed from the
-declaration, it is released to its doors with its data kept; a declared grant removed from it is revoked, and only one
+of it (its status, deletion protection, delete profile and existence), so it changes only in git. Its doors admit one
+caller past that refusal, the **declaring identity**. A project is marked by the declaration's converge, which takes
+over one that stands, or by a create that declares it (an existing one only with `adopt`). Its mark ends at its release
+door, or, while the declaration names no declaring identity, when the declaration stops listing it; either way its data
+is kept. A declared grant removed is revoked, and only one
 the declaration wrote.
 _Avoid_: locked, read-only, operator-owned
+
+**Declaring identity**:
+The one account holding `operator` on the estate root: the rask operator's ServiceAccount, named by the estate
+declaration (ADR 0235). It makes, marks, changes and releases what git declares through the catalog's doors, changes
+nothing its own doors manage, and holds no rung beneath the root: it reads no table and is vended no credential.
+_Avoid_: provisioner, admin, service admin
 
 **Engine**:
 The user's bring-your-own compute and orchestrator, which runs their pipeline and writes into the lakehouse through

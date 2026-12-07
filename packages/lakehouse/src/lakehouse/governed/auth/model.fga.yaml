@@ -2160,20 +2160,29 @@ tests:
           can_expand_members: false
           can_reclaim_trash: false
           can_reconcile_grants: false
-      # The machine identity: it may create projects, and it reaches that through `operator` rather
-      # than by being a principal type of its own.
+      # THE DECLARING IDENTITY (ADR 0235) holds the four declaring verbs through `operator`, a relation rather than a
+      # principal type of its own, and nothing else on the root: not the plain create door, whose retry re-asserts an
+      # admin on a standing project, and not the estate-admin rung.
       - user: user:provisioner
         object: estate:rask
         assertions:
-          can_create_project: true
-          # An operator provisions; it does not thereby get the estate-admin rung.
+          can_declare_projects: true
+          can_declare_warehouses: true
+          can_declare_roles: true
+          can_declare_grants: true
+          can_create_project: false
           can_observe_events: false
-      # `admin` reaches every rung, so nobody loses one when this type arrives.
+      # The estate's administrator makes projects at their door and declares nothing: each flips if a declaring verb
+      # is widened to `admin` or `owner`, which would let a person past the lock on what git declares.
       - user: user:root_admin
         object: estate:rask
         assertions:
           can_create_project: true
           can_observe_events: true
+          can_declare_projects: false
+          can_declare_warehouses: false
+          can_declare_roles: false
+          can_declare_grants: false
       # A FEED READER READS THE WHOLE RUN FEED AND NOTHING ELSE ON THE ROOT ([[CTL-021]]). The two
       # refusals that matter are the door that mints a tenant (`POST /management/v1/projects`,
       # `can_create_project`) and the raw tuple editor (`can_administer_authz`). Each flips if `event_reader`
@@ -2228,6 +2237,34 @@ tests:
         object: estate:rask
         assertions:
           can_read_event_feed: false
+      # THE DECLARING IDENTITY HOLDS NOTHING BENEATH THE ROOT: no rung on a tenant, its warehouse or a table reaches
+      # it, so it reads no data, is vended no credential and administers no project. Each flips if a tenant type
+      # gains an edge to the estate and derives a rung through it.
+      - user: user:provisioner
+        object: project:acme
+        assertions:
+          can_administer: false
+          member: false
+          can_revoke_grant: false
+      - user: user:provisioner
+        object: warehouse:acme_bucket
+        assertions:
+          can_get_metadata: false
+          can_create_namespace: false
+          manage_grants: false
+          maintainer_effective: false
+      - user: user:provisioner
+        object: namespace:acme_gold
+        assertions:
+          can_get_metadata: false
+          manage_grants: false
+      - user: user:provisioner
+        object: table:acme_gold_catalog
+        assertions:
+          can_get_metadata: false
+          can_read_data: false
+          can_write_data: false
+          can_maintain: false
       # A subject with no tuple on the root holds nothing there. Fail-closed, stated.
       - user: user:nobody
         object: estate:rask

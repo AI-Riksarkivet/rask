@@ -57,6 +57,17 @@ def test_a_fresh_install_declares_the_bootstrap_admin_over_the_estate_and_its_de
     )
 
 
+def test_the_operators_account_holds_the_estate_role_only_where_the_release_declares_it() -> None:
+    """The operator is another release, in a namespace of its own, and cannot grant itself authority (ADR 0235): the
+    estate declaration names its account for `operator`, and a release that does not enable it names none."""
+    enabled = ("--set", "operator.enabled=true", "--set-string", "operator.serviceAccount.name=rask-operator")
+    elsewhere = _declaration(*enabled, "--set-string", "operator.serviceAccount.namespace=rask-system")
+
+    held = {(role.relation, role.principal) for role in elsewhere.estate.roles if role.relation == "operator"}
+    assert held == {("operator", "kubernetes~system:serviceaccount:rask-system:rask-operator")}
+    assert [role for role in _declaration().estate.roles if role.relation == "operator"] == []
+
+
 def test_the_tenants_of_two_values_files_both_reach_the_catalog_as_declared(tmp_path: Path) -> None:
     """Projects and warehouses are entries keyed by their id, and grants by a name their file chooses, so the install's
     values and a client's own file, written in two repositories, both reach the catalog beside the chart's default

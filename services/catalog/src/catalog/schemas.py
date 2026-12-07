@@ -1199,8 +1199,23 @@ class CreateProjectRequest(RequestBody):
 
     id: str
     #: The person seeded as the project's admin. Required when the caller is a machine identity, which
-    #: never becomes a tenant's admin itself (LH-433); refused from a person, who is the admin.
+    #: never becomes a tenant's admin itself (LH-433); refused from a person, who is the admin, and from a create that
+    #: declares the project as git's, whose admins are grants git declares.
     admin: str | None = None
+    #: `git` declares the project as git's (ADR 0235), which only the identity that reconciles the estate's declaration
+    #: may: its doors then admit that identity alone. A project that stands and git does not declare is refused 409 and
+    #: left as it stood, unless `adopt` is set.
+    managed_by: Literal["git"] | None = None
+    #: Take over a project that stands and git does not declare, as it stands. Only with `managed_by: git`.
+    adopt: bool = False
+
+    @model_validator(mode="after")
+    def _a_declared_create_names_no_admin_and_only_it_adopts(self) -> Self:
+        if self.managed_by is None and self.adopt:
+            raise ValueError("`adopt` takes a project over for git, so it is sent only with `managed_by: git`")
+        if self.managed_by is not None and self.admin is not None:
+            raise ValueError("a project git declares names no `admin`: its admins are the grants git declares on it")
+        return self
 
 
 class DeleteProjectResponse(BaseModel):

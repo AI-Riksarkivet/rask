@@ -367,7 +367,7 @@ Three layers, each owned in ONE place:
 holds tuples for it. `POST /management/v1/projects` writes the row AND the `project#admin` tuple (the creator's; a
 machine identity names the person in `admin` and is never admin itself, LH-433, `object_grants.project_admin_for`; a
 service account's subject is never a person, `is_person_subject`) in
-one operation (gated on `can_create_project` at the estate root: the estate admin or an operator, ADR 0143), which is what stops existence
+one operation (gated on `can_create_project` at the estate root, the estate admin's; a create with `managed_by: git` asks `can_declare_projects` there instead, the rask operator's verb, seeds no admin and marks the project as git's, ADR 0235), which is what stops existence
 and permission drifting apart. **A project always keeps an administrator** ([[LH-434]], [[LH-597]], ADR 0213): who administers a project is every
 person its `admin` tuples reach, directly or through roles nested to any depth
 (`catalog.services.project_admins.Administration`, read from the project's tuples down, each role once), never a count
@@ -657,10 +657,27 @@ tables are never declared.
   `ProjectResponse.managed_by`/`WarehouseResponse.managed_by` answer it (`git`, else `self`). `catalog.api.declared.refuse_what_git_declares`
   refuses a door's change, after that door's own authorization, 403 code 15 audited `managed_by_git`: on a warehouse its
   re-`POST /management/v1/warehouses` (whoever makes it but the declaration, a stack with no caller included), `deactivate`, `activate`, `protection` and `DELETE`
-  (`warehouse_its_doors_manage`), on a project its `protection` and `DELETE` (`project_its_doors_protect`,
-  `project_its_doors_delete`). A project's re-`POST` changes no declared field and is not locked.
-- **Release on removal.** A row still `managed_by: git` that git no longer names has the marker cleared and keeps
-  its data, records and doors (`_release`: `projects.release_undeclared`, `warehouses.release_undeclared`).
+  (`warehouse_its_doors_manage`), on a project its `protection`, `DELETE` and `release` (`administered_project`,
+  `project_to_delete`, both through `declared.admit_change`), and its plain re-`POST`, which would re-assert an admin
+  (refused before the create files what it announces, and again in `projects.establish`).
+- **The declaring identity** (ADR 0235, [[XC-234]]). The rask operator's account holds `operator` on the estate root
+  (`[user]` alone, declared by the chart's `operator.enabled`), which computes one verb per kind it declares
+  (`can_declare_projects`, `_warehouses`, `_roles`, `_grants`), each asked on the root beside the object's own rung
+  (`declared.declares`); it holds no rung beneath the root. `declared.admit_change` is the one admission of a change to
+  an object that may be git's: marked, the holder of the verb passes; otherwise the object's own gate decides, and a
+  caller it admits to a marked object is refused the lock's 403. The declaring identity changes only marked objects.
+  On a project: `POST /management/v1/projects` with `managed_by: "git"` asks `can_declare_projects`, seeds no admin,
+  inserts the row marked, answers a marked one as it stands, and refuses an unmarked one 409 code 2
+  (`registries.NotDeclaredByGitError`, nothing changed and nothing announced) unless `adopt: true` (`projects.establish`
+  with a `registries.Claim`); `GET` admits it on a marked project only; `POST .../release` clears the mark and keeps
+  everything else. A protection write lands only while the party its caller was admitted under still owns the
+  declaration (`set_protection(judged=)`, 409 otherwise).
+  `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py`.
+- **Release on removal.** A row still `managed_by: git` that the chart's declaration no longer names has the marker
+  cleared and keeps its data, records and doors (`_release`: `projects.release_undeclared`,
+  `warehouses.release_undeclared`), only while the declaration names no declaring identity
+  (`Declaration.names_declaring_identity`): where it names one, that identity marks objects the chart never lists, and
+  each is released at its own release door.
 - **The grant ledger** `rask.declared_grants` (`catalog.core.rows.DeclaredGrantRow`, one row per tuple, keyed by its
   object, relation and grantee): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
   never outlives its declaration unrecorded; a declared tuple the store already holds is not recorded, so a grant made at

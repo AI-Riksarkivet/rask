@@ -1022,7 +1022,10 @@ renders, is granted its roles at the catalog's access doors as its own identity,
 With `maintenance.enabled`, maintenance's subject holds `reclaimer` (`can_reclaim_trash`, [[XC-084]]), the rung every
 trash door under `/management/v1/trash/{kind}/{uuid}` checks, since maintenance's own session writes nothing of the
 trash, and `reconciler` (`can_reconcile_grants`), the rung every grant door under `/management/v1/grants` checks, since
-maintenance holds no OpenFGA token (ADR 0197).
+maintenance holds no OpenFGA token (ADR 0197). With `operator.enabled`, the rask operator's ServiceAccount
+(`operator.serviceAccount`, in its own release and possibly its own namespace) holds `operator`, the one role that
+declares projects, warehouses, roles and grants at the catalog's doors (ADR 0235); the render refuses it with no account
+named. It is declared here and nowhere else, so the operator cannot grant itself authority.
 
 ## `{{- define "lance.ownAccounts" -}}`
 

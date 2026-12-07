@@ -3,8 +3,10 @@ listings page by, and a change to deletion protection, which a table's and a nam
 0206)."""
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Final
 
+from lance_namespace import NamespaceAlreadyExistsError, PermissionDeniedError
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import case
 from sqlalchemy.orm import Mapped
@@ -13,6 +15,31 @@ from sqlalchemy.orm import Mapped
 #: The one value of a row's ``managed_by``: git declares it, so its doors refuse a change to what the declaration owns
 #: ([[XC-213]]). ``None`` leaves it to its doors.
 GIT: Final = "git"
+
+
+class NotDeclaredByGitError(NamespaceAlreadyExistsError):
+    """A create that declares its object as git's found one that stands and git does not declare (ADR 0235).
+
+    Nothing was changed: an object made at its doors becomes git's only when the create says ``adopt``, so a
+    declaration that reuses an id by mistake takes nothing over.
+    """
+
+
+class Claim(StrEnum):
+    """How a create declares its object as git's (ADR 0235)."""
+
+    #: Make it as git's; one that stands and git does not declare is left as it stood.
+    DECLARE = "declare"
+    #: Make it as git's, or take over one that stands and git does not declare, as it stands.
+    ADOPT = "adopt"
+
+
+def declared_in_git(obj: str) -> PermissionDeniedError:
+    """The refusal of a door's change to ``obj`` while git declares it."""
+    return PermissionDeniedError(
+        f"{obj} is declared in git, which owns its status, deletion protection, delete profile and existence. Change its declaration in "
+        "git; a door admits only the identity that reconciles it."
+    )
 
 
 class ProtectionChange(BaseModel):

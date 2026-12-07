@@ -88,9 +88,14 @@ A file that cannot be read as a declaration converges nothing and releases nothi
 **`managed_by: git` and the lock.** Each declared project and warehouse carries `managed_by: git` on its record. A
 door asked to change what git declares of it answers 403 code 15 naming the declaration, audited as a denial with reason
 `managed_by_git`: for a warehouse, a re-`POST /management/v1/warehouses` of its id, `deactivate`, `activate`,
-`protection` and `DELETE`; for a project, `protection` and `DELETE`. The lock is asked after the door's own
+`protection` and `DELETE`; for a project, a plain re-`POST /management/v1/projects` of its id, `protection`, `DELETE` and `release`. The lock is asked after the door's own
 authorization, so only a caller who could otherwise make the change learns that git owns it, and it holds on a stack
-that authenticates nobody. Grants, namespaces and tables beneath a declared object stay with their doors. A warehouse is
+that authenticates nobody. A project's doors admit one caller past the lock: the account holding `operator` on the
+estate root (the rask operator's ServiceAccount, declared with the chart's `operator.enabled`, ADR 0235), which also
+makes a project as git's (`POST /management/v1/projects` with `managed_by: "git"`; `adopt: true` to take over one that
+stands, which is otherwise refused 409 and left as it stood), reads one git declares, and releases one (`POST
+/management/v1/projects/{id}/release`). The estate's administrator does not hold that role, and a plain create of a
+project git declares is refused like any other change to it. Grants, namespaces and tables beneath a declared object stay with their doors. A warehouse is
 marked only once the catalog has established it to the end (its record, its row in its own catalog, its grants), so
 one whose establish failed part-way is established again by the next tick and is not locked meanwhile.
 
@@ -98,8 +103,10 @@ one whose establish failed part-way is established again by the next tick and is
 its record's is refused for that warehouse on every tick (`warehouse:<id>` under `failed`), and its status, protection
 and mark stay as they are: correct the declaration, or delete the warehouse and declare it anew.
 
-**Removal from git.** A project or warehouse removed from the lists is released: its `managed_by` clears, its data and
-records stay, and its doors change it again. A declared grant is recorded as a row of the catalog's database
+**Removal from git.** A project or warehouse removed from the chart's lists is released: its `managed_by` clears, its
+data and records stay, and its doors change it again. That holds while the release declares no operator
+(`operator.enabled: false`). Where it declares one, the operator also marks objects these lists never name, so no tick
+releases anything: the operator releases an object when its resource is deleted, at the object's release door. A declared grant is recorded as a row of the catalog's database
 (`rask.declared_grants`) before its tuple is written, and only a recorded tuple is revoked once git stops declaring it; a tuple the store already
 held when the declaration asked for it is not recorded, so a grant made at a door is never taken. A project's declared
 admin is revoked through the members door's own rule, which keeps a project its last administrator: that revoke is

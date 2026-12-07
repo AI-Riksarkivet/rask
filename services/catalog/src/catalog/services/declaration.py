@@ -147,6 +147,11 @@ class Declaration(_Declared):
                 raise ValueError(f"{kind} declared more than once: {', '.join(repeated)}")
         return self
 
+    @property
+    def names_declaring_identity(self) -> bool:
+        """Whether an account holds ``operator`` on the estate root: it declares objects this declaration never lists."""
+        return any(role.relation == "operator" for role in self.estate.roles)
+
     def tuples(self, *, root: str, estate_warehouse: str) -> set[GrantTuple]:
         """Every tuple the declaration asks for: each project's admins, each grant, and the estate's own.
 

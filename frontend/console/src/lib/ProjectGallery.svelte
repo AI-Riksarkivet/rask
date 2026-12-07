@@ -149,7 +149,7 @@
 					<GatedAction
 						allowed={canCreateProject}
 						action="New project"
-						reason="needs can_create_project on the estate root (an estate admin or an operator)"
+						reason="needs can_create_project on the estate root (an estate admin)"
 					>
 						<Button variant="outline" size="sm" onclick={() => (creating = true)}>
 							<Plus /> New project

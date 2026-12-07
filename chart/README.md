@@ -233,6 +233,9 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | openfga.serviceAccount.create | bool | `false` | Subchart passthrough: off, so the subchart renders no ServiceAccount and no job-status Role for it; rask renders the pod's tokenless account. |
 | openfga.serviceAccount.name | string | `"rask-openfga"` | Subchart passthrough: the ServiceAccount the OpenFGA pod runs as, `<release>-openfga`, which rask renders with no token; a render naming another is refused. |
 | openfga.telemetry | object | `{"trace":{"enabled":false,"otlp":{"endpoint":""},"sampleRatio":0.001}}` | Subchart passthrough: OpenFGA OTLP tracing to the platform's gateway; off by default, ratio 0.001 because each Check emits ~1,900 spans. |
+| operator.enabled | bool | `false` | Declare the estate role `operator` for the rask operator's ServiceAccount. Off, no account holds it and the catalog revokes the one a previous revision declared. |
+| operator.serviceAccount.name | string | `""` | The operator's ServiceAccount, required with `operator.enabled`. |
+| operator.serviceAccount.namespace | string | `""` | The namespace of the operator's ServiceAccount; empty means the release's own. |
 | podDisruptionBudget.enabled | bool | `false` | Renders a PodDisruptionBudget for each service running more than one replica. |
 | podDisruptionBudget.minAvailable | int | `1` | minAvailable of every rendered PodDisruptionBudget. |
 | postgres.catalog.credentials.mount | string | `"database"` | Mount of the store's database secrets engine, which issues the catalog's, maintenance's and the migration Job's credentials (`<mount>/creds/<release>-<catalog|maintenance|migrator>`). |

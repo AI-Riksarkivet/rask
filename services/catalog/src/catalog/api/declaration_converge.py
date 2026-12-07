@@ -192,7 +192,13 @@ class _Converger:
             self.tick.converged.append(fga_ids.warehouse_object(declared.id))
 
     async def _release(self, declared: Declaration) -> None:
-        """Hand back to its own doors each project and warehouse git stopped declaring; its data and grants stay."""
+        """Hand back to its own doors each project and warehouse git stopped declaring; its data and grants stay.
+
+        Only while the declaration names no declaring identity (ADR 0235). Where it names one, that identity also marks
+        what this declaration never lists, and each of those is released at its own release door.
+        """
+        if declared.names_declaring_identity:
+            return
         async with self._database.writing() as session:
             projects = await project_registry.release_undeclared(session, [project.id for project in declared.projects])
             released = await warehouses.release_undeclared(session, [warehouse.id for warehouse in declared.warehouses])

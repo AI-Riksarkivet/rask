@@ -595,8 +595,8 @@ catalog:
   # client's own file each add entries, and neither can drop the other's (XC-229). The chart renders them into a ConfigMap the catalog mounts,
   # and the catalog converges the estate onto it on the declarationConverge tick: it makes what is missing, corrects
   # what drifted, and marks each declared project and warehouse `managed_by: git`, after which its doors refuse a change
-  # to what is declared here. An entry removed, a project or warehouse keeps its data and is its doors' again; a
-  # removed grant is revoked. The chart adds the estate's own grants to the same file ([[XC-011]]): `auth.bootstrapAdmin`
+  # to what is declared here. An entry removed, a project or warehouse keeps its data and its mark, which ends only at
+  # its release door (ADR 0235); a removed grant is revoked. The chart adds the estate's own grants to the same file ([[XC-011]]): `auth.bootstrapAdmin`
   # and the roles the release's services hold on the estate root (`lance.fgaEstateRoles`). People's other grants,
   # namespaces and tables are never declared: they stay with their doors.
   declared:
@@ -629,6 +629,21 @@ catalog:
 pubsub:
   # -- Topic OpenLineage events are published on and each consumer of them is filtered to (RASK_LINEAGE_TOPIC).
   topic: lineage.events.v1
+
+# === The rask operator's account (ADR 0235) =======================================================
+# The operator is a release of its own, which reconciles the projects, warehouses, roles and grants a cluster holds
+# from git through the catalog's doors, presenting its pod's ServiceAccount token. This chart renders none of it. It
+# declares only the operator's one role on the estate root, `operator`, in the estate declaration the catalog converges,
+# so the operator cannot grant itself authority and no hook holds an OpenFGA token. The role makes, marks, changes and
+# releases what git declares and hands out rungs on it; it reads no table and is vended no credential.
+operator:
+  # -- Declare the estate role `operator` for the rask operator's ServiceAccount. Off, no account holds it and the catalog revokes the one a previous revision declared.
+  enabled: false
+  serviceAccount:
+    # -- The operator's ServiceAccount, required with `operator.enabled`.
+    name: ""
+    # -- The namespace of the operator's ServiceAccount; empty means the release's own.
+    namespace: ""
 
 # === Maintenance service (a worker on a NATS JetStream work queue, ADR 0198) =====================
 # Every replica's worker takes one task at a time off MAINTENANCE_TASKS: a table's pass (version expiry, its due

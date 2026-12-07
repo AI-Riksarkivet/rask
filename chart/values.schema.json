@@ -1301,6 +1301,30 @@
             "type": "object",
             "additionalProperties": true
         },
+        "operator": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Declare the estate role `operator` for the rask operator's ServiceAccount. Off, no account holds it and the catalog revokes the one a previous revision declared.",
+                    "type": "boolean"
+                },
+                "serviceAccount": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "description": "The operator's ServiceAccount, required with `operator.enabled`.",
+                            "type": "string"
+                        },
+                        "namespace": {
+                            "description": "The namespace of the operator's ServiceAccount; empty means the release's own.",
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "podDisruptionBudget": {
             "type": "object",
             "properties": {

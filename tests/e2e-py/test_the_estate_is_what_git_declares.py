@@ -87,6 +87,6 @@ def test_a_declared_warehouse_is_refused_a_deactivation_at_its_door(declaration:
 
     assert (refused.headers["content-type"], refused.json()["detail"]) == (
         PROBLEM_JSON,
-        f"warehouse:{warehouse} is declared in git, which owns its status, deletion protection, delete profile and existence. Change the "
-        "declaration (the chart's `catalog.declared` values) and the catalog converges it; a door cannot.",
+        f"warehouse:{warehouse} is declared in git, which owns its status, deletion protection, delete profile and existence. Change its "
+        "declaration in git; a door admits only the identity that reconciles it.",
     )

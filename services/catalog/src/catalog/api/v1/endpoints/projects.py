@@ -17,13 +17,15 @@ model folds ``admin`` into ``member``), each page's candidates batch-checked, so
 registry does not know lists nothing. A page reads its candidates by key, from its token on, in their order of creation. Authorization scope ==
 data scope (the ``/management/v1/events`` #12 rationale): a member sees their own tenants' names,
 buckets and admins and no one else's. One tenant's detail is read by the callers the list shows it to, the
-estate admin or a member of that tenant, and anyone else is answered the missing tenant's 404
-(:func:`get_project`); create asks ``can_create_project`` on the root through ``door_gates.require_relation``.
+estate admin or a member of that tenant, and one git declares by the identity that reconciles the declaration; anyone
+else is answered the missing tenant's 404 (:func:`get_project`). Create asks ``can_create_project`` on the root through
+``door_gates.require_relation``, and a create that declares its project as git's asks ``can_declare_projects`` there.
 ``/management/v1/projects`` matches no resource prefix in
 ``route_guard.authorize``, so the router-wide gate only sets the 401/503 floor; every decision here is
 audited (allow/deny/outage, #41), and an OpenFGA outage fails the list closed with 503.
 
-**DELETE is gated differently, on purpose: ``project:<id>#can_administer``.** Retiring a tenant is an act
+**DELETE is gated differently, on purpose: ``project:<id>#can_administer``, while the tenant's own doors manage it**
+(one git declares is changed only by the identity that reconciles the declaration, ``declared.admit_change``). Retiring a tenant is an act
 INSIDE it, so the tenant's own admins must be able to do it without holding estate-wide privilege — and an
 estate OBSERVER, whose bar is "may watch the whole estate", must not be able to delete a tenant they do not
 administer. The delete itself is bottom-up: it refuses 409 while
@@ -43,7 +45,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends
 from lance_namespace import (
@@ -62,7 +64,7 @@ from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.declared import Author, author_of, refuse_what_git_declares
+from catalog.api.declared import Author, admit_change, author_of, declares, refuse_what_git_declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.pagination import ListLimit, listing_token, read_listing_token
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
@@ -82,7 +84,7 @@ from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl, owe_control
-from catalog.services.registries import GIT, ListingKey, ProtectionChange
+from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange
 from catalog.services.row_holds import DeleteRun
 from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
@@ -111,6 +113,9 @@ _ID_RE = CONTROL_ID_RE
 # down) OpenFGA must never spend that N-projects-over: one attempt (no retries — the wrapper's default
 # bounded-retry ladder alone can exceed the budget) under a tight deadline, degrading to [] on expiry.
 _ADMINS_TIMEOUT_SECONDS = 2.0
+
+#: The estate verb of the identity that reconciles the projects git declares (ADR 0235), asked on the root object.
+_DECLARES: Final = "can_declare_projects"
 
 
 async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, project: str) -> list[str]:
@@ -179,27 +184,49 @@ async def create_project(
 ) -> ProjectResponse:
     """Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
 
-    The gate is ``can_create_project`` on the fixed root object: the estate admin, or a provisioning identity
-    holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id keeps its ``created_at``/``created_by``
-    and its deletion protection and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a retry converges
-    instead of erroring. The grant is audited and published like any other ACL change, only when it was actually
-    written; what the create announces is filed before the row, so a create that fails after it still announces it
-    ([[LH-576]])."""
+    The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
+    id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
+    FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
+    ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
+    fails after it still announces it ([[LH-576]]).
+
+    **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
+    there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
+    admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
+    one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``."""
     project_id = body.id
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    admin = object_grants.project_admin_for(context.token, body.admin)
-    await door_gates.require_relation(context, relation="can_create_project", obj=context.settings.fga_root_object)
+    claim = None if body.managed_by is None else Claim.ADOPT if body.adopt else Claim.DECLARE
+    admin = object_grants.project_admin_for(context.token, body.admin) if claim is None else None
+    verb = "can_create_project" if claim is None else _DECLARES
+    await door_gates.require_relation(context, relation=verb, obj=context.settings.fga_root_object)
+    # Judged before the create files what it announces, so a create refused here announces nothing.
+    async with database.reading() as session:
+        stands = await project_registry.get_project(session, project_id)
+    if stands is not None:
+        if claim is None:
+            refuse_what_git_declares(stands.managed_by, obj=fga_ids.project_object(project_id), token=context.token)
+        project_registry.judge_claim(stands, claim)
     record = await establish_project(
-        context.settings, context.client, announcer, database=database, project_id=project_id, admin=admin, author=author_of(context.token)
+        context.settings, context.client, announcer, database=database, project_id=project_id, admin=admin, author=author_of(context.token), claim=claim
     )
     return Tenant(record=record).response(await _admins_for(context.client, context.settings, project_id))
 
 
-async def establish_project(
-    settings: Settings, client: OpenFgaClient | None, announcer: Announcer, *, database: Database, project_id: str, admin: str | None, author: Author | None
+async def establish_project(  # noqa: PLR0913 — the project, who makes it, whom it is granted to and whether git claims it
+    settings: Settings,
+    client: OpenFgaClient | None,
+    announcer: Announcer,
+    *,
+    database: Database,
+    project_id: str,
+    admin: str | None,
+    author: Author | None,
+    claim: Claim | None = None,
 ) -> ProjectRecord:
-    """Make project ``project_id``, or converge the one that stands; its record as written.
+    """Make project ``project_id``, or converge the one that stands; its record as written. With ``claim`` it is made, or
+    taken over, as git's (``project_registry.establish``).
 
     What the create door does once its caller is authorized, and what the catalog does for a project git declares
     ([[XC-213]]): the project's row and, where ``admin`` names one, that person's ``admin`` tuple, written before the row
@@ -210,6 +237,7 @@ async def establish_project(
 
     Raises:
         ConcurrentModificationError: The project is being deleted, or its write raced a delete.
+        NotDeclaredByGitError: ``claim`` does not adopt, and the project stands unmarked.
     """
     # Two spellings of one author: the subject the audit trail and the tuples' writer name, and the actor its control
     # events name. A query of the trail by subject finds this create only under the first.
@@ -239,7 +267,8 @@ async def establish_project(
             told = [created, *([admin_granted] if granted and admin_granted is not None else [])]
             return [await filing.owe(session, announcement) for announcement in told]
 
-        record, new, granted, owed = await _write_project(settings, client, database=database, project_id=project_id, admin=admin, writer=writer, owe=owe)
+        made = _Made(project_id=project_id, admin=admin, writer=writer, claim=claim)
+        record, new, granted, owed = await _write_project(settings, client, database=database, made=made, owe=owe)
         log.info("project_created", extra={"project": project_id, "existing": not new})
         await filing.sent(*owed)
         if granted and admin is not None and admin_granted is not None:
@@ -255,14 +284,23 @@ async def establish_project(
     return record
 
 
-async def _write_project(  # noqa: PLR0913 — the project, who writes it, and what announces it
+class _Made(BaseModel):
+    """A project a create makes: its id, the admin it seeds, who writes it, and git's claim on it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    project_id: str
+    admin: str | None
+    writer: str | None
+    claim: Claim | None
+
+
+async def _write_project(
     settings: Settings,
     client: OpenFgaClient | None,
     *,
     database: Database,
-    project_id: str,
-    admin: str | None,
-    writer: str | None,
+    made: _Made,
     owe: Callable[[AsyncSession, bool], Awaitable[list[OwedEvent | None]]],
 ) -> tuple[ProjectRecord, bool, bool, list[OwedEvent | None]]:
     """Write the project's row and its admin's grant, and owe what announces them, in one transaction; the project,
@@ -271,14 +309,16 @@ async def _write_project(  # noqa: PLR0913 — the project, who writes it, and w
 
     Raises:
         ConcurrentModificationError: The project is being deleted, or another write held its row past the wait.
+        NotDeclaredByGitError: The create claims the project for git without adopting it, and it stands unmarked.
     """
+    project_id, writer = made.project_id, made.writer
     obj = fga_ids.project_object(project_id)
 
     async def write(session: AsyncSession) -> tuple[ProjectRecord, bool]:
-        return await project_registry.establish(session, project_id, created_by=writer)
+        return await project_registry.establish(session, project_id, created_by=writer, claim=made.claim)
 
     async def grant(_record: ProjectRecord) -> bool:
-        return await object_grants.seed_project_admin(client, settings, writer, project=project_id, admin=admin)
+        return await object_grants.seed_project_admin(client, settings, writer, project=project_id, admin=made.admin)
 
     async def stands(session: AsyncSession) -> bool:
         return await project_registry.get_project_record(session, project_id) is not None
@@ -356,20 +396,25 @@ async def list_projects(*, context: AuthzContextDep, database: DatabaseDep, limi
 
 @management_router.get("/{project_id}")
 async def get_project(*, project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
-    """One tenant, in the list's shape, for the callers the list shows it to: the estate admin, or a member of it.
+    """One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
+    git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
 
     Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
     :func:`administered_project` states), and the trail records the refusal on each door it asked.
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    doors = [("can_list_all_projects", context.settings.fga_root_object), ("member", fga_ids.project_object(project_id))]
+    root = context.settings.fga_root_object
+    doors = [("can_list_all_projects", root), ("member", fga_ids.project_object(project_id))]
+    refused: PermissionDeniedError | None = None
     try:
         await door_gates.require_any_relation(context, doors=doors)
     except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"project not found: {project_id}") from exc
+        refused = exc
     async with database.reading() as session:
         record = await project_registry.get_project(session, project_id)
+    if refused is not None and not (record is not None and record.managed_by == GIT and await declares(context, verb=_DECLARES)):
+        raise TableNotFoundError(f"project not found: {project_id}") from refused
     if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
     (tenant,) = await _tenants(database, [record])
@@ -377,7 +422,9 @@ async def get_project(*, project_id: str, context: AuthzContextDep, database: Da
 
 
 async def administered_project(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
-    """The record of ``project_id``, for a caller who administers it (``project:<id>#can_administer``).
+    """The record of ``project_id``, for a caller who may change it: one who administers it
+    (``project:<id>#can_administer``) while its own doors manage it, and the identity that reconciles the estate's
+    declaration while git declares it (ADR 0235, ``declared.admit_change``).
 
     The record is read first, since the gate is on the tenant it names. NO EXISTENCE ORACLE (audit #4, the rule the
     warehouse doors follow): a caller who may not administer the project is answered exactly the missing project's 404,
@@ -398,6 +445,8 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
     Raises:
         InvalidInputError: The id is not a project id.
         TableNotFoundError: The project is absent, or its caller does not administer it.
+        PermissionDeniedError: Git declares the project, and its caller administers it without being the identity that
+            reconciles the declaration.
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
@@ -405,16 +454,22 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
         record = await project_registry.get_project(session, project_id)
     if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
-    try:
-        await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project_id))
-    except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"project not found: {project_id}") from exc
+    obj = fga_ids.project_object(project_id)
+
+    async def administers() -> None:
+        try:
+            await door_gates.require_relation(context, relation="can_administer", obj=obj)
+        except PermissionDeniedError as exc:
+            raise TableNotFoundError(f"project not found: {project_id}") from exc
+
+    await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=administers)
     return record
 
 
 async def project_to_delete(project_id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
     """The record of ``project_id``, for its delete: a caller who administers it starts one, and once one has started,
-    the caller who started it, an admin it has not reached, or the estate's owner finishes it ([[LH-576]]).
+    the caller who started it, an admin it has not reached, or the estate's owner finishes it ([[LH-576]]). A project git
+    declares is deleted by the identity that reconciles the declaration, and by nobody else (ADR 0235).
 
     A delete writes who started it on the project's row before its first destructive step, and its revoke then takes
     that caller's own admin grant with the rest, so a retry after a later step failed is authorized by the row. The
@@ -432,6 +487,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
     Raises:
         InvalidInputError: The id is not a project id.
         TableNotFoundError: The project is absent, or its caller may not delete it.
+        PermissionDeniedError: Git declares the project, and its caller could delete it were it not.
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
@@ -439,43 +495,61 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
         record = await project_registry.get_project_record(session, project_id)
     if record is None:
         raise TableNotFoundError(f"project not found: {project_id}")
+    obj = fga_ids.project_object(project_id)
     starter = record.deleting_by
     if starter is not None and starter == caller_subject(context.token):
-        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=project_registry.DELETING_BY, subject=starter, resource=fga_ids.project_object(project_id))
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=project_registry.DELETING_BY, subject=starter, resource=obj)
         return record
-    doors = [("can_administer", fga_ids.project_object(project_id))]
-    if starter is not None:
-        doors.append(("can_finish_project_delete", context.settings.fga_root_object))
-    try:
-        await door_gates.require_any_relation(context, doors=doors)
-    except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"project not found: {project_id}") from exc
+
+    async def may_delete() -> None:
+        doors = [("can_administer", obj)]
+        if starter is not None:
+            doors.append(("can_finish_project_delete", context.settings.fga_root_object))
+        try:
+            await door_gates.require_any_relation(context, doors=doors)
+        except PermissionDeniedError as exc:
+            raise TableNotFoundError(f"project not found: {project_id}") from exc
+
+    await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=may_delete)
     return record
 
 
-async def project_its_doors_protect(project_id: str, record: Annotated[ProjectRecord, Depends(administered_project)], token: CurrentToken) -> None:
-    """Admit a change to the deletion protection of a project the caller administers and git does not declare ([[XC-213]]).
+@management_router.post("/{project_id}/release", response_model_exclude_none=True)
+async def release_project(record: Annotated[ProjectRecord, Depends(administered_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
+    """Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+    its data, its grants and its deletion protection.
+
+    The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+    naming the project and keeps it. A project its own doors already manage is answered as it stands.
+    \f
+
+    Args:
+        record: The project, its caller admitted to change it (:func:`administered_project`).
+        context: The request's authorization context.
+        database: The catalog's database.
+
+    Returns:
+        The project as it stands.
 
     Raises:
-        PermissionDeniedError: Git declares the project, so its declaration owns the protection.
+        TableNotFoundError: The project is absent, its caller may not change it, or it was deleted before the write.
+        PermissionDeniedError: Git declares the project, and its caller is not the identity that reconciles it.
     """
-    refuse_what_git_declares(record.managed_by, obj=fga_ids.project_object(project_id), token=token)
+    if record.managed_by is not None:
+        async with database.writing() as session:
+            released = await project_registry.set_manager(session, record.id, manager=None)
+        if released is None:
+            raise TableNotFoundError(f"project not found: {record.id}")
+        log.info("project_released", extra={"project": record.id, "by": caller_subject(context.token)})
+        record = released
+    (tenant,) = await _tenants(database, [record])
+    return tenant.response(await _admins_for(context.client, context.settings, record.id))
 
 
-async def project_its_doors_delete(project_id: str, record: Annotated[ProjectRecord, Depends(project_to_delete)], token: CurrentToken) -> ProjectRecord:
-    """The record of a project the caller may delete and git does not declare ([[XC-213]]).
-
-    Raises:
-        PermissionDeniedError: Git declares the project, so removing it from the declaration comes first.
-    """
-    refuse_what_git_declares(record.managed_by, obj=fga_ids.project_object(project_id), token=token)
-    return record
-
-
-@management_router.post("/{project_id}/protection", response_model_exclude_none=True, dependencies=[Depends(project_its_doors_protect)])
+@management_router.post("/{project_id}/protection", response_model_exclude_none=True)
 async def set_project_protection(
     *,
-    project_id: str,
+    record: Annotated[ProjectRecord, Depends(administered_project)],
     body: SetProtectionRequest,
     database: DatabaseDep,
     token: CurrentToken,
@@ -483,15 +557,15 @@ async def set_project_protection(
 ) -> ProtectionResponse:
     """Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
 
-    Gated on the project's ``can_administer``: arming or clearing the lock on a tenant's destruction is the authority
-    that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+    Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+    authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
     the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
     Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
     ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
     \f
 
     Args:
-        project_id: The project to protect or clear, its caller authorized on it (:func:`administered_project`).
+        record: The project to protect or clear, its caller admitted to change it (:func:`administered_project`).
         body: The protection to set.
         database: The catalog's database.
         token: The verified caller.
@@ -505,11 +579,13 @@ async def set_project_protection(
     """
     actor = actor_of(token)
     change = ProtectionChange(protected=body.protected, by=record_actor_of(token))
-    await protect_project(database, control, project_id, change=change, actor=actor)
-    return ProtectionResponse(id=project_id, protected=body.protected)
+    await protect_project(database, control, record.id, change=change, actor=actor, judged=record)
+    return ProtectionResponse(id=record.id, protected=body.protected)
 
 
-async def protect_project(database: Database, control: CatalogControl, project_id: str, *, change: ProtectionChange, actor: str | None) -> None:
+async def protect_project(  # noqa: PLR0913 — the project, the change, who makes it and the record they were admitted on
+    database: Database, control: CatalogControl, project_id: str, *, change: ProtectionChange, actor: str | None, judged: ProjectRecord | None = None
+) -> None:
     """Arm or clear project ``project_id``'s deletion protection and announce it, in one transaction.
 
     What the protection door does once its caller is authorized, and what the catalog does for a project whose
@@ -519,7 +595,7 @@ async def protect_project(database: Database, control: CatalogControl, project_i
         TableNotFoundError: The project's row is gone.
     """
     async with database.writing() as session:
-        written = await project_registry.set_protection(session, project_id, change=change)
+        written = await project_registry.set_protection(session, project_id, change=change, judged=judged)
         owed = (
             await owe_control(
                 control,
@@ -557,7 +633,7 @@ async def _start_delete(record: ProjectRecord, database: Database, *, token: Cur
     """
     project_id = record.id
     # Protection state and the warehouse listing below are both tenant DISCLOSURE, so they run only after
-    # `project_to_delete` has proven the caller administers this tenant.
+    # `project_to_delete` has admitted the caller to delete this tenant.
     hierarchy.require_not_protected(record.protected, kind="project", obj_id=project_id, force=force)
     attempt = delete_runs.new_attempt()
     async with database.writing() as session, waiting_at_most(session, what=f"project {project_id!r}"):
@@ -607,8 +683,8 @@ async def delete_project(
     """Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
     and drop its row.
 
-    Gated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate
-    observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+    Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
+    open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
     id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
     emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
     policy → delete its row → audit + event.
@@ -648,6 +724,7 @@ async def delete_project(
         The retired project and how many tuples went with it.
 
     Raises:
+        PermissionDeniedError: Git declares it, and its caller is not the identity that reconciles the declaration.
         ProtectedContainerError: It is protected and ``force`` is false.
         ContainerHoldsError: Warehouses name it, which the problem's ``holds`` names.
         ConcurrentModificationError: Another delete of it runs, or took this one over (:class:`AttemptTakenOverError`), or
@@ -660,7 +737,7 @@ async def delete_project(
     converge = await keyed.begin(target=fga_ids.project_object(project_id), takeover="unknown")
     if converge.replay is not None:
         return DeleteProjectResponse.model_validate(converge.replay.body)
-    record = await project_its_doors_delete(project_id, await project_to_delete(project_id, context, database), context.token)
+    record = await project_to_delete(project_id, context, database)
     so = context.settings.storage_options()
     # Asked before the delete is recorded, so a deployment whose client is not wired refuses with nothing started.
     authz = decisions.wired(context.settings, context.client)

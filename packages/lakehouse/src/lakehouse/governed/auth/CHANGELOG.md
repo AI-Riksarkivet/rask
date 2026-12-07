@@ -6,6 +6,28 @@ One entry per change to `model.fga` that a store holding tuples has to know abou
 whether the change writes new tuples into a store. When both are `FALSE`, deploying the model is the whole migration:
 `write_model.py` writes it, and every tuple in the store keeps its name and is read by the new model as it stands.
 
+## 2026-12-07: `operator` is the declaring identity's role, and it declares projects
+
+```text
+MODIFIES_TUPLES: TRUE
+ADDS_TUPLES:     FALSE
+```
+
+Row XC-234 (#890), ADR 0235.
+
+- **Changed:** `estate#operator` is `[user]` alone (it was `[user, role#assignee] or admin`): one account granted by
+  name, reached from no tier, so the estate's `admin` no longer holds it and a role's assignees cannot.
+- **Changed:** `estate#can_create_project` is `admin` (it was `admin or operator`). The plain create door is the estate
+  administrator's; the declaring identity makes a project only as git's.
+- **Added:** `estate#can_declare_projects`, `can_declare_warehouses`, `can_declare_roles` and `can_declare_grants`, each
+  computed from `operator`. No tuple names one. `can_declare_projects` is asked by the project doors: a create with
+  `managed_by: git`, and a project's read, protection, delete and release while git declares it.
+- **Tuples:** an `operator` tuple whose user is `role:<id>#assignee` is no longer valid under the model and is deleted
+  at the raw tuple door before the upgrade; the declaration converge does not revoke a tuple it holds no row for. An
+  `operator` tuple naming a `user:` stands and now carries the declaring verbs, so one written for the plain create door
+  is reviewed and removed unless that account is the rask operator's. The chart declares the role for the operator's
+  ServiceAccount (`operator.enabled`, `lance.fgaEstateRoles`).
+
 ## 2026-12-03: the decision door's governance probe is removed
 
 ```text

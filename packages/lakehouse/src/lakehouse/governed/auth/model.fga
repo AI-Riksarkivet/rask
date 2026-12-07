@@ -31,9 +31,9 @@ model
 #     warehouse -> namespace / table / mat.view     `can_create_namespace` / `_table` / `_materialized_view`
 #     namespace -> namespace / table / mat.view     same three, so a nested create is gated by its enclosing namespace
 #     project   -> role                             `can_create_role`
-#     estate    -> project                          `can_create_project`: minting a TENANT is the estate admin's or a
-#         provisioning operator's (`POST /management/v1/projects`, ADR 0143), asked on the ROOT object; the door
-#         then seeds the creator's `admin` tuple.
+#     estate    -> project                          `can_create_project`: minting a TENANT at its door is the estate
+#         admin's (`POST /management/v1/projects`, ADR 0143), asked on the ROOT object; the door then seeds the
+#         creator's `admin` tuple. A project git declares is made on `can_declare_projects` (ADR 0235).
 
 type user
 
@@ -139,7 +139,7 @@ type estate
         # the model's. Pinned in `model.fga.yaml` as alice holding nothing here.
         #
         # NO DOWNWARD `project: [project]`, though the reference model declares one under its `server`.
-        # Nothing here would traverse it — `can_create_project` is `admin or operator`, not
+        # Nothing here would traverse it — `can_create_project` is `admin`, not
         # `... from project` — so it would be a relation carried because the precedent has it. It is
         # also not free: a project object in the USER position is invisible to `revoke_object_tuples`,
         # which reads BY OBJECT, so deleting a project would strand `estate:X#project@project:Y` with
@@ -147,9 +147,13 @@ type estate
         # object-as-user shape over a type it neither builds and drops nor names as never dropped. Add
         # the edge when a rule needs to traverse it, with the cleanup decided in the same change.
         define admin: [user, role#assignee]
-        # A machine identity is a RELATION on the top type, never a principal type — the ruling is
-        # explicit, and `type user` carries no relations for the same reason.
-        define operator: [user, role#assignee] or admin
+        # THE DECLARING IDENTITY (ADR 0235): the one account that reconciles the projects, warehouses, roles and grants
+        # git declares, through the catalog's own doors. A machine identity is a RELATION on the top type, never a
+        # principal type, and `type user` carries no relations for the same reason. `[user]` alone and reached from no
+        # tier, like `reclaimer`: each holder is one account granted by name (the catalog's declaration writes it,
+        # `lance.fgaEstateRoles`), a role's assignees never hold it, and the estate's `admin` does not either, so a
+        # door that admits the declaring identity past the lock on what git declares admits nobody else.
+        define operator: [user]
         # The estate-admin rung the owner-tier verbs below resolve through. NO `writer` OR `reader` HERE: the
         # estate holds no data, so a tier below the owner would be a relation no lakehouse door checks. A
         # client gating an estate-wide surface of its own asks an owner-tier verb through the decision door.
@@ -159,7 +163,22 @@ type estate
         # `role#assignee` here would let whoever manages a role hand the whole estate's run feed to a
         # persona.
         define event_reader: [user]
-        define can_create_project: admin or operator
+        # A project made at its door is its creator's: the estate's administrator, who becomes its admin or names one.
+        # The declaring identity makes none here, since this door's retry re-asserts an admin on a project that stands.
+        define can_create_project: admin
+        # WHAT THE DECLARING IDENTITY MAY DO (ADR 0235), one verb per kind of object it declares, each asked ONLY on the
+        # root object beside the object's own rung and each computed from `operator`, so no tuple names one. None is a
+        # data rung and none is asked by a data, vend or raw tuple door: the holder makes, marks, changes and releases
+        # tenants and hands out rungs on them, and reads no table and is vended no credential.
+        #
+        # A project: its create marked as git's, its adoption and release, its deletion protection and its delete.
+        define can_declare_projects: operator
+        # A warehouse: the same, and its status.
+        define can_declare_warehouses: operator
+        # A project's role: the same, and who is in it.
+        define can_declare_roles: operator
+        # A grant or a revoke of a rung on a project, a warehouse or a namespace, each recorded as git's.
+        define can_declare_grants: operator
         # THE ESTATE-ADMIN VERBS ([[LH-076]]). Each is asked ONLY on the root object (`fga_root_object`), never on a
         # caller-supplied one, so there is nothing to inject, and each is owner-tier: authz scope == data scope, and a
         # per-project admin must not reach an estate-wide surface.

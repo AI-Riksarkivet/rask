@@ -19,7 +19,7 @@ from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import delete_runs
-from catalog.services.registries import ListingKey, ProtectionChange, protection_values
+from catalog.services.registries import GIT, Claim, ListingKey, NotDeclaredByGitError, ProtectionChange, declared_in_git, protection_values
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 
 
@@ -69,9 +69,13 @@ async def _held(session: AsyncSession, project_id: str) -> ProjectRecord | None:
     return None if row is None else project_record(row)
 
 
-async def establish(session: AsyncSession, project_id: str, *, created_by: str | None) -> tuple[ProjectRecord, bool]:
+async def establish(session: AsyncSession, project_id: str, *, created_by: str | None, claim: Claim | None = None) -> tuple[ProjectRecord, bool]:
     """Insert the project ``project_id``, made by ``created_by`` at the database's time, or answer the one that stands;
     the project, and whether this call inserted it.
+
+    With ``claim`` the project is git's (ADR 0235): a new one is inserted marked, one git already declares is answered
+    as it stands, and one made at its doors is marked only where the claim adopts it. With none, one git declares is
+    refused: a create at its door changes nothing of it, its admins included.
 
     A project made again keeps the time and author of its first create, so a create retried after its grant failed
     converges. Of two creates at once the database inserts one and the other answers its row. Either way the row is held
@@ -81,10 +85,11 @@ async def establish(session: AsyncSession, project_id: str, *, created_by: str |
     Raises:
         ConcurrentModificationError: The project's delete has started; its id is free once that delete has ended
             what it held.
+        NotDeclaredByGitError: ``claim`` does not adopt, and the project stands unmarked; it is left as it stood.
+        PermissionDeniedError: No ``claim``, and git declares the project that stands.
     """
-    inserted = await session.exec(
-        insert(ProjectRow).values(id=project_id, created_by=created_by).on_conflict_do_nothing(index_elements=["id"]).returning(*_COLUMNS)
-    )
+    values = {"id": project_id, "created_by": created_by, "managed_by": GIT if claim is not None else None}
+    inserted = await session.exec(insert(ProjectRow).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(*_COLUMNS))
     row = inserted.mappings().first()
     # An inserted row is this transaction's own; one that stood is held as a warehouse create holds it.
     record = _written(row) if row is not None else await _held(session, project_id)
@@ -92,13 +97,41 @@ async def establish(session: AsyncSession, project_id: str, *, created_by: str |
         raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was created; retry")
     if record.is_being_deleted:
         raise ConcurrentModificationError(f"project {project_id!r} is being deleted; create it once its delete has finished")
+    judge_claim(record, claim)
+    if claim is Claim.ADOPT and record.managed_by != GIT:
+        adopted = await set_manager(session, project_id, manager=GIT)
+        if adopted is None:
+            raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was adopted; retry")
+        record = adopted
     return record, row is not None
 
 
-async def set_protection(session: AsyncSession, project_id: str, *, change: ProtectionChange) -> ProjectRecord | None:
-    """Apply ``change`` to the project's deletion protection; the project as written, or ``None`` when it does not stand."""
+def judge_claim(stands: ProjectRecord, claim: Claim | None) -> None:
+    """Refuse a create whose ``claim`` the project that ``stands`` does not admit, before anything of it is written.
+
+    Raises:
+        NotDeclaredByGitError: ``claim`` declares without adopting, and git does not declare the project.
+        PermissionDeniedError: No ``claim``, and git declares the project.
+    """
+    if claim is None and stands.managed_by == GIT:
+        raise declared_in_git(f"project:{stands.id}")
+    if claim is Claim.DECLARE and stands.managed_by != GIT:
+        raise NotDeclaredByGitError(
+            f"project {stands.id!r} exists and git does not declare it; nothing was changed. Declare it with `adopt: true` to take it over as it stands"
+        )
+
+
+async def set_protection(session: AsyncSession, project_id: str, *, change: ProtectionChange, judged: ProjectRecord | None = None) -> ProjectRecord | None:
+    """Apply ``change`` to the project's deletion protection; the project as written, or ``None`` when it does not stand.
+
+    With ``judged``, the record its caller was admitted on, the write lands only while the same party owns the
+    project's declaration.
+
+    Raises:
+        ConcurrentModificationError: The project's delete has started, or its declaration changed hands since ``judged``.
+    """
     values = protection_values(change, protected=col(ProjectRow.protected), protected_by=col(ProjectRow.protected_by))
-    return await _updated(session, project_id, values)
+    return await _updated(session, project_id, values, judged=judged)
 
 
 async def set_manager(session: AsyncSession, project_id: str, *, manager: str | None) -> ProjectRecord | None:
@@ -107,19 +140,33 @@ async def set_manager(session: AsyncSession, project_id: str, *, manager: str | 
     return await _updated(session, project_id, {"managed_by": manager})
 
 
-async def _updated(session: AsyncSession, project_id: str, values: dict[str, object]) -> ProjectRecord | None:
-    """Write ``values`` on the project ``project_id``; the project as written, or ``None`` when it does not stand.
+async def release_undeclared(session: AsyncSession, declared: Collection[str]) -> list[str]:
+    """Hand back to their own doors the projects git marked and no longer declares; their ids, sorted."""
+    statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None), col(ProjectRow.id).not_in(list(declared))).values(managed_by=None)
+    released = await session.exec(statement.returning(col(ProjectRow.id)))
+    return sorted(released.scalars())
+
+
+async def _updated(session: AsyncSession, project_id: str, values: dict[str, object], *, judged: ProjectRecord | None = None) -> ProjectRecord | None:
+    """Write ``values`` on the project ``project_id``, only while ``judged``'s party still owns its declaration where
+    one is given; the project as written, or ``None`` when it does not stand.
 
     Raises:
-        ConcurrentModificationError: The project's delete has started; no change but its delete's lands until it has ended.
+        ConcurrentModificationError: The project's delete has started; no change but its delete's lands until it has
+            ended. Or its declaration changed hands since ``judged`` was read.
     """
     statement = update(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_by).is_(None))
+    if judged is not None:
+        statement = statement.where(col(ProjectRow.managed_by).is_not_distinct_from(judged.managed_by))
     written = await session.exec(statement.values(**values).returning(*_COLUMNS))
     if (row := written.mappings().first()) is not None:
         return _written(row)
-    if await get_project_record(session, project_id) is not None:
+    stands = await get_project_record(session, project_id)
+    if stands is None:
+        return None
+    if stands.is_being_deleted:
         raise ConcurrentModificationError(f"project {project_id!r} is being deleted; nothing changes it until its delete has ended it")
-    return None
+    raise ConcurrentModificationError(f"project {project_id!r} changed hands between git and its doors while it was changed; retry")
 
 
 def _written(row: Mapping[str, Any]) -> ProjectRecord:
@@ -208,10 +255,3 @@ async def project_page(session: AsyncSession, *, after: ListingKey | None, limit
         statement = statement.where(tuple_(col(ProjectRow.created_at), col(ProjectRow.id)) > tuple_(after.created_at, after.id))
     rows = await session.exec(statement.order_by(col(ProjectRow.created_at), col(ProjectRow.id)).limit(limit))
     return [project_record(row) for row in rows]
-
-
-async def release_undeclared(session: AsyncSession, declared: Collection[str]) -> list[str]:
-    """Hand back to their own doors the projects git marked and no longer declares; their ids, sorted."""
-    statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None), col(ProjectRow.id).not_in(list(declared))).values(managed_by=None)
-    released = await session.exec(statement.returning(col(ProjectRow.id)))
-    return sorted(released.scalars())

@@ -37,6 +37,8 @@ ESTATE_BUCKET = "estate"
 CONNECTOR, IDP = "local", "dex"
 #: A pipeline's service account: the kind of principal a declaration grants, never a person.
 PIPELINE = "kubernetes~system:serviceaccount:default:pipeline"
+#: The account git names as the declaring identity (ADR 0235), in a namespace of its own.
+OPERATOR = "kubernetes~system:serviceaccount:rask-operator:rask-operator"
 #: One of the release's own accounts (``LANCE_OWN_ACCOUNTS``), whose machine roles on the estate converge to git's.
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
@@ -469,6 +471,19 @@ def test_a_project_removed_from_git_is_released_and_keeps_its_data(estate: Estat
     assert (fga_ids.user_object(f"{IDP}~alice"), "admin", "project:acme") in estate.store.tuples()
     assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("self", None)
     assert estate.client.get("/v1/namespace/acme$sales/table/list", headers=alice).json()["tables"] == ["t"]
+
+
+def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Estate) -> None:
+    """The declaring identity marks what this declaration never lists (ADR 0235), so a tick that released every mark
+    the declaration does not name would unlock each of those."""
+    _declared_acme(estate)
+    estate.declare(estate={"roles": [{"relation": "operator", "principal": OPERATOR}]})
+
+    answer = estate.tick()
+
+    project = estate.client.get("/management/v1/projects/acme", headers=estate.bearer("alice")).json()
+    assert (answer.released, answer.failed) == ([], [])
+    assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("git", "git")
 
 
 def test_a_released_warehouse_is_changed_at_its_doors_again(estate: Estate) -> None:

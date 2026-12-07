@@ -1164,12 +1164,16 @@ export interface paths {
          * Create Project
          * @description Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
          *
-         *     The gate is ``can_create_project`` on the fixed root object: the estate admin, or a provisioning identity
-         *     holding ``operator`` there (ADR 0143). Idempotent: re-POSTing an existing id keeps its ``created_at``/``created_by``
-         *     and its deletion protection and re-asserts the admin tuple (a duplicate FGA write is a no-op), so a retry converges
-         *     instead of erroring. The grant is audited and published like any other ACL change, only when it was actually
-         *     written; what the create announces is filed before the row, so a create that fails after it still announces it
-         *     ([[LH-576]]).
+         *     The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
+         *     id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
+         *     FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
+         *     ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
+         *     fails after it still announces it ([[LH-576]]).
+         *
+         *     **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
+         *     there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
+         *     admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
+         *     one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
          */
         post: operations["create_project_management_v1_projects_post"];
         delete?: never;
@@ -1412,7 +1416,8 @@ export interface paths {
         };
         /**
          * Get Project
-         * @description One tenant, in the list's shape, for the callers the list shows it to: the estate admin, or a member of it.
+         * @description One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
+         *     git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
          *
          *     Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
          *     :func:`administered_project` states), and the trail records the refusal on each door it asked.
@@ -1425,8 +1430,8 @@ export interface paths {
          * @description Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
          *     and drop its row.
          *
-         *     Gated on ``project:<id>#can_administer``, the tenant's OWN admin bar: the rungs that open its reads, the estate
-         *     observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+         *     Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
+         *     open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
          *     id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
          *     emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
          *     policy → delete its row → audit + event.
@@ -1521,13 +1526,37 @@ export interface paths {
          * Set Project Protection
          * @description Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
          *
-         *     Gated on the project's ``can_administer``: arming or clearing the lock on a tenant's destruction is the authority
-         *     that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+         *     Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+         *     authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
          *     the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
          *     Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
          *     ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
          */
         post: operations["set_project_protection_management_v1_projects__project_id__protection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/projects/{project_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Project
+         * @description Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+         *     its data, its grants and its deletion protection.
+         *
+         *     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+         *     naming the project and keeps it. A project its own doors already manage is answered as it stands.
+         */
+        post: operations["release_project_management_v1_projects__project_id__release_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6077,8 +6106,15 @@ export interface components {
         CreateProjectRequest: {
             /** Admin */
             admin?: string | null;
+            /**
+             * Adopt
+             * @default false
+             */
+            adopt?: boolean;
             /** Id */
             id: string;
+            /** Managed By */
+            managed_by?: "git" | null;
         };
         /**
          * CreateTableBranchRequest
@@ -14134,6 +14170,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProtectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    release_project_management_v1_projects__project_id__release_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectResponse"];
                 };
             };
             /** @description Validation Error */
