@@ -291,7 +291,7 @@ class _Converger:
             return
         # Recorded before the tuple: a tuple written and never recorded would outlive its declaration.
         async with self._database.writing() as session:
-            await declaration.record_grant(session, grant)
+            await declaration.record_grant(session, grant, source=declaration.CONVERGE)
         told = announcing.grant_announcement(grant.client_tuple, action="grant_added", actor=DECLARATION.actor, extra={"reason": "declared"})
         async with self._announcer.announcing(door="declaration_converge", target=grant.object, announcements=[told]) as filing:
             if grant.relation == project_admins.ADMIN and grant.object.startswith("project:"):
@@ -316,7 +316,7 @@ class _Converger:
 
     async def _forget(self, grant: GrantTuple) -> None:
         async with self._database.writing() as session:
-            await declaration.forget_grant(session, grant)
+            await declaration.forget_grant(session, grant, source=declaration.CONVERGE)
 
     async def _stands(self, obj: str) -> bool:
         if obj in self._estate_objects:

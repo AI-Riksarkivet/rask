@@ -85,9 +85,10 @@ class ContractRow(SQLModel, table=True):
 
 
 class DeclaredGrantRow(SQLModel, table=True):
-    """A tuple the declaration converge wrote, recorded before it wrote it and removed once it revoked it (ADR 0206): the
-    whole row is its identity, so a second record of one tuple is the first. A tuple of the same shape made at a door has
-    no row, so the converge never takes it back."""
+    """A tuple git declares, recorded before it was written and removed once it was revoked (ADR 0206, ADR 0235).
+    ``source`` names its writer, the catalog's converge (``converge``) or the declaring identity at a grant door
+    (``identity``); the tuple and its writer are the row's key, so each writer keeps one record of a tuple and takes back
+    only its own. A tuple of the same shape somebody else made at a door has no row, so neither takes it back."""
 
     __tablename__ = "declared_grants"
     __table_args__ = ({"schema": SCHEMA},)
@@ -95,6 +96,7 @@ class DeclaredGrantRow(SQLModel, table=True):
     object: str = Field(sa_column=Column(Text, primary_key=True))
     relation: str = Field(sa_column=Column(Text, primary_key=True))
     grantee: str = Field(sa_column=Column(Text, primary_key=True))
+    source: str = Field(sa_column=Column(Text, primary_key=True))
 
 
 class ProvenanceRow(SQLModel, table=True):

@@ -2,24 +2,29 @@
 
 import logging
 from functools import lru_cache
+from typing import Final
 
 from fastapi import Request
 from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
-from catalog.api.authz.decisions import authorization, require_rung
-from catalog.api.authz.objects import rung_on
+from catalog.api.authz.decisions import authorization, check_recording_outage, require_rung
+from catalog.api.authz.objects import resolve_rung, rung_on
 from catalog.api.authz.request_reads import json_body_or_400
 from catalog.api.authz.rungs import TENANT_HELD
 from catalog.api.dependencies import Resolver
 from lakehouse.governed import fga_ids, fga_model, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
+from lakehouse.governed.door_caller import caller_subject
 
 
 __all__ = [
+    "DECLARE_GRANTS",
+    "admitted_as_declaring",
     "authorize_grant",
     "authorize_revoke",
+    "declares_grants",
     "grant_actions",
     "refuse_a_cross_tenant_role_grant",
     "refuse_self_elevation",
@@ -29,6 +34,12 @@ __all__ = [
 
 
 log = logging.getLogger(__name__)
+
+#: The kinds of object the declaring identity hands rungs out on (ADR 0235 §8). A table, a view and a classification
+#: label are not declared, so a rung on one is granted by whoever its own model admits.
+DECLARED_ON: Final = frozenset({"project", "warehouse", "namespace"})
+#: The verb the declaring identity holds on the estate root, in place of each object's own grant rungs.
+DECLARE_GRANTS: Final = "can_declare_grants"
 
 
 @lru_cache
@@ -59,11 +70,71 @@ def _holding_relation(fga_type: str, rung: str) -> str:
     return rung
 
 
+def _is_a_tenants(context: AuthzContext, fga_type: str, segments: list[str]) -> bool:
+    """Whether ``segments`` name a project, a tenant's warehouse or a namespace in one: what git declares grants on.
+
+    The estate's own warehouse and every name in it are the catalog's to grant on, and a namespace door given a
+    warehouse's bare name reaches that warehouse without the hold its own door writes under.
+    """
+    if fga_type not in DECLARED_ON:
+        return False
+    if fga_type == "project":
+        return True
+    return segments[:1] != [context.settings.estate_warehouse] and (fga_type == "warehouse" or len(segments) > 1)
+
+
+async def declares_grants(context: AuthzContext, fga_type: str, segments: list[str]) -> bool:
+    """Whether the caller grants and revokes on the ``fga_type`` named ``segments`` as the declaring identity
+    (ADR 0235): the holder of ``can_declare_grants`` on the estate root, on a tenant's object of a kind git declares
+    grants on.
+
+    That caller's grant is git's: a grant door records it and its revoke takes back only what was recorded
+    (``catalog.api.declared_grants``). Asked once per request, by the gate, which audits the admission; an access door
+    writes by the gate's answer (:func:`admitted_as_declaring`). Nobody is the declaring identity where authorization
+    is off.
+
+    Raises:
+        ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
+        UnauthenticatedError: FGA is on and nobody is signed in.
+    """
+    if not _is_a_tenants(context, fga_type, segments) or (authz := authorization(context)) is None:
+        return False
+    return await check_recording_outage(authz.client, user=authz.subject, relation=DECLARE_GRANTS, obj=context.settings.fga_root_object)
+
+
+#: Where a request keeps whether its gate admitted the caller as the declaring identity.
+_ADMITTED_AS_DECLARING: Final = "admitted_as_declaring"
+
+
+async def admitted_as_declaring(request: Request) -> bool:
+    """Whether this request's gate admitted its caller as the declaring identity: the one answer its door writes by,
+    since a second question to the store could differ from the one the gate skipped the object's own rung on."""
+    return getattr(request.state, _ADMITTED_AS_DECLARING, False)
+
+
+async def _admit_the_declaring_identity(request: Request, context: AuthzContext, *, fga_type: str, segments: list[str]) -> bool:
+    """Whether the gate admits the caller as the declaring identity, audited when it does and kept on the request
+    either way. A caller who is not is judged, and audited, by the object's own rung."""
+    admitted = await declares_grants(context, fga_type, segments)
+    setattr(request.state, _ADMITTED_AS_DECLARING, admitted)
+    if not admitted:
+        return False
+    audit(
+        AuditAction.AUTHZ,
+        AuditOutcome.ALLOW,
+        relation=DECLARE_GRANTS,
+        subject=caller_subject(context.token),
+        resource=context.settings.fga_root_object,
+    )
+    return True
+
+
 async def authorize_grant(
     request: Request,
     client: OpenFgaClient,
     resolver: Resolver,
     *,
+    context: AuthzContext,
     user: str,
     fga_type: str,
     segments: list[str],
@@ -100,7 +171,8 @@ async def authorize_grant(
     legitimate delegation. OpenFGA cannot express "grantee is not the caller" — there is no such
     construct — so this separation of duties belongs HERE, at the only layer that knows both. A
     caller who ALREADY holds the rung is unaffected (re-granting yourself what you have changes
-    nothing), which is what keeps an owner's ordinary self-referential grant working.
+    nothing), which is what keeps an owner's ordinary self-referential grant working. The declaring identity is held
+    to it too: it hands out what git declares and may not name itself.
 
     The userset form is covered too, and has to be: refusing only a literal ``user:<principal>`` would leave
     ``role:x#assignee`` as the same escalation one indirection away, for any userset the caller is
@@ -111,7 +183,14 @@ async def authorize_grant(
         PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not grant it.
     """
     body, relation = await _grantable_rung(request, fga_type)
-    obj = await require_rung(client, resolver, user=user, rung=rung_on(f"can_grant_{relation}", fga_type, segments))
+    rung = rung_on(f"can_grant_{relation}", fga_type, segments)
+    if await _admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
+        # A name that holds no object is the door's to answer: the identity is told the namespace is absent, which it
+        # reports as a grant waiting for its object.
+        if (obj := await resolve_rung(resolver, rung)) is None:
+            return
+    else:
+        obj = await require_rung(client, resolver, user=user, rung=rung)
     await refuse_self_elevation(client, user=user, grantee=body.get("user"), relation=relation, obj=obj)
 
 
@@ -120,18 +199,21 @@ async def authorize_revoke(
     client: OpenFgaClient,
     resolver: Resolver,
     *,
+    context: AuthzContext,
     user: str,
     fga_type: str,
     segments: list[str],
 ) -> None:
     """Authorize a revoke of the RUNG in the body on ``can_revoke_grant``, the stricter bar :func:`authorize_grant` gives
-    taking a rung away.
+    taking a rung away. The declaring identity is admitted in its place, and its door removes only a rung it recorded.
 
     Raises:
         InvalidInputError: The body is not JSON, not an object, or names no relation as a string.
         PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not revoke it.
     """
     await _grantable_rung(request, fga_type)
+    if await _admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
+        return
     await require_rung(client, resolver, user=user, rung=rung_on("can_revoke_grant", fga_type, segments))
 
 
@@ -166,7 +248,7 @@ async def require_grant_authority(
     since nothing before the handler decided."""
     if (authz := authorization(context)) is None:
         return
-    await authorize_grant(request, authz.client, resolver, user=authz.subject, fga_type=fga_type, segments=segments)
+    await authorize_grant(request, authz.client, resolver, context=context, user=authz.subject, fga_type=fga_type, segments=segments)
 
 
 async def require_revoke_authority(
@@ -181,7 +263,7 @@ async def require_revoke_authority(
     :func:`authorize_revoke`: ``can_revoke_grant``."""
     if (authz := authorization(context)) is None:
         return
-    await authorize_revoke(request, authz.client, resolver, user=authz.subject, fga_type=fga_type, segments=segments)
+    await authorize_revoke(request, authz.client, resolver, context=context, user=authz.subject, fga_type=fga_type, segments=segments)
 
 
 async def refuse_self_elevation(client: OpenFgaClient, *, user: str, grantee: object, relation: str, obj: str) -> None:

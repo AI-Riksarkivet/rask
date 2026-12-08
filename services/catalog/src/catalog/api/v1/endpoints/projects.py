@@ -78,7 +78,7 @@ from catalog.schemas import (
     ProtectionResponse,
     SetProtectionRequest,
 )
-from catalog.services import delete_runs, granted_creates, role_grants, roles, warehouses
+from catalog.services import declaration, delete_runs, granted_creates, role_grants, roles, warehouses
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, ProjectGone, ProjectStands
@@ -874,4 +874,7 @@ async def _end_its_records(retiring: _Retiring, *, owe: Callable[[AsyncSession],
     async with retiring.database.writing() as session:
         if not await project_registry.delete_project(session, retiring.project_id, retiring.run.attempt):
             raise retiring.run.taken_over()
+        # With its row, in one transaction: a project made again under the id is another tenant, and a rung handed out
+        # on it at a door is not the declaring identity's to take back by a record of the one that ended.
+        await declaration.forget_grants_on(session, fga_ids.project_object(retiring.project_id))
         return await owe(session)

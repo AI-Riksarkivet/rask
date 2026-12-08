@@ -9,14 +9,16 @@ declared: they stay with their doors.
 A project or warehouse the declaration names carries ``managed_by: git`` on its row, and its doors refuse a change to
 what git declares of it. A tuple written from the declaration is recorded as a row of ``rask.declared_grants`` before it
 is written, so the tuple git stops declaring is revoked and a grant of the same shape that somebody made at a door, which
-no row names, is never taken.
+no row names, is never taken. The declaring identity's grants at the grant doors are recorded in the same table under
+their own source (ADR 0235), and neither writer reads the other's rows.
 """
 
 import logging
 from pathlib import Path
-from typing import Annotated, Final, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from sqlalchemy import ColumnElement
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -30,6 +32,11 @@ from lakehouse.naming import CONTROL_ID_PATTERN, CONTROL_ID_RE
 
 
 log = logging.getLogger(__name__)
+
+#: Who wrote a recorded tuple: the catalog's converge of the declaration it reads, or the declaring identity at a door.
+type Source = Literal["converge", "identity"]
+CONVERGE: Final = "converge"
+IDENTITY: Final = "identity"
 
 #: The object types a declared grant may name: the two the declaration itself makes.
 _GRANTED_TYPES: Final = ("project", "warehouse")
@@ -190,20 +197,40 @@ def load(path: str) -> Declaration:
 
 
 async def recorded_grants(session: AsyncSession) -> set[GrantTuple]:
-    """The tuples the catalog wrote from a declaration and has not revoked."""
-    rows = await session.exec(select(DeclaredGrantRow))
+    """The tuples the catalog's converge wrote from a declaration and has not revoked."""
+    rows = await session.exec(select(DeclaredGrantRow).where(col(DeclaredGrantRow.source) == CONVERGE))
     return {GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows}
 
 
-async def record_grant(session: AsyncSession, grant: GrantTuple) -> None:
-    """Record ``grant`` as the declaration's, before its tuple is written; one already recorded stays as it is."""
-    await session.exec(insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user).on_conflict_do_nothing())
+async def record_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool:
+    """Record ``grant`` as ``source``'s, before its tuple is written, and say whether this call made the record; the
+    other writer's record of the tuple, where one stands, is untouched."""
+    row = insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user, source=source)
+    made = await session.exec(row.on_conflict_do_nothing().returning(col(DeclaredGrantRow.object)))
+    return made.first() is not None
 
 
-async def forget_grant(session: AsyncSession, grant: GrantTuple) -> None:
-    """Remove the record of ``grant``, once its tuple is revoked."""
-    await session.exec(
-        delete(DeclaredGrantRow).where(
-            col(DeclaredGrantRow.object) == grant.object, col(DeclaredGrantRow.relation) == grant.relation, col(DeclaredGrantRow.grantee) == grant.user
-        )
+async def is_recorded(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool:
+    """Whether ``grant`` is recorded as ``source``'s."""
+    found = await session.exec(select(col(DeclaredGrantRow.object)).where(*_row_of(grant, source)))
+    return found.first() is not None
+
+
+async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> None:
+    """Remove ``source``'s record of ``grant``, once its tuple is revoked; another writer's record of it stays."""
+    await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)))
+
+
+async def forget_grants_on(session: AsyncSession, obj: str) -> None:
+    """Remove every record of a grant the declaring identity made on ``obj``, as ``obj`` ends: an object made again
+    under its id is another one, and a rung handed out on it at a door is nobody's to take back by an old record."""
+    await session.exec(delete(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
+
+
+def _row_of(grant: GrantTuple, source: Source) -> tuple[ColumnElement[bool], ...]:
+    return (
+        col(DeclaredGrantRow.object) == grant.object,
+        col(DeclaredGrantRow.relation) == grant.relation,
+        col(DeclaredGrantRow.grantee) == grant.user,
+        col(DeclaredGrantRow.source) == source,
     )

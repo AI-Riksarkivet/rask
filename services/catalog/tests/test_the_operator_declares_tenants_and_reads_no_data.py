@@ -478,3 +478,104 @@ def test_an_adopt_marks_only_the_role_it_judged(
 
     assert _refusal(late) == (409, 14, f"role:{role} changed while it was claimed; retry")
     assert estate.client.get(f"{ROLES}/{role}", headers=estate.bearer(ROOT)).json()["managed_by"] == "self"
+
+
+NAMESPACE, TABLE = f"{WAREHOUSE}$sales", f"{WAREHOUSE}$sales$orders"
+#: The four doors the operator hands a rung out at: a project's members and access doors, a warehouse's and a namespace's.
+MEMBERS = f"/management/v1/projects/{PROJECT}/members"
+ON_PROJECT, ON_WAREHOUSE, ON_NAMESPACE = (
+    f"/management/v1/projects/{PROJECT}/access",
+    f"/management/v1/warehouse/{WAREHOUSE}/access",
+    f"/management/v1/namespace/{NAMESPACE}/access",
+)
+
+
+@pytest.fixture
+def lake(estate: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """acme, which alice made and administers, its warehouse, which bob owns, and in it a namespace holding one table of
+    two rows; the operator holds nothing on any of them."""
+    estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
+    estate.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
+    estate.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"), (estate.person("bob"), "owner", f"warehouse:{WAREHOUSE}"))
+    estate.ok(f"/v1/namespace/{NAMESPACE}/create", "bob", json={})
+    estate.create_table("bob", TABLE)
+    return estate
+
+
+def _held_by(estate: Any, person: str) -> set[tuple[str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """Each ``(relation, object)`` a tuple of the store names ``person`` in, a namespace by its name."""
+    namespace = f"namespace:{estate.uuid('namespace', NAMESPACE, 'bob')}"
+    return {(relation, NAMESPACE if obj == namespace else obj) for user, relation, obj in estate.store.tuples() if user == estate.person(person)}
+
+
+def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_namespace(lake: Any) -> None:  # noqa: ANN401
+    """Holding no rung on any of them, the operator hands carol a rung at each grant door and takes each back. It may
+    not name itself, neither a table's rungs nor the estate's own warehouse's are its to hand out, and a namespace nobody
+    made is answered as absent."""
+    operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
+    rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
+
+    granted = [lake.client.post(f"{door}/grant", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
+    granted.append(lake.client.put(MEMBERS, json=carol | {"relation": "member"}, headers=operator))
+    held = _held_by(lake, "carol")
+    itself = [
+        lake.client.post(f"{ON_WAREHOUSE}/grant", json={"user": f"dex~{OPERATOR}", "relation": "owner"}, headers=operator),
+        lake.client.put(MEMBERS, json={"user": f"dex~{OPERATOR}", "relation": "admin"}, headers=operator),
+    ]
+    on_a_table = lake.client.post(f"/management/v1/table/{TABLE}/access/grant", json=carol | {"relation": "reader"}, headers=operator)
+    the_estates = lake.client.post("/management/v1/warehouse/lance_catalog/access/grant", json=carol | {"relation": "reader"}, headers=operator)
+    absent = lake.client.post(f"/management/v1/namespace/{WAREHOUSE}$nowhere/access/grant", json=carol | {"relation": "reader"}, headers=operator)
+    revoked = [lake.client.post(f"{door}/revoke", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
+    revoked.append(lake.client.request("DELETE", MEMBERS, json=carol | {"relation": "member"}, headers=operator))
+
+    assert [answer.status_code for answer in (*granted, *revoked)] == [200] * 8, [answer.text for answer in (*granted, *revoked)]
+    assert held == {("decider", f"project:{PROJECT}"), ("member", f"project:{PROJECT}"), ("reader", f"warehouse:{WAREHOUSE}"), ("writer", NAMESPACE)}
+    refused = [(answer.status_code, answer.json()["code"]) for answer in (*itself, on_a_table, the_estates, absent)]
+    assert refused == [(403, 15)] * 4 + [(404, 1)]
+    assert (_held_by(lake, "carol"), _held_by(lake, OPERATOR)) == (set(), {("operator", "estate:rask")})
+
+
+@pytest.mark.parametrize(
+    ("method", "door", "body"),
+    [
+        pytest.param("POST", f"/v1/table/{TABLE}/describe", {}, id="a-tables-description"),
+        pytest.param("POST", f"/v1/table/{TABLE}/count_rows", {}, id="a-read-of-its-rows"),
+        pytest.param("POST", f"/v1/table/{TABLE}/delete", {"predicate": "true"}, id="a-write"),
+        pytest.param("POST", f"/management/v1/table/{TABLE}/maintenance/preview", {}, id="its-maintenance"),
+        pytest.param("POST", f"/management/v1/table/{TABLE}/credentials", {"tier": "read"}, id="a-vended-credential"),
+        pytest.param("POST", f"/v1/namespace/{NAMESPACE}/describe", {}, id="a-namespaces-description"),
+        pytest.param("POST", f"/v1/table/{WAREHOUSE}$sales$made/declare", {}, id="a-create-in-the-namespace"),
+        pytest.param("GET", "/management/v1/access/tuples", None, id="the-raw-tuples-read"),
+        pytest.param(
+            "POST",
+            "/management/v1/access/tuples",
+            {"user": f"user:dex~{OPERATOR}", "relation": "owner", "object": f"warehouse:{WAREHOUSE}"},
+            id="a-raw-tuple-write",
+        ),
+        pytest.param(
+            "DELETE", "/management/v1/access/tuples", {"user": "user:dex~bob", "relation": "owner", "object": f"warehouse:{WAREHOUSE}"}, id="a-raw-tuple-delete"
+        ),
+    ],
+)
+def test_the_operator_is_refused_every_data_rung_every_vend_and_the_raw_tuple_door(lake: Any, method: str, door: str, body: dict[str, Any] | None) -> None:  # noqa: ANN401
+    """What the operator declares gives it no way into what a tenant holds: each data door, the vend and the raw tuple
+    door answer it as they answer a caller who holds nothing, and the store is as it was."""
+    before = sorted(lake.store.tuples())
+
+    answer = lake.client.request(method, door, json=body, headers=lake.bearer(OPERATOR))
+
+    assert (answer.status_code, answer.json()["code"]) == (403, 15), answer.text
+    assert sorted(lake.store.tuples()) == before
+
+
+def test_the_operator_may_not_take_a_projects_last_administrator(lake: Any) -> None:  # noqa: ANN401
+    """dave administers acme because git declares it, and alone once alice leaves: the operator's revoke of him is
+    refused as anyone's is, and he administers it still."""
+    operator, dave = lake.bearer(OPERATOR), {"user": "dex~dave", "relation": "admin"}
+    assert lake.client.put(MEMBERS, json=dave, headers=operator).status_code == 200
+    assert lake.client.request("DELETE", MEMBERS, json={"user": f"dex~{ROOT}", "relation": "admin"}, headers=lake.bearer("dave")).status_code == 200
+
+    refused = lake.client.request("DELETE", MEMBERS, json=dave, headers=operator)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, 14), refused.text
+    assert ("admin", f"project:{PROJECT}") in _held_by(lake, "dave")

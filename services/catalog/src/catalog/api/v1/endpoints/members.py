@@ -17,12 +17,13 @@ not there is a no-op, not a 404".
 """
 
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Path, status
 from lance_namespace import ServiceUnavailableError
 
-from catalog.api import announcing
+from catalog.api import announcing, declared_grants
 from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContextDep
@@ -98,6 +99,23 @@ async def list_members(*, project_id: ProjectId, context: AuthzContextDep) -> Me
     return MemberList(members=_direct_grants(tuples, obj))
 
 
+async def _admitted(context: AuthzContextDep, *, relation: str, project_id: str) -> bool:
+    """Admit a change of ``relation`` on the project; whether the caller makes it as the declaring identity, whose
+    change is git's (``catalog.api.declared_grants``), rather than by the rung's own gate.
+
+    Raises:
+        PermissionDeniedError: The caller is neither.
+    """
+    obj = fga_ids.project_object(project_id)
+    if await grant_authority.declares_grants(context, "project", [project_id]):
+        # The relation is held on the estate root, so that is the resource the decision names; the project rides beside it.
+        root = context.settings.fga_root_object
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=grant_authority.DECLARE_GRANTS, subject=caller_subject(context.token), resource=root, on=obj)
+        return True
+    await door_gates.require_relation(context, relation=f"can_grant_{relation}", obj=obj)
+    return False
+
+
 @management_router.put("/{project_id}/members", status_code=status.HTTP_200_OK)
 async def grant_member(
     *,
@@ -118,6 +136,9 @@ async def grant_member(
     OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
     on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
     (:func:`project_admins.confer`), since it changes who administers the project.
+
+    The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+    grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
     \f
 
     Raises:
@@ -129,10 +150,12 @@ async def grant_member(
         ServiceUnavailableError: OpenFGA did not answer; nothing was granted.
     """
     obj = fga_ids.project_object(project_id)
-    await door_gates.require_relation(context, relation=f"can_grant_{payload.relation}", obj=obj)
+    declaring = await _admitted(context, relation=payload.relation, project_id=project_id)
     wired = _client_or_conflict(context.client, context.settings)
     user = _user_string(payload.user)
     actor = caller_subject(context.token)
+    if declaring:
+        await grant_authority.refuse_self_elevation(wired, user=actor, grantee=user, relation=payload.relation, obj=obj)
     await grant_authority.refuse_a_cross_tenant_role_grant(wired, user, fga_type="project", segments=[project_id], resolver=resolver)
 
     existing = await fga_reads.read_object_tuples(wired, obj)
@@ -150,7 +173,10 @@ async def grant_member(
         # last-admin guard, and the `admin_revision` it moved is bookkeeping no grant reads.
         conferred = True
         granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
-        async with standing_while_granted(database, kind="project", object_id=project_id, granted=granted):
+        async with (
+            declared_grants.recorded_first(database, granted) if declaring else nullcontext(),
+            standing_while_granted(database, kind="project", object_id=project_id, granted=granted),
+        ):
             if payload.relation in ADMINISTRATIVE:
                 conferred = await project_admins.confer(wired, tup, actor=actor, origin="grant_api")
             else:
@@ -171,6 +197,7 @@ async def revoke_member(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
 ) -> MemberList:
     """Revoke one tenant rung — gated identically to granting it.
 
@@ -181,17 +208,25 @@ async def revoke_member(
 
     Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
     state already holds.
+
+    The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+    this door stays, and the last-administrator rule refuses it as it refuses anyone.
     """
     obj = fga_ids.project_object(project_id)
-    await door_gates.require_relation(context, relation=f"can_grant_{payload.relation}", obj=obj)
+    declaring = await _admitted(context, relation=payload.relation, project_id=project_id)
     wired = _client_or_conflict(context.client, context.settings)
     user = _user_string(payload.user)
     actor = caller_subject(context.token)
 
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
+    granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
+    if declaring and not await declared_grants.is_recorded(database, tup):
+        return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
     if payload.relation not in ADMINISTRATIVE:
         existing = await fga_reads.read_object_tuples(wired, obj)
         if not any(t.object == obj and t.relation == payload.relation and t.user == user for t in existing):
+            if declaring:
+                await declared_grants.revoked(database, granted)
             return MemberList(members=_direct_grants(existing, obj))
     # THE SHARPER HALF. After this the subject can no longer see the project, so no visibility-gated
     # feed could ever tell them — which is precisely why the control lane runs no visibility check and
@@ -200,11 +235,16 @@ async def revoke_member(
     # fails after the revoke still tells them ([[LH-576]]). A no-op revoke announces nothing.
     told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token))
     async with announcer.announcing(door="member_revoke", target=obj, announcements=[told]) as filing:
+        removed = True
         if payload.relation in ADMINISTRATIVE:
-            if not await project_admins.withdraw(wired, [tup], actor=actor, origin="grant_api"):
-                return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
+            removed = bool(await project_admins.withdraw(wired, [tup], actor=actor, origin="grant_api"))
         else:
             await fga_writes.delete_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
+        if declaring:
+            # Whether this call removed the tuple or found it gone, the record follows what the store holds.
+            await declared_grants.revoked(database, granted)
+        if not removed:
+            return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
         audit(AuditAction.PROJECT_MEMBER_REVOKE, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
         await filing.send(told)
     return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))

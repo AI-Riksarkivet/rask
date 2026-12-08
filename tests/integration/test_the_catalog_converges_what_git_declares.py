@@ -514,3 +514,80 @@ def test_a_released_warehouse_is_changed_at_its_doors_again(estate: Estate) -> N
     deactivated = estate.client.post("/management/v1/warehouses/acme/deactivate", headers=alice)
 
     assert (deactivated.status_code, deactivated.json().get("status")) == (200, "deactivated"), deactivated.text
+
+
+def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_tick_takes_none_of_them(estate: Estate) -> None:
+    """A rung the declaring identity grants where the store lacked it is recorded as its own, which the catalog's tick
+    reads as none of its: the tick revokes nothing of it. A rung somebody granted at the door first is theirs, so the
+    identity's grant of it records nothing and its revoke leaves it, at a warehouse's door, a namespace's and a
+    project's members alike. Its records of a project and a warehouse end with them: a rung granted at a door on one
+    made again under the id is not the identity's to take back, and neither is a rung somebody took away and granted
+    again at the door. Each writer keeps its own record of one tuple: a record of the identity's whose rung was taken
+    away at a door does not stand in for the tick's record of that rung, which the tick writes and later takes back."""
+    acme = {
+        "projects": [_project("acme")],
+        "warehouses": [_warehouse("acme", "acme")],
+        "estate": {"roles": [{"relation": "operator", "principal": OPERATOR}]},
+    }
+    estate.declare(**acme)
+    estate.tick()
+    identity = (fga_ids.user_object(f"{IDP}~reconciler"), "operator", ROOT)
+    estate.store.write(identity, (fga_ids.user_object(f"{IDP}~alice"), "admin", ROOT))
+    operator, alice = estate.bearer("reconciler"), estate.bearer("alice")
+    beta = [("/management/v1/projects", {"id": "beta"}), ("/management/v1/warehouses", {"id": "beta", "project": "beta", "bucket": "beta-bucket"})]
+    made = [estate.client.post(door, json=body, headers=alice) for door, body in (*beta, ("/v1/namespace/acme$sales/create", {}))]
+    doors = {name: f"/management/v1/{name}/access" for name in ("warehouse/acme", "namespace/acme$sales", "warehouse/beta", "projects/beta")}
+    reader, writer, decider = ({"user": PIPELINE, "relation": relation} for relation in ("reader", "writer", "decider"))
+    theirs = [("warehouse/acme", reader), ("namespace/acme$sales", reader)]
+    gits = [("warehouse/acme", writer), ("namespace/acme$sales", writer), ("warehouse/beta", reader), ("projects/beta", decider)]
+    members, bob, carol = "/management/v1/projects/acme/members", {"user": f"{IDP}~bob", "relation": "member"}, {"user": f"{IDP}~carol", "relation": "member"}
+    at_a_door = [estate.client.post(f"{doors[name]}/grant", json=rung, headers=alice) for name, rung in theirs]
+    at_a_door.append(estate.client.put(members, json=bob, headers=alice))
+    declared = [estate.client.post(f"{doors[name]}/grant", json=rung, headers=operator) for name, rung in (*theirs, *gits)]
+    declared += [estate.client.put(members, json=person, headers=operator) for person in (bob, carol)]
+    remade = [
+        estate.client.delete("/management/v1/warehouses/beta", params={"purge_bucket": "true"}, headers=alice),
+        estate.client.delete("/management/v1/projects/beta", headers=alice),
+        *(estate.client.post(door, json=body, headers=alice) for door, body in beta),
+        *(estate.client.post(f"{doors[name]}/grant", json=rung, headers=alice) for name, rung in gits[2:]),
+    ]
+
+    ticked = estate.tick()
+    after_the_tick = _pipeline_holds(estate)
+    revoked = [estate.client.post(f"{doors[name]}/revoke", json=rung, headers=operator) for name, rung in (*theirs, *gits)]
+    revoked += [estate.client.request("DELETE", members, json=person, headers=operator) for person in (bob, carol)]
+    dave = {"user": f"{IDP}~dave", "relation": "member"}
+    regranted = [
+        estate.client.put(members, json=dave, headers=operator),
+        estate.client.request("DELETE", members, json=dave, headers=alice),
+        estate.client.request("DELETE", members, json=dave, headers=operator),
+        estate.client.put(members, json=dave, headers=alice),
+        estate.client.request("DELETE", members, json=dave, headers=operator),
+    ]
+
+    after_the_revokes = _pipeline_holds(estate)
+    regranted += [
+        estate.client.post(f"{doors['warehouse/acme']}/grant", json=writer, headers=operator),
+        estate.client.post(f"{doors['warehouse/acme']}/revoke", json=writer, headers=alice),
+    ]
+    estate.declare(**acme, grants=[_grant("warehouse:acme", "writer")])
+    written = estate.tick()
+    estate.declare(**acme)
+    taken_back = estate.tick()
+
+    sales = f"namespace:{estate.client.post('/v1/namespace/acme$sales/describe', json={}, headers=alice).json()['properties']['rask.uuid']}"
+    kept = {("reader", "warehouse:acme"), ("reader", sales), ("reader", "warehouse:beta"), ("decider", "project:beta")}
+    answers = (*made, *at_a_door, *declared, *remade, *revoked, *regranted)
+    assert [answer.status_code for answer in answers] == [200] * len(answers), [
+        (answer.request.url.path, answer.text) for answer in answers if answer.status_code != 200
+    ]
+    assert (ticked.grants_revoked, ticked.failed) == (0, [])
+    assert after_the_tick == kept | {("writer", "warehouse:acme"), ("writer", sales)}
+    assert (after_the_revokes, _pipeline_holds(estate)) == (kept, kept)
+    assert (written.grants_written, taken_back.grants_revoked, taken_back.failed) == (1, 1, [])
+    members_of_acme = {user for user, relation, obj in estate.store.tuples() if (relation, obj) == ("member", "project:acme")}
+    assert members_of_acme == {fga_ids.user_object(f"{IDP}~{person}") for person in ("bob", "dave")}
+
+
+def _pipeline_holds(estate: Estate) -> set[tuple[str, str]]:
+    return {(relation, obj) for user, relation, obj in estate.store.tuples() if user == fga_ids.user_object(PIPELINE)}

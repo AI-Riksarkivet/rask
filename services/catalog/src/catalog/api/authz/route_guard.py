@@ -198,7 +198,7 @@ async def _decide(request: Request, context: AuthzContext, *, resolver: Resolver
     # (e.g. the delimiter-only root id). Passing the raw URL string here would diverge.
     segments = parse_identifier(object_id)
     door = _Addressed(path=path, resource=resource, suffix=suffix, object_id=object_id, segments=segments)
-    await _decide_on_id(request, client, resolver, token=context.token, door=door)
+    await _decide_on_id(request, context, resolver, client=client, token=context.token, door=door)
 
 
 class _Addressed(BaseModel):
@@ -213,7 +213,7 @@ class _Addressed(BaseModel):
     segments: list[str]
 
 
-async def _decide_on_id(request: Request, client: OpenFgaClient, resolver: Resolver, *, token: Caller, door: _Addressed) -> None:
+async def _decide_on_id(request: Request, context: AuthzContext, resolver: Resolver, *, client: OpenFgaClient, token: Caller, door: _Addressed) -> None:
     """The caller's permission for a route whose ``{id}`` names an object of the door's resource."""
     path, resource, suffix, object_id, segments = door.path, door.resource, door.suffix, door.object_id, door.segments
     # A create asks the parent, a transaction the table it names, the root only its per-item reads, and every other door
@@ -258,10 +258,10 @@ async def _decide_on_id(request: Request, client: OpenFgaClient, resolver: Resol
         if suffix in ROOT_READ_SUFFIXES:
             return
         raise PermissionDeniedError(f"the root namespace names no object, so {suffix!r} cannot be authorized on it")
-    await _decide_on_object(request, client, resolver, token=token, door=door)
+    await _decide_on_object(request, context, resolver, client=client, token=token, door=door)
 
 
-async def _decide_on_object(request: Request, client: OpenFgaClient, resolver: Resolver, *, token: Caller, door: _Addressed) -> None:
+async def _decide_on_object(request: Request, context: AuthzContext, resolver: Resolver, *, client: OpenFgaClient, token: Caller, door: _Addressed) -> None:
     """The caller's permission on the object the door's segments name, by the rung the door asks."""
     path, fga_type, suffix, segments = door.path, FGA_TYPE[door.resource], door.suffix, door.segments
     # The rung a grant hands out, a classification's one read, or the `can_*` relation the door declares.
@@ -269,7 +269,7 @@ async def _decide_on_object(request: Request, client: OpenFgaClient, resolver: R
     # batch routes above, this one cannot be answered from the path alone.
     if suffix in GRANT_SUFFIXES:
         gate = authorize_revoke if suffix == "access/revoke" else authorize_grant
-        await gate(request, client, resolver, user=token.subject, fga_type=fga_type, segments=segments)
+        await gate(request, client, resolver, context=context, user=token.subject, fga_type=fga_type, segments=segments)
         return
     # A CLASSIFICATION IS A LABEL, NOT A DATASET ([[LH-055]]). Its router carries exactly three routes
     # and the two grant ones returned above, so only `access/my-permissions` reaches here. It resolves

@@ -74,7 +74,7 @@ from catalog.schemas import (
     WarehouseListing,
     WarehouseResponse,
 )
-from catalog.services import delete_runs, granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
+from catalog.services import declaration, delete_runs, granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded
 from catalog.services.events_owed import OwedEvent
@@ -1336,6 +1336,9 @@ async def _cascade_the_delete(
             await _require_nothing_dropped_since_the_plan(session, delete)
             revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
             await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id, delete.run.attempt)
+            # With its row's end: a warehouse brought back or made again under the id holds none of the old one's grants,
+            # so no record of the declaring identity's names a rung on it.
+            await declaration.forget_grants_on(session, fga_ids.warehouse_object(delete.warehouse_id))
             owed = await owe(session, so_far)
     except Exception:
         # A row whose ending failed after its grants went: the partial answer counts what the store lost.

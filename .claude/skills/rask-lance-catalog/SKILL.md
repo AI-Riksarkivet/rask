@@ -703,13 +703,23 @@ tables are never declared.
   `warehouses.release_undeclared`), only while the declaration names no declaring identity
   (`Declaration.names_declaring_identity`): where it names one, that identity marks objects the chart never lists, and
   each is released at its own release door.
-- **The grant ledger** `rask.declared_grants` (`catalog.core.rows.DeclaredGrantRow`, one row per tuple, keyed by its
-  object, relation and grantee): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
+- **The grant ledger** `rask.declared_grants` (`catalog.core.rows.DeclaredGrantRow`, one row per tuple and writer, keyed by its
+  object, relation, grantee and `source`): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
   never outlives its declaration unrecorded; a declared tuple the store already holds is not recorded, so a grant made at
   a door is never taken. A recorded tuple git no longer asks for is revoked, then its row deleted. A project
   `admin` goes through `project_admins.withdraw`, which keeps a project its last administrator: that revoke fails,
   and is counted on every tick, until another admin is granted. A grant on an object with no row is not
   written (`LookupError`, counted). With FGA off no grant is converged.
+- **The declaring identity's grants** (`catalog.api.declared_grants`, ADR 0235 §8): each row of the ledger names its
+  writer in `source`, `converge` or `identity` (revision 0025), and each reads and removes only its own. The grant
+  gates (`grant_authority.authorize_grant`, `authorize_revoke`, and the members doors' `_admitted`) admit the holder of
+  `can_declare_grants` on the root for a project, a tenant's warehouse or a namespace in one (`grant_authority.DECLARED_ON`; the estate's own warehouse and its names stay the catalog's), still
+  under `refuse_self_elevation`; the door then asks `declares_grants` again and, for that caller, grants only a rung
+  the store lacks (`recorded_first`: record, then tuple, the record this call made dropped where the write was refused) and revokes
+  only a rung `is_recorded` names. `declaration.forget_grants_on` removes the identity's rows with a project's or a
+  warehouse's row. Pinned by `tests/integration/test_the_catalog_converges_what_git_declares.py` (the ledger rule and
+  the tick) and `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py` (the doors, the
+  refusals on data, vend and raw tuples, the last administrator).
 - **The estate's own grants** ([[XC-011]]). The declaration's `estate` section carries `admins` (people:
   `auth.bootstrapAdmin`, which the chart renders there) and `roles` (`{relation, principal}`, a machine relation of the
   estate root held by one of the release's services: `lance.fgaEstateRoles`, maintenance's `reclaimer` and

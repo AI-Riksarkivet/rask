@@ -93,8 +93,8 @@ def test_two_migrations_at_once_leave_the_schema_at_head(
         answers = [run.communicate(timeout=60) for run in runs]
 
     assert [(run.returncode, out) for run, (out, _) in zip(runs, answers, strict=True)] == [
-        (0, "the catalog's database schema is at revision 0024\n"),
-        (0, "the catalog's database schema is at revision 0024\n"),
+        (0, "the catalog's database schema is at revision 0025\n"),
+        (0, "the catalog's database schema is at revision 0025\n"),
     ], [err for _, err in answers]
 
 
@@ -109,7 +109,7 @@ def test_a_migration_against_a_schema_a_newer_release_migrated_refuses_and_appli
     refused = (
         1,
         "",
-        "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0024): a newer release migrated this "
+        "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0025): a newer release migrated this "
         "database; run a release at least as new\n",
     )
     assert [(run.returncode, run.stdout, run.stderr) for run in runs] == [refused, refused]

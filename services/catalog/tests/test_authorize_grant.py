@@ -23,7 +23,10 @@ from lance_namespace import InvalidInputError, PermissionDeniedError
 from starlette.types import Message
 
 from catalog.api.authz import grant_authority
+from catalog.api.authz.context import AuthzContext
 from lakehouse.naming import UUID_PROPERTY
+from tests.callers import person
+from tests.catalog_settings import governed_settings
 from tests.unit.named_resolver import NamedResolver
 
 
@@ -36,11 +39,17 @@ def _run(body: Any) -> None:
             _request(body),
             cast(Any, object()),
             NamedResolver(),
+            context=_context(),
             user="dex~alice",
             fga_type="namespace",
             segments=["gold"],
         )
     )
+
+
+def _context() -> AuthzContext:
+    """alice's request on a governed catalog whose client, like the gate's own, answers no question."""
+    return AuthzContext(client=cast(Any, object()), settings=governed_settings(), token=person("alice"))
 
 
 def _request(body: Any) -> Request:  # noqa: ANN401 — any JSON the client sends
@@ -185,4 +194,4 @@ def test_a_phantom_rung_is_refused_before_reaching_openfga(gate: Any) -> None:
     request = _request({"user": "dex~bob", "relation": "parent"})
 
     with pytest.raises(PermissionDeniedError, match=r"^'parent' is not a grantable rung on namespace$"):
-        asyncio.run(gate(request, cast(Any, object()), NamedResolver(), user="dex~alice", fga_type="namespace", segments=["gold"]))
+        asyncio.run(gate(request, cast(Any, object()), NamedResolver(), context=_context(), user="dex~alice", fga_type="namespace", segments=["gold"]))

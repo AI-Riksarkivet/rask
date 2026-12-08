@@ -27,6 +27,7 @@ import pytest
 from fastapi import Request
 from lance_namespace import InternalError
 from openfga_sdk import OpenFgaClient
+from starlette.datastructures import State
 
 from catalog.api import read_actions
 from catalog.api.authz import door_gates, grant_authority, route_guard, rungs
@@ -62,10 +63,12 @@ def _model_relations() -> dict[str, set[str]]:
 
 
 class _FakeRequest:
-    """The only thing ``authorize_batch`` and ``authorize_grant`` touch on the Request is ``await request.json()``."""
+    """What ``authorize_batch`` and ``authorize_grant`` touch on the Request: ``await request.json()``, and the state a
+    grant gate keeps its verdict on."""
 
     def __init__(self, body: dict[str, Any]) -> None:
         self._body = body
+        self.state = State()
 
     async def json(self) -> dict[str, Any]:
         return self._body
@@ -327,13 +330,17 @@ def test_grant_routes_are_intercepted_before_the_resolver(monkeypatch: pytest.Mo
 
     async def rec_check(_client: object, *, user: str, relation: str, obj: str) -> bool:
         checked.add((_obj_type(obj), relation))
-        return True
+        # alice is not the declaring identity, whom the gate admits before it asks the object's own rung.
+        return relation != grant_authority.DECLARE_GRANTS
 
     monkeypatch.setattr(fga_reads, "check", rec_check)
+    context = AuthzContext(client=_CLIENT, settings=governed_settings(), token=person("alice"))
     for fga_type in sorted(revoked):
         for rung in _grantable_relations(fga_type):
             request = cast("Request", _FakeRequest({"user": "dex~bob", "relation": rung}))
-            asyncio.run(grant_authority.authorize_revoke(request, _CLIENT, NamedResolver(), user="dex~alice", fga_type=fga_type, segments=["x"]))
+            asyncio.run(
+                grant_authority.authorize_revoke(request, _CLIENT, NamedResolver(), context=context, user="dex~alice", fga_type=fga_type, segments=["x"])
+            )
     model = _model_relations()
     undefined = sorted(f"{t}#{r}" for t, r in checked if r not in model[t])
     assert not undefined, f"the revoke gate checks {undefined}, which the model does not define: OpenFGA refuses each, and every revoke there answers 503"

@@ -27,14 +27,14 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, Request
 from lance_namespace import InvalidInputError, NamespaceNotFoundError, ServiceUnavailableError, TableNotFoundError, UnauthenticatedError
 from openfga_sdk import OpenFgaClient
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
-from catalog.api import announcing
+from catalog.api import announcing, declared_grants
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
@@ -56,6 +56,7 @@ from catalog.schemas import (
     RelationGrants,
 )
 from catalog.services.row_holds import GrantedTuple, standing_while_granted
+from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -63,6 +64,9 @@ from lakehouse.governed.settings import FgaSettings
 
 
 log = logging.getLogger(__name__)
+
+#: Whether the door's gate admitted the caller as the declaring identity, whose change is git's.
+DeclaringDep = Annotated[bool, Depends(grant_authority.admitted_as_declaring)]
 
 #: THE MANAGEMENT SURFACE ([[LH-021]]). rask's authorization model is not in the Lance namespace spec
 #: at ANY point — grants, policies and managed access are entirely rask's own — so a spec client
@@ -456,11 +460,15 @@ _REVOKE = _AccessChange(granted=False, event=AuditAction.ACCESS_REVOKE, action="
 class _AccessTarget(BaseModel):
     """The rung a grant or revoke door changes: the object's type and id, and the subject and rung the body names."""
 
-    model_config = ConfigDict(frozen=True)
+    # `arbitrary_types_allowed` for `ledger`: the catalog's database is a live collaborator, no pydantic type.
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     fga_type: str
     id: str
     body: AccessGrantRequest
+    #: Where the change is recorded as the declaring identity's (``catalog.api.declared_grants``): set where the door's
+    #: gate admitted the caller as that identity, ``None`` for every other caller.
+    ledger: SkipValidation[Database] | None = None
 
 
 #: The hold a grant writes its tuple inside, given that tuple (``row_holds``).
@@ -522,7 +530,12 @@ async def _change_access(
     is a 4xx, not a silent junk tuple); an OpenFGA outage is a 503, never a silent grant/revoke no-op. Both
     directions are idempotent (``write_tuples`` swallows a duplicate, ``delete_tuples`` an absent tuple) and
     audited distinctly (``access_grant`` / ``access_revoke``), carrying the grantee + rung. The announcement is filed
-    before the write, so a door that fails after it is still announced, once ([[LH-576]])."""
+    before the write, so a door that fails after it is still announced, once ([[LH-576]]).
+
+    THE DECLARING IDENTITY'S CHANGE IS GIT'S (ADR 0235 §8). On a project, a warehouse or a namespace the holder of
+    ``can_declare_grants`` on the estate root grants a rung the store lacks and records it as its own; a rung the store
+    already holds is somebody's grant at a door, which it leaves unrecorded. Its revoke removes a rung it recorded and
+    no other, so it answers a rung granted at a door, or held by nobody, as revoked and changes nothing."""
     fga_type, body = target.fga_type, target.body
     client = decisions.require_fga(context.settings, context.client, feature="access mutation")
     grantable = _grantable_relations(fga_type)
@@ -544,22 +557,54 @@ async def _change_access(
     if change.granted:
         await grant_authority.refuse_a_cross_tenant_role_grant(client, grantee, fga_type=fga_type, segments=segments, resolver=resolver)
     tup = fga_writes.ClientTuple(user=grantee, relation=body.relation, object=obj)
-    event = change.event
-    told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)
+    answer = AccessGrantResponse(object=obj, name=name, user=grantee, relation=body.relation, granted=change.granted)
     granted = GrantedTuple(client=client, tuple=tup, actor=actor)
+    ledger = target.ledger
+    if ledger is not None and not await _is_the_identitys_to_change(ledger, granted, change):
+        audit(change.event, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=grantee, relation=body.relation, changed="nothing")
+        return answer
+    told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)
     async with announcer.announcing(door=change.door, target=obj, announcements=[told]) as filing:
         try:
-            async with nullcontext() if hold is None else hold(granted):
-                await store(client, [tup], actor=actor, origin="grant_api")
+            await _stored(granted, change, store=store, ledger=ledger, hold=hold)
         except ServiceUnavailableError:
-            audit(event, AuditOutcome.FAILURE, subject=actor, resource=obj, grantee=grantee, relation=body.relation)
+            audit(change.event, AuditOutcome.FAILURE, subject=actor, resource=obj, grantee=grantee, relation=body.relation)
             raise
         # The per-tuple SUCCESS row is emitted by the library (one row per write site, structurally). This
         # keeps only the surface-specific vocabulary — `access_grant`/`access_revoke` is the compliance
         # verb for the per-object grant API, and dropping it would break the existing audit queries.
-        audit(event, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=grantee, relation=body.relation)
+        audit(change.event, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=grantee, relation=body.relation)
         await filing.send(told)
-    return AccessGrantResponse(object=obj, name=name, user=grantee, relation=body.relation, granted=change.granted)
+    return answer
+
+
+async def _is_the_identitys_to_change(ledger: Database, granted: GrantedTuple, change: _AccessChange) -> bool:
+    """Whether the declaring identity's grant or revoke of the tuple changes the store: a grant of a rung the store
+    lacks, or a revoke of a rung it recorded.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple.
+    """
+    if change.granted:
+        return not await granted.held()
+    return await declared_grants.is_recorded(ledger, granted.tuple)
+
+
+async def _stored(granted: GrantedTuple, change: _AccessChange, *, store: fga_writes.TupleStore, ledger: Database | None, hold: _Hold | None) -> None:
+    """Write or delete the tuple inside its object's hold, with the declaring identity's record where ``ledger`` is its
+    own: written before a grant's tuple, and removed once a revoke's is gone.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer.
+    """
+    tup = granted.tuple
+    async with (
+        declared_grants.recorded_first(ledger, granted) if ledger is not None and change.granted else nullcontext(),
+        nullcontext() if hold is None else hold(granted),
+    ):
+        await store(granted.client, [tup], actor=granted.actor, origin="grant_api")
+    if ledger is not None and not change.granted:
+        await declared_grants.revoked(ledger, granted)
 
 
 @table_router.post("/{id}/access/grant")
@@ -584,10 +629,19 @@ async def revoke_table_access(
 
 @namespace_router.post("/{id}/access/grant")
 async def grant_namespace_access(
-    *, id: str, context: AuthzContextDep, announcer: AnnouncerDep, resolver: ResolverDep, body: AccessGrantRequest
+    *,
+    id: str,
+    context: AuthzContextDep,
+    announcer: AnnouncerDep,
+    resolver: ResolverDep,
+    database: DatabaseDep,
+    declaring: DeclaringDep,
+    body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``)."""
-    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body))
+    return await _grant_access(
+        context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body, ledger=database if declaring else None)
+    )
 
 
 @warehouse_router.post("/{id}/access/grant", dependencies=[Depends(require_warehouse_grant)])
@@ -598,6 +652,7 @@ async def grant_warehouse_access(
     announcer: AnnouncerDep,
     resolver: ResolverDep,
     database: DatabaseDep,
+    declaring: DeclaringDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
@@ -614,7 +669,13 @@ async def grant_warehouse_access(
     def hold(granted: GrantedTuple) -> AbstractAsyncContextManager[None]:
         return standing_while_granted(database, kind="warehouse", object_id=id, granted=granted)
 
-    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="warehouse", id=id, body=body), hold=hold)
+    return await _grant_access(
+        context,
+        announcer=announcer,
+        resolver=resolver,
+        target=_AccessTarget(fga_type="warehouse", id=id, body=body, ledger=database if declaring else None),
+        hold=hold,
+    )
 
 
 @warehouse_router.post("/{id}/access/revoke", dependencies=[Depends(require_warehouse_revoke)])
@@ -624,10 +685,14 @@ async def revoke_warehouse_access(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
+    declaring: DeclaringDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]])."""
-    return await _revoke_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="warehouse", id=id, body=body))
+    return await _revoke_access(
+        context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="warehouse", id=id, body=body, ledger=database if declaring else None)
+    )
 
 
 @project_router.post("/{id}/access/grant", dependencies=[Depends(require_project_grant)])
@@ -638,6 +703,7 @@ async def grant_project_access(
     announcer: AnnouncerDep,
     resolver: ResolverDep,
     database: DatabaseDep,
+    declaring: DeclaringDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
@@ -670,7 +736,13 @@ async def grant_project_access(
     def hold(granted: GrantedTuple) -> AbstractAsyncContextManager[None]:
         return standing_while_granted(database, kind="project", object_id=id, granted=granted)
 
-    return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="project", id=id, body=body), hold=hold)
+    return await _grant_access(
+        context,
+        announcer=announcer,
+        resolver=resolver,
+        target=_AccessTarget(fga_type="project", id=id, body=body, ledger=database if declaring else None),
+        hold=hold,
+    )
 
 
 @project_router.post("/{id}/access/revoke", dependencies=[Depends(require_project_revoke)])
@@ -680,6 +752,8 @@ async def revoke_project_access(
     context: AuthzContextDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
+    declaring: DeclaringDep,
     body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
@@ -690,6 +764,7 @@ async def revoke_project_access(
         context: The request's authorization context: the OpenFGA client, the settings and the caller.
         announcer: Where the revoke is filed and announced.
         resolver: The request's name resolver.
+        database: The catalog's database, which holds the declaring identity's record of its grants.
         body: The subject and the rung.
 
     Returns:
@@ -699,15 +774,26 @@ async def revoke_project_access(
         InvalidInputError: The rung is no rung this door grants on a project.
         ServiceUnavailableError: OpenFGA did not answer.
     """
-    return await _revoke_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="project", id=id, body=body))
+    return await _revoke_access(
+        context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="project", id=id, body=body, ledger=database if declaring else None)
+    )
 
 
 @namespace_router.post("/{id}/access/revoke")
 async def revoke_namespace_access(
-    *, id: str, context: AuthzContextDep, announcer: AnnouncerDep, resolver: ResolverDep, body: AccessGrantRequest
+    *,
+    id: str,
+    context: AuthzContextDep,
+    announcer: AnnouncerDep,
+    resolver: ResolverDep,
+    database: DatabaseDep,
+    declaring: DeclaringDep,
+    body: AccessGrantRequest,
 ) -> AccessGrantResponse:
     """Revoke a base rung on the namespace from a subject — gated per rung, identically to grant."""
-    return await _revoke_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body))
+    return await _revoke_access(
+        context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body, ledger=database if declaring else None)
+    )
 
 
 @classification_router.post("/{id}/access/grant")

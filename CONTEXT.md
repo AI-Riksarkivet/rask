@@ -68,7 +68,7 @@ door, or, while the declaration names no declaring identity, when the declaratio
 is kept. A declared grant removed is revoked, and only one
 the declaration wrote. A role of a declared project is marked the same way, by a create that declares it, and then who is in it and
 its end are the declaring identity's alone: it holds only people and other declared roles, and its project is released
-only once its declared roles are. With no declaring identity named in git, every declared role goes back to its project's role doors. It is granted to at the grant doors as any role is.
+only once its declared roles are. With no declaring identity named in git, every declared role goes back to its project's role doors. It is granted to at the grant doors as any role is. The declaring identity also hands out rungs on a project, a warehouse and a namespace at their grant doors: a rung it granted where nobody held it is recorded as git's, and its revoke takes back only such a rung, so a grant made at a door stays.
 _Avoid_: locked, read-only, operator-owned
 
 **Declaring identity**:

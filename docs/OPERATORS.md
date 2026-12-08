@@ -129,6 +129,18 @@ held when the declaration asked for it is not recorded, so a grant made at a doo
 admin is revoked through the members door's own rule, which keeps a project its last administrator: that revoke is
 refused, and counted as a failure on each tick, until another admin is granted.
 
+**Grants the declaring identity makes.** The identity hands out a rung on a project, a warehouse or a namespace at the
+object's own grant door (`POST .../access/grant` and `.../access/revoke`, and a project's `PUT`/`DELETE .../members`),
+admitted on `can_declare_grants` on the estate root in place of the object's own grant rung; a table's rungs and the estate's own warehouse, with every name in it, are not its to hand out on, and it may not name itself (403 code 15). A rung it grants that the store lacked is recorded in
+`rask.declared_grants` under `source = 'identity'`, before its tuple is written; a rung somebody already held is theirs
+and is not recorded. Its revoke removes a rung it recorded and answers 200 for any other, changing nothing, so a grant
+made at a door outlives a declaration of the same shape. The catalog's own converge reads only the rows it wrote
+(`source = 'converge'`) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
+records on it with its row. A namespace that does not exist is answered 404 code 1. The last-administrator rule refuses
+the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). Where the store did not answer a
+grant's write, the record stays, and the identity's next grant of the rung writes it; a rung of that shape granted at a
+door in between is taken back by the identity's revoke.
+
 **Upgrading to a release that runs no lineage service.** The release's former ServiceAccount `<release>-sa-lineage`
 held `decider` and `governance_prober` on the estate root (`estate:rask`) from the declaration.
 The converge revokes them only where `rask.declared_grants` holds a row for them, and the account is no longer among the

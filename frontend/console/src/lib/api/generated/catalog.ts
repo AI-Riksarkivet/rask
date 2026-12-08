@@ -1492,6 +1492,9 @@ export interface paths {
          *     OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
          *     on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
          *     (:func:`project_admins.confer`), since it changes who administers the project.
+         *
+         *     The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+         *     grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
          */
         put: operations["grant_member_management_v1_projects__project_id__members_put"];
         post?: never;
@@ -1506,6 +1509,9 @@ export interface paths {
          *
          *     Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
          *     state already holds.
+         *
+         *     The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+         *     this door stays, and the last-administrator rule refuses it as it refuses anyone.
          */
         delete: operations["revoke_member_management_v1_projects__project_id__members_delete"];
         options?: never;
