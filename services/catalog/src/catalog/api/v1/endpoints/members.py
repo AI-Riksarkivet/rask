@@ -17,8 +17,9 @@ not there is a no-op, not a 404".
 """
 
 import logging
+from collections.abc import Iterable
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Path, status
 from lance_namespace import ServiceUnavailableError
@@ -63,9 +64,17 @@ def _user_string(raw: str) -> str:
     return fga_ids.grantee_object(raw)
 
 
-def _direct_grants(tuples: list[Any], obj: str) -> list[Member]:
-    """The membership rungs, filtered out of every tuple on the object (``admin_revision`` is bookkeeping)."""
-    return [Member(user=t.user, relation=t.relation) for t in tuples if t.object == obj and t.relation in GRANTABLE]
+async def _members(database: Database, tuples: Iterable[fga_writes.ClientTuple], obj: str) -> MemberList:
+    """The membership rungs, filtered out of every tuple on the object (``admin_revision`` is bookkeeping), each marked
+    by whether the declaring identity granted it."""
+    gits = await declared_grants.granted_on(database, obj)
+    return MemberList(
+        members=[
+            Member(user=t.user, relation=t.relation, managed_by="git" if (t.user, t.relation) in gits else "self")
+            for t in tuples
+            if t.object == obj and t.relation in GRANTABLE
+        ]
+    )
 
 
 def _client_or_conflict(client: OpenFgaClient | None, settings: FgaSettings) -> OpenFgaClient:
@@ -84,20 +93,38 @@ def _client_or_conflict(client: OpenFgaClient | None, settings: FgaSettings) -> 
 
 
 @management_router.get("/{project_id}/members")
-async def list_members(*, project_id: ProjectId, context: AuthzContextDep) -> MemberList:
-    """Who holds which rung directly on this tenant — gated on ``can_read_assignments``.
+async def list_members(*, project_id: ProjectId, context: AuthzContextDep, database: DatabaseDep) -> MemberList:
+    """Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
+    identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
 
     DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
     here; who is in it is the role's assignees door.
     """
     obj = fga_ids.project_object(project_id)
-    await door_gates.require_relation(context, relation="can_read_assignments", obj=obj)
+    if not await _as_declaring(context, project_id=project_id):
+        await door_gates.require_relation(context, relation="can_read_assignments", obj=obj)
     if (client := decisions.wired(context.settings, context.client)) is None:
         # Authz off (local dev): there are no tuples, and an empty list is the honest answer. Inventing
         # names here would put people in front of someone who never granted them.
         return MemberList(members=[])
     tuples = await fga_reads.read_object_tuples(client, obj)
-    return MemberList(members=_direct_grants(tuples, obj))
+    return await _members(database, tuples, obj)
+
+
+async def _as_declaring(context: AuthzContext, *, project_id: str) -> bool:
+    """Whether the caller acts on the project's rungs as the declaring identity, audited when it does.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA could not decide.
+        UnauthenticatedError: Nobody is signed in.
+    """
+    if not await grant_authority.declares_grants(context, "project", [project_id]):
+        return False
+    # The relation is held on the estate root, so that is the resource the decision names; the project rides beside it.
+    root = context.settings.fga_root_object
+    on = fga_ids.project_object(project_id)
+    audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=grant_authority.DECLARE_GRANTS, subject=caller_subject(context.token), resource=root, on=on)
+    return True
 
 
 async def _admitted(context: AuthzContext, *, relation: str, project_id: str) -> bool:
@@ -109,13 +136,9 @@ async def _admitted(context: AuthzContext, *, relation: str, project_id: str) ->
         ServiceUnavailableError: OpenFGA could not decide.
         UnauthenticatedError: Nobody is signed in.
     """
-    obj = fga_ids.project_object(project_id)
-    if await grant_authority.declares_grants(context, "project", [project_id]):
-        # The relation is held on the estate root, so that is the resource the decision names; the project rides beside it.
-        root = context.settings.fga_root_object
-        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=grant_authority.DECLARE_GRANTS, subject=caller_subject(context.token), resource=root, on=obj)
+    if await _as_declaring(context, project_id=project_id):
         return True
-    await door_gates.require_relation(context, relation=f"can_grant_{relation}", obj=obj)
+    await door_gates.require_relation(context, relation=f"can_grant_{relation}", obj=fga_ids.project_object(project_id))
     return False
 
 
@@ -165,7 +188,7 @@ async def grant_member(
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
     if any(t.object == obj and t.relation == payload.relation and t.user == user for t in existing):
         audit(AuditAction.PROJECT_MEMBER_GRANT, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
-        return MemberList(members=_direct_grants(existing, obj))
+        return await _members(database, existing, obj)
     # TELL THE PERSON, filed before the write so a door failing after it still does ([[LH-576]]). Only a grant that
     # changes the store is announced: a re-grant is a no-op there, and an announcement of an unchanged state would put a
     # row in someone's inbox for something that did not happen.
@@ -185,11 +208,11 @@ async def grant_member(
             else:
                 await fga_writes.write_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
         if not conferred:
-            return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
+            return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
         existing = await fga_reads.read_object_tuples(wired, obj)
         audit(AuditAction.PROJECT_MEMBER_GRANT, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
         await filing.send(told)
-    return MemberList(members=_direct_grants(existing, obj))
+    return await _members(database, existing, obj)
 
 
 async def _forgotten(database: Database, granted: GrantedTuple, *, declaring: bool) -> None:
@@ -244,12 +267,12 @@ async def revoke_member(
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
     granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
     if declaring and not await declared_grants.is_recorded(database, tup):
-        return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
+        return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
     if payload.relation not in ADMINISTRATIVE:
         existing = await fga_reads.read_object_tuples(wired, obj)
         if not any(t.object == obj and t.relation == payload.relation and t.user == user for t in existing):
             await _forgotten(database, granted, declaring=declaring)
-            return MemberList(members=_direct_grants(existing, obj))
+            return await _members(database, existing, obj)
     # THE SHARPER HALF. After this the subject can no longer see the project, so no visibility-gated
     # feed could ever tell them — which is precisely why the control lane runs no visibility check and
     # why being NAMED is the targeting. Unannounced, losing tenant access is discovered as a 403 in the
@@ -265,7 +288,7 @@ async def revoke_member(
         # Whether this call removed the tuple or found it gone, the record follows what the store holds.
         await _forgotten(database, granted, declaring=declaring)
         if not removed:
-            return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
+            return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
         audit(AuditAction.PROJECT_MEMBER_REVOKE, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
         await filing.send(told)
-    return MemberList(members=_direct_grants(await fga_reads.read_object_tuples(wired, obj), obj))
+    return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)

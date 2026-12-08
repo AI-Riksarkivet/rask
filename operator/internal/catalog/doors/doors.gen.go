@@ -31,6 +31,24 @@ func (e CreateProjectRequestManagedBy) Valid() bool {
 	}
 }
 
+// Defines values for MemberManagedBy.
+const (
+	MemberManagedByGit  MemberManagedBy = "git"
+	MemberManagedBySelf MemberManagedBy = "self"
+)
+
+// Valid indicates whether the value is a known member of the MemberManagedBy enum.
+func (e MemberManagedBy) Valid() bool {
+	switch e {
+	case MemberManagedByGit:
+		return true
+	case MemberManagedBySelf:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProjectResponseManagedBy.
 const (
 	ProjectResponseManagedByGit  ProjectResponseManagedBy = "git"
@@ -43,6 +61,24 @@ func (e ProjectResponseManagedBy) Valid() bool {
 	case ProjectResponseManagedByGit:
 		return true
 	case ProjectResponseManagedBySelf:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Rung.
+const (
+	RungAdmin  Rung = "admin"
+	RungMember Rung = "member"
+)
+
+// Valid indicates whether the value is a known member of the Rung enum.
+func (e Rung) Valid() bool {
+	switch e {
+	case RungAdmin:
+		return true
+	case RungMember:
 		return true
 	default:
 		return false
@@ -150,6 +186,15 @@ type CreateProjectRequest struct {
 // CreateProjectRequestManagedBy defines model for CreateProjectRequest.ManagedBy.
 type CreateProjectRequestManagedBy string
 
+// DeleteProjectResponse What the delete actually removed: the retired tenant and how many FGA tuples went with it.
+//
+// The count is reported rather than assumed — an operator retiring a tenant needs to see that the authz
+// side really happened (“0“ on an FGA-off stack is a fact, not a silent success).
+type DeleteProjectResponse struct {
+	Project       string `json:"project"`
+	TuplesRevoked int    `json:"tuples_revoked"`
+}
+
 // FtsQuery Full-text search query. Exactly one query type field must be provided. This structure follows the same pattern as AlterTransactionAction to minimize differences and compatibility issues across codegen in different languages.
 type FtsQuery struct {
 	Boolean    *BooleanQuery    `json:"boolean"`
@@ -157,6 +202,12 @@ type FtsQuery struct {
 	Match      *MatchQuery      `json:"match"`
 	MultiMatch *MultiMatchQuery `json:"multi_match"`
 	Phrase     *PhraseQuery     `json:"phrase"`
+}
+
+// GrantRequest defines model for GrantRequest.
+type GrantRequest struct {
+	Relation Rung   `json:"relation"`
+	User     string `json:"user"`
 }
 
 // JsonArrowDataType JSON representation of an Apache Arrow DataType
@@ -209,6 +260,22 @@ type MatchQueryBoost1 = int
 // MatchQuery_Boost defines model for MatchQuery.Boost.
 type MatchQuery_Boost struct {
 	union json.RawMessage
+}
+
+// Member One direct grant on this tenant.
+type Member struct {
+	ManagedBy MemberManagedBy `json:"managed_by"`
+	Relation  Rung            `json:"relation"`
+	User      string          `json:"user"`
+}
+
+// MemberManagedBy defines model for Member.ManagedBy.
+type MemberManagedBy string
+
+// MemberList defines model for MemberList.
+type MemberList struct {
+	Grantable *[]Rung  `json:"grantable,omitempty"`
+	Members   []Member `json:"members"`
 }
 
 // MultiMatchQuery MultiMatchQuery
@@ -269,6 +336,25 @@ type ProjectWarehouse struct {
 	Status WarehouseStatus `json:"status"`
 }
 
+// ProtectionResponse defines model for ProtectionResponse.
+type ProtectionResponse struct {
+	Id        string  `json:"id"`
+	Protected bool    `json:"protected"`
+	SetBy     *string `json:"set_by"`
+}
+
+// Rung defines model for Rung.
+type Rung string
+
+// SetProtectionRequest The one field the protection doors write. Setting is idempotent; clearing removes the flag.
+//
+// ONE definition for the table, namespace and warehouse doors, so the contract names one schema: a copy per
+// endpoint module makes FastAPI qualify each name with its module path
+// (“catalog__api__v1__endpoints__tables__SetProtectionRequest“), which every generated client then carries.
+type SetProtectionRequest struct {
+	Protected bool `json:"protected"`
+}
+
 // WarehouseStatus Whether a warehouse serves: “deactivated“ is offboarding's first step, after which every operation beneath it is
 // refused and nothing rewrites its data.
 type WarehouseStatus string
@@ -279,14 +365,64 @@ type CreateProjectManagementV1ProjectsPostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// DeleteProjectManagementV1ProjectsProjectIdDeleteParams defines parameters for DeleteProjectManagementV1ProjectsProjectIdDelete.
+type DeleteProjectManagementV1ProjectsProjectIdDeleteParams struct {
+	Force *bool `form:"force,omitempty" json:"force,omitempty"`
+
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+
+	// IdempotencyKey Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a drop that destroyed the table, or after a deregister, is refused 403 like any request on a missing name, since the table's grants went with it.
+	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
 // GetProjectManagementV1ProjectsProjectIdGetParams defines parameters for GetProjectManagementV1ProjectsProjectIdGet.
 type GetProjectManagementV1ProjectsProjectIdGetParams struct {
 	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams defines parameters for RevokeMemberManagementV1ProjectsProjectIdMembersDelete.
+type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ListMembersManagementV1ProjectsProjectIdMembersGetParams defines parameters for ListMembersManagementV1ProjectsProjectIdMembersGet.
+type ListMembersManagementV1ProjectsProjectIdMembersGetParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutParams defines parameters for GrantMemberManagementV1ProjectsProjectIdMembersPut.
+type GrantMemberManagementV1ProjectsProjectIdMembersPutParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams defines parameters for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost.
+type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams defines parameters for ReleaseProjectManagementV1ProjectsProjectIdReleasePost.
+type ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // CreateProjectManagementV1ProjectsPostJSONRequestBody defines body for CreateProjectManagementV1ProjectsPost for application/json ContentType.
 type CreateProjectManagementV1ProjectsPostJSONRequestBody = CreateProjectRequest
+
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody defines body for RevokeMemberManagementV1ProjectsProjectIdMembersDelete for application/json ContentType.
+type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody = GrantRequest
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody defines body for GrantMemberManagementV1ProjectsProjectIdMembersPut for application/json ContentType.
+type GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody = GrantRequest
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody defines body for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost for application/json ContentType.
+type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody = SetProtectionRequest
 
 // AsBoostQueryNegativeBoost0 returns the union data inside the BoostQuery_NegativeBoost as a BoostQueryNegativeBoost0
 func (t BoostQuery_NegativeBoost) AsBoostQueryNegativeBoost0() (BoostQueryNegativeBoost0, error) {
@@ -568,6 +704,43 @@ type ClientInterface interface {
 	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
 	CreateProjectManagementV1ProjectsPost(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
+	//
+	// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+	// and drop its row.
+	//
+	// Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
+	// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+	// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
+	// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+	// policy → delete its row → audit + event.
+	//
+	// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
+	// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
+	// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+	// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+	// door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+	//
+	// **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
+	// another took over past its lease changes nothing more and answers 409.
+	//
+	// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
+	// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+	// role of a retired tenant keeps a grant.
+	//
+	// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+	// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+	// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
+	// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
+	// destroy a tenant's storage transitively. Emptying goes one rung at a time through
+	// ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
+	//
+	// ``force=true`` overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
+	// identically with or without it, so forcing cannot delete a project the caller may not administer.
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
+	DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetProjectManagementV1ProjectsProjectIdGet Get Project
 	//
 	// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
@@ -578,6 +751,142 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
 	GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
+	//
+	// Revoke one tenant rung — gated identically to granting it.
+	//
+	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
+	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+	// exists to avoid. Named rather than discovered later.
+	//
+	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+	// state already holds.
+	//
+	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+	// else revokes here is no longer its own.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
+	//
+	// Revoke one tenant rung — gated identically to granting it.
+	//
+	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
+	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+	// exists to avoid. Named rather than discovered later.
+	//
+	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+	// state already holds.
+	//
+	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+	// else revokes here is no longer its own.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+	RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListMembersManagementV1ProjectsProjectIdMembersGet List Members
+	//
+	// Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
+	// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+	//
+	// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
+	// here; who is in it is the role's assignees door.
+	//
+	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
+	ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
+	//
+	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	//
+	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+	// in it ([[LH-557]]).
+	//
+	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
+	// (:func:`project_admins.confer`), since it changes who administers the project.
+	//
+	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+	GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
+	//
+	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	//
+	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+	// in it ([[LH-557]]).
+	//
+	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
+	// (:func:`project_admins.confer`), since it changes who administers the project.
+	//
+	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+	GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
+	//
+	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
+	//
+	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
+	//
+	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+	// its data, its grants and its deletion protection.
+	//
+	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
+	ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // CreateProjectManagementV1ProjectsPostWithBody Create Project
@@ -640,6 +949,53 @@ func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, para
 	return c.Client.Do(req)
 }
 
+// DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
+//
+// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+// and drop its row.
+//
+// Gated on “project:<id>#can_administer“ while its own doors manage it, the tenant's OWN admin bar: the rungs that
+// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
+// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+// policy → delete its row → audit + event.
+//
+// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
+// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
+// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+// door (“project_registry.get_project“), so no warehouse, role or grant is made for it meanwhile.
+//
+// **One attempt runs it at a time** (“delete_runs“): a second delete while one runs is told to retry, and an attempt
+// another took over past its lease changes nothing more and answers 409.
+//
+// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
+// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+// role of a retired tenant keeps a grant.
+//
+// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no “cascade“ parameter on this route at all.** A project cascade would
+// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
+// destroy a tenant's storage transitively. Emptying goes one rung at a time through
+// “DELETE /management/v1/warehouses/{id}“, where the purge is its own separate opt-in.
+//
+// “force=true“ overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
+// identically with or without it, so forcing cannot delete a project the caller may not administer.
+//
+// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
+func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest(c.Server, projectId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetProjectManagementV1ProjectsProjectIdGet Get Project
 //
 // One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
@@ -651,6 +1007,222 @@ func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, para
 // Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
 func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetProjectManagementV1ProjectsProjectIdGetRequest(c.Server, projectId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
+//
+// Revoke one tenant rung — gated identically to granting it.
+//
+// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
+// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+// exists to avoid. Named rather than discovered later.
+//
+// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+// state already holds.
+//
+// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+// else revokes here is no longer its own.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(c.Server, projectId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
+//
+// Revoke one tenant rung — gated identically to granting it.
+//
+// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
+// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+// exists to avoid. Named rather than discovered later.
+//
+// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+// state already holds.
+//
+// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+// else revokes here is no longer its own.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest(c.Server, projectId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListMembersManagementV1ProjectsProjectIdMembersGet List Members
+//
+// Who holds which rung directly on this tenant — gated on “can_read_assignments“, and read by the declaring
+// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+//
+// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
+// here; who is in it is the role's assignees door.
+//
+// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
+func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMembersManagementV1ProjectsProjectIdMembersGetRequest(c.Server, projectId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
+//
+// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+//
+// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+// in it ([[LH-557]]).
+//
+// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
+// (:func:`project_admins.confer`), since it changes who administers the project.
+//
+// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(c.Server, projectId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
+//
+// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+//
+// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+// in it ([[LH-557]]).
+//
+// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
+// (:func:`project_admins.confer`), since it changes who administers the project.
+//
+// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest(c.Server, projectId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
+//
+// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+//
+// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
+// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(c.Server, projectId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
+//
+// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+//
+// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
+// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest(c.Server, projectId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
+//
+// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+// its data, its grants and its deletion protection.
+//
+// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
+func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(c.Server, projectId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -728,6 +1300,94 @@ func NewCreateProjectManagementV1ProjectsPostRequestWithBody(server string, para
 	return req, nil
 }
 
+// NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest constructs an http.Request for the DeleteProjectManagementV1ProjectsProjectIdDelete method
+func NewDeleteProjectManagementV1ProjectsProjectIdDeleteRequest(server string, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Force != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "force", *params.Force, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewGetProjectManagementV1ProjectsProjectIdGetRequest constructs an http.Request for the GetProjectManagementV1ProjectsProjectIdGet method
 func NewGetProjectManagementV1ProjectsProjectIdGetRequest(server string, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams) (*http.Request, error) {
 	var err error
@@ -782,6 +1442,350 @@ func NewGetProjectManagementV1ProjectsProjectIdGetRequest(server string, project
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest calls the generic RevokeMemberManagementV1ProjectsProjectIdMembersDelete builder with application/json body
+func NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequest(server string, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(server, projectId, params, "application/json", bodyReader)
+}
+
+// NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody constructs an http.Request for the RevokeMemberManagementV1ProjectsProjectIdMembersDelete method, with any body, and a specified content type
+func NewRevokeMemberManagementV1ProjectsProjectIdMembersDeleteRequestWithBody(server string, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/members"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListMembersManagementV1ProjectsProjectIdMembersGetRequest constructs an http.Request for the ListMembersManagementV1ProjectsProjectIdMembersGet method
+func NewListMembersManagementV1ProjectsProjectIdMembersGetRequest(server string, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/members"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest calls the generic GrantMemberManagementV1ProjectsProjectIdMembersPut builder with application/json body
+func NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequest(server string, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(server, projectId, params, "application/json", bodyReader)
+}
+
+// NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody constructs an http.Request for the GrantMemberManagementV1ProjectsProjectIdMembersPut method, with any body, and a specified content type
+func NewGrantMemberManagementV1ProjectsProjectIdMembersPutRequestWithBody(server string, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/members"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest calls the generic SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost builder with application/json body
+func NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequest(server string, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(server, projectId, params, "application/json", bodyReader)
+}
+
+// NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody constructs an http.Request for the SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost method, with any body, and a specified content type
+func NewSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostRequestWithBody(server string, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/protection"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest constructs an http.Request for the ReleaseProjectManagementV1ProjectsProjectIdReleasePost method
+func NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(server string, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/release"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -873,6 +1877,45 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
 	CreateProjectManagementV1ProjectsPostWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error)
 
+	// DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
+	//
+	// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+	// and drop its row.
+	//
+	// Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
+	// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+	// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
+	// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+	// policy → delete its row → audit + event.
+	//
+	// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
+	// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
+	// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+	// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+	// door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+	//
+	// **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
+	// another took over past its lease changes nothing more and answers 409.
+	//
+	// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
+	// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+	// role of a retired tenant keeps a grant.
+	//
+	// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+	// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+	// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
+	// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
+	// destroy a tenant's storage transitively. Emptying goes one rung at a time through
+	// ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
+	//
+	// ``force=true`` overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
+	// identically with or without it, so forcing cannot delete a project the caller may not administer.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
+	DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error)
+
 	// GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
 	//
 	// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
@@ -885,6 +1928,146 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
 	GetProjectManagementV1ProjectsProjectIdGetWithResponse(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*GetProjectManagementV1ProjectsProjectIdGetResponse, error)
+
+	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
+	//
+	// Revoke one tenant rung — gated identically to granting it.
+	//
+	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
+	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+	// exists to avoid. Named rather than discovered later.
+	//
+	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+	// state already holds.
+	//
+	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+	// else revokes here is no longer its own.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error)
+
+	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
+	//
+	// Revoke one tenant rung — gated identically to granting it.
+	//
+	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
+	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+	// exists to avoid. Named rather than discovered later.
+	//
+	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+	// state already holds.
+	//
+	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+	// else revokes here is no longer its own.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+	RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error)
+
+	// ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
+	//
+	// Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
+	// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+	//
+	// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
+	// here; who is in it is the role's assignees door.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
+	ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error)
+
+	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
+	//
+	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	//
+	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+	// in it ([[LH-557]]).
+	//
+	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
+	// (:func:`project_admins.confer`), since it changes who administers the project.
+	//
+	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+	GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error)
+
+	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
+	//
+	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	//
+	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+	// in it ([[LH-557]]).
+	//
+	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
+	// (:func:`project_admins.confer`), since it changes who administers the project.
+	//
+	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+	GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error)
+
+	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
+	//
+	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error)
+
+	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
+	//
+	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
+	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+	SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error)
+
+	// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
+	//
+	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+	// its data, its grants and its deletion protection.
+	//
+	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
+	ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error)
 }
 
 // CreateProjectManagementV1ProjectsPostResponse503Headers the declared response headers of an HTTP 503 response for CreateProjectManagementV1ProjectsPost
@@ -950,6 +2133,75 @@ func (r CreateProjectManagementV1ProjectsPostResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CreateProjectManagementV1ProjectsPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteProjectManagementV1ProjectsProjectIdDelete
+type DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DeleteProjectManagementV1ProjectsProjectIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeleteProjectResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetJSON200() *DeleteProjectResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteProjectManagementV1ProjectsProjectIdDeleteResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1025,6 +2277,351 @@ func (r GetProjectManagementV1ProjectsProjectIdGetResponse) ContentType() string
 	return ""
 }
 
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers the declared response headers of an HTTP 503 response for RevokeMemberManagementV1ProjectsProjectIdMembersDelete
+type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers struct {
+	RetryAfter *int
+}
+
+type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemberList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetJSON200() *MemberList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers the declared response headers of an HTTP 503 response for ListMembersManagementV1ProjectsProjectIdMembersGet
+type ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ListMembersManagementV1ProjectsProjectIdMembersGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemberList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetJSON200() *MemberList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListMembersManagementV1ProjectsProjectIdMembersGetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers the declared response headers of an HTTP 503 response for GrantMemberManagementV1ProjectsProjectIdMembersPut
+type GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GrantMemberManagementV1ProjectsProjectIdMembersPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemberList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetJSON200() *MemberList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GrantMemberManagementV1ProjectsProjectIdMembersPutResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers the declared response headers of an HTTP 503 response for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
+type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ProtectionResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetJSON200() *ProtectionResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseProjectManagementV1ProjectsProjectIdReleasePost
+type ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ProjectResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetJSON200() *ProjectResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
 //
 // Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
@@ -1077,6 +2674,51 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithResponse(
 	return ParseCreateProjectManagementV1ProjectsPostResponse(rsp)
 }
 
+// DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
+//
+// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
+// and drop its row.
+//
+// Gated on “project:<id>#can_administer“ while its own doors manage it, the tenant's OWN admin bar: the rungs that
+// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
+// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
+// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
+// policy → delete its row → audit + event.
+//
+// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
+// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
+// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
+// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
+// door (“project_registry.get_project“), so no warehouse, role or grant is made for it meanwhile.
+//
+// **One attempt runs it at a time** (“delete_runs“): a second delete while one runs is told to retry, and an attempt
+// another took over past its lease changes nothing more and answers 409.
+//
+// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
+// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
+// role of a retired tenant keeps a grant.
+//
+// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
+// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
+// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no “cascade“ parameter on this route at all.** A project cascade would
+// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
+// destroy a tenant's storage transitively. Emptying goes one rung at a time through
+// “DELETE /management/v1/warehouses/{id}“, where the purge is its own separate opt-in.
+//
+// “force=true“ overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
+// identically with or without it, so forcing cannot delete a project the caller may not administer.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
+func (c *ClientWithResponses) DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error) {
+	rsp, err := c.DeleteProjectManagementV1ProjectsProjectIdDelete(ctx, projectId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp)
+}
+
 // GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
 //
 // One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
@@ -1094,6 +2736,194 @@ func (c *ClientWithResponses) GetProjectManagementV1ProjectsProjectIdGetWithResp
 		return nil, err
 	}
 	return ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp)
+}
+
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
+//
+// Revoke one tenant rung — gated identically to granting it.
+//
+// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
+// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+// exists to avoid. Named rather than discovered later.
+//
+// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+// state already holds.
+//
+// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+// else revokes here is no longer its own.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
+	rsp, err := c.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp)
+}
+
+// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
+//
+// Revoke one tenant rung — gated identically to granting it.
+//
+// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
+// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
+// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
+// exists to avoid. Named rather than discovered later.
+//
+// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
+// state already holds.
+//
+// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
+// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+// else revokes here is no longer its own.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/members (the `RevokeMemberManagementV1ProjectsProjectIdMembersDelete` operationId).
+func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx context.Context, projectId string, params *RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams, body RevokeMemberManagementV1ProjectsProjectIdMembersDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
+	rsp, err := c.RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx, projectId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp)
+}
+
+// ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
+//
+// Who holds which rung directly on this tenant — gated on “can_read_assignments“, and read by the declaring
+// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+//
+// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
+// here; who is in it is the role's assignees door.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
+func (c *ClientWithResponses) ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error) {
+	rsp, err := c.ListMembersManagementV1ProjectsProjectIdMembersGet(ctx, projectId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp)
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
+//
+// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+//
+// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+// in it ([[LH-557]]).
+//
+// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
+// (:func:`project_admins.confer`), since it changes who administers the project.
+//
+// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
+	rsp, err := c.GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp)
+}
+
+// GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
+//
+// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+//
+// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
+// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
+// in it ([[LH-557]]).
+//
+// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
+// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
+// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
+// (:func:`project_admins.confer`), since it changes who administers the project.
+//
+// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
+// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/members (the `GrantMemberManagementV1ProjectsProjectIdMembersPut` operationId).
+func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx context.Context, projectId string, params *GrantMemberManagementV1ProjectsProjectIdMembersPutParams, body GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody, reqEditors ...RequestEditorFn) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
+	rsp, err := c.GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx, projectId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp)
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
+//
+// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+//
+// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
+// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
+	rsp, err := c.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp)
+}
+
+// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
+//
+// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+//
+// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
+// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
+// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
+// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
+// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/protection (the `SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost` operationId).
+func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx context.Context, projectId string, params *SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams, body SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
+	rsp, err := c.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost(ctx, projectId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp)
+}
+
+// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
+//
+// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
+// its data, its grants and its deletion protection.
+//
+// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
+func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error) {
+	rsp, err := c.ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx, projectId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp)
 }
 
 // ParseCreateProjectManagementV1ProjectsPostResponse parses an HTTP response from a CreateProjectManagementV1ProjectsPostWithResponse call
@@ -1156,6 +2986,66 @@ func ParseCreateProjectManagementV1ProjectsPostResponse(rsp *http.Response) (*Cr
 	return response, nil
 }
 
+// ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse parses an HTTP response from a DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse call
+func ParseDeleteProjectManagementV1ProjectsProjectIdDeleteResponse(rsp *http.Response) (*DeleteProjectManagementV1ProjectsProjectIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteProjectManagementV1ProjectsProjectIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeleteProjectResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DeleteProjectManagementV1ProjectsProjectIdDeleteResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetProjectManagementV1ProjectsProjectIdGetResponse parses an HTTP response from a GetProjectManagementV1ProjectsProjectIdGetWithResponse call
 func ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp *http.Response) (*GetProjectManagementV1ProjectsProjectIdGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -1203,6 +3093,306 @@ func ParseGetProjectManagementV1ProjectsProjectIdGetResponse(rsp *http.Response)
 	switch {
 	case rsp.StatusCode == 503:
 		var headers GetProjectManagementV1ProjectsProjectIdGetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse parses an HTTP response from a RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse call
+func ParseRevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse(rsp *http.Response) (*RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemberList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers RevokeMemberManagementV1ProjectsProjectIdMembersDeleteResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse parses an HTTP response from a ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse call
+func ParseListMembersManagementV1ProjectsProjectIdMembersGetResponse(rsp *http.Response) (*ListMembersManagementV1ProjectsProjectIdMembersGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListMembersManagementV1ProjectsProjectIdMembersGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemberList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ListMembersManagementV1ProjectsProjectIdMembersGetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse parses an HTTP response from a GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse call
+func ParseGrantMemberManagementV1ProjectsProjectIdMembersPutResponse(rsp *http.Response) (*GrantMemberManagementV1ProjectsProjectIdMembersPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GrantMemberManagementV1ProjectsProjectIdMembersPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemberList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers GrantMemberManagementV1ProjectsProjectIdMembersPutResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse parses an HTTP response from a SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse call
+func ParseSetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse(rsp *http.Response) (*SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ProtectionResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse parses an HTTP response from a ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse call
+func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *http.Response) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ProjectResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

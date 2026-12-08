@@ -30,7 +30,15 @@ rules:
   verbs:
   - get
   - list
+  - patch
+  - update
   - watch
+- apiGroups:
+  - rask.dev
+  resources:
+  - lakehouseprojects/finalizers
+  verbs:
+  - update
 - apiGroups:
   - rask.dev
   resources:

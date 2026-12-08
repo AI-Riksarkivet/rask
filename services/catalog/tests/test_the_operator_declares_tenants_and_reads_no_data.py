@@ -518,15 +518,16 @@ def _held_by(estate: Any, person: str) -> set[tuple[str, str]]:  # noqa: ANN401 
 
 
 def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_namespace(lake: Any) -> None:  # noqa: ANN401
-    """Holding no rung on any of them, the operator hands carol a rung at each grant door and takes each back. It may
-    not name itself, neither a table's rungs nor the estate's own warehouse's are its to hand out, and a namespace nobody
-    made is answered as absent."""
+    """Holding no rung on any of them, the operator hands carol a rung at each grant door, reads the project's members
+    where it hands them out, its own grant marked as git's and the creator's as the door's, and takes each back. It may not name itself, neither a table's rungs nor the estate's own
+    warehouse's are its to hand out, and a namespace nobody made is answered as absent."""
     operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
     rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
 
     granted = [lake.client.post(f"{door}/grant", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
     granted.append(lake.client.put(MEMBERS, json=carol | {"relation": "member"}, headers=operator))
     held = _held_by(lake, "carol")
+    members = lake.client.get(MEMBERS, headers=operator)
     itself = [
         lake.client.post(f"{ON_WAREHOUSE}/grant", json={"user": f"dex~{OPERATOR}", "relation": "owner"}, headers=operator),
         lake.client.put(MEMBERS, json={"user": f"dex~{OPERATOR}", "relation": "admin"}, headers=operator),
@@ -539,6 +540,11 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
 
     assert [answer.status_code for answer in (*granted, *revoked)] == [200] * 8, [answer.text for answer in (*granted, *revoked)]
     assert held == {("decider", f"project:{PROJECT}"), ("member", f"project:{PROJECT}"), ("reader", f"warehouse:{WAREHOUSE}"), ("writer", NAMESPACE)}
+    assert members.status_code == 200, members.text
+    assert {(m["user"], m["relation"], m["managed_by"]) for m in members.json()["members"]} == {
+        (f"user:dex~{ROOT}", "admin", "self"),
+        ("user:dex~carol", "member", "git"),
+    }
     refused = [(answer.status_code, answer.json()["code"]) for answer in (*itself, on_a_table, the_estates, absent)]
     assert refused == [(403, 15)] * 4 + [(404, 1)]
     assert (_held_by(lake, "carol"), _held_by(lake, OPERATOR)) == (set(), {("operator", "estate:rask")})

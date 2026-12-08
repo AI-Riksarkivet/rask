@@ -58,6 +58,13 @@ var (
 	namespace    string
 	principal    string
 	auditFile    string
+	// memberToken is a second person's, who administers what a test grants them.
+	memberToken string
+	// kubeURL, pki, kubeToken and catalogTokenFile are what a second operator process is started with.
+	kubeURL          string
+	pki              string
+	kubeToken        string
+	catalogTokenFile string
 )
 
 func TestMain(m *testing.M) {
@@ -89,20 +96,19 @@ func run(m *testing.M) int {
 // start lays out the cluster, takes each identity's token, and starts the operator's manager as its own account,
 // presenting a token minted for the catalog's audience.
 func start(ctx context.Context) (<-chan error, error) {
-	pki := os.Getenv("LANE_PKI")
-	kubeURL := os.Getenv("LANE_KUBE_URL")
+	pki = os.Getenv("LANE_PKI")
+	kubeURL = os.Getenv("LANE_KUBE_URL")
 	catalogURL = os.Getenv("LANE_CATALOG_URL")
 	namespace = os.Getenv("LANE_OPERATOR_NAMESPACE")
 	principal = os.Getenv("LANE_OPERATOR_PRINCIPAL")
 	auditFile = os.Getenv("LANE_AUDIT_FILE")
 
-	core, err := layOut(ctx, pki, kubeURL)
+	core, err := layOut(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	kubeToken, tokenFile, err := takeTokens(ctx, core)
-	if err != nil {
+	if kubeToken, catalogTokenFile, err = takeTokens(ctx, core); err != nil {
 		return nil, err
 	}
 
@@ -119,7 +125,7 @@ func start(ctx context.Context) (<-chan error, error) {
 	go func() {
 		done <- app.Run(ctx, operatorConfig, app.Config{
 			CatalogURL:       catalogURL,
-			CatalogTokenFile: tokenFile,
+			CatalogTokenFile: catalogTokenFile,
 			Namespace:        namespace,
 			Recheck:          3 * time.Second,
 			LeaderElection:   true,
@@ -132,7 +138,7 @@ func start(ctx context.Context) (<-chan error, error) {
 
 // layOut installs the resource definitions and makes the two namespaces and the operator's ServiceAccount with the Role
 // its chart renders, as the cluster's administrator; it returns that administrator's typed client.
-func layOut(ctx context.Context, pki, kubeURL string) (*kubernetes.Clientset, error) {
+func layOut(ctx context.Context) (*kubernetes.Clientset, error) {
 	adminConfig := &rest.Config{Host: kubeURL, TLSClientConfig: rest.TLSClientConfig{
 		CAFile:   filepath.Join(pki, "ca.crt"),
 		CertFile: filepath.Join(pki, "admin.crt"),
@@ -178,9 +184,9 @@ func layOut(ctx context.Context, pki, kubeURL string) (*kubernetes.Clientset, er
 }
 
 // takeTokens mints the operator's token for the API server and, into a mode-600 file as the kubelet projects it, its
-// token for the catalog's audience, and signs the auditor in; it returns the first token and the file's path.
+// token for the catalog's audience, and signs the auditor and a member in; it returns the first token and the file's path.
 func takeTokens(ctx context.Context, core *kubernetes.Clientset) (string, string, error) {
-	kubeToken, err := mint(ctx, core, operatorAccount, nil)
+	apiToken, err := mint(ctx, core, operatorAccount, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -193,12 +199,16 @@ func takeTokens(ctx context.Context, core *kubernetes.Clientset) (string, string
 		return "", "", err
 	}
 
+	if memberToken, err = signIn(ctx, "bob@example.com"); err != nil {
+		return "", "", err
+	}
+
 	tokenFile := filepath.Join(os.TempDir(), "catalog-token")
 	if err := os.WriteFile(tokenFile, []byte(catalogToken), 0o600); err != nil {
 		return "", "", err
 	}
 
-	return kubeToken, tokenFile, nil
+	return apiToken, tokenFile, nil
 }
 
 // grantChartRole binds the operator's account, in its own namespace only, to every rule controller-gen writes
@@ -406,7 +416,7 @@ func TestADeclaredProjectIsReadableAndReady(t *testing.T) {
 		t.Fatalf("the catalog's read door answered %d for the declared project", status)
 	}
 
-	if record.Project != "lane-declared" || record.ManagedBy != "git" {
+	if record.Project != "lane-declared" || record.ManagedBy != byGit {
 		t.Errorf("the catalog holds %+v, want project lane-declared managed by git", record)
 	}
 }

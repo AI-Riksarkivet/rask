@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
 	"github.com/AI-Riksarkivet/rask/operator/internal/identity"
@@ -24,6 +25,16 @@ func (p *ProblemError) Error() string {
 	return fmt.Sprintf("the catalog answered %d %s: %s", p.Status, p.Type, p.Detail)
 }
 
+// notDeclaredByGit ends the problem type a declared create answers when the project stands and git does not declare it.
+const notDeclaredByGit = "/notdeclaredbygiterror"
+
+// NotDeclaredByGit says whether err is the create door's refusal of a project that stands and git does not declare.
+func NotDeclaredByGit(err error) bool {
+	problem, ok := errors.AsType[*ProblemError](err)
+
+	return ok && strings.HasSuffix(problem.Type, notDeclaredByGit)
+}
+
 // ErrUnexpectedAnswer is an answer the catalog's published document does not describe.
 var ErrUnexpectedAnswer = errors.New("the catalog answered outside its published document")
 
@@ -31,15 +42,19 @@ var ErrUnexpectedAnswer = errors.New("the catalog answered outside its published
 // pod's token as it stands. The same request is sent again later.
 var ErrUnavailable = errors.New("the catalog could not answer now")
 
-// NotAsDeclaredError is a project the catalog's read door answers otherwise than the resource declares it.
-type NotAsDeclaredError struct {
-	ID        string
-	Project   string
-	ManagedBy string
-}
+// ErrNotFound is a door's answer that it holds no project of the id the operator may act on: none stands, or the one
+// that stands is not git's, which every door but the declared create answers the operator as absent.
+var ErrNotFound = errors.New("no project of this id is git's")
 
-func (e *NotAsDeclaredError) Error() string {
-	return fmt.Sprintf("the catalog answers project %q as %q managed by %q, not %q managed by git", e.ID, e.Project, e.ManagedBy, e.ID)
+// AdminRung is the project rung an administrator holds.
+const AdminRung = "admin"
+
+// Admin is one direct administrator grant on a project.
+type Admin struct {
+	// User is the grant's subject as the catalog stores it (user:dex~alice), which a revoke sends back verbatim.
+	User string
+	// Git says the declaring identity granted it, so its revoke takes it back; a grant made at a door it leaves.
+	Git bool
 }
 
 // Client calls the catalog's doors.
@@ -63,42 +78,8 @@ func New(baseURL, tokenFile string, transport http.RoundTripper) (*Client, error
 	return &Client{api: api}, nil
 }
 
-// DeclareProject makes the project id exist in the catalog, marked as managed by git, and returns the catalog's record
-// of it as its read door answers. A project the read door already answers is not written again, so a reconcile of a
-// project that stands as declared sends no write; the read door answers the operator only what git declares, so one
-// that stands unmarked is sent to the create door, which refuses it.
-func (c *Client) DeclareProject(ctx context.Context, id string) (*doors.ProjectResponse, error) {
-	read, err := c.readProject(ctx, id)
-	if !errors.Is(err, errNotFound) {
-		return asDeclared(id, read, err)
-	}
-
-	managed := doors.CreateProjectRequestManagedByGit
-
-	created, err := c.api.CreateProjectManagementV1ProjectsPostWithResponse(
-		ctx,
-		&doors.CreateProjectManagementV1ProjectsPostParams{},
-		doors.CreateProjectRequest{Id: id, ManagedBy: &managed},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("declaring project %q: %w", id, err)
-	}
-
-	if created.JSON200 == nil {
-		return nil, refusal(created.HTTPResponse, created.ApplicationproblemJSON400, created.ApplicationproblemJSON503,
-			created.ApplicationproblemJSONDefault)
-	}
-
-	readBack, err := c.readProject(ctx, id)
-
-	return asDeclared(id, readBack, err)
-}
-
-// errNotFound is the read door's answer that it holds no project of the id this caller may read.
-var errNotFound = errors.New("no such project")
-
-// readProject is the read door's record of project id.
-func (c *Client) readProject(ctx context.Context, id string) (*doors.ProjectResponse, error) {
+// ReadProject is the read door's record of project id, or ErrNotFound where the operator may read none.
+func (c *Client) ReadProject(ctx context.Context, id string) (*doors.ProjectResponse, error) {
 	read, err := c.api.GetProjectManagementV1ProjectsProjectIdGetWithResponse(ctx, id,
 		&doors.GetProjectManagementV1ProjectsProjectIdGetParams{})
 	if err != nil {
@@ -109,39 +90,137 @@ func (c *Client) readProject(ctx context.Context, id string) (*doors.ProjectResp
 		return read.JSON200, nil
 	}
 
-	if read.StatusCode() == http.StatusNotFound {
-		return nil, errNotFound
-	}
-
 	return nil, refusal(read.HTTPResponse, read.ApplicationproblemJSON400, read.ApplicationproblemJSON503,
 		read.ApplicationproblemJSONDefault)
 }
 
-// asDeclared is record when it is project id managed by git, and the error saying how it differs when it is not.
-func asDeclared(id string, record *doors.ProjectResponse, err error) (*doors.ProjectResponse, error) {
-	if errors.Is(err, errNotFound) {
-		return nil, &NotAsDeclaredError{ID: id}
-	}
+// CreateProject makes project id, marked as git's. With adopt it takes over one that stands; without it, one that
+// stands is refused with the problem NotDeclaredByGit names.
+func (c *Client) CreateProject(ctx context.Context, id string, adopt bool) error {
+	managed := doors.CreateProjectRequestManagedByGit
 
+	created, err := c.api.CreateProjectManagementV1ProjectsPostWithResponse(ctx,
+		&doors.CreateProjectManagementV1ProjectsPostParams{},
+		doors.CreateProjectRequest{Id: id, ManagedBy: &managed, Adopt: &adopt})
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("declaring project %q: %w", id, err)
 	}
 
-	managedBy := ""
-	if record.ManagedBy != nil {
-		managedBy = string(*record.ManagedBy)
-	}
-
-	if record.Project != id || managedBy != string(doors.ProjectResponseManagedByGit) {
-		return nil, &NotAsDeclaredError{ID: id, Project: record.Project, ManagedBy: managedBy}
-	}
-
-	return record, nil
+	return outcome(created.JSON200 != nil, created.HTTPResponse, created.ApplicationproblemJSON400,
+		created.ApplicationproblemJSON503, created.ApplicationproblemJSONDefault)
 }
 
-// refusal is what the catalog's problem answer amounts to: a refusal of the request itself, or, for an answer that
-// says nothing about the request (a server failure, a shed request, a token it did not take), ErrUnavailable.
+// SetProtection sets or clears project id's deletion protection.
+func (c *Client) SetProtection(ctx context.Context, id string, protected bool) error {
+	set, err := c.api.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse(ctx, id,
+		&doors.SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams{},
+		doors.SetProtectionRequest{Protected: protected})
+	if err != nil {
+		return fmt.Errorf("setting the protection of project %q: %w", id, err)
+	}
+
+	return outcome(set.JSON200 != nil, set.HTTPResponse, set.ApplicationproblemJSON400,
+		set.ApplicationproblemJSON503, set.ApplicationproblemJSONDefault)
+}
+
+// Admins are project id's direct administrator grants.
+func (c *Client) Admins(ctx context.Context, id string) ([]Admin, error) {
+	listed, err := c.api.ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx, id,
+		&doors.ListMembersManagementV1ProjectsProjectIdMembersGetParams{})
+	if err != nil {
+		return nil, fmt.Errorf("reading the members of project %q: %w", id, err)
+	}
+
+	if listed.JSON200 == nil {
+		return nil, refusal(listed.HTTPResponse, listed.ApplicationproblemJSON400, listed.ApplicationproblemJSON503,
+			listed.ApplicationproblemJSONDefault)
+	}
+
+	return admins(listed.JSON200), nil
+}
+
+// GrantAdmin makes principal (dex~alice) an administrator of project id, as git's grant.
+func (c *Client) GrantAdmin(ctx context.Context, id, principal string) error {
+	granted, err := c.api.GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx, id,
+		&doors.GrantMemberManagementV1ProjectsProjectIdMembersPutParams{},
+		doors.GrantRequest{User: principal, Relation: AdminRung})
+	if err != nil {
+		return fmt.Errorf("granting %q admin on project %q: %w", principal, id, err)
+	}
+
+	return outcome(granted.JSON200 != nil, granted.HTTPResponse, granted.ApplicationproblemJSON400,
+		granted.ApplicationproblemJSON503, granted.ApplicationproblemJSONDefault)
+}
+
+// RevokeAdmin takes back the administrator grant git made to user, the subject as Admins answers it. The catalog leaves
+// a grant made at a door, and refuses one whose removal would leave the project with no administrator.
+func (c *Client) RevokeAdmin(ctx context.Context, id, user string) error {
+	revoked, err := c.api.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx, id,
+		&doors.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams{},
+		doors.GrantRequest{User: user, Relation: AdminRung})
+	if err != nil {
+		return fmt.Errorf("revoking %q admin on project %q: %w", user, id, err)
+	}
+
+	return outcome(revoked.JSON200 != nil, revoked.HTTPResponse, revoked.ApplicationproblemJSON400,
+		revoked.ApplicationproblemJSON503, revoked.ApplicationproblemJSONDefault)
+}
+
+// ReleaseProject hands project id back to its doors, clearing git's mark; its data and grants stay.
+func (c *Client) ReleaseProject(ctx context.Context, id string) error {
+	released, err := c.api.ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx, id,
+		&doors.ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams{})
+	if err != nil {
+		return fmt.Errorf("releasing project %q: %w", id, err)
+	}
+
+	return outcome(released.JSON200 != nil, released.HTTPResponse, released.ApplicationproblemJSON400,
+		released.ApplicationproblemJSON503, released.ApplicationproblemJSONDefault)
+}
+
+// DeleteProject deletes project id without force, so a protected or non-empty project is refused and stays.
+func (c *Client) DeleteProject(ctx context.Context, id string) error {
+	deleted, err := c.api.DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse(ctx, id,
+		&doors.DeleteProjectManagementV1ProjectsProjectIdDeleteParams{})
+	if err != nil {
+		return fmt.Errorf("deleting project %q: %w", id, err)
+	}
+
+	return outcome(deleted.JSON200 != nil, deleted.HTTPResponse, deleted.ApplicationproblemJSON400,
+		deleted.ApplicationproblemJSON503, deleted.ApplicationproblemJSONDefault)
+}
+
+// admins are the administrator grants of a member list.
+func admins(listed *doors.MemberList) []Admin {
+	held := make([]Admin, 0, len(listed.Members))
+	for _, m := range listed.Members {
+		if m.Relation != AdminRung {
+			continue
+		}
+
+		held = append(held, Admin{User: m.User, Git: m.ManagedBy == doors.MemberManagedByGit})
+	}
+
+	return held
+}
+
+// outcome is nil where the door answered its success, and otherwise what its refusal amounts to.
+func outcome(succeeded bool, answer *http.Response, problems ...*doors.ProblemDetails) error {
+	if succeeded {
+		return nil
+	}
+
+	return refusal(answer, problems...)
+}
+
+// refusal is what the catalog's problem answer amounts to: ErrNotFound for a 404, ErrUnavailable for an answer that
+// says nothing about the request (a server failure, a shed request, a token it did not take), and otherwise the
+// refusal of the request itself.
 func refusal(answer *http.Response, problems ...*doors.ProblemDetails) error {
+	if answer.StatusCode == http.StatusNotFound {
+		return ErrNotFound
+	}
+
 	if transient(answer.StatusCode) {
 		return fmt.Errorf("%w: %s", ErrUnavailable, answer.Status)
 	}

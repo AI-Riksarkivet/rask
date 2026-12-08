@@ -1475,7 +1475,8 @@ export interface paths {
         };
         /**
          * List Members
-         * @description Who holds which rung directly on this tenant — gated on ``can_read_assignments``.
+         * @description Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
+         *     identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
          *
          *     DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
          *     here; who is in it is the role's assignees door.
@@ -8745,6 +8746,11 @@ export interface components {
          * @description One direct grant on this tenant.
          */
         Member: {
+            /**
+             * Managed By
+             * @enum {string}
+             */
+            managed_by: "git" | "self";
             relation: components["schemas"]["Rung"];
             /** User */
             user: string;

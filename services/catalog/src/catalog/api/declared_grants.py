@@ -33,7 +33,7 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_writes
 
 
-__all__ = ["is_recorded", "recorded_first", "revoked", "taken_away"]
+__all__ = ["granted_on", "is_recorded", "recorded_first", "revoked", "taken_away"]
 
 
 def _grant(tup: fga_writes.ClientTuple) -> GrantTuple:
@@ -78,6 +78,12 @@ async def is_recorded(database: Database, tup: fga_writes.ClientTuple) -> bool:
     """Whether the declaring identity recorded ``tup`` as its own, and so may take it back."""
     async with database.reading() as session:
         return await declaration.is_recorded(session, _grant(tup), source=IDENTITY)
+
+
+async def granted_on(database: Database, obj: str) -> set[tuple[str, str]]:
+    """Each ``(user, relation)`` on ``obj`` the declaring identity recorded as its own."""
+    async with database.reading() as session:
+        return await declaration.identity_grants_on(session, obj)
 
 
 async def revoked(database: Database, granted: GrantedTuple) -> None:

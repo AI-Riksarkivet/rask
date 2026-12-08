@@ -1049,6 +1049,10 @@ class Member(BaseModel):
     #: because it is what a revoke must send back and a prettified name that cannot round-trip is a trap.
     user: str
     relation: Rung
+    #: ``git`` where the identity that reconciles git's declarations granted the rung and may take it back; ``self``
+    #: where it was granted at a door, which that identity's revoke leaves standing (ADR 0235 §8). Required, so a
+    #: constructor that forgets the mark fails rather than calling git's grant a door's.
+    managed_by: Literal["git", "self"]
 
 
 class MemberList(BaseModel):

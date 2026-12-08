@@ -9516,6 +9516,14 @@
       "Member": {
         "description": "One direct grant on this tenant.",
         "properties": {
+          "managed_by": {
+            "enum": [
+              "git",
+              "self"
+            ],
+            "title": "Managed By",
+            "type": "string"
+          },
           "relation": {
             "$ref": "#/components/schemas/Rung"
           },
@@ -9526,7 +9534,8 @@
         },
         "required": [
           "user",
-          "relation"
+          "relation",
+          "managed_by"
         ],
         "title": "Member",
         "type": "object"
@@ -20153,7 +20162,7 @@
         ]
       },
       "get": {
-        "description": "Who holds which rung directly on this tenant \u2014 gated on ``can_read_assignments``.\n\nDIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked\nhere; who is in it is the role's assignees door.",
+        "description": "Who holds which rung directly on this tenant \u2014 gated on ``can_read_assignments``, and read by the declaring\nidentity, which hands these rungs out here (ADR 0235 \u00a78) and compares them with what git declares.\n\nDIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked\nhere; who is in it is the role's assignees door.",
         "operationId": "list_members_management_v1_projects__project_id__members_get",
         "parameters": [
           {

@@ -156,8 +156,9 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config, log *slog.Log
 	if err := (&controller.LakehouseProjectReconciler{
 		Client:  mgr.GetClient(),
 		Catalog: doors,
+		Events:  mgr.GetEventRecorder("rask-operator"),
 		Recheck: cfg.Recheck,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(ctx, mgr); err != nil {
 		return err
 	}
 

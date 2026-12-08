@@ -216,6 +216,12 @@ async def is_recorded(session: AsyncSession, grant: GrantTuple, *, source: Sourc
     return found.first() is not None
 
 
+async def identity_grants_on(session: AsyncSession, obj: str) -> set[tuple[str, str]]:
+    """Each ``(user, relation)`` on ``obj`` the declaring identity granted and has not taken back."""
+    rows = await session.exec(select(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
+    return {(row.grantee, row.relation) for row in rows}
+
+
 async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> None:
     """Remove ``source``'s record of ``grant``, once its tuple is revoked; another writer's record of it stays."""
     await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)))

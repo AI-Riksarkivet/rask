@@ -53,6 +53,30 @@ spec:
           spec:
             description: LakehouseProjectSpec is what git declares of a project.
             properties:
+              admins:
+                description: |-
+                  Admins are the people who administer the project, each by the principal the catalog names them by (dex~alice).
+                  Each is granted directly; one removed from the list loses the grant git made, and a grant made at the catalog's
+                  doors stays. A change that would leave the project with no administrator is refused by the catalog.
+                items:
+                  minLength: 1
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              adopt:
+                description: |-
+                  Adopt takes a project that already stands in the catalog and git does not declare. Without it such a project is
+                  a conflict, and nothing about it changes.
+                type: boolean
+              deletionPolicy:
+                default: Retain
+                description: |-
+                  DeletionPolicy is what deleting the resource does to the project: Retain keeps it and its data and releases it to
+                  its doors; Delete asks the catalog to delete it, which a protected or non-empty project refuses.
+                enum:
+                - Retain
+                - Delete
+                type: string
               id:
                 description: |-
                   ID is the project's id in the catalog. It is fixed once the resource exists, so an edit cannot point the
@@ -63,6 +87,9 @@ spec:
                 x-kubernetes-validations:
                 - message: id is fixed after creation
                   rule: self == oldSelf
+              protected:
+                description: Protected is the project's deletion protection.
+                type: boolean
             required:
             - id
             type: object
@@ -71,8 +98,9 @@ spec:
               answered.
             properties:
               conditions:
-                description: 'Conditions are keyed by type: `Ready` says whether the
-                  catalog holds the project as declared.'
+                description: |-
+                  Conditions are keyed by type: `Ready` says whether the catalog holds the project as declared, `Conflict` why the
+                  resource changes nothing, and `Drifted` the last difference found behind the declaration and corrected.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

@@ -10,8 +10,10 @@ watched. */ -}}
 {{- $election := index . 1 -}}
 {{- $rules := list -}}
 {{- range (fromYaml ((index . 0).Files.Get "files/role.yaml")).rules -}}
-{{- $electionRule := or (has "coordination.k8s.io" .apiGroups) (has "events" .resources) -}}
-{{- if eq $electionRule $election -}}{{- $rules = append $rules . -}}{{- end -}}
+{{- /* Events go to both: the election records its own where the operator runs, and a reconcile records what it found
+on the resource, in the namespace the resource is in. */ -}}
+{{- $events := has "events" .resources -}}
+{{- if or $events (eq (has "coordination.k8s.io" .apiGroups) $election) -}}{{- $rules = append $rules . -}}{{- end -}}
 {{- end -}}
 {{- toYaml $rules -}}
 {{- end -}}

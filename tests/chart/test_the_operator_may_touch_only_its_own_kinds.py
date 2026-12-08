@@ -25,7 +25,8 @@ def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_
     assert {resource for resource, _ in everywhere} & (FORBIDDEN | {"*"}) == set()
     assert {verb for _, verb in everywhere} & {"*"} == set()
     assert sorted(roles) == ["rask-operator", "team-a", "team-b"]
-    # The election runs where the operator runs; a namespace it watches holds its kinds to read and their status to write.
+    # The election runs where the operator runs; a namespace it watches holds its kinds, their status and finalizers to
+    # write, and the events it records on them.
     assert {resource for resource, _ in granted["rask-operator"]} == {"leases", "events"}
     assert (
         granted["team-a"]
@@ -34,8 +35,13 @@ def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_
             ("lakehouseprojects", "get"),
             ("lakehouseprojects", "list"),
             ("lakehouseprojects", "watch"),
+            ("lakehouseprojects", "update"),
+            ("lakehouseprojects", "patch"),
             ("lakehouseprojects/status", "get"),
             ("lakehouseprojects/status", "update"),
             ("lakehouseprojects/status", "patch"),
+            ("lakehouseprojects/finalizers", "update"),
+            ("events", "create"),
+            ("events", "patch"),
         }
     )

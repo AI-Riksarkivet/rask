@@ -9,3 +9,9 @@ output-options:
   include-operation-ids:
     - create_project_management_v1_projects_post
     - get_project_management_v1_projects__project_id__get
+    - delete_project_management_v1_projects__project_id__delete
+    - release_project_management_v1_projects__project_id__release_post
+    - set_project_protection_management_v1_projects__project_id__protection_post
+    - list_members_management_v1_projects__project_id__members_get
+    - grant_member_management_v1_projects__project_id__members_put
+    - revoke_member_management_v1_projects__project_id__members_delete
