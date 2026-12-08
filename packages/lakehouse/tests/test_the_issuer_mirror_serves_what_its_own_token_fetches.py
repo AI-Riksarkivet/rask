@@ -32,7 +32,8 @@ _KEYS: dict[str, Any] = {"keys": [{"kty": "RSA", "kid": "k3s-1", "alg": "RS256",
 
 class _Issuer(BaseModel):
     """A stub issuer on a free port: its URL, the token file it admits, every (path, bearer) it was sent, the answer it
-    gives a path in place of its document, and the seconds it waits before answering."""
+    gives a path in place of its document, the seconds it waits before answering, and each path it answered after
+    such a wait."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -41,6 +42,7 @@ class _Issuer(BaseModel):
     seen: list[tuple[str, str]] = Field(default_factory=list)
     answers: dict[str, tuple[int, bytes]] = Field(default_factory=dict)
     stall: list[float] = Field(default_factory=lambda: [0.0])
+    stalled_answers: list[str] = Field(default_factory=list)
 
 
 @pytest.fixture
@@ -54,7 +56,9 @@ def issuer(tmp_path: Path) -> Iterator[_Issuer]:
             this = stub[0]
             bearer = self.headers.get("authorization", "")
             this.seen.append((self.path, bearer))
-            time.sleep(this.stall[0])
+            if stalled := this.stall[0]:
+                time.sleep(stalled)
+                this.stalled_answers.append(self.path)
             if bearer != f"Bearer {token.read_text().strip()}":
                 status, data = 401, json.dumps({"kind": "Status", "code": 401}).encode()
             elif self.path in this.answers:
@@ -123,17 +127,19 @@ def test_the_mirror_is_ready_while_the_issuer_answers_it_and_never_once_it_drain
 
 def test_a_probe_answers_while_the_issuer_is_slow_to(issuer: _Issuer) -> None:
     """The kubelet allows the probe a second, and the issuer may take the mirror's whole timeout: the probe answers the
-    verdict the watch last kept, and fetches nothing itself."""
+    verdict the watch last kept, and fetches nothing itself, so it has answered before the stalled issuer answers anything.
+
+    Judged by order, not by a clock: a worker of the offline suite was measured frozen for 1.78 s around this probe on
+    CI (2026-12-08, run of 42ed6b1e8), with the watch's own fetch answered at once and handled after the freeze."""
     app = create_app(IssuerMirrorSettings(issuer=issuer.url, public_url="http://rask-issuer-mirror:8080", token_file=str(issuer.token)))
 
     with TestClient(app) as probe:
         issuer.stall[0] = 2.0
-        started = time.monotonic()
         ready = probe.get("/readyz")
-        took = time.monotonic() - started
+        answered_before_the_probe = list(issuer.stalled_answers)
         issuer.stall[0] = 0.0
 
-    assert (ready.status_code, took < 1.0) == (200, True), took
+    assert (ready.status_code, answered_before_the_probe) == (200, [])
 
 
 @pytest.mark.parametrize(
