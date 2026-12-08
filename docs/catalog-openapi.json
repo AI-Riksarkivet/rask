@@ -14623,7 +14623,7 @@
         ]
       },
       "post": {
-        "description": "Write ONE raw tuple (idempotent \u2014 a duplicate write is success), echoing the tuple as stored.\n\nOnly a directly-assignable relation the compiled model defines on the object's type is accepted (a\nderived ``can_*`` action or an unknown type/relation is a 400) \u2014 the raw-tuple analog of the\nper-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace\nnamed by its name is written on its uuid object (:func:`_held_object`), the one every decision reads.",
+        "description": "Write ONE raw tuple (idempotent \u2014 a duplicate write is success), echoing the tuple as stored.\n\nOnly a directly-assignable relation the compiled model defines on the object's type is accepted (a\nderived ``can_*`` action or an unknown type/relation is a 400) \u2014 the raw-tuple analog of the\nper-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace\nnamed by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The\ndeclaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).",
         "operationId": "write_access_tuple_management_v1_access_tuples_post",
         "parameters": [
           {
@@ -20048,7 +20048,7 @@
     },
     "/management/v1/projects/{project_id}/members": {
       "delete": {
-        "description": "Revoke one tenant rung \u2014 gated identically to granting it.\n\nREFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no\nperson, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can\nadminister, grant on, or delete \u2014 recoverable only by estate intervention, which is exactly the state the API\nexists to avoid. Named rather than discovered later.\n\nRevoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that\nstate already holds.\n\nThe declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 \u00a78): a rung granted at\nthis door stays, and the last-administrator rule refuses it as it refuses anyone.",
+        "description": "Revoke one tenant rung \u2014 gated identically to granting it.\n\nREFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no\nperson, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can\nadminister, grant on, or delete \u2014 recoverable only by estate intervention, which is exactly the state the API\nexists to avoid. Named rather than discovered later.\n\nRevoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that\nstate already holds.\n\nThe declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 \u00a78): a rung granted at\nthis door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody\nelse revokes here is no longer its own.",
         "operationId": "revoke_member_management_v1_projects__project_id__members_delete",
         "parameters": [
           {

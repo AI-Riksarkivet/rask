@@ -384,7 +384,8 @@ The estate admin's offboarding door ([[LH-233]]), `DELETE /management/v1/access/
 every tuple naming a principal (read type by type), refuses 409 code 14 before revoking anything while the principal is
 the last person any project's `admin` reaches, refuses 400 code 13 the caller and every principal whose grants git declares (one holding
 a rung on the estate root other than a machine role, or a warehouse `maintenance` tuple, which only the catalog's own seed
-and its declaration converge write, and the accounts the catalog's settings name; judged on the tuples, so the catalog names no
+and its declaration converge write, the accounts the catalog's settings name, and any principal the mounted declaration
+names, the operator's account among them; judged on the tuples and the declaration, so the catalog names no
 client, XC-183), and revokes a machine role on the estate root (a relation only a user holds directly,
 `fga_model.machine_relations`) like any other grant: the declaration grants one only to the release's own accounts, and any other
 holder was granted it at a door ([[LH-563]]). It records the principal as a row of `rask.principals` in the catalog's database (ADR 0230; `INSERT ... ON CONFLICT DO NOTHING`, so a re-run or a racing second request answers the first deletion's row; `GET` on the same path reads it), answers `revoked` as the tuples it removed and

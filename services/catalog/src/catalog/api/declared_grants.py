@@ -7,9 +7,11 @@ made at a door survives a declaration of the same shape coming and going.
 
 The record is written before the tuple, as the catalog's own converge writes its record: a tuple written and never
 recorded would outlive its declaration, with nothing left to take it back. What that order leaves is a record with no
-tuple. That is left where the store did not answer the write, and where a revoke of the identity's deleted the tuple
-between a grant's write and the grant's last record. It names a rung the next reconcile writes; until then, the same
-rung granted at a door reads as git's.
+tuple. That is left where the store did not answer the write, where a revoke of the identity's deleted the tuple
+between a grant's write and the grant's last record, and where the tuple was removed by a path that is no grant door
+(the raw tuple door, a principal's offboarding). It names a rung the next reconcile writes; until then, the same rung
+granted at a door reads as git's. A revoke at a grant door by anybody else drops the record with the tuple
+(:func:`taken_away`), so a rung taken away and granted again at a door is the door's.
 
 Two of the identity's own requests may change one tuple at once (a reconcile retried while its first try still runs),
 and no lock spans the store's write. So each ends by setting the record to what the store shows: a grant records again
@@ -31,7 +33,7 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_writes
 
 
-__all__ = ["is_recorded", "recorded_first", "revoked"]
+__all__ = ["is_recorded", "recorded_first", "revoked", "taken_away"]
 
 
 def _grant(tup: fga_writes.ClientTuple) -> GrantTuple:
@@ -89,3 +91,14 @@ async def revoked(database: Database, granted: GrantedTuple) -> None:
     await _forget(database, granted.tuple)
     if await granted.held():
         await _record(database, granted.tuple)
+
+
+async def taken_away(database: Database, granted: GrantedTuple) -> None:
+    """Drop the identity's record of a tuple somebody else revoked at a grant door: the rung is no longer git's doing,
+    so one granted again at a door is not the identity's to take back. A tuple nobody recorded costs one read.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple.
+    """
+    if await is_recorded(database, granted.tuple):
+        await revoked(database, granted)

@@ -47,6 +47,7 @@ from tests.postgres_server import PostgresDatabase
 INVALID_INPUT, CONCURRENT_MODIFICATION, SERVICE_UNAVAILABLE, INTERNAL = 13, 14, 17, 18
 PRINCIPALS = "/management/v1/access/principals"
 ALICE = "dex~alice"
+OPERATOR = "kubernetes~system:serviceaccount:rask:rask-operator"
 
 
 def _ok(response: httpx.Response) -> httpx.Response:
@@ -100,10 +101,17 @@ def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_delete
         pytest.param("carol", "dex~carol", "estate-admin-through-a-role", (400, INVALID_INPUT), id="the-estate-admin-themself"),
         pytest.param("root", ALICE, "an-estate-authority", (400, INVALID_INPUT), id="a-principal-the-bootstrap-hook-grants"),
         pytest.param("root", ALICE, "named-in-the-catalogs-settings", (400, INVALID_INPUT), id="an-account-the-catalog-seeds-from-its-settings"),
+        pytest.param("root", OPERATOR, "named-in-the-declaration", (400, INVALID_INPUT), id="the-operator-the-declaration-names"),
     ],
 )
 def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_whole(  # noqa: PLR0913 - parametrized
-    estate: tuple[Any, ControlEmitterDouble], monkeypatch: pytest.MonkeyPatch, caller: str, principal: str, arrange: str, answer: tuple[int, int]
+    estate: tuple[Any, ControlEmitterDouble],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caller: str,
+    principal: str,
+    arrange: str,
+    answer: tuple[int, int],
 ) -> None:
     catalog, recorder = estate
     if arrange == "sole-admin-of-beta":
@@ -121,6 +129,13 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
     if arrange == "named-in-the-catalogs-settings":
         # As the chart names a maintenance account, which the catalog grants at each warehouse.
         monkeypatch.setenv("LANCE_FGA_MAINTAINERS", json.dumps([ALICE]))
+        get_settings.cache_clear()
+    if arrange == "named-in-the-declaration":
+        # As the chart declares the operator's account, whose role the catalog's converge writes back.
+        declared = tmp_path / "declaration.json"
+        declared.write_text(json.dumps({"estate": {"roles": [{"relation": "operator", "principal": OPERATOR}]}}), encoding="utf-8")
+        catalog.store.write((fga_ids.user_object(OPERATOR), "operator", "estate:rask"))
+        monkeypatch.setenv("LANCE_DECLARATION_FILE", str(declared))
         get_settings.cache_clear()
     before = catalog.store.tuples()
 

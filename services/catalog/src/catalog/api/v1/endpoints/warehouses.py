@@ -429,7 +429,15 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
         return (replaced, record), new
 
     async def grant(written: tuple[WarehouseRecord | None, WarehouseRecord]) -> None:
-        await _grant(context, written[1], author=author, declared=wanted.claim is not None)
+        # A caller's warehouse seeds its creator's grants, its project edge and its maintainers; one made as git's seeds
+        # the edge and the maintainers alone, and its project's admins own it through the project.
+        record = written[1]
+        if context.token is not None and wanted.claim is None:
+            await warehouse_grants.seed_warehouse(context, warehouse_id=record.id, project=record.project)
+        elif author is not None:
+            await warehouse_grants.converge_warehouse_grants(
+                context.client, context.settings, warehouse_id=record.id, project=record.project, actor=author.subject
+            )
 
     async def stands(session: AsyncSession) -> bool:
         # A deleted warehouse's row, which a refused revive's rollback put back, holds no grant.
@@ -481,16 +489,6 @@ async def _taken(session: AsyncSession, wanted: WantedWarehouse) -> NamespaceAlr
     took it committed, as each statement of the create's transaction reads what has committed."""
     taken = _taken_by(await warehouses.warehouse_row(session, wanted.id), await warehouses.bucket_holder(session, wanted.bucket), wanted)
     return taken or ConcurrentModificationError(f"warehouse {wanted.id!r} changed while it was created; retry")
-
-
-async def _grant(context: AuthzContext, record: WarehouseRecord, *, author: Author | None, declared: bool) -> None:
-    """Seed the grants of the warehouse ``record``: its creator's, its project edge and its maintainers for a caller, or the
-    edge and the maintainers alone for a warehouse made as git's (``declared``, or by the declaration), whose project's
-    admins own it through the project."""
-    if context.token is not None and not declared:
-        await warehouse_grants.seed_warehouse(context, warehouse_id=record.id, project=record.project)
-    elif author is not None:
-        await warehouse_grants.converge_warehouse_grants(context.client, context.settings, warehouse_id=record.id, project=record.project, actor=author.subject)
 
 
 @management_router.get("", response_model_exclude_none=True)

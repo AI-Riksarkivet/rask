@@ -522,8 +522,8 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     identity's grant of it records nothing and its revoke leaves it, at a warehouse's door, a namespace's and a
     project's members alike. Its records of a project and a warehouse end with them: a rung granted at a door on one
     made again under the id is not the identity's to take back, and neither is a rung somebody took away and granted
-    again at the door. Each writer keeps its own record of one tuple: a record of the identity's whose rung was taken
-    away at a door does not stand in for the tick's record of that rung, which the tick writes and later takes back."""
+    again at the door, on the members door and a namespace's. Each writer keeps its own record of one tuple: a record
+    of the identity's whose rung was removed at the raw tuple door does not stand in for the tick's record of that rung, which the tick writes and later takes back."""
     acme = {
         "projects": [_project("acme")],
         "warehouses": [_warehouse("acme", "acme")],
@@ -560,15 +560,19 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     regranted = [
         estate.client.put(members, json=dave, headers=operator),
         estate.client.request("DELETE", members, json=dave, headers=alice),
-        estate.client.request("DELETE", members, json=dave, headers=operator),
         estate.client.put(members, json=dave, headers=alice),
         estate.client.request("DELETE", members, json=dave, headers=operator),
+        estate.client.post(f"{doors['namespace/acme$sales']}/grant", json=writer, headers=operator),
+        estate.client.post(f"{doors['namespace/acme$sales']}/revoke", json=writer, headers=alice),
+        estate.client.post(f"{doors['namespace/acme$sales']}/grant", json=writer, headers=alice),
+        estate.client.post(f"{doors['namespace/acme$sales']}/revoke", json=writer, headers=operator),
     ]
 
     after_the_revokes = _pipeline_holds(estate)
+    raw = {"user": fga_ids.user_object(PIPELINE), "relation": "writer", "object": "warehouse:acme"}
     regranted += [
         estate.client.post(f"{doors['warehouse/acme']}/grant", json=writer, headers=operator),
-        estate.client.post(f"{doors['warehouse/acme']}/revoke", json=writer, headers=alice),
+        estate.client.request("DELETE", "/management/v1/access/tuples", json=raw, headers=alice),
     ]
     estate.declare(**acme, grants=[_grant("warehouse:acme", "writer")])
     written = estate.tick()
@@ -583,7 +587,8 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     ]
     assert (ticked.grants_revoked, ticked.failed) == (0, [])
     assert after_the_tick == kept | {("writer", "warehouse:acme"), ("writer", sales)}
-    assert (after_the_revokes, _pipeline_holds(estate)) == (kept, kept)
+    regranted_at_a_door = kept | {("writer", sales)}
+    assert (after_the_revokes, _pipeline_holds(estate)) == (regranted_at_a_door, regranted_at_a_door)
     assert (written.grants_written, taken_back.grants_revoked, taken_back.failed) == (1, 1, [])
     members_of_acme = {user for user, relation, obj in estate.store.tuples() if (relation, obj) == ("member", "project:acme")}
     assert members_of_acme == {fga_ids.user_object(f"{IDP}~{person}") for person in ("bob", "dave")}

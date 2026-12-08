@@ -437,10 +437,10 @@ async def assign_role(
 
     Raises:
         TableNotFoundError: The role is absent, or its caller may not manage its assignees.
-        PermissionDeniedError: Git declares the role, and its caller is not the declaring identity.
+        PermissionDeniedError: Git declares the role and its caller is not the declaring identity, or the assignment would
+            raise the caller's own access.
         InvalidInputError: The assignee is the role itself, neither a principal nor a role, no standing role of the project,
             or a role git does not declare where it declares this one.
-        PermissionDeniedError: The assignment would raise the caller's own access.
         ConcurrentModificationError: Who administers the project changed under both of the assignment's reads.
     """
     wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")

@@ -25,6 +25,7 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     InvalidInputError,
     NamespaceNotFoundError,
+    PermissionDeniedError,
     ServiceUnavailableError,
     TableNotFoundError,
 )
@@ -59,7 +60,7 @@ from catalog.schemas import (
     PrincipalRecord,
     TupleCondition,
 )
-from catalog.services import object_names, principals, subject_tuples
+from catalog.services import declaration, object_names, principals, subject_tuples
 from catalog.services.announcement_intents import Announcement, ControlMessage, PrincipalRecorded
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
@@ -67,6 +68,7 @@ from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.principal import is_principal
+from lakehouse.governed.settings import FgaSettings
 
 
 log = logging.getLogger(__name__)
@@ -452,15 +454,35 @@ async def _change_tuple(
     return _as_access_tuple(tup)
 
 
+#: The estate role git alone names: the declaring identity's, which passes the lock on what git declares (ADR 0235).
+_NAMED_BY_GIT: Final = "operator"
+
+
+def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings) -> None:
+    """Refuse a write of the declaring identity's role: its holder passes the lock on everything git declares, so the
+    estate's declaration names it and the catalog's converge writes it, and a holder made here would be one git never
+    named and no reconcile takes back.
+
+    Raises:
+        PermissionDeniedError: The tuple names that role on the estate root.
+    """
+    if (body.relation, body.object) == (_NAMED_BY_GIT, settings.fga_root_object):
+        raise PermissionDeniedError(f"{_NAMED_BY_GIT!r} on {settings.fga_root_object} is named by the estate's declaration in git, not written at a door")
+
+
 @management_router.post("/tuples")
-async def write_access_tuple(*, client: EstateFgaClient, announcer: AnnouncerDep, resolver: ResolverDep, token: CurrentToken, body: AccessTuple) -> AccessTuple:
+async def write_access_tuple(
+    *, client: EstateFgaClient, announcer: AnnouncerDep, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessTuple
+) -> AccessTuple:
     """Write ONE raw tuple (idempotent — a duplicate write is success), echoing the tuple as stored.
 
     Only a directly-assignable relation the compiled model defines on the object's type is accepted (a
     derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
     per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
-    named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads.
+    named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
+    declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).
     """
+    _refuse_the_role_git_names(body, settings)
     held = body.model_copy(update={"object": await _held_object(resolver, body.object)})
     return await _change_tuple(client, announcer, token, body=held, change=_WRITE, store=fga_writes.write_tuples)  # noqa: TID251
 
@@ -721,7 +743,21 @@ def _principal_key(principal: str) -> str:
 PrincipalPath = Annotated[str, Path(description="the principal, '<idp-id>~<subject>' (e.g. 'dex~alice')")]
 
 
-def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTuple], settings: Settings) -> None:
+async def _declared_naming(user: str, settings: Settings) -> list[str]:
+    """The grants the mounted declaration names ``user`` in, each as ``<relation> on <object>``: the catalog's converge
+    writes them back on its next tick. A declaration the catalog cannot read names nobody, since the converge then
+    writes nothing from it either."""
+    if not settings.declaration_file:
+        return []
+    try:
+        declared = await run_in_threadpool(declaration.load, settings.declaration_file)
+    except declaration.DeclarationUnreadableError:
+        return []
+    tuples = declared.tuples(root=settings.fga_root_object, estate_warehouse=settings.fga_default_warehouse_object)
+    return sorted(f"{t.relation} on {t.object}" for t in tuples if t.user == user)
+
+
+def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTuple], settings: Settings, *, in_git: list[str]) -> None:
     """Refuse (400, code 13) a principal the next upgrade or boot would grant again, naming where it is declared.
 
     The catalog's declaration grants a person's rung on the estate root (``auth.bootstrapAdmin``) and the release's
@@ -729,8 +765,11 @@ def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTup
     seed and that declaration write a warehouse ``maintenance`` tuple; the catalog grants the accounts its settings name
     at boot. A machine role on the estate root
     naming anyone else was made at a door ([[LH-563]]), so it is revoked like any grant. Judging the tuples rather than a
-    list the chart renders keeps the catalog naming no client.
+    list the chart renders keeps the catalog naming no client. A principal the mounted declaration names (``in_git``,
+    the declaring identity's ``operator`` among them) is refused for the same reason: the converge writes it back.
     """
+    if in_git:
+        raise InvalidInputError(f"{key} is named by the estate's declaration in git ({', '.join(in_git)}): remove it from the values that declare it")
     if key in settings.fga_maintainers:
         raise InvalidInputError(f"{key} is an account the catalog grants from its settings at boot: remove it from the values that name it")
     machine = fga_model.machine_relations(settings.fga_root_object.partition(":")[0])
@@ -765,7 +804,7 @@ async def delete_principal(
         raise InvalidInputError("an estate admin cannot offboard themselves: the rung this door asks would go with them")
     user = fga_ids.user_object(key)
     naming = await subject_tuples.tuples_naming(client, user)
-    _refuse_a_principal_git_declares(key, naming, settings)
+    _refuse_a_principal_git_declares(key, naming, settings, in_git=await _declared_naming(user, settings))
     await subject_tuples.refuse_stranding(client, user, naming, who=key)
     deleted = CatalogControlEvent(
         action="principal_deleted",

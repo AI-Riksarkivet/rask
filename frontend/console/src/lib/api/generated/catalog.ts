@@ -258,7 +258,8 @@ export interface paths {
          *     Only a directly-assignable relation the compiled model defines on the object's type is accepted (a
          *     derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
          *     per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
-         *     named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads.
+         *     named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
+         *     declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).
          */
         post: operations["write_access_tuple_management_v1_access_tuples_post"];
         /**
@@ -1511,7 +1512,8 @@ export interface paths {
          *     state already holds.
          *
          *     The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-         *     this door stays, and the last-administrator rule refuses it as it refuses anyone.
+         *     this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
+         *     else revokes here is no longer its own.
          */
         delete: operations["revoke_member_management_v1_projects__project_id__members_delete"];
         options?: never;

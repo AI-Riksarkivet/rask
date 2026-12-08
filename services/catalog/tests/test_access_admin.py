@@ -126,7 +126,7 @@ def _refused_by_an_outage(monkeypatch: pytest.MonkeyPatch, body: AccessTuple) ->
 
     monkeypatch.setattr(ep.fga_writes, "write_tuples", _down)
     asyncio.run(
-        partial(ep.write_access_tuple, resolver=_RESOLVER)(
+        partial(ep.write_access_tuple, resolver=_RESOLVER, settings=_settings())(
             client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=NamedAccessTuple.model_validate(body.model_dump())
         )
     )
@@ -178,7 +178,9 @@ def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, o
 
     _on(
         openfga_store,
-        lambda client: partial(ep.write_access_tuple, resolver=_RESOLVER)(client=client, announcer=unfiled(emitter), token=person("root_admin"), body=body),
+        lambda client: partial(ep.write_access_tuple, resolver=_RESOLVER, settings=_settings())(
+            client=client, announcer=unfiled(emitter), token=person("root_admin"), body=body
+        ),
     )
 
     assert openfga_store.tuples() == {("user:dex~alice", "reader", TABLE)}
@@ -195,7 +197,11 @@ def test_write_rejects_a_derived_can_relation(rec: _AuditRecorder) -> None:
     # error class the idempotent-duplicate handling swallows, so it must never leave this process.
     body = AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE)
     with pytest.raises(InvalidInputError, match="can_read_data"):
-        asyncio.run(ep.write_access_tuple(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body))
+        asyncio.run(
+            ep.write_access_tuple(
+                resolver=_RESOLVER, settings=_settings(), client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body
+            )
+        )
 
 
 def test_write_rejects_unknown_type_and_bare_object(rec: _AuditRecorder) -> None:
@@ -204,6 +210,7 @@ def test_write_rejects_unknown_type_and_bare_object(rec: _AuditRecorder) -> None
             asyncio.run(
                 ep.write_access_tuple(
                     resolver=_RESOLVER,
+                    settings=_settings(),
                     client=_fga_client(),
                     announcer=unfiled(NoopControlEmitter()),
                     token=None,
@@ -589,7 +596,9 @@ def test_a_time_boxed_grant_is_honoured_until_its_window_ends(rec: _AuditRecorde
     )
 
     async def granted_then_checked(client: Any) -> Any:  # noqa: ANN401 — the OpenFGA client and the door's answer
-        await ep.write_access_tuple(resolver=_RESOLVER, client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=grant)
+        await ep.write_access_tuple(
+            resolver=_RESOLVER, settings=_settings(), client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=grant
+        )
         check = AccessCheckBody(user="dex~alice", relation="writer", object=NAMESPACE)
         return await _door(ep.check_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=check)
 
@@ -606,7 +615,11 @@ def test_ownership_and_grant_authority_take_no_time_boxed_grant(rec: _AuditRecor
     )
 
     with pytest.raises(InvalidInputError, match="non_expired_grant"):
-        asyncio.run(ep.write_access_tuple(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=grant))
+        asyncio.run(
+            ep.write_access_tuple(
+                resolver=_RESOLVER, settings=_settings(), client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=grant
+            )
+        )
 
 
 def test_an_unknown_condition_is_a_clean_400(rec: _AuditRecorder) -> None:
@@ -614,6 +627,7 @@ def test_an_unknown_condition_is_a_clean_400(rec: _AuditRecorder) -> None:
         asyncio.run(
             ep.write_access_tuple(
                 resolver=_RESOLVER,
+                settings=_settings(),
                 client=_fga_client(),
                 announcer=unfiled(NoopControlEmitter()),
                 token=None,
@@ -629,6 +643,7 @@ def test_a_condition_missing_a_parameter_is_a_clean_400(rec: _AuditRecorder) -> 
         asyncio.run(
             ep.write_access_tuple(
                 resolver=_RESOLVER,
+                settings=_settings(),
                 client=_fga_client(),
                 announcer=unfiled(NoopControlEmitter()),
                 token=None,
@@ -668,7 +683,12 @@ def test_a_caller_supplied_clock_is_refused_on_a_write(rec: _AuditRecorder, monk
     with pytest.raises(InvalidInputError, match="cannot carry current_time on the tuple"):
         asyncio.run(
             ep.write_access_tuple(
-                resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=_clock_pinned_grant()
+                resolver=_RESOLVER,
+                settings=_settings(),
+                client=_fga_client(),
+                announcer=unfiled(NoopControlEmitter()),
+                token=person("root_admin"),
+                body=_clock_pinned_grant(),
             )
         )
     assert written == []

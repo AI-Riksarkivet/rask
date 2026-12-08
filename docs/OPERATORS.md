@@ -137,9 +137,15 @@ and is not recorded. Its revoke removes a rung it recorded and answers 200 for a
 made at a door outlives a declaration of the same shape. The catalog's own converge reads only the rows it wrote
 (`source = 'converge'`) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
 records on it with its row. A namespace that does not exist is answered 404 code 1. The last-administrator rule refuses
-the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). Where the store did not answer a
-grant's write, the record stays, and the identity's next grant of the rung writes it; a rung of that shape granted at a
-door in between is taken back by the identity's revoke.
+the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). A rung the identity recorded that
+anyone else revokes at a grant door loses its record with its tuple, so the same rung granted again at a door is the
+door's and the identity's revoke leaves it. Where the store did not answer a grant's write, or the tuple was removed by
+the raw tuple door or an offboarding, the record stays, and the identity's next grant of the rung writes it; a rung of
+that shape granted at a door in between is taken back by the identity's revoke.
+
+The role itself is git's alone: the raw tuple door refuses a write of `operator` on the estate root (403 code 15), so
+no estate admin can make a declaring identity git does not name, and the offboarding door refuses an account the
+mounted declaration names (400 code 13), whose role the converge would write back.
 
 **Upgrading to a release that runs no lineage service.** The release's former ServiceAccount `<release>-sa-lineage`
 held `decider` and `governance_prober` on the estate root (`estate:rask`) from the declaration.

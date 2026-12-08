@@ -102,11 +102,14 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
 
 
 def test_a_project_git_declares_refuses_every_caller_but_the_operator(estate: Any) -> None:  # noqa: ANN401
-    """alice administers the estate and the project, and is refused its protection, its delete and its release; the
-    operator's delete retires it, and takes no force."""
+    """alice administers the estate and the project, and is refused its protection, its delete and its release, and the
+    operator's role itself at the raw tuple door, which would let her past each; the operator's delete retires it, and
+    takes no force."""
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
 
+    herself = {"user": f"user:dex~{ROOT}", "relation": "operator", "object": "estate:rask"}
+    promoted = estate.client.post("/management/v1/access/tuples", json=herself, headers=estate.bearer(ROOT))
     protection = estate.client.post(f"/management/v1/projects/{PROJECT}/protection", json={"protected": True}, headers=estate.bearer(ROOT))
     delete = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ROOT))
     release = estate.client.post(f"/management/v1/projects/{PROJECT}/release", json={}, headers=estate.bearer(ROOT))
@@ -114,6 +117,7 @@ def test_a_project_git_declares_refuses_every_caller_but_the_operator(estate: An
     forced = estate.client.delete(f"/management/v1/projects/{PROJECT}", params={"force": "true"}, headers=estate.bearer(OPERATOR))
     retired = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(OPERATOR))
 
+    assert (promoted.status_code, promoted.json()["code"]) == (403, 15), promoted.text
     assert [_refusal(answer) for answer in (protection, delete, release)] == [GIT_OWNS_IT] * 3
     assert (stands["protected"], stands["managed_by"]) == (False, "git")
     assert (forced.status_code, forced.json()["code"]) == (400, 13)
