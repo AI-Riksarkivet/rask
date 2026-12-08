@@ -526,7 +526,8 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
 @management_router.post("/{project_id}/release", response_model_exclude_none=True)
 async def release_project(record: Annotated[ProjectRecord, Depends(administered_project)], context: AuthzContextDep, database: DatabaseDep) -> ProjectResponse:
     """Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-    its data, its grants and its deletion protection.
+    its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
+    then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
 
     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
     naming the project and keeps it. A project its own doors already manage is answered as it stands.
@@ -554,6 +555,7 @@ async def release_project(record: Annotated[ProjectRecord, Depends(administered_
                     f"project {record.id!r} holds roles git declares, which belong to a project git declares; release or end them first",
                     holds=[roles.role_object(role.id) for role in held],
                 )
+            await declaration.forget_grants_on(session, fga_ids.project_object(record.id))
         if released is None:
             raise TableNotFoundError(f"project not found: {record.id}")
         log.info("project_released", extra={"project": record.id, "by": caller_subject(context.token)})

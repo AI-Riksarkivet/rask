@@ -84,7 +84,8 @@ def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estat
 
 def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_release(estate: Any, catalog_database: Any) -> None:  # noqa: ANN401
     """A project that stands is not the operator's to change by a create: a plain create is refused, a declared one
-    answers that git does not declare it, and each leaves it as it stood and files nothing to announce."""
+    answers that git does not declare it, and each leaves it as it stood and files nothing to announce. Its release
+    keeps the admin the operator granted while git held it, and hands that grant to the doors with the project."""
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     stood = _project(estate, ROOT)
 
@@ -94,7 +95,10 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
     filed = filed_doors(catalog_database.url, f"project:{PROJECT}")
     after_creates = _project(estate, ROOT)
     adopted = estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
+    members_door = f"/management/v1/projects/{PROJECT}/members"
+    granted = estate.client.put(members_door, json={"user": "dex~bob", "relation": "admin"}, headers=estate.bearer(OPERATOR))
     released = estate.ok(f"/management/v1/projects/{PROJECT}/release", OPERATOR, json={})
+    members = estate.client.get(members_door, headers=estate.bearer(ROOT))
 
     assert (plain.status_code, plain.json()["code"]) == (403, 15)
     assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
@@ -103,7 +107,10 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
     as_made = {"project": PROJECT, "warehouses": [], "admins": [f"dex~{ROOT}"], "protected": False, "managed_by": "self"}
     assert after_creates == stood == as_made | {"protected_by": None}
     assert adopted == as_made | {"managed_by": "git"}
-    assert released == as_made
+    assert granted.status_code == 200, granted.text
+    assert released == as_made | {"admins": [f"dex~{ROOT}", "dex~bob"]}
+    assert members.status_code == 200, members.text
+    assert {(m["user"], m["managed_by"]) for m in members.json()["members"]} == {(f"user:dex~{ROOT}", "self"), ("user:dex~bob", "self")}
 
 
 def test_a_project_git_declares_refuses_every_caller_but_the_operator(estate: Any) -> None:  # noqa: ANN401

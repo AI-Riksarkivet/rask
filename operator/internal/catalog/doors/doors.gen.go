@@ -880,7 +880,8 @@ type ClientInterface interface {
 	// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
 	//
 	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-	// its data, its grants and its deletion protection.
+	// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
+	// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
 	//
 	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
@@ -1215,7 +1216,8 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 // ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
 //
 // Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-// its data, its grants and its deletion protection.
+// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
+// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
 //
 // The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 // naming the project and keeps it. A project its own doors already manage is answered as it stands.
@@ -2059,7 +2061,8 @@ type ClientWithResponsesInterface interface {
 	// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
 	//
 	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-	// its data, its grants and its deletion protection.
+	// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
+	// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
 	//
 	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
@@ -2910,7 +2913,8 @@ func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdP
 // ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
 //
 // Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-// its data, its grants and its deletion protection.
+// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
+// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
 //
 // The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 // naming the project and keeps it. A project its own doors already manage is answered as it stands.
