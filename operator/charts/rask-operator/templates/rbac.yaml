@@ -1,0 +1,44 @@
+# The operator's whole Kubernetes authority: reading its own kinds and writing their status where it watches; its
+# leader-election lease and the events the election records where it runs. No Secret, Deployment, Service, Job or
+# ConfigMap, and no ClusterRole.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.serviceAccount.name }}
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rask-operator-election
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+rules: {{- include "rask-operator.rules" (list . true) | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rask-operator-election
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: rask-operator-election }
+subjects:
+  - { kind: ServiceAccount, name: {{ .Values.serviceAccount.name }}, namespace: {{ .Release.Namespace }} }
+{{- range (include "rask-operator.watched" . | fromJsonArray) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rask-operator
+  namespace: {{ . }}
+  labels: {{- include "rask-operator.labels" $ | nindent 4 }}
+rules: {{- include "rask-operator.rules" (list $ false) | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rask-operator
+  namespace: {{ . }}
+  labels: {{- include "rask-operator.labels" $ | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: rask-operator }
+subjects:
+  - { kind: ServiceAccount, name: {{ $.Values.serviceAccount.name }}, namespace: {{ $.Release.Namespace }} }
+{{- end }}

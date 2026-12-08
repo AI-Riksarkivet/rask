@@ -259,21 +259,24 @@ def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_
 @pytest.mark.parametrize(
     ("door", "recorded"),
     [
-        pytest.param("create", (AuditAction.ACCESS_GRANT, "project_created"), id="a-projects-create"),
-        pytest.param("delete", (AuditAction.ACCESS_REVOKE, "project_deleted"), id="a-projects-delete"),
+        pytest.param("create", {"audit.action": AuditAction.ACCESS_GRANT, "audit.reason": "project_created"}, id="a-projects-create"),
+        pytest.param("declare", {"audit.action": AuditAction.PROJECT_CREATE, "audit.resource": "project:acme"}, id="a-declared-projects-create"),
+        pytest.param("delete", {"audit.action": AuditAction.ACCESS_REVOKE, "audit.reason": "project_deleted"}, id="a-projects-delete"),
     ],
 )
 def test_a_projects_door_names_its_caller_as_every_other_door_does(
     governed_catalog: Any,  # noqa: ANN401 — the catalog conftest's GovernedCatalog
     caplog: pytest.LogCaptureFixture,
     door: str,
-    recorded: tuple[AuditAction, str],
+    recorded: dict[str, str],
 ) -> None:
     """A query of the trail by subject finds everything one caller did only while every door names that caller in one
     spelling: a project's create and delete, which grant and revoke on the tenant, name their caller as the namespace
-    create does, and no record either door leaves names anyone else."""
+    create does, and no record either door leaves names anyone else. A create that declares the project as git's seeds
+    no admin, so the project it made is a record of its own, naming the project, under the identity that declared it."""
     catalog = governed_catalog
     catalog.store.write((catalog.person("alice"), "admin", "estate:rask"))
+    catalog.store.write((catalog.person("alice"), "operator", "estate:rask"))
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     caplog.clear()
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
@@ -284,14 +287,15 @@ def test_a_projects_door_names_its_caller_as_every_other_door_does(
     caplog.clear()
 
     answer = (
-        catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("alice"))
-        if door == "create"
-        else catalog.client.delete("/management/v1/projects/acme", headers=catalog.bearer("alice"))
+        catalog.client.delete("/management/v1/projects/acme", headers=catalog.bearer("alice"))
+        if door == "delete"
+        else catalog.client.post(
+            "/management/v1/projects", json={"id": "acme", **({"managed_by": "git"} if door == "declare" else {})}, headers=catalog.bearer("alice")
+        )
     )
 
     assert answer.status_code == 200, answer.text
-    action, reason = recorded
-    assert [r["audit.subject"] for r in _trail(caplog) if (r["audit.action"], r.get("audit.reason")) == (action, reason)] == [*conforming]
+    assert [r["audit.subject"] for r in _trail(caplog) if recorded.items() <= r.items()] == [*conforming]
     assert {r["audit.subject"] for r in _trail(caplog)} == conforming
 
 

@@ -41,7 +41,7 @@ from catalog.services import declaration, project_admins, roles, warehouses
 from catalog.services import projects as project_registry
 from catalog.services.declaration import Declaration, DeclaredProject, DeclaredWarehouse, GrantTuple
 from catalog.services.owed_control import CatalogControl
-from catalog.services.registries import GIT, ProtectionChange
+from catalog.services.registries import GIT, Claim, ProtectionChange
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.process.request_commits import commits_within
@@ -125,7 +125,15 @@ class _Converger:
         changed = False
         if record is None:
             record = await project_doors.establish_project(
-                self._settings, self._client, self._announcer, database=self._database, project_id=declared.id, admin=None, author=DECLARATION
+                self._settings,
+                self._client,
+                self._announcer,
+                database=self._database,
+                project_id=declared.id,
+                admin=None,
+                author=DECLARATION,
+                # Born git's in the write that makes it, as the converge takes over one that stands below.
+                claim=Claim.ADOPT,
             )
             changed = True
         if record.protected != declared.protected:

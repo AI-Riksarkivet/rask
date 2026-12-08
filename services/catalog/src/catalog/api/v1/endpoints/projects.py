@@ -262,15 +262,19 @@ async def establish_project(  # noqa: PLR0913 — the project, who makes it, who
     filed = announcer.announcing(door="create_project", target=obj, announcements=[created, *([admin_granted] if admin_granted is not None else [])])
     async with filed as filing:
 
-        async def owe(session: AsyncSession, granted: bool) -> list[OwedEvent | None]:
-            # Owed with the project's row and its admin's grant, so neither is announced unless both commit.
-            told = [created, *([admin_granted] if granted and admin_granted is not None else [])]
+        async def owe(session: AsyncSession, new: bool, granted: bool) -> list[OwedEvent | None]:
+            # Owed with the project's row and its admin's grant, so neither is announced unless both commit; a project
+            # that already stood was announced when it was made, and its filing is dropped unsent.
+            told = [*([created] if new else []), *([admin_granted] if granted and admin_granted is not None else [])]
             return [await filing.owe(session, announcement) for announcement in told]
 
         made = _Made(project_id=project_id, admin=admin, writer=writer, claim=claim)
         record, new, granted, owed = await _write_project(settings, client, database=database, made=made, owe=owe)
         log.info("project_created", extra={"project": project_id, "existing": not new})
         await filing.sent(*owed)
+        # Recorded apart from the admin's grant: a project git declares seeds none, and the trail still names who made it.
+        if new:
+            audit(AuditAction.PROJECT_CREATE, AuditOutcome.SUCCESS, subject=writer, resource=obj, reason="declared" if claim is not None else "door")
         if granted and admin is not None and admin_granted is not None:
             audit(
                 AuditAction.ACCESS_GRANT,
@@ -301,11 +305,12 @@ async def _write_project(
     *,
     database: Database,
     made: _Made,
-    owe: Callable[[AsyncSession, bool], Awaitable[list[OwedEvent | None]]],
+    owe: Callable[[AsyncSession, bool, bool], Awaitable[list[OwedEvent | None]]],
 ) -> tuple[ProjectRecord, bool, bool, list[OwedEvent | None]]:
     """Write the project's row and its admin's grant, and owe what announces them, in one transaction; the project,
-    whether it is new, whether the grant was written, and the events owed. A new project's grant is taken back when its
-    create fails, as :func:`catalog.services.granted_creates.create_with_grants` orders it.
+    whether it is new, whether the grant was written, and the events owed, which ``owe`` is told the first two of. A new
+    project's grant is taken back when its create fails, as :func:`catalog.services.granted_creates.create_with_grants`
+    orders it.
 
     Raises:
         ConcurrentModificationError: The project is being deleted, or another write held its row past the wait.
@@ -314,8 +319,12 @@ async def _write_project(
     project_id, writer = made.project_id, made.writer
     obj = fga_ids.project_object(project_id)
 
+    made_new = False
+
     async def write(session: AsyncSession) -> tuple[ProjectRecord, bool]:
-        return await project_registry.establish(session, project_id, created_by=writer, claim=made.claim)
+        nonlocal made_new
+        record, made_new = await project_registry.establish(session, project_id, created_by=writer, claim=made.claim)
+        return record, made_new
 
     async def grant(_record: ProjectRecord) -> bool:
         return await object_grants.seed_project_admin(client, settings, writer, project=project_id, admin=made.admin)
@@ -327,7 +336,7 @@ async def _write_project(
         await object_grants.take_back_created(settings, client, obj=obj, actor=writer or ANONYMOUS)
 
     async def owing(session: AsyncSession, _record: ProjectRecord, granted: bool) -> list[OwedEvent | None]:
-        return await owe(session, granted)
+        return await owe(session, made_new, granted)
 
     return await granted_creates.create_with_grants(database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back, owe=owing)
 

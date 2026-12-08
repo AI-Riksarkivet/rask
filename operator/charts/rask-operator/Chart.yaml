@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rask-operator
+description: The rask operator (ADR 0235), which makes the lakehouse catalog hold the projects a cluster declares, through the catalog's doors as its own ServiceAccount. Its resource definitions are the rask-operator-crds chart.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

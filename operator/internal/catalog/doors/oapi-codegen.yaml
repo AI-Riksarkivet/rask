@@ -1,0 +1,11 @@
+# The catalog's client, generated from the document the catalog publishes (docs/catalog-openapi.json), so a changed
+# door breaks this build in the commit that changes it. Only the doors the operator calls are generated.
+package: doors
+output: doors.gen.go
+generate:
+  models: true
+  client: true
+output-options:
+  include-operation-ids:
+    - create_project_management_v1_projects_post
+    - get_project_management_v1_projects__project_id__get

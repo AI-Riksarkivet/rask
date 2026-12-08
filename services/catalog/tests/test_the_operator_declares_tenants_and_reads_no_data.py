@@ -57,15 +57,20 @@ def _refusal(answer: Any) -> tuple[int, int, str]:  # noqa: ANN401 — an httpx 
     return answer.status_code, body["code"], body["detail"]
 
 
-def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estate: Any) -> None:  # noqa: ANN401
+def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estate: Any, administered: Any) -> None:  # noqa: ANN401
     """The estate's administrator, who makes projects at this door, is refused a create of the one git declares, and
-    is granted nothing on it."""
+    is granted nothing on it. The operator's create, sent again as each reconcile sends it, answers the project as it
+    stands, and the project's making is announced once."""
+    _, announced = administered
     made = estate.client.post("/management/v1/projects", json={"id": PROJECT, "managed_by": "git"}, headers=estate.bearer(OPERATOR))
     armed = estate.client.post(f"/management/v1/projects/{PROJECT}/protection", json={"protected": True}, headers=estate.bearer(OPERATOR))
+    declared_again = estate.client.post("/management/v1/projects", json={"id": PROJECT, "managed_by": "git"}, headers=estate.bearer(OPERATOR))
     made_again = estate.client.post("/management/v1/projects", json={"id": PROJECT}, headers=estate.bearer(ROOT))
 
     assert _refusal(made_again) == GIT_OWNS_IT
     assert (made.status_code, made.json()) == (200, {"project": PROJECT, "warehouses": [], "admins": [], "protected": False, "managed_by": "git"})
+    assert (declared_again.status_code, declared_again.json()["protected"]) == (200, True), declared_again.text
+    assert [event.object_id for event in announced.events if event.action == "project_created"] == [f"project:{PROJECT}"]
     assert (armed.status_code, armed.json()) == (200, {"id": PROJECT, "protected": True})
     assert _project(estate, OPERATOR) == {
         "project": PROJECT,

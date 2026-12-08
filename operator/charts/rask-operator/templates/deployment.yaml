@@ -1,0 +1,89 @@
+{{- $catalogToken := "/var/run/secrets/rask/catalog/token" }}
+{{- $otlpToken := "/var/run/secrets/rask/otlp/token" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rask-operator
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: rask-operator, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: {{- include "rask-operator.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app.kubernetes.io/name: rask-operator, app.kubernetes.io/instance: {{ .Release.Name }} }
+      containers:
+        - name: operator
+          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            - { name: RASK_CATALOG_URL, value: {{ required "catalog.url names the catalog the operator declares tenants at" .Values.catalog.url | quote }} }
+            - { name: RASK_CATALOG_TOKEN_FILE, value: {{ $catalogToken }} }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: WATCH_NAMESPACES, value: {{ include "rask-operator.watched" . | fromJsonArray | join "," | quote }} }
+            - { name: RASK_RECHECK_SECONDS, value: {{ .Values.recheckSeconds | quote }} }
+            {{- with .Values.observability.endpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            - { name: OTEL_EXPORTER_OTLP_PROTOCOL, value: "http/protobuf" }
+            - { name: OTEL_SERVICE_NAME, value: rask-operator }
+            - { name: RASK_OTLP_TOKEN_FILE, value: {{ $otlpToken }} }
+            {{- end }}
+          ports:
+            - { name: probes, containerPort: 8081 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: probes }
+          readinessProbe:
+            httpGet: { path: /readyz, port: probes }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: catalog-token, mountPath: {{ dir $catalogToken }}, readOnly: true }
+            {{- if .Values.observability.endpoint }}
+            - { name: otlp-token, mountPath: {{ dir $otlpToken }}, readOnly: true }
+            {{- end }}
+      volumes:
+        # The operator's identity at the catalog: a token for the catalog's audience alone, short-lived and replaced by
+        # the kubelet, which the catalog maps to the account the estate declaration grants `operator`.
+        - name: catalog-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, audience: {{ .Values.catalog.audience | quote }}, expirationSeconds: 600 }
+        {{- if .Values.observability.endpoint }}
+        - name: otlp-token
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, audience: {{ .Values.observability.audience | quote }}, expirationSeconds: 600 }
+        {{- end }}
+{{- if gt (int .Values.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rask-operator
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: rask-operator, app.kubernetes.io/instance: {{ .Release.Name }} }
+{{- end }}

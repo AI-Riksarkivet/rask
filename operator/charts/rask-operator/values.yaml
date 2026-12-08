@@ -1,0 +1,37 @@
+image:
+  # -- The operator's image, built by Dagger from .docker/operator.dockerfile.
+  repository: lance-operator
+  # -- The image tag; required.
+  tag: ""
+  # -- The image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Replicas; one holds the leader-election lease and reconciles, the others wait to take over.
+replicas: 2
+
+serviceAccount:
+  # -- The operator's ServiceAccount: its only identity. The lakehouse chart's `operator.serviceAccount.name` names the same account, which is how the catalog grants it the estate role `operator`.
+  name: rask-operator
+
+catalog:
+  # -- The catalog's address inside the cluster, e.g. http://rask-catalog.<namespace>.svc:2333; required.
+  url: ""
+  # -- The audience the catalog verifies a ServiceAccount token for (the lakehouse chart's RASK_SA_AUDIENCE for the catalog).
+  audience: rask-catalog
+
+# -- Namespaces whose resources the operator reconciles; empty means the release's own. Each gets a Role and RoleBinding for the operator's kinds.
+watchNamespaces: []
+
+# -- Seconds after a reconcile before a resource is read against the catalog again.
+recheckSeconds: 120
+
+observability:
+  # -- The platform's OTLP/HTTP gateway; empty exports nothing and the operator logs to stdout only.
+  endpoint: ""
+  # -- The audience the gateway verifies the operator's token for.
+  audience: rask-otlp
+
+# -- The operator container's resources.
+resources:
+  requests: { cpu: 20m, memory: 64Mi }
+  limits: { cpu: 500m, memory: 256Mi }

@@ -206,6 +206,11 @@ func onLaneBus(ctr *dagger.Container, bus *dagger.Service, user string) *dagger.
 // simply announces nothing, so the provenance assertions fail against a healthy service: the emit is the thing under
 // test, not a side effect of it.
 func (m *Rask) catalogService(src *dagger.Directory, stack *governedStack, bus *dagger.Service) *dagger.Service {
+	return m.catalogContainer(src, stack, bus).AsService()
+}
+
+// catalogContainer is catalogService's container before it starts, for a lane that configures the catalog further.
+func (m *Rask) catalogContainer(src *dagger.Directory, stack *governedStack, bus *dagger.Service) *dagger.Container {
 	return withLaneStoreSession(stack.Database.attach(onLaneBus(m.Image(src, "rest-catalog", "", "", "", nil, ""), bus, "catalog")).
 		WithServiceBinding("store", stack.Store), stack.StoreToken, "store").
 		WithEnvVariable("LANCE_REST_IMPL", "dir").
@@ -226,8 +231,7 @@ func (m *Rask) catalogService(src *dagger.Directory, stack *governedStack, bus *
 		WithEnvVariable("RASK_FGA_ENABLED", "true").
 		WithEnvVariable("RASK_FGA_API_URL", "http://openfga:8080").
 		WithEnvVariable("LANCE_LINEAGE_EMIT_ENABLED", "true").
-		WithExposedPort(2333).
-		AsService()
+		WithExposedPort(2333)
 }
 
 // GovernanceChain proves the dataops loop end to end: authorization, provenance AUTHORSHIP, and

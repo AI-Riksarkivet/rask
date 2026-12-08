@@ -90,6 +90,7 @@ class AuditAction(StrEnum):
     ACCESS_LIST_USERS = "access_list_users"
     ACCESS_EXPAND = "access_expand"
     MANAGED_ACCESS_SET = "managed_access_set"
+    PROJECT_CREATE = "project_create"
     PROJECT_MEMBER_GRANT = "project_member_grant"
     PROJECT_MEMBER_REVOKE = "project_member_revoke"
     PRINCIPAL_DELETE = "principal_delete"

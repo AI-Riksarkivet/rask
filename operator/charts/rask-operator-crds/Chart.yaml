@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rask-operator-crds
+description: The resource definitions the rask operator reconciles (ADR 0235). A release of its own, kept on uninstall, so removing the operator never deletes the resources teams declared.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

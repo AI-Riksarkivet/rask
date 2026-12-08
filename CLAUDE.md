@@ -147,7 +147,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Run tests (excludes e2e)     | `make test` (= `uv run pytest -m "not e2e" -n 16`)                       |
 | Single Python test           | `uv run pytest services/catalog/tests/<file>.py::test_name`             |
 | Filter by name               | `uv run pytest -k <pattern>`                                             |
-| Format + lint + typecheck    | `make check` (= `make fmt` + `make lint` + `make lint-imports` + `make typecheck` + `make knip` + `make fga-test` + `make go-fmt` + `make chart-docs-check`) |
+| Format + lint + typecheck    | `make check` (= `make fmt` + `make lint` + `make lint-imports` + `make typecheck` + `make knip` + `make fga-test` + `make go-fmt` + `make operator-check` + `make chart-docs-check`) |
 | Scan dependencies for CVEs   | `make audit` (osv-scanner over every lockfile + `.dagger/go.mod`)        |
 | Scan dockerfiles + chart     | `make scan-config` (trivy misconfig + secret detection)                  |
 | Scan git history for secrets | `make scan-secrets` (trufflehog; gates on VERIFIED credentials only)     |
@@ -247,8 +247,8 @@ This repository holds **the lakehouse and its console, and nothing else** (owner
 deleted here and is recovered from git history at `64ef118a9` when it moves to a repository of its own. The
 notifications inbox is retired, not moved (ADR 0193).
 
-Two **language-pure planes** — **don't blur them**. Python lives at the repo root (`packages/` + `services/`); the JS/TS
-plane lives under `frontend/`, its own bun workspace root. There is no Polylith-style `projects/` layer: deployables
+Three **language-pure planes** — **don't blur them**. Python lives at the repo root (`packages/` + `services/`); the JS/TS
+plane lives under `frontend/`, its own bun workspace root; the Go plane is the operator's module, `operator/`. There is no Polylith-style `projects/` layer: deployables
 build straight from the root uv workspace via `uv sync --package <name>`, one dockerfile per deployable in `.docker/`.
 
 - `packages/` — reusable **Python** libraries, **no entrypoints**. uv workspace members.
@@ -331,7 +331,17 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     supplied by a provider the app installs, and the OpenAPI types generated from
     `docs/*-openapi.json`), `console/src/lib/flow` (the graph views the governance pages draw with, and the project
     hierarchy) and `console/src/lib/dock` (the workbench's dock, on horizon-layout, ADR 0200).
-- `tests/` — `tests/unit`, `tests/chart` (the chart's render tests), `tests/integration` and `tests/e2e-py` (the live suites) for the lakehouse; the console's
+- `operator/` — **the Go plane**: the rask operator (ADR 0235), its own Go module (`github.com/AI-Riksarkivet/rask/operator`,
+  controller-runtime), image (`.docker/operator.dockerfile`) and Helm releases (`operator/charts/rask-operator-crds`, the
+  resource definitions, kept on uninstall; `operator/charts/rask-operator`). Its resources are `rask.dev/v1alpha1`. It
+  reaches the catalog only through its doors, with its pod's projected token, under the estate role `operator` the
+  lakehouse chart declares for its ServiceAccount; its Role names only its own kinds and its lease. `go generate` writes
+  the catalog client (oapi-codegen, from `docs/catalog-openapi.json`), the deep copies, the resource definitions and the
+  Role (controller-gen), all committed. Its gate is `make operator-check` (in `make check`: generated code current, gofmt,
+  vet, tests, golangci-lint at the `golang-lint` skill's configuration) and its lane `make operator-lane` (a real API
+  server and etcd, the operator as its own ServiceAccount, a real catalog on the governed stack), both in Dagger. Every
+  Go change follows the cc-skills-golang skills.
+- `tests/` — `tests/unit`, `tests/chart` (the chart's render tests, the operator chart's among them), `tests/integration` and `tests/e2e-py` (the live suites) for the lakehouse; the console's
   browser suite is its own Playwright suite (`frontend/console/e2e`).
 - `scripts/` — **all** dev/ops scripts, shell + Python. **No production-state-changing CLIs** — data enters, and moves
   between tables, only through the catalog's namespace doors.
@@ -350,7 +360,8 @@ workspace. A JS member is named in `workspaces` and must ship a `package.json`, 
 
 Deployables are workspace members with a dockerfile: `.docker/rest-catalog.dockerfile` installs and serves the
 lakehouse's `catalog` and `maintenance` and no client (its import gate refuses `lancedb`),
-and `.docker/frontend.dockerfile` the console's image (`web-console`, the static build and `serve.ts`).
+and `.docker/frontend.dockerfile` the console's image (`web-console`, the static build and `serve.ts`); the operator's
+image (`.docker/operator.dockerfile`, `lance-operator`) builds from `operator/` alone.
 
 ## Architecture
 

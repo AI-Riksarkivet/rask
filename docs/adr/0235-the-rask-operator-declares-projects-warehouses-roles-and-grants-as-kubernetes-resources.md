@@ -27,7 +27,8 @@ Read from source on 2026-12-07, for each decision below:
 
 ## Decision
 
-1. **Four namespaced resources, `v1alpha1`,** reconciled by a Go operator on kubebuilder that lives in this repository
+1. **Four namespaced resources, `v1alpha1`, in the API group `rask.dev`** (`apiVersion: rask.dev/v1alpha1`: the group
+   names the product, never an organisation that runs it), reconciled by a Go operator on kubebuilder that lives in this repository
    under `operator/` and ships as its own image and Helm release, its resource definitions in a chart of their own
    (ADR 0153): `LakehouseProject`, `LakehouseWarehouse`, `LakehouseRole` (a project's role and its members) and
    `LakehouseGrant`. A later stable version is served beside `v1alpha1` with a conversion.

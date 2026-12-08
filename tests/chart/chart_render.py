@@ -184,6 +184,17 @@ def render_fixture(name: str, *extra: str) -> tuple[dict, ...]:
     return tuple(doc for doc in yaml.load_all(text, Loader=FAST_LOADER) if isinstance(doc, dict))
 
 
+@functools.cache
+def render_operator(*extra: str) -> tuple[dict, ...]:
+    """Every mapping document the operator's chart (`operator/charts/rask-operator`) renders, with the two values it requires
+    set, plus ``extra``. Its release is its own, beside the lakehouse's (ADR 0235)."""
+    helm = shutil.which("helm") or str(REPO / ".localbin/helm")
+    required = ("--set-string", "image.tag=1.2.3", "--set-string", "catalog.url=http://rask-catalog.rask.svc:2333")
+    argv = [helm, "template", "rask-operator", str(REPO / "operator/charts/rask-operator"), "--namespace", "rask-operator", *required, *extra]
+    text = subprocess.run(argv, capture_output=True, text=True, check=True).stdout  # noqa: S603
+    return tuple(doc for doc in yaml.load_all(text, Loader=FAST_LOADER) if isinstance(doc, dict))
+
+
 def pod_template(doc: dict) -> dict | None:
     """The pod template a rendered workload runs (a Deployment's, StatefulSet's, DaemonSet's or Job's, a CronJob's job's),
     or None for a document that runs no pod."""

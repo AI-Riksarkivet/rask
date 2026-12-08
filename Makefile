@@ -1,4 +1,4 @@
-.PHONY: k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning governance-chain nats-auth release-handoff go-fmt scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning governance-chain nats-auth release-handoff go-fmt operator-check operator-lane scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -243,7 +243,7 @@ coverage: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The coverage report
 # `go-fmt` IS IN HERE because a gate that runs nowhere is not a gate. It gated the Go plane from no
 # caller at all: not this target, not the CI gate matrix, only a `make go-fmt` nobody types — and
 # `.dagger/storage.go` was sitting unformatted in a pushed commit when that was measured (2026-09-24).
-check: fmt lint lint-imports typecheck knip fga-test go-fmt chart-docs-check
+check: fmt lint lint-imports typecheck knip fga-test go-fmt operator-check chart-docs-check
 
 chart-docs: ## Regenerate chart/README.md and chart/values.schema.json from values.yaml (helm-docs, helm-schema)
 	@bash scripts/chart_docs.sh
@@ -314,6 +314,16 @@ audit:
 # people work around, and here the only alternative would be installing a toolchain.
 go-fmt: ## gofmt gate over the .dagger Go plane (fix: dagger call go-fmt-fixed export --path=.dagger)
 	$(DAGGER) call go-fmt
+
+# The operator's Go module (operator/, ADR 0235): what `go generate` writes is current, then gofmt, vet, its tests and
+# golangci-lint, all in Dagger (.dagger/operator.go).
+operator-check: ## The operator's gate: generated code current, gofmt, vet, tests, golangci-lint (fix: dagger call operator-fixed export --path=operator)
+	$(DAGGER) call operator-check
+
+# The operator against a real API server and a real catalog (.dagger/operator.go): a declared project becomes Ready, a
+# refused id is reported in status, and the catalog's audit trail names the operator's identity.
+operator-lane: ## The operator's lane: a LakehouseProject reconciled against a real catalog
+	$(DAGGER) call operator-lane
 
 scan-config:
 	$(DAGGER) call scan-config
@@ -479,6 +489,9 @@ KUBECTL ?= KUBECONFIG=$(KUBECONFIG) kubectl --namespace $(RELEASE_NAMESPACE)
 # console's static-file image (chart `image.console`, from .docker/frontend.dockerfile), which the release waits on too.
 # The object store fixture runs the upstream RustFS image by digest, which the node pulls; nothing here builds it.
 K3S_IMAGES = web-console lance-rest-catalog
+# lance-operator is the operator's image (operator/charts/rask-operator, ADR 0235): its own release, which k3s-up does
+# not install, so it is built and side-loaded here and pinned by no k3s-up value.
+K3S_BUILT = $(K3S_IMAGES) lance-operator
 # Where k3s-build leaves each image as an OCI tarball and k3s-import reads it: no docker daemon on either side.
 K3S_IMAGE_DIR ?= build/k3s-images
 
@@ -498,14 +511,15 @@ k3s-deps: ## Add subchart repos + vendor chart dependencies into chart/charts/, 
 	helm dependency build ./chart
 	./scripts/fixtures.sh --vendor
 
-k3s-build: ## Build the lakehouse and console images as OCI tarballs in K3S_IMAGE_DIR (via Dagger, no docker)
+k3s-build: ## Build the lakehouse, console and operator images as OCI tarballs in K3S_IMAGE_DIR (via Dagger, no docker)
 	@# Each dockerfile stem differs from its image name (frontend -> web-console, rest-catalog ->
-	@# lance-rest-catalog), so each is one line. Same builds scripts/e2e_stack.sh does.
+	@# lance-rest-catalog, operator -> lance-operator), so each is one line.
 	bash scripts/dagger-image.sh --name frontend --out $(K3S_IMAGE_DIR)/web-console.tar
 	bash scripts/dagger-image.sh --name rest-catalog --out $(K3S_IMAGE_DIR)/lance-rest-catalog.tar
+	bash scripts/dagger-image.sh --name operator --out $(K3S_IMAGE_DIR)/lance-operator.tar
 
 k3s-import: ## Side-load the k3s-build tarballs into k3s containerd as <image>:dev (sudo, no docker)
-	@for s in $(K3S_IMAGES); do \
+	@for s in $(K3S_BUILT); do \
 	  echo ">> importing $$s:dev"; \
 	  sudo k3s ctr -n k8s.io images import --digests --index-name docker.io/library/$$s:dev $(K3S_IMAGE_DIR)/$$s.tar || exit 1; \
 	done
