@@ -1,0 +1,10 @@
+# The rask operator's release on the local k3s estate (operator/charts/rask-operator), installed by
+# `make k3s-operator` with --reset-values, so this file is the whole of its configuration. Its ServiceAccount is the one
+# deploy/values-local.yaml's `operator.serviceAccount.name` names, which is how the catalog grants it `operator`.
+image:
+  repository: localhost:5000/lance-operator
+  # The build the estate runs, set for each build and committed.
+  tag: "e24aaa49d"
+
+catalog:
+  url: http://rask-catalog.default.svc:2333

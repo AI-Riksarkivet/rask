@@ -109,3 +109,10 @@ nats:
 route:
   parentRefs: [{name: traefik-gateway, namespace: kube-system, sectionName: web}]
 forwardedAllowIps: 10.42.0.0/16
+
+# The rask operator (ADR 0235) runs on this estate as its own release, `make k3s-operator` from
+# deploy/operator/values-local.yaml; this grants its ServiceAccount the estate role `operator` at the catalog.
+operator:
+  enabled: true
+  serviceAccount:
+    name: rask-operator
