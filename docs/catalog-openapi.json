@@ -419,6 +419,10 @@
       },
       "AccessGrantResponse": {
         "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
           "granted": {
             "title": "Granted",
             "type": "boolean"
@@ -451,7 +455,8 @@
           "object",
           "user",
           "relation",
-          "granted"
+          "granted",
+          "changed"
         ],
         "title": "AccessGrantResponse",
         "type": "object"

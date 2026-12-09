@@ -56,7 +56,7 @@ def _answered(door: str, answer: Any) -> Answered:
 
 
 def _granted(relation: str, *, granted: bool, user: str = GRANTEE) -> dict[str, object]:
-    return {"object": f"warehouse:{WAREHOUSE}", "name": None, "user": f"user:dex~{user}", "relation": relation, "granted": granted}
+    return {"object": f"warehouse:{WAREHOUSE}", "name": None, "user": f"user:dex~{user}", "relation": relation, "granted": granted, "changed": True}
 
 
 @pytest.mark.parametrize(

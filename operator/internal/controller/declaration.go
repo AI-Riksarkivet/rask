@@ -78,7 +78,39 @@ const (
 	ReasonProjectReady = "ProjectReady"
 	// ReasonDependentsRemain: a deleted project resource waits for the warehouse and role resources that name it.
 	ReasonDependentsRemain = "DependentsRemain"
+	// ReasonWarehouseMissing: no warehouse resource of the name the resource gives stands in its namespace.
+	ReasonWarehouseMissing = "WarehouseMissing"
+	// ReasonWarehouseNotReady: the warehouse resource the resource names is not Ready, or is being deleted.
+	ReasonWarehouseNotReady = "WarehouseNotReady"
+	// ReasonRoleMissing: no role resource of the name the resource gives stands in its namespace.
+	ReasonRoleMissing = "RoleMissing"
+	// ReasonRoleNotReady: the role resource the resource names is not Ready, or is being deleted.
+	ReasonRoleNotReady = "RoleNotReady"
+	// ReasonNamespaceMissing: the catalog holds no namespace of the path the grant names; the grant is made once it does.
+	ReasonNamespaceMissing = "NamespaceMissing"
+	// ReasonResolved: everything the grant names stands, and the catalog was asked for it.
+	ReasonResolved = "Resolved"
 )
+
+// referent is a kind of resource another resource names, and the reasons that one waits for it: missing, and not Ready.
+type referent struct {
+	kind, missing, notReady string
+}
+
+// The kinds of resource another names.
+var (
+	projectReferent   = referent{"project", ReasonProjectMissing, ReasonProjectNotReady}
+	warehouseReferent = referent{"warehouse", ReasonWarehouseMissing, ReasonWarehouseNotReady}
+	roleReferent      = referent{"role", ReasonRoleMissing, ReasonRoleNotReady}
+)
+
+// wait is why a resource changes nothing yet: a reason and a message, or none.
+type wait struct {
+	reason, message string
+}
+
+// none says the resource waits for nothing.
+func (w wait) none() bool { return w.reason == "" }
 
 // declaring is a resource that declares one object in the catalog, and the status the operator writes on it.
 type declaring interface {
@@ -468,34 +500,53 @@ func objects[T any, P interface {
 // Waiting, where that resource is missing, not Ready for its generation, or being deleted. Only a resource in the
 // declaring resource's namespace is read, so a team attaches what it declares only to a project it declares itself.
 func (d declarations) readyProject(ctx context.Context, resource declaring, ref raskv1alpha1.ProjectReference) (*raskv1alpha1.LakehouseProject, error) {
-	namespace := resource.GetNamespace()
-
 	var project raskv1alpha1.LakehouseProject
 
-	err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &project)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("reading the project resource %s/%s: %w", namespace, ref.Name, err)
+	waiting, err := d.readiness(ctx, resource.GetNamespace(), ref.Name, projectReferent, &project)
+	if err != nil {
+		return nil, err
 	}
 
-	reason := ReasonProjectReady
-	message := fmt.Sprintf("the project resource %q is Ready", ref.Name)
+	if err := d.awaiting(ctx, resource, waiting, ReasonProjectReady, fmt.Sprintf("the project resource %q is Ready", ref.Name)); err != nil {
+		return nil, err
+	}
+
+	if !waiting.none() {
+		return nil, nil
+	}
+
+	return &project, nil
+}
+
+// readiness reads the resource of kind (project, warehouse, role) named name in namespace into named, and is what a
+// resource naming it waits for: none where it stands Ready for its generation and is not being deleted.
+func (d declarations) readiness(ctx context.Context, namespace, name string, of referent, named declaring) (wait, error) {
+	err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, named)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return wait{}, fmt.Errorf("reading the %s resource %s/%s: %w", of.kind, namespace, name, err)
+	}
 
 	switch {
 	case apierrors.IsNotFound(err):
-		reason, message = ReasonProjectMissing, fmt.Sprintf("no project resource %q stands in namespace %s", ref.Name, namespace)
-	case !project.DeletionTimestamp.IsZero():
-		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is being deleted", ref.Name)
-	case !wasReady(&project):
-		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is not Ready", ref.Name)
+		return wait{of.missing, fmt.Sprintf("no %s resource %q stands in namespace %s", of.kind, name, namespace)}, nil
+	case !named.GetDeletionTimestamp().IsZero():
+		return wait{of.notReady, fmt.Sprintf("the %s resource %q is being deleted", of.kind, name)}, nil
+	case !wasReady(named):
+		return wait{of.notReady, fmt.Sprintf("the %s resource %q is not Ready", of.kind, name)}, nil
 	}
 
-	waiting := reason != ReasonProjectReady
+	return wait{}, nil
+}
+
+// awaiting writes the Waiting condition: true, with Ready false, for what the resource waits for; otherwise false, for
+// the reason and message given.
+func (d declarations) awaiting(ctx context.Context, resource declaring, waiting wait, reason, message string) error {
 	generation := resource.GetGeneration()
 
-	if err := d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
+	return d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
 		state := metav1.ConditionFalse
-		if waiting {
-			state = metav1.ConditionTrue
+		if !waiting.none() {
+			state, reason, message = metav1.ConditionTrue, waiting.reason, waiting.message
 
 			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 				Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonWaiting,
@@ -506,15 +557,7 @@ func (d declarations) readyProject(ctx context.Context, resource declaring, ref 
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type: ConditionWaiting, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
 		})
-	}); err != nil {
-		return nil, err
-	}
-
-	if waiting {
-		return nil, nil
-	}
-
-	return &project, nil
+	})
 }
 
 // heldProject is the project id the project resource ref names in namespace declares, where that resource stands and
@@ -553,6 +596,9 @@ const (
 	// roleField indexes a role resource by the role it declares: the project resource it names and the role's name,
 	// listed in the resource's own namespace.
 	roleField = ".spec.role"
+	// grantField indexes a grant resource by the grant it declares: its target, rung and grantee, listed in the
+	// resource's own namespace.
+	grantField = ".spec.grant"
 )
 
 // roleKey is the role a role resource declares, as roleField indexes it.
@@ -617,6 +663,17 @@ func IndexFields(ctx context.Context, mgr ctrl.Manager) error {
 		return []string{roleKey(role.Spec)}
 	}); err != nil {
 		return fmt.Errorf("indexing roles by the role they declare: %w", err)
+	}
+
+	if err := indexer.IndexField(ctx, &raskv1alpha1.LakehouseGrant{}, grantField, func(o client.Object) []string {
+		grant, ok := o.(*raskv1alpha1.LakehouseGrant)
+		if !ok {
+			return nil
+		}
+
+		return []string{grantKey(grant.Spec)}
+	}); err != nil {
+		return fmt.Errorf("indexing grants by the grant they declare: %w", err)
 	}
 
 	return nil

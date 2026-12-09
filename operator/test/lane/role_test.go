@@ -125,17 +125,20 @@ func holds(t *testing.T, project, id string, principals ...string) {
 func assignBehind(t *testing.T, user, relation, object string) {
 	t.Helper()
 
-	tuple := map[string]string{"user": user, "relation": relation, "object": object}
+	tuple := map[string]string{"user": user, relationKey: relation, "object": object}
 	if status := call(t, auditorToken, http.MethodPost, "/management/v1/access/tuples", tuple); status != http.StatusOK {
 		t.Fatalf("writing %v at the raw tuple door answered %d", tuple, status)
 	}
 }
 
+// relationKey names the rung in a door's body and in a grant event.
+const relationKey = "relation"
+
 // tuple is one relationship as the raw tuple door answers it.
 type tuple struct {
 	User     string `json:"user"`
 	Relation string `json:"relation"`
-	Object   string `json:"object"`
+	Object   string `json:"object,omitempty"`
 }
 
 // tuplesOn are the relationships the catalog holds on object, as the estate admin's tuple listing answers them.

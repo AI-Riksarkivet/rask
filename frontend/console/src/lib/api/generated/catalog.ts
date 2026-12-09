@@ -4757,6 +4757,8 @@ export interface components {
         };
         /** AccessGrantResponse */
         AccessGrantResponse: {
+            /** Changed */
+            changed: boolean;
             /** Granted */
             granted: boolean;
             /** Name */

@@ -32,9 +32,9 @@ type ProjectCatalog interface {
 	ReadProject(ctx context.Context, id string) (*doors.ProjectResponse, error)
 	CreateProject(ctx context.Context, id string, adopt bool) error
 	SetProtection(ctx context.Context, id string, protected bool) error
-	Admins(ctx context.Context, id string) ([]catalog.Admin, error)
-	GrantAdmin(ctx context.Context, id, principal string) error
-	RevokeAdmin(ctx context.Context, id, user string) error
+	Members(ctx context.Context, id string, rung doors.Rung) ([]catalog.Member, error)
+	GrantMember(ctx context.Context, id, principal string, rung doors.Rung) error
+	RevokeMember(ctx context.Context, id, user string, rung doors.Rung) error
 	ReleaseProject(ctx context.Context, id string) error
 	DeleteProject(ctx context.Context, id string) error
 }
@@ -164,9 +164,9 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 		return r.declarations().notAdopted(ctx, project, projectObject(id))
 	}
 
-	var admins []catalog.Admin
+	var admins []catalog.Member
 	if err == nil {
-		admins, err = r.Catalog.Admins(ctx, id)
+		admins, err = r.Catalog.Members(ctx, id, catalog.AdminRung)
 	}
 
 	if err != nil {
@@ -191,13 +191,13 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 // revoked, so a replaced administrator never leaves the project with none on the way.
 func (r *LakehouseProjectReconciler) correct(ctx context.Context, id string, differs difference) error {
 	for _, principal := range differs.missing {
-		if err := r.Catalog.GrantAdmin(ctx, id, principal); err != nil {
+		if err := r.Catalog.GrantMember(ctx, id, principal, catalog.AdminRung); err != nil {
 			return err
 		}
 	}
 
 	for _, user := range differs.undeclared {
-		if err := r.Catalog.RevokeAdmin(ctx, id, user); err != nil {
+		if err := r.Catalog.RevokeMember(ctx, id, user, catalog.AdminRung); err != nil {
 			return err
 		}
 	}
@@ -244,7 +244,7 @@ type difference struct {
 
 // differences compares the catalog's record and admins of a project with its declaration. An admin granted at a door
 // is no difference: the declaration names only what git grants.
-func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectResponse, admins []catalog.Admin) difference {
+func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectResponse, admins []catalog.Member) difference {
 	var differs difference
 
 	held := make(map[string]bool, len(admins))

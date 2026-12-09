@@ -186,6 +186,7 @@ func register(mgr ctrl.Manager, doors *catalog.Client, recheck time.Duration) er
 		&controller.LakehouseProjectReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
 		&controller.LakehouseWarehouseReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
 		&controller.LakehouseRoleReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
+		&controller.LakehouseGrantReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
 	}
 
 	for _, r := range reconcilers {

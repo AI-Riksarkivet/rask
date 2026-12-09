@@ -49,8 +49,8 @@ var ErrNotFound = errors.New("no object of this id is git's")
 // AdminRung is the project rung an administrator holds.
 const AdminRung = "admin"
 
-// Admin is one direct administrator grant on a project.
-type Admin struct {
+// Member is one direct grant of a project rung, administrator or member, made at the project's members door.
+type Member struct {
 	// User is the grant's subject as the catalog stores it (user:dex~alice), which a revoke sends back verbatim.
 	User string
 	// Git says the declaring identity granted it, so its revoke takes it back; a grant made at a door it leaves.
@@ -123,8 +123,8 @@ func (c *Client) SetProtection(ctx context.Context, id string, protected bool) e
 		set.ApplicationproblemJSON503, set.ApplicationproblemJSONDefault)
 }
 
-// Admins are project id's direct administrator grants.
-func (c *Client) Admins(ctx context.Context, id string) ([]Admin, error) {
+// Members are project id's direct grants of rung.
+func (c *Client) Members(ctx context.Context, id string, rung doors.Rung) ([]Member, error) {
 	listed, err := c.api.ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx, id,
 		&doors.ListMembersManagementV1ProjectsProjectIdMembersGetParams{})
 	if err != nil {
@@ -136,30 +136,30 @@ func (c *Client) Admins(ctx context.Context, id string) ([]Admin, error) {
 			listed.ApplicationproblemJSONDefault)
 	}
 
-	return admins(listed.JSON200), nil
+	return members(listed.JSON200, rung), nil
 }
 
-// GrantAdmin makes principal (dex~alice) an administrator of project id, as git's grant.
-func (c *Client) GrantAdmin(ctx context.Context, id, principal string) error {
+// GrantMember grants principal (dex~alice, or role:<id>#assignee) rung on project id, as git's grant.
+func (c *Client) GrantMember(ctx context.Context, id, principal string, rung doors.Rung) error {
 	granted, err := c.api.GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse(ctx, id,
 		&doors.GrantMemberManagementV1ProjectsProjectIdMembersPutParams{},
-		doors.GrantRequest{User: principal, Relation: AdminRung})
+		doors.GrantRequest{User: principal, Relation: rung})
 	if err != nil {
-		return fmt.Errorf("granting %q admin on project %q: %w", principal, id, err)
+		return fmt.Errorf("granting %q %s on project %q: %w", principal, rung, id, err)
 	}
 
 	return outcome(granted.JSON200 != nil, granted.HTTPResponse, granted.ApplicationproblemJSON400,
 		granted.ApplicationproblemJSON503, granted.ApplicationproblemJSONDefault)
 }
 
-// RevokeAdmin takes back the administrator grant git made to user, the subject as Admins answers it. The catalog leaves
-// a grant made at a door, and refuses one whose removal would leave the project with no administrator.
-func (c *Client) RevokeAdmin(ctx context.Context, id, user string) error {
+// RevokeMember takes back the grant of rung git made to user, the subject as Members answers it. The catalog leaves a
+// grant made at a door, and refuses an administrator's whose removal would leave the project with none.
+func (c *Client) RevokeMember(ctx context.Context, id, user string, rung doors.Rung) error {
 	revoked, err := c.api.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse(ctx, id,
 		&doors.RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams{},
-		doors.GrantRequest{User: user, Relation: AdminRung})
+		doors.GrantRequest{User: user, Relation: rung})
 	if err != nil {
-		return fmt.Errorf("revoking %q admin on project %q: %w", user, id, err)
+		return fmt.Errorf("revoking %q %s on project %q: %w", user, rung, id, err)
 	}
 
 	return outcome(revoked.JSON200 != nil, revoked.HTTPResponse, revoked.ApplicationproblemJSON400,
@@ -190,15 +190,15 @@ func (c *Client) DeleteProject(ctx context.Context, id string) error {
 		deleted.ApplicationproblemJSON503, deleted.ApplicationproblemJSONDefault)
 }
 
-// admins are the administrator grants of a member list.
-func admins(listed *doors.MemberList) []Admin {
-	held := make([]Admin, 0, len(listed.Members))
+// members are the grants of rung in a member list.
+func members(listed *doors.MemberList, rung doors.Rung) []Member {
+	held := make([]Member, 0, len(listed.Members))
 	for _, m := range listed.Members {
-		if m.Relation != AdminRung {
+		if m.Relation != rung {
 			continue
 		}
 
-		held = append(held, Admin{User: m.User, Git: m.ManagedBy == doors.MemberManagedByGit})
+		held = append(held, Member{User: m.User, Git: m.ManagedBy == doors.MemberManagedByGit})
 	}
 
 	return held

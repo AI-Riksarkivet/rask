@@ -97,6 +97,7 @@ export const ManagedAccessSchema = mirrors<components['schemas']['ManagedAccessR
 /** #72 the grant/revoke acknowledgement — `granted` states which way it went. */
 export const AccessGrantSchema = mirrors<components['schemas']['AccessGrantResponse']>()(
 	v.object({
+		changed: v.boolean(),
 		granted: v.boolean(),
 		object: v.string(),
 		relation: v.string(),

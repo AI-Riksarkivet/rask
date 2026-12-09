@@ -51,6 +51,12 @@ def _run(
         captured.extend(tuples)
 
     monkeypatch.setattr(access.fga_writes, "write_tuples", fake_write)
+
+    # The door asks whether the store holds the tuple before it writes; the store here holds nothing.
+    async def fake_held(_granted: object) -> bool:
+        return False
+
+    monkeypatch.setattr(access.GrantedTuple, "held", fake_held)
     # The FGA client and the control emitter are INJECTED now (catalog-api-09) — the helper no longer
     # digs either out of `request.app.state`, so the drive hands them over directly.
     client = cast(OpenFgaClient, object())

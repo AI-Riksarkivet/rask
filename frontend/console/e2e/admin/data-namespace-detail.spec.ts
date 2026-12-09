@@ -87,6 +87,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			user: 'user:bob',
 			relation: 'reader',
 			granted: true,
+			changed: true,
 		},
 	});
 });

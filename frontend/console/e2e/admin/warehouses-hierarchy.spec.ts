@@ -93,8 +93,16 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 			subject: 'user:alice',
 			permissions: { can_grant_decider: true, can_revoke_grant: true },
 		},
-		'POST /management/v1/warehouse/acme-wh/access/grant': { ...grant, granted: true },
-		'POST /management/v1/warehouse/acme-wh/access/revoke': { ...grant, granted: false },
+		'POST /management/v1/warehouse/acme-wh/access/grant': {
+			...grant,
+			granted: true,
+			changed: true,
+		},
+		'POST /management/v1/warehouse/acme-wh/access/revoke': {
+			...grant,
+			granted: false,
+			changed: true,
+		},
 	});
 	await page.goto('/catalog/warehouses/acme-wh');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });

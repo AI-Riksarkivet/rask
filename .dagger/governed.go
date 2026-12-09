@@ -153,15 +153,17 @@ func (m *Rask) governedStack(ctx context.Context, src *dagger.Directory) (*gover
 	return &governedStack{Store: store, OpenFGA: openfga, Dex: dex, Database: database, StoreToken: identity.CatalogToken}, nil
 }
 
-// The lane's bus keeps the catalog's commit announcements on the LINEAGE stream the chart's stream Job declares on the
-// estate (`chart/templates/nats-stream-job.yaml`), so the lane declares it before the catalog starts.
+// The lane's bus keeps the catalog's commit announcements on the LINEAGE stream and its control events on the
+// CATALOG_CONTROL stream, as the chart's stream Job declares both on the estate (`chart/templates/nats-stream-job.yaml`),
+// so the lane declares them before the catalog starts.
 const (
 	laneBusURL        = "nats://bus:4222"
 	laneBusTokenPath  = "/var/run/rask/bus-token"
 	laneLineageStream = `{"name":"LINEAGE","subjects":["lineage.events.>"],"retention":"limits","max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"max_msg_size":-1,"max_age":86400000000000,"storage":"file","discard":"old","num_replicas":1,"duplicate_window":120000000000,"deny_delete":true,"deny_purge":true,"allow_rollup_hdrs":false,"allow_direct":true}`
+	laneControlStream = `{"name":"CATALOG_CONTROL","subjects":["catalog.control.>"],"retention":"limits","max_consumers":-1,"max_msgs":-1,"max_bytes":-1,"max_msgs_per_subject":-1,"max_msg_size":-1,"max_age":86400000000000,"storage":"file","discard":"old","num_replicas":1,"duplicate_window":120000000000,"deny_delete":true,"deny_purge":true,"allow_rollup_hdrs":false,"allow_direct":true}`
 )
 
-// laneBus is a NATS JetStream server holding the commit topic's stream, started.
+// laneBus is a NATS JetStream server holding the commit topic's and the control topic's streams, started.
 //
 // IT ADMITS EVERY CONNECTION. Which user may publish or pull what, the token a pod presents and the session the signer
 // grants it are the nats-auth lane's claim, on the permission table the chart renders; this lane's claim is that the
@@ -179,8 +181,13 @@ func (m *Rask) laneBus(ctx context.Context) (*dagger.Service, error) {
 	_, err = dag.Container().
 		From(natsBoxImage).
 		WithServiceBinding("bus", bus).
+		// Every run starts a bus of its own holding no stream, and the declare's inputs are the same on every run, so
+		// without a value of this run's the engine answers the declare from its cache and the bus is left without them.
+		WithEnvVariable("RASK_LANE_RUN", runToken()).
 		WithNewFile("/tmp/stream.json", laneLineageStream).
+		WithNewFile("/tmp/control.json", laneControlStream).
 		WithExec([]string{"nats", "--server", laneBusURL, "stream", "add", "--config", "/tmp/stream.json"}).
+		WithExec([]string{"nats", "--server", laneBusURL, "stream", "add", "--config", "/tmp/control.json"}).
 		Sync(ctx)
 	if err != nil {
 		return nil, err

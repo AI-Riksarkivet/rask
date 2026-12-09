@@ -71,12 +71,14 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			user: 'user:bob',
 			relation: 'reader',
 			granted: true,
+			changed: true,
 		},
 		[`POST /management/v1/table/${TABLE}/access/revoke`]: {
 			object: 'table:db1$t',
 			user: 'user:bob',
 			relation: 'writer',
 			granted: false,
+			changed: true,
 		},
 	});
 });

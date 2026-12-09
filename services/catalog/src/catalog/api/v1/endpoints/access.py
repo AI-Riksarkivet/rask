@@ -560,10 +560,12 @@ async def _change_access(
     if change.granted:
         await grant_authority.refuse_a_cross_tenant_role_grant(client, grantee, fga_type=fga_type, segments=segments, resolver=resolver)
     tup = fga_writes.ClientTuple(user=grantee, relation=body.relation, object=obj)
-    answer = AccessGrantResponse(object=obj, name=name, user=grantee, relation=body.relation, granted=change.granted)
     granted = GrantedTuple(client=client, tuple=tup, actor=actor)
     ledger = _Ledger(database=target.ledger, declaring=target.declaring) if target.ledger is not None else None
-    if ledger is not None and ledger.declaring and not await _is_the_identitys_to_change(ledger.database, granted, change):
+    answer = AccessGrantResponse(
+        object=obj, name=name, user=grantee, relation=body.relation, granted=change.granted, changed=await _changes(granted, change, ledger)
+    )
+    if ledger is not None and ledger.declaring and not answer.changed:
         audit(change.event, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=grantee, relation=body.relation, changed="nothing")
         return answer
     told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)
@@ -581,16 +583,18 @@ async def _change_access(
     return answer
 
 
-async def _is_the_identitys_to_change(ledger: Database, granted: GrantedTuple, change: _AccessChange) -> bool:
-    """Whether the declaring identity's grant or revoke of the tuple changes the store: a grant of a rung the store
-    lacks, or a revoke of a rung it recorded.
+async def _changes(granted: GrantedTuple, change: _AccessChange, ledger: _Ledger | None) -> bool:
+    """Whether the grant or revoke of the tuple changes the store: a grant of a rung the store lacks, or a revoke of a
+    rung it holds. The declaring identity's revoke changes only a rung it recorded, and leaves one granted at a door.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple.
     """
     if change.granted:
         return not await granted.held()
-    return await declared_grants.is_recorded(ledger, granted.tuple)
+    if ledger is not None and ledger.declaring:
+        return await declared_grants.is_recorded(ledger.database, granted.tuple)
+    return await granted.held()
 
 
 class _Ledger(BaseModel):

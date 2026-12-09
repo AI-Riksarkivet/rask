@@ -28,3 +28,9 @@ output-options:
     - unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete
     - release_role_management_v1_projects__project_id__roles__role_id__release_post
     - get_role_management_v1_projects__project_id__roles__role_id__get
+    - grant_project_access_management_v1_projects__id__access_grant_post
+    - revoke_project_access_management_v1_projects__id__access_revoke_post
+    - grant_warehouse_access_management_v1_warehouse__id__access_grant_post
+    - revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post
+    - grant_namespace_access_management_v1_namespace__id__access_grant_post
+    - revoke_namespace_access_management_v1_namespace__id__access_revoke_post

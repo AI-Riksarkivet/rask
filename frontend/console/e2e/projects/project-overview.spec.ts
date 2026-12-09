@@ -225,8 +225,8 @@ test('a project admin reviews, grants and revokes access on the project', async 
 			subject: 'user:e2e',
 			permissions: { can_grant_describer: true, can_revoke_grant: true },
 		},
-		'POST /management/v1/projects/acme/access/grant': { ...grant, granted: true },
-		'POST /management/v1/projects/acme/access/revoke': { ...grant, granted: false },
+		'POST /management/v1/projects/acme/access/grant': { ...grant, granted: true, changed: true },
+		'POST /management/v1/projects/acme/access/revoke': { ...grant, granted: false, changed: true },
 	});
 	await page.goto('/projects/acme');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });

@@ -532,6 +532,7 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
     rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
 
     granted = [lake.client.post(f"{door}/grant", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
+    again = lake.client.post(f"{ON_WAREHOUSE}/grant", json=carol | {"relation": "reader"}, headers=operator)
     granted.append(lake.client.put(MEMBERS, json=carol | {"relation": "member"}, headers=operator))
     held = _held_by(lake, "carol")
     members = lake.client.get(MEMBERS, headers=operator)
@@ -546,6 +547,7 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
     revoked.append(lake.client.request("DELETE", MEMBERS, json=carol | {"relation": "member"}, headers=operator))
 
     assert [answer.status_code for answer in (*granted, *revoked)] == [200] * 8, [answer.text for answer in (*granted, *revoked)]
+    assert [answer.json()["changed"] for answer in (*granted[:3], again, *revoked[:3])] == [True] * 3 + [False] + [True] * 3
     assert held == {("decider", f"project:{PROJECT}"), ("member", f"project:{PROJECT}"), ("reader", f"warehouse:{WAREHOUSE}"), ("writer", NAMESPACE)}
     assert members.status_code == 200, members.text
     assert {(m["user"], m["relation"], m["managed_by"]) for m in members.json()["members"]} == {

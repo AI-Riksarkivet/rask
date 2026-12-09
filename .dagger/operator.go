@@ -190,6 +190,9 @@ test -s /out/token`}).
 		WithNewFile("/etc/rask/declaration/declaration.json", string(declaration)).
 		WithEnvVariable("LANCE_DECLARATION_FILE", "/etc/rask/declaration/declaration.json").
 		WithEnvVariable("LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS", "5").
+		// Control events announced as the chart's default `catalog.controlEmit` announces them, so a grant the operator
+		// makes is read at the events door as a door's grant is.
+		WithEnvVariable("LANCE_CONTROL_EMIT_ENABLED", "true").
 		// The audit trail exported as the chart's lance.otelEnv exports it.
 		WithServiceBinding("collector", collector).
 		WithNewFile("/var/run/secrets/rask/otlp/token", "lane").

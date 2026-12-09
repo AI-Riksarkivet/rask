@@ -346,22 +346,23 @@ func (r *LakehouseWarehouseReconciler) ofProject(ctx context.Context, o client.O
 	return requestsOf(objects(listed.Items))
 }
 
-// readinessChanged admits a project resource's arrival and removal, and an update that changes whether it is Ready or
-// starts its deletion: what moves a warehouse naming it in or out of waiting.
+// readinessChanged admits a declaring resource's arrival and removal, and an update that changes whether it is Ready or
+// starts its deletion: what moves a resource naming it (a warehouse its project, a grant its project, warehouse or
+// role) in or out of waiting.
 func readinessChanged() predicate.Funcs {
 	return predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return true },
 		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			old, okOld := e.ObjectOld.(*raskv1alpha1.LakehouseProject)
-			changed, okNew := e.ObjectNew.(*raskv1alpha1.LakehouseProject)
+			old, okOld := e.ObjectOld.(declaring)
+			changed, okNew := e.ObjectNew.(declaring)
 
 			if !okOld || !okNew {
 				return false
 			}
 
-			return wasReady(old) != wasReady(changed) || old.DeletionTimestamp.IsZero() != changed.DeletionTimestamp.IsZero()
+			return wasReady(old) != wasReady(changed) || old.GetDeletionTimestamp().IsZero() != changed.GetDeletionTimestamp().IsZero()
 		},
 	}
 }

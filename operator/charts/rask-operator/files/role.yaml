@@ -26,6 +26,7 @@ rules:
 - apiGroups:
   - rask.dev
   resources:
+  - lakehousegrants
   - lakehouseprojects
   - lakehouseroles
   - lakehousewarehouses
@@ -38,6 +39,7 @@ rules:
 - apiGroups:
   - rask.dev
   resources:
+  - lakehousegrants/finalizers
   - lakehouseprojects/finalizers
   - lakehouseroles/finalizers
   - lakehousewarehouses/finalizers
@@ -46,6 +48,7 @@ rules:
 - apiGroups:
   - rask.dev
   resources:
+  - lakehousegrants/status
   - lakehouseprojects/status
   - lakehouseroles/status
   - lakehousewarehouses/status

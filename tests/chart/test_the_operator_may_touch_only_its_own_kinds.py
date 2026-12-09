@@ -34,7 +34,7 @@ def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_
         == {
             *{
                 pair
-                for kind in ("lakehouseprojects", "lakehousewarehouses", "lakehouseroles")
+                for kind in ("lakehouseprojects", "lakehousewarehouses", "lakehouseroles", "lakehousegrants")
                 for pair in (
                     (kind, "get"),
                     (kind, "list"),

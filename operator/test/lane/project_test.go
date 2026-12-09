@@ -272,7 +272,7 @@ func TestAChangeBehindTheDeclarationIsReportedThenCorrected(t *testing.T) {
 	key := apply(t, namespace, "drifting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-drifting", Admins: []string{alice, bob}})
 	declared, _ := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
-	revoke := map[string]string{"user": alice, "relation": "admin"}
+	revoke := map[string]string{"user": alice, relationKey: "admin"}
 	if status := call(t, memberToken, http.MethodDelete, "/management/v1/projects/lane-drifting/members", revoke); status != http.StatusOK {
 		t.Fatalf("%s's revoke of %s at the members door answered %d", bob, alice, status)
 	}

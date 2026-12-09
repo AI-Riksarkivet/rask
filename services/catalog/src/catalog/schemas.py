@@ -152,6 +152,10 @@ class AccessGrantResponse(BaseModel):
     user: str
     relation: str
     granted: bool  # True after a grant, False after a revoke — the resulting state of the tuple
+    #: Whether this request changed what the store holds: a grant of a rung the subject lacked, or a revoke of one it
+    #: held. The declaring identity reads a repeat grant answered ``False`` as its own grant still standing, and one
+    #: answered ``True`` as a grant that was gone behind the declaration.
+    changed: bool
 
 
 class TupleCondition(RequestBody):
