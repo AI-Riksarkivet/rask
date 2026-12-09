@@ -153,12 +153,25 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config, log *slog.Log
 		return fmt.Errorf("building the catalog client: %w", err)
 	}
 
+	if err := controller.IndexFields(ctx, mgr); err != nil {
+		return err
+	}
+
 	if err := (&controller.LakehouseProjectReconciler{
 		Client:  mgr.GetClient(),
 		Catalog: doors,
 		Events:  mgr.GetEventRecorder("rask-operator"),
 		Recheck: cfg.Recheck,
-	}).SetupWithManager(ctx, mgr); err != nil {
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+
+	if err := (&controller.LakehouseWarehouseReconciler{
+		Client:  mgr.GetClient(),
+		Catalog: doors,
+		Events:  mgr.GetEventRecorder("rask-operator"),
+		Recheck: cfg.Recheck,
+	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 

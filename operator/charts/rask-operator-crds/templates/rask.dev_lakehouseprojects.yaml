@@ -94,13 +94,14 @@ spec:
             - id
             type: object
           status:
-            description: LakehouseProjectStatus holds only what the catalog's doors
-              answered.
+            description: DeclarationStatus holds only what the catalog's doors answered
+              about the object a resource declares.
             properties:
               conditions:
                 description: |-
-                  Conditions are keyed by type: `Ready` says whether the catalog holds the project as declared, `Conflict` why the
-                  resource changes nothing, and `Drifted` the last difference found behind the declaration and corrected.
+                  Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
+                  resource changes nothing, `Drifted` the last difference found behind the declaration and corrected, and, on a
+                  resource that names a project, `Waiting` while that project's resource is missing or not Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

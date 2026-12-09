@@ -15,3 +15,10 @@ output-options:
     - list_members_management_v1_projects__project_id__members_get
     - grant_member_management_v1_projects__project_id__members_put
     - revoke_member_management_v1_projects__project_id__members_delete
+    - create_warehouse_management_v1_warehouses_post
+    - get_warehouse_management_v1_warehouses__warehouse_id__get
+    - delete_warehouse_management_v1_warehouses__warehouse_id__delete
+    - release_warehouse_management_v1_warehouses__warehouse_id__release_post
+    - set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post
+    - activate_warehouse_management_v1_warehouses__warehouse_id__activate_post
+    - deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post

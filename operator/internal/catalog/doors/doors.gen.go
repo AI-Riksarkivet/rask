@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/oapi-codegen/runtime"
 )
@@ -25,6 +26,42 @@ const (
 func (e CreateProjectRequestManagedBy) Valid() bool {
 	switch e {
 	case CreateProjectRequestManagedByGit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateWarehouseRequestManagedBy.
+const (
+	CreateWarehouseRequestManagedByGit CreateWarehouseRequestManagedBy = "git"
+)
+
+// Valid indicates whether the value is a known member of the CreateWarehouseRequestManagedBy enum.
+func (e CreateWarehouseRequestManagedBy) Valid() bool {
+	switch e {
+	case CreateWarehouseRequestManagedByGit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeleteMode.
+const (
+	Estate DeleteMode = "estate"
+	Hard   DeleteMode = "hard"
+	Soft   DeleteMode = "soft"
+)
+
+// Valid indicates whether the value is a known member of the DeleteMode enum.
+func (e DeleteMode) Valid() bool {
+	switch e {
+	case Estate:
+		return true
+	case Hard:
+		return true
+	case Soft:
 		return true
 	default:
 		return false
@@ -79,6 +116,24 @@ func (e Rung) Valid() bool {
 	case RungAdmin:
 		return true
 	case RungMember:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WarehouseResponseManagedBy.
+const (
+	WarehouseResponseManagedByGit  WarehouseResponseManagedBy = "git"
+	WarehouseResponseManagedBySelf WarehouseResponseManagedBy = "self"
+)
+
+// Valid indicates whether the value is a known member of the WarehouseResponseManagedBy enum.
+func (e WarehouseResponseManagedBy) Valid() bool {
+	switch e {
+	case WarehouseResponseManagedByGit:
+		return true
+	case WarehouseResponseManagedBySelf:
 		return true
 	default:
 		return false
@@ -186,6 +241,35 @@ type CreateProjectRequest struct {
 // CreateProjectRequestManagedBy defines model for CreateProjectRequest.ManagedBy.
 type CreateProjectRequestManagedBy string
 
+// CreateWarehouseRequest defines model for CreateWarehouseRequest.
+type CreateWarehouseRequest struct {
+	Adopt         *bool                            `json:"adopt,omitempty"`
+	Bucket        *string                          `json:"bucket"`
+	DeleteProfile *DeleteProfile                   `json:"delete_profile"`
+	Endpoint      *string                          `json:"endpoint"`
+	Id            string                           `json:"id"`
+	ManagedBy     *CreateWarehouseRequestManagedBy `json:"managed_by"`
+	Primary       *bool                            `json:"primary,omitempty"`
+	Project       string                           `json:"project"`
+	Protected     *bool                            `json:"protected"`
+}
+
+// CreateWarehouseRequestManagedBy defines model for CreateWarehouseRequest.ManagedBy.
+type CreateWarehouseRequestManagedBy string
+
+// DeleteMode What a drop under a warehouse does (ADR 0146), as its row's “delete_mode“ keeps it.
+type DeleteMode string
+
+// DeleteProfile What a drop under a warehouse does (ADR 0146): “hard“ destroys the table at once; “soft“ keeps it
+// recoverable for “grace_days“, after which its grants are revoked and its bytes wait for the purge; “estate“
+// clears the warehouse's own profile, so it takes the estate's “LANCE_TRASH_GRACE_DAYS“.
+type DeleteProfile struct {
+	GraceDays *float32 `json:"grace_days"`
+
+	// Mode What a drop under a warehouse does (ADR 0146), as its row's ``delete_mode`` keeps it.
+	Mode DeleteMode `json:"mode"`
+}
+
 // DeleteProjectResponse What the delete actually removed: the retired tenant and how many FGA tuples went with it.
 //
 // The count is reported rather than assumed — an operator retiring a tenant needs to see that the authz
@@ -193,6 +277,21 @@ type CreateProjectRequestManagedBy string
 type DeleteProjectResponse struct {
 	Project       string `json:"project"`
 	TuplesRevoked int    `json:"tuples_revoked"`
+}
+
+// DeleteWarehouseResponse What the delete ACTUALLY did — reported step by step, never assumed.
+//
+// A warehouse delete touches four independent stores (the native namespaces, OpenFGA, the registry, the
+// bucket) and only three of them run by default. Reporting each separately is what makes a partial
+// failure diagnosable instead of a lie: “bucket_purged=false“ names bytes that are still there, and
+// “tuples_revoked“ is a count OpenFGA really returned.
+type DeleteWarehouseResponse struct {
+	Bucket            string   `json:"bucket"`
+	BucketPurged      bool     `json:"bucket_purged"`
+	Id                string   `json:"id"`
+	NamespacesDropped []string `json:"namespaces_dropped"`
+	ObjectsPurged     int      `json:"objects_purged"`
+	TuplesRevoked     int      `json:"tuples_revoked"`
 }
 
 // FtsQuery Full-text search query. Exactly one query type field must be provided. This structure follows the same pattern as AlterTransactionAction to minimize differences and compatibility issues across codegen in different languages.
@@ -355,6 +454,28 @@ type SetProtectionRequest struct {
 	Protected bool `json:"protected"`
 }
 
+// WarehouseResponse defines model for WarehouseResponse.
+type WarehouseResponse struct {
+	Bucket        string                      `json:"bucket"`
+	CreatedAt     time.Time                   `json:"created_at"`
+	DeleteProfile *DeleteProfile              `json:"delete_profile"`
+	Endpoint      *string                     `json:"endpoint"`
+	Id            string                      `json:"id"`
+	ManagedBy     *WarehouseResponseManagedBy `json:"managed_by,omitempty"`
+	Primary       *bool                       `json:"primary"`
+	Project       string                      `json:"project"`
+	Protected     *bool                       `json:"protected"`
+	ProtectedBy   *string                     `json:"protected_by"`
+	RootUri       string                      `json:"root_uri"`
+
+	// Status Whether a warehouse serves: ``deactivated`` is offboarding's first step, after which every operation beneath it is
+	// refused and nothing rewrites its data.
+	Status WarehouseStatus `json:"status"`
+}
+
+// WarehouseResponseManagedBy defines model for WarehouseResponse.ManagedBy.
+type WarehouseResponseManagedBy string
+
 // WarehouseStatus Whether a warehouse serves: “deactivated“ is offboarding's first step, after which every operation beneath it is
 // refused and nothing rewrites its data.
 type WarehouseStatus string
@@ -412,6 +533,55 @@ type ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// CreateWarehouseManagementV1WarehousesPostParams defines parameters for CreateWarehouseManagementV1WarehousesPost.
+type CreateWarehouseManagementV1WarehousesPostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams defines parameters for DeleteWarehouseManagementV1WarehousesWarehouseIdDelete.
+type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams struct {
+	Cascade     *bool `form:"cascade,omitempty" json:"cascade,omitempty"`
+	PurgeBucket *bool `form:"purge_bucket,omitempty" json:"purge_bucket,omitempty"`
+	Force       *bool `form:"force,omitempty" json:"force,omitempty"`
+
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+
+	// IdempotencyKey Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a drop that destroyed the table, or after a deregister, is refused 403 like any request on a missing name, since the table's grants went with it.
+	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// GetWarehouseManagementV1WarehousesWarehouseIdGetParams defines parameters for GetWarehouseManagementV1WarehousesWarehouseIdGet.
+type GetWarehouseManagementV1WarehousesWarehouseIdGetParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams defines parameters for ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost.
+type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams defines parameters for DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost.
+type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams defines parameters for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost.
+type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams defines parameters for ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost.
+type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // CreateProjectManagementV1ProjectsPostJSONRequestBody defines body for CreateProjectManagementV1ProjectsPost for application/json ContentType.
 type CreateProjectManagementV1ProjectsPostJSONRequestBody = CreateProjectRequest
 
@@ -423,6 +593,12 @@ type GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody = GrantRe
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody defines body for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost for application/json ContentType.
 type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody = SetProtectionRequest
+
+// CreateWarehouseManagementV1WarehousesPostJSONRequestBody defines body for CreateWarehouseManagementV1WarehousesPost for application/json ContentType.
+type CreateWarehouseManagementV1WarehousesPostJSONRequestBody = CreateWarehouseRequest
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody defines body for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost for application/json ContentType.
+type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody = SetProtectionRequest
 
 // AsBoostQueryNegativeBoost0 returns the union data inside the BoostQuery_NegativeBoost as a BoostQueryNegativeBoost0
 func (t BoostQuery_NegativeBoost) AsBoostQueryNegativeBoost0() (BoostQueryNegativeBoost0, error) {
@@ -888,6 +1064,179 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 	ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
+	//
+	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	//
+	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
+	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
+	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
+	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+	// idempotent.
+	//
+	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
+	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
+	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+	// and left as it stood, unless the create says ``adopt``.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+	CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateWarehouseManagementV1WarehousesPost Create Warehouse
+	//
+	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	//
+	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
+	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
+	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
+	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+	// idempotent.
+	//
+	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
+	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
+	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+	// and left as it stood, unless the create says ``adopt``.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+	CreateWarehouseManagementV1WarehousesPost(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
+	//
+	// Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
+	// goes only if asked, and its row with it.
+	//
+	// Gated on ``project#can_administer``, NOT on a relation of the
+	// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
+	// admin bar rather than a rung someone could hold on this one warehouse.
+	//
+	// Order, and every step is load-bearing:
+	//
+	// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
+	// while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
+	// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+	//
+	// 1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
+	//    earlier delete ended with its bytes kept, whose purge this delete is.
+	// 2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
+	//    caller never learns whether the warehouse is protected or what it holds — a 409 listing another
+	//    tenant's namespace names is a disclosure a 403 must beat to.
+	// 3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
+	//    PROTECTION ONLY — step 2 has already run, identically, with or without it.
+	// 4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
+	//    say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
+	//    everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
+	//    its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
+	//    ``force=true``, and that refusal changes nothing.
+	// 5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+	//    (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+	//    that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+	//    The warehouse's own trash is ended first
+	//    (``warehouses.trash_owned_by``): each trashed object's kept grants,
+	//    policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
+	//    warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
+	//    namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
+	//    the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
+	//    namespaces dropped deepest first, and only then what each object held ended, its records before its grants
+	//    (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
+	//    ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
+	//    namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
+	//    refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
+	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
+	//    so re-issuing the call finishes it.
+	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+	//    other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+	//    with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
+	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+	//    the warehouse marked for the re-issue that finishes it.
+	// 7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
+	//    never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+	//    (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+	//    deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+	//    this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+	//
+	// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+	// bucket.
+	//
+	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
+	DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
+	//
+	// One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
+	// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
+	// every other warehouse as any caller without the rung is.
+	//
+	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
+	GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
+	//
+	// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
+	// Admin-gated on the warehouse's project. Idempotent.
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
+	ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
+	//
+	// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
+	// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
+	// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
+	DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
+	//
+	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
+	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+	// warehouse keeps who armed it. Announced as
+	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
+	//
+	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
+	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+	// warehouse keeps who armed it. Announced as
+	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
+	//
+	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
+	// its data, its grants, its status and its deletion protection.
+	//
+	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
+	// delete started and stopped is released too, and its project's admin finishes that delete.
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
+	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // CreateProjectManagementV1ProjectsPostWithBody Create Project
@@ -1225,6 +1574,269 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 // Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(c.Server, projectId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
+//
+// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+//
+// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
+// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
+// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
+// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+// idempotent.
+//
+// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
+// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
+// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+// and left as it stood, unless the create says “adopt“.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateWarehouseManagementV1WarehousesPost Create Warehouse
+//
+// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+//
+// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
+// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
+// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
+// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+// idempotent.
+//
+// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
+// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
+// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+// and left as it stood, unless the create says “adopt“.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateWarehouseManagementV1WarehousesPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
+//
+// Delete a warehouse: its namespaces (on “?cascade=true“), its trash and its tuples, and end its row; its BUCKET
+// goes only if asked, and its row with it.
+//
+// Gated on “project#can_administer“, NOT on a relation of the
+// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
+// admin bar rather than a rung someone could hold on this one warehouse.
+//
+// Order, and every step is load-bearing:
+//
+// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
+// while it is empty and unprotected: “cascade“, “purge_bucket“ and “force“ are refused 400 for it, and so is
+// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+//
+//  1. The warehouse must stand (404), read by :func:`_to_delete`; with “?purge_bucket=true“ it may also be one an
+//     earlier delete ended with its bytes kept, whose purge this delete is.
+//  2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
+//     caller never learns whether the warehouse is protected or what it holds — a 409 listing another
+//     tenant's namespace names is a disclosure a 403 must beat to.
+//  3. Deletion protection (Decision 5) refuses 409 unless “force=true“. “force“ overrides the
+//     PROTECTION ONLY — step 2 has already run, identically, with or without it.
+//  4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
+//     say what blocks it just moves the search to the user. “?cascade=true“ removes exactly those, with
+//     everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
+//     its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
+//     “force=true“, and that refusal changes nothing.
+//  5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+//     (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+//     that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+//     The warehouse's own trash is ended first
+//     (“warehouses.trash_owned_by“): each trashed object's kept grants,
+//     policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
+//     warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
+//     namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
+//     the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
+//     namespaces dropped deepest first, and only then what each object held ended, its records before its grants
+//     (“object_grants.end_removed_subtree“), and the warehouse's own row in its catalog last.
+//     “namespaces_dropped“ names every namespace removed, nested ones included. The `dir` backend drops a
+//     namespace Restrict whatever “behavior“ says (measured: “behavior="Cascade"“ is ignored, not
+//     refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
+//     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
+//     so re-issuing the call finishes it.
+//  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+//     other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+//     with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+//     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
+//     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+//     the warehouse marked for the re-issue that finishes it.
+//  7. **Bytes only on “?purge_bucket=true“.** A catalog entry is recoverable, a customer's bucket is not, so the two
+//     never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+//     (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+//     deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+//     this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+//
+// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+// bucket.
+//
+// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
+func (c *Client) DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest(c.Server, warehouseId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
+//
+// One warehouse — reader-gated on “warehouse:<id>“ (fail-closed on an OpenFGA outage). One git declares is also
+// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
+// every other warehouse as any caller without the rung is.
+//
+// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
+func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest(c.Server, warehouseId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
+//
+// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
+// Admin-gated on the warehouse's project. Idempotent.
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
+func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest(c.Server, warehouseId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
+//
+// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
+// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
+// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
+func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest(c.Server, warehouseId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
+//
+// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+//
+// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
+// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+// warehouse keeps who armed it. Announced as
+// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(c.Server, warehouseId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
+//
+// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+//
+// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
+// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+// warehouse keeps who armed it. Announced as
+// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest(c.Server, warehouseId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
+//
+// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
+// its data, its grants, its status and its deletion protection.
+//
+// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
+// delete started and stopped is released too, and its project's admin finishes that delete.
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
+func (c *Client) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest(c.Server, warehouseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1795,6 +2407,503 @@ func NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(server str
 	return req, nil
 }
 
+// NewCreateWarehouseManagementV1WarehousesPostRequest calls the generic CreateWarehouseManagementV1WarehousesPost builder with application/json body
+func NewCreateWarehouseManagementV1WarehousesPostRequest(server string, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateWarehouseManagementV1WarehousesPostRequestWithBody constructs an http.Request for the CreateWarehouseManagementV1WarehousesPost method, with any body, and a specified content type
+func NewCreateWarehouseManagementV1WarehousesPostRequestWithBody(server string, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest constructs an http.Request for the DeleteWarehouseManagementV1WarehousesWarehouseIdDelete method
+func NewDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteRequest(server string, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cascade != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cascade", *params.Cascade, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PurgeBucket != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "purge_bucket", *params.PurgeBucket, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Force != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "force", *params.Force, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest constructs an http.Request for the GetWarehouseManagementV1WarehousesWarehouseIdGet method
+func NewGetWarehouseManagementV1WarehousesWarehouseIdGetRequest(server string, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest constructs an http.Request for the ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost method
+func NewActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostRequest(server string, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0 + "/activate"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest constructs an http.Request for the DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost method
+func NewDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostRequest(server string, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0 + "/deactivate"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest calls the generic SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost builder with application/json body
+func NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequest(server string, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(server, warehouseId, params, "application/json", bodyReader)
+}
+
+// NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody constructs an http.Request for the SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost method, with any body, and a specified content type
+func NewSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostRequestWithBody(server string, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0 + "/protection"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest constructs an http.Request for the ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost method
+func NewReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostRequest(server string, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "warehouse_id", warehouseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouses/" + pathParam0 + "/release"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -2071,6 +3180,189 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 	ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error)
+
+	// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
+	//
+	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	//
+	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
+	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
+	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
+	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+	// idempotent.
+	//
+	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
+	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
+	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+	// and left as it stood, unless the create says ``adopt``.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+	CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error)
+
+	// CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
+	//
+	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	//
+	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
+	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
+	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
+	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+	// idempotent.
+	//
+	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
+	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
+	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+	// and left as it stood, unless the create says ``adopt``.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+	CreateWarehouseManagementV1WarehousesPostWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error)
+
+	// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
+	//
+	// Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
+	// goes only if asked, and its row with it.
+	//
+	// Gated on ``project#can_administer``, NOT on a relation of the
+	// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
+	// admin bar rather than a rung someone could hold on this one warehouse.
+	//
+	// Order, and every step is load-bearing:
+	//
+	// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
+	// while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
+	// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+	//
+	// 1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
+	//    earlier delete ended with its bytes kept, whose purge this delete is.
+	// 2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
+	//    caller never learns whether the warehouse is protected or what it holds — a 409 listing another
+	//    tenant's namespace names is a disclosure a 403 must beat to.
+	// 3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
+	//    PROTECTION ONLY — step 2 has already run, identically, with or without it.
+	// 4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
+	//    say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
+	//    everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
+	//    its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
+	//    ``force=true``, and that refusal changes nothing.
+	// 5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+	//    (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+	//    that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+	//    The warehouse's own trash is ended first
+	//    (``warehouses.trash_owned_by``): each trashed object's kept grants,
+	//    policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
+	//    warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
+	//    namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
+	//    the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
+	//    namespaces dropped deepest first, and only then what each object held ended, its records before its grants
+	//    (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
+	//    ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
+	//    namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
+	//    refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
+	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
+	//    so re-issuing the call finishes it.
+	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+	//    other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+	//    with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
+	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+	//    the warehouse marked for the re-issue that finishes it.
+	// 7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
+	//    never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+	//    (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+	//    deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+	//    this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+	//
+	// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+	// bucket.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
+	DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error)
+
+	// GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
+	//
+	// One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
+	// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
+	// every other warehouse as any caller without the rung is.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
+	GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error)
+
+	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
+	//
+	// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
+	// Admin-gated on the warehouse's project. Idempotent.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
+	ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error)
+
+	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
+	//
+	// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
+	// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
+	// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
+	DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error)
+
+	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
+	//
+	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
+	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+	// warehouse keeps who armed it. Announced as
+	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error)
+
+	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
+	//
+	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	//
+	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
+	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+	// warehouse keeps who armed it. Announced as
+	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+	SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error)
+
+	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
+	//
+	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
+	// its data, its grants, its status and its deletion protection.
+	//
+	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
+	// delete started and stopped is released too, and its project's admin finishes that delete.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
+	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error)
 }
 
 // CreateProjectManagementV1ProjectsPostResponse503Headers the declared response headers of an HTTP 503 response for CreateProjectManagementV1ProjectsPost
@@ -2625,6 +3917,489 @@ func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) ContentT
 	return ""
 }
 
+// CreateWarehouseManagementV1WarehousesPostResponse503Headers the declared response headers of an HTTP 503 response for CreateWarehouseManagementV1WarehousesPost
+type CreateWarehouseManagementV1WarehousesPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type CreateWarehouseManagementV1WarehousesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *WarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CreateWarehouseManagementV1WarehousesPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateWarehouseManagementV1WarehousesPostResponse) GetJSON200() *WarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r CreateWarehouseManagementV1WarehousesPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateWarehouseManagementV1WarehousesPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateWarehouseManagementV1WarehousesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateWarehouseManagementV1WarehousesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateWarehouseManagementV1WarehousesPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteWarehouseManagementV1WarehousesWarehouseIdDelete
+type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeleteWarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetJSON200() *DeleteWarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers the declared response headers of an HTTP 503 response for GetWarehouseManagementV1WarehousesWarehouseIdGet
+type GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GetWarehouseManagementV1WarehousesWarehouseIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *WarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetJSON200() *WarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetWarehouseManagementV1WarehousesWarehouseIdGetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers the declared response headers of an HTTP 503 response for ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost
+type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *WarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetJSON200() *WarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers the declared response headers of an HTTP 503 response for DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost
+type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *WarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetJSON200() *WarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers the declared response headers of an HTTP 503 response for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost
+type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ProtectionResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetJSON200() *ProtectionResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost
+type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *WarehouseResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetJSON200() *WarehouseResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
 //
 // Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
@@ -2928,6 +4703,243 @@ func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdRelease
 		return nil, err
 	}
 	return ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp)
+}
+
+// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
+//
+// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+//
+// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
+// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
+// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
+// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+// idempotent.
+//
+// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
+// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
+// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+// and left as it stood, unless the create says “adopt“.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
+	rsp, err := c.CreateWarehouseManagementV1WarehousesPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp)
+}
+
+// CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
+//
+// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+//
+// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
+// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
+// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
+// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
+// idempotent.
+//
+// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
+// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
+// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
+// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
+// and left as it stood, unless the create says “adopt“.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
+func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithResponse(ctx context.Context, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
+	rsp, err := c.CreateWarehouseManagementV1WarehousesPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp)
+}
+
+// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
+//
+// Delete a warehouse: its namespaces (on “?cascade=true“), its trash and its tuples, and end its row; its BUCKET
+// goes only if asked, and its row with it.
+//
+// Gated on “project#can_administer“, NOT on a relation of the
+// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
+// admin bar rather than a rung someone could hold on this one warehouse.
+//
+// Order, and every step is load-bearing:
+//
+// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
+// while it is empty and unprotected: “cascade“, “purge_bucket“ and “force“ are refused 400 for it, and so is
+// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+//
+//  1. The warehouse must stand (404), read by :func:`_to_delete`; with “?purge_bucket=true“ it may also be one an
+//     earlier delete ended with its bytes kept, whose purge this delete is.
+//  2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
+//     caller never learns whether the warehouse is protected or what it holds — a 409 listing another
+//     tenant's namespace names is a disclosure a 403 must beat to.
+//  3. Deletion protection (Decision 5) refuses 409 unless “force=true“. “force“ overrides the
+//     PROTECTION ONLY — step 2 has already run, identically, with or without it.
+//  4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
+//     say what blocks it just moves the search to the user. “?cascade=true“ removes exactly those, with
+//     everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
+//     its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
+//     “force=true“, and that refusal changes nothing.
+//  5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
+//     (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
+//     that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
+//     The warehouse's own trash is ended first
+//     (“warehouses.trash_owned_by“): each trashed object's kept grants,
+//     policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
+//     warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
+//     namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
+//     the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
+//     namespaces dropped deepest first, and only then what each object held ended, its records before its grants
+//     (“object_grants.end_removed_subtree“), and the warehouse's own row in its catalog last.
+//     “namespaces_dropped“ names every namespace removed, nested ones included. The `dir` backend drops a
+//     namespace Restrict whatever “behavior“ says (measured: “behavior="Cascade"“ is ignored, not
+//     refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
+//     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
+//     so re-issuing the call finishes it.
+//  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
+//     other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
+//     with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+//     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
+//     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
+//     the warehouse marked for the re-issue that finishes it.
+//  7. **Bytes only on “?purge_bucket=true“.** A catalog entry is recoverable, a customer's bucket is not, so the two
+//     never share a default. A purge of reserved platform storage refuses BEFORE the cascade
+//     (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
+//     deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
+//     this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+//
+// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
+// bucket.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
+func (c *ClientWithResponses) DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error) {
+	rsp, err := c.DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx, warehouseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp)
+}
+
+// GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
+//
+// One warehouse — reader-gated on “warehouse:<id>“ (fail-closed on an OpenFGA outage). One git declares is also
+// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
+// every other warehouse as any caller without the rung is.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
+func (c *ClientWithResponses) GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error) {
+	rsp, err := c.GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx, warehouseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp)
+}
+
+// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
+//
+// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
+// Admin-gated on the warehouse's project. Idempotent.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
+func (c *ClientWithResponses) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error) {
+	rsp, err := c.ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx, warehouseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse(rsp)
+}
+
+// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
+//
+// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
+// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
+// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
+func (c *ClientWithResponses) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error) {
+	rsp, err := c.DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx, warehouseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse(rsp)
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
+//
+// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+//
+// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
+// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+// warehouse keeps who armed it. Announced as
+// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
+	rsp, err := c.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody(ctx, warehouseId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp)
+}
+
+// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
+//
+// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+//
+// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
+// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
+// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
+// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
+// warehouse keeps who armed it. Announced as
+// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/protection (the `SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost` operationId).
+func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse(ctx context.Context, warehouseId string, params *SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams, body SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
+	rsp, err := c.SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost(ctx, warehouseId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp)
+}
+
+// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
+//
+// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
+// its data, its grants, its status and its deletion protection.
+//
+// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
+// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
+// delete started and stopped is released too, and its project's admin finishes that delete.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
+func (c *ClientWithResponses) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error) {
+	rsp, err := c.ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx, warehouseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(rsp)
 }
 
 // ParseCreateProjectManagementV1ProjectsPostResponse parses an HTTP response from a CreateProjectManagementV1ProjectsPostWithResponse call
@@ -3397,6 +5409,426 @@ func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *ht
 	switch {
 	case rsp.StatusCode == 503:
 		var headers ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateWarehouseManagementV1WarehousesPostResponse parses an HTTP response from a CreateWarehouseManagementV1WarehousesPostWithResponse call
+func ParseCreateWarehouseManagementV1WarehousesPostResponse(rsp *http.Response) (*CreateWarehouseManagementV1WarehousesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateWarehouseManagementV1WarehousesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers CreateWarehouseManagementV1WarehousesPostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse parses an HTTP response from a DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse call
+func ParseDeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse(rsp *http.Response) (*DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeleteWarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse parses an HTTP response from a GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse call
+func ParseGetWarehouseManagementV1WarehousesWarehouseIdGetResponse(rsp *http.Response) (*GetWarehouseManagementV1WarehousesWarehouseIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetWarehouseManagementV1WarehousesWarehouseIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers GetWarehouseManagementV1WarehousesWarehouseIdGetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse parses an HTTP response from a ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse call
+func ParseActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse(rsp *http.Response) (*ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse parses an HTTP response from a DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse call
+func ParseDeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse(rsp *http.Response) (*DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse parses an HTTP response from a SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse call
+func ParseSetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse(rsp *http.Response) (*SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ProtectionResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse parses an HTTP response from a ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse call
+func ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(rsp *http.Response) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WarehouseResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

@@ -79,41 +79,46 @@ func edit(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.Lakehous
 	}
 }
 
+// declaring is a kind of resource that declares a catalog object, as its pointer type.
+type declaring[T any] interface {
+	*T
+	client.Object
+	Declared() *raskv1alpha1.DeclarationStatus
+}
+
 // conditionOf waits until the resource's condition of kind describes its current generation with the wanted status and
 // reason.
-func conditionOf(t *testing.T, key client.ObjectKey, kind string, want metav1.ConditionStatus, reason string) (*raskv1alpha1.LakehouseProject, metav1.Condition) {
+func conditionOf[T any, P declaring[T]](t *testing.T, key client.ObjectKey, kind string, want metav1.ConditionStatus, reason string) (P, metav1.Condition) {
 	t.Helper()
 
 	deadline := time.Now().Add(settle)
 
-	var last raskv1alpha1.LakehouseProject
+	last := P(new(T))
 	for time.Now().Before(deadline) {
-		if err := admin.Get(t.Context(), key, &last); err != nil {
+		if err := admin.Get(t.Context(), key, last); err != nil {
 			t.Fatalf("reading %s: %v", key, err)
 		}
 
-		found := meta.FindStatusCondition(last.Status.Conditions, kind)
-		if found != nil && found.Status == want && found.Reason == reason && found.ObservedGeneration == last.Generation {
-			return &last, *found
+		found := meta.FindStatusCondition(last.Declared().Conditions, kind)
+		if found != nil && found.Status == want && found.Reason == reason && found.ObservedGeneration == last.GetGeneration() {
+			return last, *found
 		}
 
 		time.Sleep(time.Second)
 	}
 
-	t.Fatalf("%s never reported %s=%s (%s) for its generation; status: %+v", key, kind, want, reason, last.Status)
+	t.Fatalf("%s never reported %s=%s (%s) for its generation; status: %+v", key, kind, want, reason, *last.Declared())
 
 	return nil, metav1.Condition{}
 }
 
 // gone waits until the resource is deleted.
-func gone(t *testing.T, key client.ObjectKey) {
+func gone[T any, P declaring[T]](t *testing.T, key client.ObjectKey) {
 	t.Helper()
 
 	deadline := time.Now().Add(settle)
 	for time.Now().Before(deadline) {
-		var resource raskv1alpha1.LakehouseProject
-
-		err := admin.Get(t.Context(), key, &resource)
+		err := admin.Get(t.Context(), key, P(new(T)))
 		if apierrors.IsNotFound(err) {
 			return
 		}
@@ -129,10 +134,13 @@ func gone(t *testing.T, key client.ObjectKey) {
 }
 
 // remove deletes a resource.
-func remove(t *testing.T, key client.ObjectKey) {
+func remove[T any, P declaring[T]](t *testing.T, key client.ObjectKey) {
 	t.Helper()
 
-	resource := &raskv1alpha1.LakehouseProject{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	resource := P(new(T))
+	resource.SetName(key.Name)
+	resource.SetNamespace(key.Namespace)
+
 	if err := admin.Delete(t.Context(), resource); err != nil {
 		t.Fatalf("deleting %s: %v", key, err)
 	}
@@ -189,7 +197,7 @@ func TestADeclaredProjectKeepsItsAdminsAndProtectionAndNeverLosesItsLastAdmin(t 
 	key := apply(t, namespace, "administered", raskv1alpha1.LakehouseProjectSpec{
 		ID: "lane-administered", Admins: []string{alice, bob}, Protected: true,
 	})
-	conditionOf(t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
 	held := projectOf(t, "lane-administered")
 	if held == nil || !held.Protected || !slices.Contains(held.Admins, alice) || !slices.Contains(held.Admins, bob) {
@@ -198,7 +206,7 @@ func TestADeclaredProjectKeepsItsAdminsAndProtectionAndNeverLosesItsLastAdmin(t 
 
 	edit(t, key, func(spec *raskv1alpha1.LakehouseProjectSpec) { spec.Admins = nil })
 
-	_, ready := conditionOf(t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonRefused)
+	_, ready := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonRefused)
 	if !strings.Contains(ready.Message, "problems/") {
 		t.Errorf("Ready message %q is not the catalog's problem type and detail", ready.Message)
 	}
@@ -211,13 +219,13 @@ func TestADeclaredProjectKeepsItsAdminsAndProtectionAndNeverLosesItsLastAdmin(t 
 func TestASecondResourceDeclaringAnIdReportsConflictAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	first := apply(t, namespace, "twice-first", raskv1alpha1.LakehouseProjectSpec{ID: "lane-twice", Admins: []string{alice}})
-	conditionOf(t, first, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, first, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
 	second := apply(t, namespace, "twice-second", raskv1alpha1.LakehouseProjectSpec{
 		ID: "lane-twice", Admins: []string{bob}, Protected: true,
 	})
 
-	_, conflict := conditionOf(t, second, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonDeclaredElsewhere)
+	_, conflict := conditionOf[raskv1alpha1.LakehouseProject](t, second, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonDeclaredElsewhere)
 	if !strings.Contains(conflict.Message, "twice-first") {
 		t.Errorf("Conflict message %q does not name the resource that holds the id", conflict.Message)
 	}
@@ -228,9 +236,9 @@ func TestASecondResourceDeclaringAnIdReportsConflictAndChangesNothing(t *testing
 	}
 
 	// The holder's deletion leaves the project git's for the next resource to take, whatever its policy says.
-	remove(t, first)
-	gone(t, first)
-	conditionOf(t, second, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	remove[raskv1alpha1.LakehouseProject](t, first)
+	gone[raskv1alpha1.LakehouseProject](t, first)
+	conditionOf[raskv1alpha1.LakehouseProject](t, second, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
 	if held := projectOf(t, "lane-twice"); held == nil || !held.Protected || held.ManagedBy != byGit || !slices.Equal(held.Admins, []string{bob}) {
 		t.Errorf("the catalog holds %+v, want lane-twice git's, protected and administered by %s alone", held, bob)
@@ -245,14 +253,14 @@ func TestAnExistingProjectIsTakenOnlyWhenTheResourceAdoptsIt(t *testing.T) {
 	}
 
 	key := apply(t, namespace, "existing", raskv1alpha1.LakehouseProjectSpec{ID: "lane-existing"})
-	conditionOf(t, key, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonNotDeclaredByGit)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonNotDeclaredByGit)
 
 	if held := projectOf(t, "lane-existing"); held == nil || held.ManagedBy != byDoors {
 		t.Fatalf("the catalog holds %+v, want lane-existing still its doors'", held)
 	}
 
 	edit(t, key, func(spec *raskv1alpha1.LakehouseProjectSpec) { spec.Adopt = true })
-	conditionOf(t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
 	if held := projectOf(t, "lane-existing"); held == nil || held.ManagedBy != byGit {
 		t.Errorf("the catalog holds %+v, want lane-existing managed by git", held)
@@ -262,7 +270,7 @@ func TestAnExistingProjectIsTakenOnlyWhenTheResourceAdoptsIt(t *testing.T) {
 func TestAChangeBehindTheDeclarationIsReportedThenCorrected(t *testing.T) {
 	t.Parallel()
 	key := apply(t, namespace, "drifting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-drifting", Admins: []string{alice, bob}})
-	declared, _ := conditionOf(t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	declared, _ := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
 	revoke := map[string]string{"user": alice, "relation": "admin"}
 	if status := call(t, memberToken, http.MethodDelete, "/management/v1/projects/lane-drifting/members", revoke); status != http.StatusOK {
@@ -286,7 +294,7 @@ func TestAChangeBehindTheDeclarationIsReportedThenCorrected(t *testing.T) {
 				t.Errorf("the resource moved from generation %d to %d", declared.Generation, resource.Generation)
 			}
 
-			_, drifted := conditionOf(t, key, controller.ConditionDrifted, metav1.ConditionFalse, controller.ReasonCorrected)
+			_, drifted := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionDrifted, metav1.ConditionFalse, controller.ReasonCorrected)
 			if !strings.Contains(drifted.Message, alice) {
 				t.Errorf("Drifted says %q, which does not name %s", drifted.Message, alice)
 			}
@@ -321,13 +329,28 @@ func driftNoted(t *testing.T, key client.ObjectKey) (string, bool) {
 func TestDeletingARetainingResourceReleasesItsProject(t *testing.T) {
 	t.Parallel()
 	key := apply(t, namespace, "retained", raskv1alpha1.LakehouseProjectSpec{ID: "lane-retained", Admins: []string{alice}})
-	conditionOf(t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
-	remove(t, key)
-	gone(t, key)
+	// Another team's resource naming the same id, which would administer and delete it.
+	intruder := apply(t, neighbour, "retained", raskv1alpha1.LakehouseProjectSpec{
+		ID: "lane-retained", Admins: []string{bob}, DeletionPolicy: raskv1alpha1.DeletionPolicyDelete,
+	})
+	conditionOf[raskv1alpha1.LakehouseProject](t, intruder, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonDeclaredElsewhere)
+
+	remove[raskv1alpha1.LakehouseProject](t, key)
+	gone[raskv1alpha1.LakehouseProject](t, key)
 
 	if held := projectOf(t, "lane-retained"); held == nil || held.ManagedBy != byDoors {
 		t.Errorf("the catalog holds %+v, want lane-retained standing and released to its doors", held)
+	}
+
+	// Released, the project is not the other team's to take without adopting it, and its deletion ends nothing.
+	conditionOf[raskv1alpha1.LakehouseProject](t, intruder, controller.ConditionConflict, metav1.ConditionTrue, controller.ReasonNotDeclaredByGit)
+	remove[raskv1alpha1.LakehouseProject](t, intruder)
+	gone[raskv1alpha1.LakehouseProject](t, intruder)
+
+	if held := projectOf(t, "lane-retained"); held == nil || held.ManagedBy != byDoors || slices.Contains(held.Admins, bob) {
+		t.Errorf("the catalog holds %+v, want lane-retained standing, its doors' and administered without bob", held)
 	}
 }
 
@@ -339,18 +362,18 @@ func TestDeletingADeletingResourceRemovesOnlyAnEmptyUnprotectedProject(t *testin
 	kept := apply(t, namespace, "protected", raskv1alpha1.LakehouseProjectSpec{
 		ID: "lane-protected", Admins: []string{alice}, Protected: true, DeletionPolicy: raskv1alpha1.DeletionPolicyDelete,
 	})
-	conditionOf(t, removed, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
-	conditionOf(t, kept, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, removed, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, kept, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 
-	remove(t, removed)
-	remove(t, kept)
-	gone(t, removed)
+	remove[raskv1alpha1.LakehouseProject](t, removed)
+	remove[raskv1alpha1.LakehouseProject](t, kept)
+	gone[raskv1alpha1.LakehouseProject](t, removed)
 
 	if held := projectOf(t, "lane-deleted"); held != nil {
 		t.Errorf("the catalog still holds %+v after its resource was deleted with Delete", held)
 	}
 
-	_, ready := conditionOf(t, kept, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonRefused)
+	_, ready := conditionOf[raskv1alpha1.LakehouseProject](t, kept, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonRefused)
 	if !strings.Contains(ready.Message, "problems/") {
 		t.Errorf("Ready message %q is not the catalog's problem type and detail", ready.Message)
 	}
@@ -361,7 +384,7 @@ func TestDeletingADeletingResourceRemovesOnlyAnEmptyUnprotectedProject(t *testin
 
 	// Unprotected in git, the project is deleted on the delete that was refused, without force.
 	edit(t, kept, func(spec *raskv1alpha1.LakehouseProjectSpec) { spec.Protected = false })
-	gone(t, kept)
+	gone[raskv1alpha1.LakehouseProject](t, kept)
 
 	if held := projectOf(t, "lane-protected"); held != nil {
 		t.Errorf("the catalog still holds %+v after its declaration was unprotected", held)
@@ -393,29 +416,31 @@ func TestAResourceWaitsWhileTheCatalogIsUnreachableAndKeepsItsFinalizer(t *testi
 	logged := startOperatorAgainstNoCatalog(t)
 
 	key := apply(t, unreachable, "waiting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-waiting"})
-	waiting, _ := conditionOf(t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
+	waiting, _ := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
 
-	if !controllerutil.ContainsFinalizer(waiting, controller.Finalizer) {
-		t.Fatalf("a waiting resource carries finalizers %v, want %s", waiting.Finalizers, controller.Finalizer)
+	if !controllerutil.ContainsFinalizer(waiting, controller.ProjectFinalizer) {
+		t.Fatalf("a waiting resource carries finalizers %v, want %s", waiting.Finalizers, controller.ProjectFinalizer)
 	}
 
-	remove(t, key)
+	remove[raskv1alpha1.LakehouseProject](t, key)
 	t.Cleanup(func() { letGoOf(t, key) })
 
+	// Three of the operator's retries, the resource held through each. Counted, not timed: the backoff grows with every
+	// failure since the resource was applied, so how many fall in a fixed window depends on the host's load.
+	deadline := time.Now().Add(settle)
 	before := logged.count(reconcilerError)
 
-	// Several of the operator's retries: the controller's backoff starts at milliseconds.
-	for range 15 {
+	for logged.count(reconcilerError)-before < 3 {
 		var resource raskv1alpha1.LakehouseProject
 		if err := admin.Get(t.Context(), key, &resource); err != nil {
 			t.Fatalf("a resource whose project the operator could not release was let go: %v", err)
 		}
 
-		time.Sleep(time.Second)
-	}
+		if time.Now().After(deadline) {
+			t.Fatalf("the operator tried the release %d times, want it retried on its backoff", logged.count(reconcilerError)-before)
+		}
 
-	if retried := logged.count(reconcilerError) - before; retried < 3 {
-		t.Errorf("the operator tried the release %d times in 15s, want it retried on its backoff", retried)
+		time.Sleep(time.Second)
 	}
 }
 

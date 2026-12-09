@@ -25,10 +25,10 @@ func (p *ProblemError) Error() string {
 	return fmt.Sprintf("the catalog answered %d %s: %s", p.Status, p.Type, p.Detail)
 }
 
-// notDeclaredByGit ends the problem type a declared create answers when the project stands and git does not declare it.
+// notDeclaredByGit ends the problem type a declared create answers when the object stands and git does not declare it.
 const notDeclaredByGit = "/notdeclaredbygiterror"
 
-// NotDeclaredByGit says whether err is the create door's refusal of a project that stands and git does not declare.
+// NotDeclaredByGit says whether err is a create door's refusal of an object that stands and git does not declare.
 func NotDeclaredByGit(err error) bool {
 	problem, ok := errors.AsType[*ProblemError](err)
 
@@ -42,9 +42,9 @@ var ErrUnexpectedAnswer = errors.New("the catalog answered outside its published
 // pod's token as it stands. The same request is sent again later.
 var ErrUnavailable = errors.New("the catalog could not answer now")
 
-// ErrNotFound is a door's answer that it holds no project of the id the operator may act on: none stands, or the one
+// ErrNotFound is a door's answer that it holds no object of the id the operator may act on: none stands, or the one
 // that stands is not git's, which every door but the declared create answers the operator as absent.
-var ErrNotFound = errors.New("no project of this id is git's")
+var ErrNotFound = errors.New("no object of this id is git's")
 
 // AdminRung is the project rung an administrator holds.
 const AdminRung = "admin"

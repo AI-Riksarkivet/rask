@@ -48,20 +48,6 @@ type LakehouseProjectSpec struct {
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
-// LakehouseProjectStatus holds only what the catalog's doors answered.
-type LakehouseProjectStatus struct {
-	// ObservedGeneration is the generation of the spec the conditions describe.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Conditions are keyed by type: `Ready` says whether the catalog holds the project as declared, `Conflict` why the
-	// resource changes nothing, and `Drifted` the last difference found behind the declaration and corrected.
-	// +optional
-	// +listType=map
-	// +listMapKey=type
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-}
-
 // LakehouseProject declares a project in the lakehouse's catalog, marked as managed by git.
 //
 // +kubebuilder:object:root=true
@@ -78,7 +64,7 @@ type LakehouseProject struct {
 
 	Spec LakehouseProjectSpec `json:"spec"`
 	// +optional
-	Status LakehouseProjectStatus `json:"status,omitempty"`
+	Status DeclarationStatus `json:"status,omitempty"`
 }
 
 // LakehouseProjectList is a list of LakehouseProject.
@@ -91,3 +77,6 @@ type LakehouseProjectList struct {
 
 	Items []LakehouseProject `json:"items"`
 }
+
+// Declared is the status the operator writes on the resource.
+func (p *LakehouseProject) Declared() *DeclarationStatus { return &p.Status }

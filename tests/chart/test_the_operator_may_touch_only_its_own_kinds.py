@@ -32,15 +32,21 @@ def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_
         granted["team-a"]
         == granted["team-b"]
         == {
-            ("lakehouseprojects", "get"),
-            ("lakehouseprojects", "list"),
-            ("lakehouseprojects", "watch"),
-            ("lakehouseprojects", "update"),
-            ("lakehouseprojects", "patch"),
-            ("lakehouseprojects/status", "get"),
-            ("lakehouseprojects/status", "update"),
-            ("lakehouseprojects/status", "patch"),
-            ("lakehouseprojects/finalizers", "update"),
+            *{
+                pair
+                for kind in ("lakehouseprojects", "lakehousewarehouses")
+                for pair in (
+                    (kind, "get"),
+                    (kind, "list"),
+                    (kind, "watch"),
+                    (kind, "update"),
+                    (kind, "patch"),
+                    (f"{kind}/status", "get"),
+                    (f"{kind}/status", "update"),
+                    (f"{kind}/status", "patch"),
+                    (f"{kind}/finalizers", "update"),
+                )
+            },
             ("events", "create"),
             ("events", "patch"),
         }

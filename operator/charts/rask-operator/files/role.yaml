@@ -27,6 +27,7 @@ rules:
   - rask.dev
   resources:
   - lakehouseprojects
+  - lakehousewarehouses
   verbs:
   - get
   - list
@@ -37,12 +38,14 @@ rules:
   - rask.dev
   resources:
   - lakehouseprojects/finalizers
+  - lakehousewarehouses/finalizers
   verbs:
   - update
 - apiGroups:
   - rask.dev
   resources:
   - lakehouseprojects/status
+  - lakehousewarehouses/status
   verbs:
   - get
   - patch

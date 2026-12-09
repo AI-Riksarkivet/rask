@@ -43,6 +43,9 @@ import (
 // elsewhere is a namespace the operator does not watch.
 const elsewhere = "elsewhere"
 
+// neighbour is a second namespace the operator watches, where another team declares its own tenants.
+const neighbour = "neighbour"
+
 // operatorAccount is the operator's ServiceAccount, and the name of the Role and binding its chart renders for it.
 const operatorAccount = "rask-operator"
 
@@ -127,6 +130,7 @@ func start(ctx context.Context) (<-chan error, error) {
 			CatalogURL:       catalogURL,
 			CatalogTokenFile: catalogTokenFile,
 			Namespace:        namespace,
+			WatchNamespaces:  []string{namespace, neighbour},
 			Recheck:          3 * time.Second,
 			LeaderElection:   true,
 			HealthAddr:       "0",
@@ -170,7 +174,7 @@ func layOut(ctx context.Context) (*kubernetes.Clientset, error) {
 		return nil, err
 	}
 
-	for _, name := range []string{namespace, elsewhere} {
+	for _, name := range []string{namespace, neighbour, elsewhere} {
 		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 			return nil, fmt.Errorf("creating namespace %s: %w", name, err)
 		}
@@ -211,9 +215,9 @@ func takeTokens(ctx context.Context, core *kubernetes.Clientset) (string, string
 	return apiToken, tokenFile, nil
 }
 
-// grantChartRole binds the operator's account, in its own namespace only, to every rule controller-gen writes
-// (charts/rask-operator/files/role.yaml): the lane's operator runs in the one namespace it watches, where its chart
-// renders both the election's Role and the watched namespace's, which together hold these rules.
+// grantChartRole binds the operator's account, in each namespace it watches, to every rule controller-gen writes
+// (charts/rask-operator/files/role.yaml), as its chart renders a Role in every watched namespace; in its own namespace
+// that Role and the election's together hold these rules.
 func grantChartRole(ctx context.Context) error {
 	raw, err := os.ReadFile("../../charts/rask-operator/files/role.yaml")
 	if err != nil {
@@ -225,16 +229,22 @@ func grantChartRole(ctx context.Context) error {
 		return err
 	}
 
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: namespace}, Rules: generated.Rules}
-	if err := admin.Create(ctx, role); err != nil {
-		return err
+	for _, watched := range []string{namespace, neighbour} {
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched}, Rules: generated.Rules}
+		if err := admin.Create(ctx, role); err != nil {
+			return err
+		}
+
+		if err := admin.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorAccount},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
+		}); err != nil {
+			return err
+		}
 	}
 
-	return admin.Create(ctx, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: namespace},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorAccount},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
-	})
+	return nil
 }
 
 // mint is a token of account for audiences (nil is the API server's own), as the kubelet projects one.

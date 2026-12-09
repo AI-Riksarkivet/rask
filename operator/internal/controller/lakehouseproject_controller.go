@@ -2,23 +2,18 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -29,51 +24,8 @@ import (
 	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
 )
 
-// The condition types a project's status carries.
-const (
-	// ConditionReady says whether the catalog holds the object as the resource declares it.
-	ConditionReady = "Ready"
-	// ConditionConflict says the resource changes nothing, because another resource declares its id or an object of
-	// its id stands that git does not declare.
-	ConditionConflict = "Conflict"
-	// ConditionDrifted says what the last reconcile found changed behind the declaration: set before the correction,
-	// cleared once it is made.
-	ConditionDrifted = "Drifted"
-)
-
-// The reasons the conditions carry.
-const (
-	// ReasonDeclared: the catalog holds the object as declared.
-	ReasonDeclared = "Declared"
-	// ReasonRefused: a door refused the change; the message is the catalog's problem type and detail.
-	ReasonRefused = "Refused"
-	// ReasonCatalogUnreachable: the catalog gave no answer about the request: none at all, a failure, a shed request, a
-	// token it did not take, or one its document does not describe.
-	ReasonCatalogUnreachable = "CatalogUnreachable"
-	// ReasonNotFound: the catalog answered, mid-reconcile, that it holds no project of the id that is git's; the next
-	// reconcile reads it again and makes, or reports, what stands.
-	ReasonNotFound = "NotFound"
-	// ReasonConflict: Ready is false because the Conflict condition holds.
-	ReasonConflict = "Conflict"
-	// ReasonDeclaredElsewhere: an older resource declares the same id.
-	ReasonDeclaredElsewhere = "DeclaredElsewhere"
-	// ReasonNotDeclaredByGit: a project of the id stands that git does not declare, and the resource does not adopt it.
-	ReasonNotDeclaredByGit = "NotDeclaredByGit"
-	// ReasonNone: no conflict.
-	ReasonNone = "None"
-	// ReasonFound: a difference behind the declaration was found and is being corrected.
-	ReasonFound = "Found"
-	// ReasonCorrected: the difference the message names was corrected.
-	ReasonCorrected = "Corrected"
-	// ReasonAsDeclared: no reconcile has found a difference behind the declaration.
-	ReasonAsDeclared = "AsDeclared"
-)
-
-// Finalizer holds a resource until the operator has released or deleted the project it declares.
-const Finalizer = "rask.dev/project"
-
-// idField indexes resources by the project id they declare.
-const idField = ".spec.id"
+// ProjectFinalizer holds a resource until the operator has released or deleted the project it declares.
+const ProjectFinalizer = "rask.dev/project"
 
 // ProjectCatalog is the part of the catalog a project's reconcile calls.
 type ProjectCatalog interface {
@@ -110,89 +62,76 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	holder, err := r.holder(ctx, &project)
+	others, err := r.declaring(ctx, project.Spec.ID)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if holder != nil {
-		return r.yield(ctx, &project, holder)
+	if holder := holderOf(&project, others, ProjectFinalizer); holder != nil {
+		return r.declarations().yield(ctx, &project, holder, projectObject(project.Spec.ID), ProjectFinalizer)
 	}
 
 	if !project.DeletionTimestamp.IsZero() {
-		return r.finish(ctx, &project)
+		if waiting, err := r.warehousesRemain(ctx, &project); err != nil || waiting {
+			return ctrl.Result{RequeueAfter: r.Recheck}, err
+		}
+
+		return r.declarations().finish(ctx, &project, others, inItsNamespace(&project), r.ending(&project))
 	}
 
-	if controllerutil.AddFinalizer(&project, Finalizer) {
-		if err := r.Update(ctx, &project); err != nil {
-			return ctrl.Result{}, fmt.Errorf("holding %s until its project is released: %w", req.NamespacedName, err)
-		}
+	if err := r.declarations().hold(ctx, &project, ProjectFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	return r.converge(ctx, &project)
 }
 
-// holder is the resource that holds the project id project declares, where it is another. A resource that already
-// holds it, carrying the finalizer, keeps it, so one applied in the same second as the holder never takes over after the
-// holder has acted; among the rest the oldest holds it, by creation and then by namespace and name.
-func (r *LakehouseProjectReconciler) holder(ctx context.Context, project *raskv1alpha1.LakehouseProject) (*raskv1alpha1.LakehouseProject, error) {
-	declaring, err := r.declaring(ctx, project.Spec.ID)
-	if err != nil {
-		return nil, err
+// declarations is the reconciler's share of what every declaring resource's reconcile does.
+func (r *LakehouseProjectReconciler) declarations() declarations {
+	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck}
+}
+
+// warehousesRemain says whether a deleted resource still waits for the warehouse resources of its namespace that name
+// it, and says so on its status: they are ended first, so each of them can still read the project its own deletion
+// judges by.
+func (r *LakehouseProjectReconciler) warehousesRemain(ctx context.Context, project *raskv1alpha1.LakehouseProject) (bool, error) {
+	var naming raskv1alpha1.LakehouseWarehouseList
+	if err := r.List(ctx, &naming, client.InNamespace(project.Namespace), client.MatchingFields{projectRefField: project.Name}); err != nil {
+		return false, fmt.Errorf("listing the warehouse resources that name %s/%s: %w", project.Namespace, project.Name, err)
 	}
 
-	if len(declaring) == 0 {
-		return nil, nil
+	if len(naming.Items) == 0 {
+		return false, nil
 	}
 
-	first := slices.MinFunc(declaring, func(a, b raskv1alpha1.LakehouseProject) int {
-		held := func(p raskv1alpha1.LakehouseProject) int {
-			if controllerutil.ContainsFinalizer(&p, Finalizer) {
-				return 0
-			}
+	names := make([]string, 0, len(naming.Items))
+	for i := range naming.Items {
+		names = append(names, naming.Items[i].Name)
+	}
 
-			return 1
-		}
-		if c := cmp.Compare(held(a), held(b)); c != 0 {
-			return c
-		}
+	message := "waits for the warehouse resources that name it to be deleted first: " + strings.Join(names, ", ")
 
-		if c := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); c != 0 {
-			return c
-		}
-
-		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	return true, r.declarations().writeStatus(ctx, project, func(status *raskv1alpha1.DeclarationStatus) {
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: project.Generation,
+			Reason: ReasonWarehousesRemain, Message: message,
+		})
 	})
-	if first.UID == project.UID {
-		return nil, nil
-	}
+}
 
-	return &first, nil
+// projectObject names project id in a status message.
+func projectObject(id string) string {
+	return fmt.Sprintf("project %q", id)
 }
 
 // declaring are the resources the operator watches that declare project id.
-func (r *LakehouseProjectReconciler) declaring(ctx context.Context, id string) ([]raskv1alpha1.LakehouseProject, error) {
+func (r *LakehouseProjectReconciler) declaring(ctx context.Context, id string) ([]client.Object, error) {
 	var listed raskv1alpha1.LakehouseProjectList
 	if err := r.List(ctx, &listed, client.MatchingFields{idField: id}); err != nil {
 		return nil, fmt.Errorf("listing the resources that declare project %q: %w", id, err)
 	}
 
-	return listed.Items, nil
-}
-
-// yield leaves the project to the resource that holds its id: this one reports the conflict and acts on nothing, and
-// once deleted it goes without a call to the catalog.
-func (r *LakehouseProjectReconciler) yield(ctx context.Context, project, holder *raskv1alpha1.LakehouseProject) (ctrl.Result, error) {
-	if !project.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.letGo(ctx, project)
-	}
-
-	message := fmt.Sprintf("project %q is declared by %s/%s, which holds it; this resource changes nothing",
-		project.Spec.ID, holder.Namespace, holder.Name)
-
-	return ctrl.Result{RequeueAfter: r.Recheck}, r.writeStatus(ctx, project, func(status *raskv1alpha1.LakehouseProjectStatus) {
-		conflict(status, project.Generation, ReasonDeclaredElsewhere, message)
-	})
+	return objects(listed.Items), nil
 }
 
 // converge makes the catalog hold the project as declared: made where it is absent, adopted where the resource says
@@ -211,11 +150,7 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 	}
 
 	if catalog.NotDeclaredByGit(err) {
-		message := fmt.Sprintf("project %q stands and git does not declare it; set adopt: true to take it over", id)
-
-		return ctrl.Result{RequeueAfter: r.Recheck}, r.writeStatus(ctx, project, func(status *raskv1alpha1.LakehouseProjectStatus) {
-			conflict(status, project.Generation, ReasonNotDeclaredByGit, message)
-		})
+		return r.declarations().notAdopted(ctx, project, projectObject(id))
 	}
 
 	var admins []catalog.Admin
@@ -224,30 +159,21 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 	}
 
 	if err != nil {
-		return r.answered(ctx, project, err)
+		return r.declarations().answered(ctx, project, projectObject(id), err)
 	}
 
 	differs := differences(project.Spec, record, admins)
 	if differs.none() {
-		return r.answered(ctx, project, nil)
+		return r.declarations().answered(ctx, project, projectObject(id), nil)
 	}
 
-	drifted := !made && wasReady(project)
-	if drifted {
-		r.Events.Eventf(project, nil, corev1.EventTypeWarning, ConditionDrifted, "Correct", "the catalog differed from the declaration: %s", differs)
-
-		if err := r.writeStatus(ctx, project, func(status *raskv1alpha1.LakehouseProjectStatus) {
-			setDrifted(status, project.Generation, metav1.ConditionTrue, ReasonFound, differs.String())
-		}); err != nil {
+	if !made && wasReady(project) {
+		if err := r.declarations().drifted(ctx, project, differs.String()); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	if err := r.correct(ctx, id, differs); err != nil {
-		return r.answered(ctx, project, err)
-	}
-
-	return r.answered(ctx, project, nil)
+	return r.declarations().answered(ctx, project, projectObject(id), r.correct(ctx, id, differs))
 }
 
 // correct makes the catalog hold what differs as declared: a declared admin granted before an undeclared one of git's is
@@ -272,177 +198,27 @@ func (r *LakehouseProjectReconciler) correct(ctx context.Context, id string, dif
 	return nil
 }
 
-// answered writes the catalog's answer to the resource's status and says when to read the project again: on the
-// controller's backoff when the catalog gave no answer, and on the recheck otherwise. A Drifted condition still set is
-// cleared once the catalog holds the project as declared, by whichever reconcile made the correction.
-func (r *LakehouseProjectReconciler) answered(ctx context.Context, project *raskv1alpha1.LakehouseProject, answer error) (ctrl.Result, error) {
-	ready := readyCondition(project.Spec.ID, project.Generation, answer)
-
-	if err := r.writeStatus(ctx, project, func(status *raskv1alpha1.LakehouseProjectStatus) {
-		meta.SetStatusCondition(&status.Conditions, ready)
-		noConflict(status, project.Generation)
-
-		switch drifted := meta.FindStatusCondition(status.Conditions, ConditionDrifted); {
-		case drifted == nil:
-			setDrifted(status, project.Generation, metav1.ConditionFalse, ReasonAsDeclared, "no difference has been found behind the declaration")
-		case drifted.Status == metav1.ConditionTrue && answer == nil:
-			setDrifted(status, project.Generation, metav1.ConditionFalse, ReasonCorrected, drifted.Message)
-		}
-	}); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if ready.Reason == ReasonCatalogUnreachable {
-		// Retried with the controller's backoff: the catalog may be starting, or the network may be down.
-		return ctrl.Result{}, answer
-	}
-
-	return ctrl.Result{RequeueAfter: r.Recheck}, nil
-}
-
-// finish releases or deletes the project of a deleted resource that holds it, as its deletion policy says, and lets
-// the resource go once the catalog has: a delete the catalog refuses keeps it, with the refusal on its status, and is
-// asked again without force on the recheck. A project another resource still declares stays git's, untouched, for the
-// next holder to take.
-func (r *LakehouseProjectReconciler) finish(ctx context.Context, project *raskv1alpha1.LakehouseProject) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(project, Finalizer) {
-		return ctrl.Result{}, nil
-	}
-
-	declaring, err := r.declaring(ctx, project.Spec.ID)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if slices.ContainsFunc(declaring, func(other raskv1alpha1.LakehouseProject) bool {
-		return other.UID != project.UID && other.DeletionTimestamp.IsZero()
-	}) {
-		return ctrl.Result{}, r.letGo(ctx, project)
-	}
-
-	if err := r.end(ctx, project); err != nil && !errors.Is(err, catalog.ErrNotFound) {
-		return r.answered(ctx, project, err)
-	}
-
-	return ctrl.Result{}, r.letGo(ctx, project)
-}
-
-// end releases or deletes project's project, as its deletion policy says. A delete first clears a protection the
-// declaration no longer sets, so a team retires a protected project by unprotecting it in git, as the catalog's refusal
-// tells it to.
-func (r *LakehouseProjectReconciler) end(ctx context.Context, project *raskv1alpha1.LakehouseProject) error {
+// ending ends project's project, as its deletion policy says.
+func (r *LakehouseProjectReconciler) ending(project *raskv1alpha1.LakehouseProject) ending {
 	id := project.Spec.ID
 
-	record, err := r.Catalog.ReadProject(ctx, id)
-	if err != nil {
-		return err
+	return ending{
+		object:    projectObject(id),
+		finalizer: ProjectFinalizer,
+		deleting:  project.Spec.DeletionPolicy == raskv1alpha1.DeletionPolicyDelete,
+		protected: project.Spec.Protected,
+		held: func(ctx context.Context) (bool, error) {
+			record, err := r.Catalog.ReadProject(ctx, id)
+			if err != nil {
+				return false, err
+			}
+
+			return record.Protected != nil && *record.Protected, nil
+		},
+		release:   func(ctx context.Context) error { return r.Catalog.ReleaseProject(ctx, id) },
+		unprotect: func(ctx context.Context) error { return r.Catalog.SetProtection(ctx, id, false) },
+		remove:    func(ctx context.Context) error { return r.Catalog.DeleteProject(ctx, id) },
 	}
-
-	if project.Spec.DeletionPolicy != raskv1alpha1.DeletionPolicyDelete {
-		return r.Catalog.ReleaseProject(ctx, id)
-	}
-
-	if record.Protected != nil && *record.Protected && !project.Spec.Protected {
-		if err := r.Catalog.SetProtection(ctx, id, false); err != nil {
-			return err
-		}
-	}
-
-	return r.Catalog.DeleteProject(ctx, id)
-}
-
-// letGo drops the operator's finalizer, so the resource's deletion completes.
-func (r *LakehouseProjectReconciler) letGo(ctx context.Context, project *raskv1alpha1.LakehouseProject) error {
-	if !controllerutil.RemoveFinalizer(project, Finalizer) {
-		return nil
-	}
-
-	if err := client.IgnoreNotFound(r.Update(ctx, project)); err != nil {
-		return fmt.Errorf("letting %s/%s go: %w", project.Namespace, project.Name, err)
-	}
-
-	return nil
-}
-
-// writeStatus applies change to the resource's status, stamped with the generation it describes.
-func (r *LakehouseProjectReconciler) writeStatus(ctx context.Context, project *raskv1alpha1.LakehouseProject,
-	change func(*raskv1alpha1.LakehouseProjectStatus),
-) error {
-	before := project.DeepCopy()
-
-	change(&project.Status)
-	project.Status.ObservedGeneration = project.Generation
-
-	if err := r.Status().Patch(ctx, project, client.MergeFrom(before)); err != nil {
-		return fmt.Errorf("writing the status of %s/%s: %w", project.Namespace, project.Name, err)
-	}
-
-	return nil
-}
-
-// wasReady says whether the last reconcile left the catalog holding this generation as declared, so that a difference
-// found now was made behind the declaration rather than one a refusal left.
-func wasReady(project *raskv1alpha1.LakehouseProject) bool {
-	ready := meta.FindStatusCondition(project.Status.Conditions, ConditionReady)
-
-	return ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == project.Generation
-}
-
-// conflict marks the resource as changing nothing, for the reason the message gives.
-func conflict(status *raskv1alpha1.LakehouseProjectStatus, generation int64, reason, message string) {
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: ConditionConflict, Status: metav1.ConditionTrue, ObservedGeneration: generation, Reason: reason, Message: message,
-	})
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonConflict, Message: message,
-	})
-}
-
-// noConflict marks the resource as holding its id.
-func noConflict(status *raskv1alpha1.LakehouseProjectStatus, generation int64) {
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: ConditionConflict, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonNone,
-		Message: "this resource holds its project id",
-	})
-}
-
-// setDrifted sets the Drifted condition.
-func setDrifted(status *raskv1alpha1.LakehouseProjectStatus, generation int64, state metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: ConditionDrifted, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
-	})
-}
-
-// readyCondition is the Ready condition the catalog's answer amounts to.
-func readyCondition(id string, generation int64, answer error) metav1.Condition {
-	ready := metav1.Condition{Type: ConditionReady, ObservedGeneration: generation}
-	if answer == nil {
-		ready.Status = metav1.ConditionTrue
-		ready.Reason = ReasonDeclared
-		ready.Message = fmt.Sprintf("the catalog holds project %q as declared, managed by git", id)
-
-		return ready
-	}
-
-	ready.Status = metav1.ConditionFalse
-	if problem, ok := errors.AsType[*catalog.ProblemError](answer); ok {
-		ready.Reason = ReasonRefused
-		ready.Message = problem.Type + ": " + problem.Detail
-
-		return ready
-	}
-
-	if errors.Is(answer, catalog.ErrNotFound) {
-		ready.Reason = ReasonNotFound
-		ready.Message = fmt.Sprintf("the catalog holds no project %q that is git's; it is read again", id)
-
-		return ready
-	}
-
-	ready.Reason = ReasonCatalogUnreachable
-	ready.Message = answer.Error()
-
-	return ready
 }
 
 // difference is what the catalog holds otherwise than the resource declares.
@@ -514,23 +290,15 @@ func (d difference) String() string {
 }
 
 // SetupWithManager registers the reconciler for LakehouseProject: a resource is reconciled when its spec changes or its
-// deletion starts, and the others declaring its id when one is made or removed, so the next holder takes over.
-func (r *LakehouseProjectReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &raskv1alpha1.LakehouseProject{}, idField, func(o client.Object) []string {
-		project, ok := o.(*raskv1alpha1.LakehouseProject)
-		if !ok {
-			return nil
-		}
-
-		return []string{project.Spec.ID}
-	}); err != nil {
-		return fmt.Errorf("indexing projects by id: %w", err)
-	}
-
+// deletion starts, the others declaring its id when one is made or removed, so the next holder takes over, and the one
+// a warehouse resource names when that resource is removed, so a deletion that waited for it goes on.
+func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&raskv1alpha1.LakehouseProject{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
 		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(r.sameID),
 			builder.WithPredicates(arrivedOrGone())).
+		Watches(&raskv1alpha1.LakehouseWarehouse{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
+			builder.WithPredicates(gone())).
 		Named("lakehouseproject").
 		Complete(r); err != nil {
 		return fmt.Errorf("registering the project controller: %w", err)
@@ -546,7 +314,7 @@ func (r *LakehouseProjectReconciler) sameID(ctx context.Context, o client.Object
 		return nil
 	}
 
-	declaring, err := r.declaring(ctx, project.Spec.ID)
+	others, err := r.declaring(ctx, project.Spec.ID)
 	if err != nil {
 		// A map function has no error to return: the others are reconciled again on their recheck.
 		logf.FromContext(ctx).Error(err, "the resources declaring a project could not be listed", "project", project.Spec.ID)
@@ -554,34 +322,15 @@ func (r *LakehouseProjectReconciler) sameID(ctx context.Context, o client.Object
 		return nil
 	}
 
-	requests := make([]reconcile.Request, 0, len(declaring))
-	for _, other := range declaring {
-		if other.UID != project.UID {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&other)})
-		}
-	}
-
-	return requests
+	return requestsFor(others, project)
 }
 
-// deletionStarted admits the update that marks a resource for deletion.
-func deletionStarted() predicate.Funcs {
-	return predicate.Funcs{
-		CreateFunc:  func(event.CreateEvent) bool { return false },
-		DeleteFunc:  func(event.DeleteEvent) bool { return false },
-		GenericFunc: func(event.GenericEvent) bool { return false },
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
-		},
+// projectNamed is the project resource the warehouse resource o names, in its namespace.
+func projectNamed(_ context.Context, o client.Object) []reconcile.Request {
+	warehouse, ok := o.(*raskv1alpha1.LakehouseWarehouse)
+	if !ok {
+		return nil
 	}
-}
 
-// arrivedOrGone admits a resource's creation and its removal.
-func arrivedOrGone() predicate.Funcs {
-	return predicate.Funcs{
-		CreateFunc:  func(event.CreateEvent) bool { return true },
-		DeleteFunc:  func(event.DeleteEvent) bool { return true },
-		GenericFunc: func(event.GenericEvent) bool { return false },
-		UpdateFunc:  func(event.UpdateEvent) bool { return false },
-	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: warehouse.Namespace, Name: warehouse.Spec.ProjectRef.Name}}}
 }
