@@ -76,7 +76,7 @@ func (m *Rask) Typecheck(
 
 // goImage is the toolchain for the Go plane's own gates, pinned to the `go` directive in
 // .dagger/go.mod so the formatter that judges this module is the one the module is written for.
-const goImage = "golang:1.26.1-trixie"
+const goImage = "golang:1.26.10-trixie@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983"
 
 // GoFmt is the Go plane's formatting gate, and it exists because there wasn't one.
 //
