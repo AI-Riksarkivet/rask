@@ -106,8 +106,9 @@ def alter_columns(
     provenance_guard.refuse_provenance_alter(schema, alterations)
 
     def alter(handle: lance.LanceDataset) -> None:
-        # Each positional argument is one alteration dict at runtime (pylance 13.0.0 passes `list(alterations)` on); its
-        # stub types each as `Iterable[AlterColumn]`.
+        # Each positional argument is one alteration dict at runtime (pylance passes `list(alterations)` on); pylance
+        # 15.0.0's stub types each as `Iterable[AlterColumn]`. The cast goes at the first pylance carrying
+        # https://github.com/lance-format/lance/pull/12094 (merged 2026-12-07), which types each as `AlterColumn`.
         handle.alter_columns(*cast(list[Iterable[AlterColumn]], alterations))
 
     with column_op("alter_columns", schema.names):

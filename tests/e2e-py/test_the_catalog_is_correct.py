@@ -8,7 +8,8 @@ governance. This module holds both halves on the deployed catalog, through the c
    catalog judges one table's commit at a time, the two index builds, which the caller's own compute does instead, and
    a materialized view's create and a backfill, which the backend does not implement. The client is pylance's
    (`lance_namespace.connect("rest", ...)`), and for the three operations it does not implement (UpdateFieldMetadata,
-   BatchCreateTableVersions, BatchCommitTables) the spec's generated one (`lance_namespace_urllib3_client`). A
+   BatchCreateTableVersions, BatchCommitTables) the spec's generated one (`lance_namespace_urllib3_client`), until a
+   pylance carrying https://github.com/lance-format/lance/pull/12093 forwards them. A
    refusal reaches the client as the spec's typed error, a hierarchy refusal included. lancedb opens and reads a table
    through the same namespace.
 2. Who may do what, as a matrix of six principals against every spec door, the vend, grant and revoke doors, a
