@@ -32,7 +32,7 @@ type NamespaceTarget struct {
 
 // GrantTarget is the object a grant is made on: exactly one of a project, a warehouse or a namespace, each declared
 // in this resource's namespace.
-// +kubebuilder:validation:XValidation:rule="[has(self.projectRef), has(self.warehouseRef), has(self.namespace)].filter(x, x).size() == 1",message="a target is exactly one of projectRef, warehouseRef and namespace"
+// +kubebuilder:validation:XValidation:rule="[has(self.projectRef), has(self.warehouseRef), has(self.__namespace__)].filter(x, x).size() == 1",message="a target is exactly one of projectRef, warehouseRef and namespace"
 type GrantTarget struct {
 	// ProjectRef names a LakehouseProject whose project the grant is made on.
 	// +optional

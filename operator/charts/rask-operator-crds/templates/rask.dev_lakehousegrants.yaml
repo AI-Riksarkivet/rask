@@ -145,7 +145,7 @@ spec:
                 x-kubernetes-validations:
                 - message: a target is exactly one of projectRef, warehouseRef and
                     namespace
-                  rule: '[has(self.projectRef), has(self.warehouseRef), has(self.namespace)].filter(x,
+                  rule: '[has(self.projectRef), has(self.warehouseRef), has(self.__namespace__)].filter(x,
                     x).size() == 1'
             required:
             - relation

@@ -252,6 +252,6 @@ test('a project git declares says so, and its delete is disabled with the reason
 	await expect(page.locator('[data-slot="badge"]', { hasText: 'Declared in git' })).toBeVisible();
 	const del = page.getByRole('button', { name: 'Delete project' });
 	await expect(del).toBeDisabled();
-	await expect(del).toHaveAccessibleDescription(/declared in git|catalog\.declared/i);
+	await expect(del).toHaveAccessibleDescription(/changed in git, by its lakehouse resource/i);
 	expect(await deletePaths(page)).toEqual([]);
 });
