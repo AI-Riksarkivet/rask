@@ -19,8 +19,8 @@ catalog:
   # -- The audience the catalog verifies a ServiceAccount token for (the lakehouse chart's RASK_SA_AUDIENCE for the catalog).
   audience: rask-catalog
 
-# -- Namespaces whose resources the operator reconciles; empty means the release's own. Each gets a Role and RoleBinding for the operator's kinds.
-watchNamespaces: []
+# -- Namespaces whose resources the operator reconciles besides the release's own, each `<namespace>: true` (a map, so several values files merge; `false` drops one a file before set). Each gets a Role and RoleBinding for the operator's kinds.
+watchNamespaces: {}
 
 # -- Seconds after a reconcile before a resource is read against the catalog again.
 recheckSeconds: 120

@@ -552,13 +552,15 @@ DEV_BUS_CA := rask-nats-ca
 # lakehouse (a sign-in client at the dev issuer, a bus user, a store reader, a declared grant) is written where that
 # thing lives and named here, so the estate is still composed from git alone and every `make k3s-up` carries it again.
 # Each is a list of values files, absolute or relative to this directory, empty by default, appended after rask's own:
-# K3S_EXTRA_VALUES for the rask release, K3S_DEX_EXTRA_VALUES for the Dex fixture and K3S_OPENBAO_EXTRA_VALUES for the
-# secret store fixture (a client's `clients` entry, XC-230). Three lists, because the charts take different keys and the
-# rask chart refuses a top-level key it does not declare. A value k3s-up derives and passes
+# K3S_EXTRA_VALUES for the rask release, K3S_DEX_EXTRA_VALUES for the Dex fixture, K3S_OPENBAO_EXTRA_VALUES for the
+# secret store fixture (a client's `clients` entry, XC-230) and K3S_OPERATOR_EXTRA_VALUES for the operator's release (a
+# client's namespace in `watchNamespaces`, ADR 0235). Four lists, because the charts take different keys and the rask
+# chart refuses a top-level key it does not declare. A value k3s-up derives and passes
 # with `--set` (the issuer, the vended endpoint, the estate admin, the registry) wins over any file, these included.
 K3S_EXTRA_VALUES ?=
 K3S_DEX_EXTRA_VALUES ?=
 K3S_OPENBAO_EXTRA_VALUES ?=
+K3S_OPERATOR_EXTRA_VALUES ?=
 # A client's file for the secret store fixture declares only `clients`: the fixture's other keys (its bounds for clients,
 # the ConfigMaps whose scripts its seed runs with the store's administrator token) are the lakehouse's, and a chart
 # cannot tell which values file set a key, so the file is refused here, where it enters.
@@ -571,8 +573,8 @@ if keys:
 endef
 export OPENBAO_CLIENT_FILE_CHECK
 
-k3s-extra-values-check: ## Refuse a values file K3S_EXTRA_VALUES, K3S_DEX_EXTRA_VALUES or K3S_OPENBAO_EXTRA_VALUES names that cannot be read
-	@for f in $(K3S_EXTRA_VALUES) $(K3S_DEX_EXTRA_VALUES) $(K3S_OPENBAO_EXTRA_VALUES); do [ -r "$$f" ] || { echo "values file '$$f' (K3S_EXTRA_VALUES / K3S_DEX_EXTRA_VALUES / K3S_OPENBAO_EXTRA_VALUES) is not readable from $(CURDIR)" >&2; exit 1; }; done
+k3s-extra-values-check: ## Refuse a values file K3S_EXTRA_VALUES, K3S_DEX_EXTRA_VALUES, K3S_OPENBAO_EXTRA_VALUES or K3S_OPERATOR_EXTRA_VALUES names that cannot be read
+	@for f in $(K3S_EXTRA_VALUES) $(K3S_DEX_EXTRA_VALUES) $(K3S_OPENBAO_EXTRA_VALUES) $(K3S_OPERATOR_EXTRA_VALUES); do [ -r "$$f" ] || { echo "values file '$$f' (K3S_EXTRA_VALUES / K3S_DEX_EXTRA_VALUES / K3S_OPENBAO_EXTRA_VALUES / K3S_OPERATOR_EXTRA_VALUES) is not readable from $(CURDIR)" >&2; exit 1; }; done
 	@for f in $(K3S_OPENBAO_EXTRA_VALUES); do uv run --no-sync python -c "$$OPENBAO_CLIENT_FILE_CHECK" "$$f" || exit 1; done
 
 k3s-fixtures: k3s-extra-values-check ## Install the development fixtures (FIXTURES) as their own releases, before the rask chart
@@ -628,9 +630,9 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 # first, which the chart's own release never renders, then the operator, in the lakehouse's namespace. k3s-up grants its
 # ServiceAccount the estate role through deploy/values-local.yaml's `operator`.
 K3S_OPERATOR_VALUES ?= deploy/operator/values-local.yaml
-k3s-operator: ## Install or upgrade the operator's CRD release and its own release from deploy/operator/values-local.yaml
+k3s-operator: k3s-extra-values-check ## Install or upgrade the operator's CRD release and its own release from deploy/operator/values-local.yaml and K3S_OPERATOR_EXTRA_VALUES
 	$(HELM) upgrade --install rask-operator-crds ./operator/charts/rask-operator-crds --reset-values --wait
-	$(HELM) upgrade --install rask-operator ./operator/charts/rask-operator --reset-values -f $(K3S_OPERATOR_VALUES) --wait --timeout 5m
+	$(HELM) upgrade --install rask-operator ./operator/charts/rask-operator --reset-values -f $(K3S_OPERATOR_VALUES) $(foreach f,$(K3S_OPERATOR_EXTRA_VALUES),-f $(f)) --wait --timeout 5m
 
 # THE RECOVERY VERBS GO THROUGH THE SEAM ([[XC-055]]): scripts/helm.sh refuses a kubeconfig the caller did not name, and
 # the default one on a developer's machine can be another cluster that answers.

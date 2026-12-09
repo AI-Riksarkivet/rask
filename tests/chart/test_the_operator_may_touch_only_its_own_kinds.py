@@ -12,10 +12,11 @@ FORBIDDEN = {"secrets", "deployments", "services", "jobs", "configmaps"}
 
 
 def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_only_the_namespaces_it_watches() -> None:
-    docs = render_operator("--set-json", 'watchNamespaces=["team-a","team-b"]')
+    # Two settings, each adding a namespace, as an install's values and a client's own file do; `team-c` is set off.
+    docs = render_operator("--set", "watchNamespaces.team-a=true,watchNamespaces.team-c=false", "--set", "watchNamespaces.team-b=true")
 
     cluster_wide = [d["kind"] for d in docs if d["kind"] in {"ClusterRole", "ClusterRoleBinding"}]
-    roles = {d["metadata"].get("namespace", "rask-operator"): d for d in docs if d["kind"] == "Role"}
+    roles = {"election" if d["metadata"]["name"] == "rask-operator-election" else d["metadata"]["namespace"]: d for d in docs if d["kind"] == "Role"}
     granted = {
         where: {(resource, verb) for rule in role["rules"] for resource in rule.get("resources", []) for verb in rule["verbs"]} for where, role in roles.items()
     }
@@ -24,12 +25,13 @@ def test_the_operators_roles_name_none_of_the_kinds_it_has_no_use_for_and_reach_
     assert cluster_wide == []
     assert {resource for resource, _ in everywhere} & (FORBIDDEN | {"*"}) == set()
     assert {verb for _, verb in everywhere} & {"*"} == set()
-    assert sorted(roles) == ["rask-operator", "team-a", "team-b"]
+    assert sorted(roles) == ["election", "rask-operator", "team-a", "team-b"]
     # The election runs where the operator runs; a namespace it watches holds its kinds, their status and finalizers to
     # write, and the events it records on them.
-    assert {resource for resource, _ in granted["rask-operator"]} == {"leases", "events"}
+    assert {resource for resource, _ in granted["election"]} == {"leases", "events"}
     assert (
-        granted["team-a"]
+        granted["rask-operator"]
+        == granted["team-a"]
         == granted["team-b"]
         == {
             *{

@@ -1,6 +1,10 @@
-{{- /* The namespaces the operator watches: the configured list, or the release's own. */ -}}
+{{- /* The namespaces the operator watches: the release's own and every namespace `watchNamespaces` sets true. A map,
+because Helm merges maps across values files and replaces a list whole, so a client's file adds its namespace without
+restating the install's. */ -}}
 {{- define "rask-operator.watched" -}}
-{{- if .Values.watchNamespaces -}}{{- toJson .Values.watchNamespaces -}}{{- else -}}{{- toJson (list .Release.Namespace) -}}{{- end -}}
+{{- $watched := list .Release.Namespace -}}
+{{- range $namespace, $on := .Values.watchNamespaces -}}{{- if $on -}}{{- $watched = append $watched $namespace -}}{{- end -}}{{- end -}}
+{{- toJson ($watched | uniq | sortAlpha) -}}
 {{- end -}}
 
 {{- /* The rules controller-gen writes from the code's markers (files/role.yaml), split by where each is needed: the
