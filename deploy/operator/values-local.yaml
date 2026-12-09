@@ -4,7 +4,7 @@
 image:
   repository: localhost:5000/lance-operator
   # The build the estate runs, set for each build and committed.
-  tag: "d4e3c6a4f"
+  tag: "45823e61a"
 
 catalog:
   url: http://rask-catalog.default.svc:2333
