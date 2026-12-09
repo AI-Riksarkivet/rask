@@ -133,7 +133,7 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
     if arrange == "named-in-the-declaration":
         # As the chart declares the operator's account, whose role the catalog's converge writes back.
         declared = tmp_path / "declaration.json"
-        declared.write_text(json.dumps({"estate": {"roles": [{"relation": "operator", "principal": OPERATOR}]}}), encoding="utf-8")
+        declared.write_text(json.dumps({"roles": [{"relation": "operator", "principal": OPERATOR}]}), encoding="utf-8")
         catalog.store.write((fga_ids.user_object(OPERATOR), "operator", "estate:rask"))
         monkeypatch.setenv("LANCE_DECLARATION_FILE", str(declared))
         get_settings.cache_clear()

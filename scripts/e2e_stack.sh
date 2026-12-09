@@ -191,6 +191,11 @@ build_image() {
   bash scripts/dagger-image.sh --name "$stem" --tag "$img" --out "$IMAGE_DIR/$stem.tar" || return 1
   [ -z "$kept" ] || cp "$IMAGE_DIR/$stem.tar" "$kept"
 }
+# THE RASK OPERATOR (ADR 0235) is a release of its own (operator/charts/rask-operator), so the lakehouse's render names
+# no image of it: the lane adds its image here, built and loaded like the rest. It reconciles the tenants
+# deploy/tenants/e2e-suites.yaml declares, which the live suites read back.
+SIDE_LOADED="$SIDE_LOADED
+lance-operator:$TAG operator"
 ( while read -r img stem; do
     [ -n "$img" ] || continue
     build_image "$img" "$stem" || exit 1
@@ -319,6 +324,20 @@ done
 kubectl rollout status deploy/"$RELEASE"-openfga --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-catalog --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-maintenance-worker --timeout=300s
+
+# THE TENANTS ARE RESOURCES, NOT CHART VALUES (ADR 0235): the operator's CRD release and its own release, then the
+# tenant files, each waited Ready, so the suites read the estate the operator converged. Its ServiceAccount is the one
+# deploy/values-e2e-suites.yaml grants the estate role `operator`.
+"$(dirname "$0")/helm.sh" upgrade --install rask-operator-crds ./operator/charts/rask-operator-crds --reset-values --wait
+"$(dirname "$0")/helm.sh" upgrade --install rask-operator ./operator/charts/rask-operator --reset-values --wait --timeout 300s \
+  --set-string image.repository=lance-operator --set-string image.tag="$TAG" \
+  --set-string catalog.url="http://$RELEASE-catalog.default.svc:2333"
+# Its pods are recreated as the app pods are above: an unchanged release rolls nothing, and a rebuilt same-tag image
+# reaches only a freshly scheduled pod.
+kubectl delete pods -l "app.kubernetes.io/instance=rask-operator" --ignore-not-found >/dev/null 2>&1 || true
+kubectl rollout status deploy/rask-operator --timeout=300s
+kubectl apply -f deploy/tenants/local.yaml -f deploy/tenants/e2e-suites.yaml
+kubectl wait --for=condition=Ready --timeout=300s -f deploy/tenants/local.yaml -f deploy/tenants/e2e-suites.yaml
 
 # Every running container of a side-loaded image must serve the archive this run built — the definitive proof the whole
 # suite tests fresh code, not a stale same-tag image (the failure mode this guard exists for). A container's `imageID`

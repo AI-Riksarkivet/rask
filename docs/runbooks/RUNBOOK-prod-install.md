@@ -129,7 +129,6 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 | Value | Set to |
 |---|---|
 | `auth.bootstrapAdmin` | The first estate admin, `<idp-id>~<subject>`; empty seeds no human grant (deployment.md § The first estate admin) |
-| `catalog.declared` | The estate's projects, warehouses and service grants (OPERATORS.md § 2) |
 | `nats.ca.configMap`, `openbao.ca.configMap` | ConfigMaps in `<ns>` holding a private CA, when the bus or store uses one |
 | `vending.endpoint` | The store's address as clients outside the cluster reach it, https, when it differs from `objectStore.externalEndpoint` |
 | `forwardedAllowIps` | The Gateway data plane's pod CIDR (`*` is refused) |
@@ -217,11 +216,11 @@ The install is done when each row is observed, not when Argo CD reports Synced.
 | 7.2 | Secret store logins | Each service's log has `secret_store_logged_in`; repeat 3.1's per-role read-back now that the ServiceAccounts exist. A signer (catalog, maintenance) is Ready only while its own key is in its public list |
 | 7.3 | The bus | On the bus's monitoring port, `/connz?auth=true` lists each rask connection named by its bus user and none anonymous; the stream Job succeeded; the signer's own log names each decision |
 | 7.4 | OpenFGA | `rask-openfga-model`'s log says `wrote authorization model …` or `… already holds this image's model …` (or, on an empty store, that the catalog writes it at boot) |
-| 7.5 | The declaration converged | The catalog logs `declaration_converged` naming `project:default` and each declared object; `catalog.declaration_converge.failed` stays at 0; `GET /api/catalog/management/v1/projects/default` and `GET /api/catalog/management/v1/warehouses/<id>` answer `managed_by: "git"` (OPERATORS.md § 2) |
+| 7.5 | The declaration converged | The estate's: `catalog.declaration_converge.failed` stays at 0, and `GET /api/catalog/management/v1/access/tuples?object=estate:rask` lists `auth.bootstrapAdmin` as `admin` and each service its declared role. The tenants': with the rask operator installed as its own release and the tenant resources applied (OPERATORS.md § 2), `kubectl wait --for=condition=Ready -f <tenant files>` returns, and `GET /api/catalog/management/v1/projects/<id>` and `GET /api/catalog/management/v1/warehouses/<id>` answer `managed_by: "git"` for each |
 | 7.6 | A governed write end to end | Signed in as `auth.bootstrapAdmin` with a token for `auth.oidc.audience`: create a namespace in a declared warehouse (`POST /api/catalog/v1/namespace/<warehouse>$<ns>/create`) and a table in it (`POST /api/catalog/v1/table/<warehouse>$<ns>$<table>/create`, Arrow IPC body; `docs/catalog-openapi.json`); `GET /api/catalog/management/v1/commit-events?table=<warehouse>$<ns>$<table>` then serves its announcement. The same create with no bearer is refused 401. Drop the scratch table and namespace afterwards |
 | 7.7 | Telemetry at the gateway | The gateway's store holds traces and metrics with `service.namespace=rask` and `deployment.environment.name=prod` from catalog and maintenance-worker; no export refused at the gateway |
 | 7.8 | The audit trail | The audit store holds `lance.audit` records for the declaration's grants (`access_tuple_write`, subject `system:declaration`); an unauthenticated write to that store is refused |
-| 7.9 | Store events | After maintenance's first hourly audit, `MaintenanceBucketWithoutStoreEvents` and `MaintenanceBucketStoreEventsUnknown` stay quiet; a warehouse bucket the catalog created in 7.5 that fires one is configured by 3.7's procedure |
+| 7.9 | Store events | After maintenance's first hourly audit, `MaintenanceBucketWithoutStoreEvents` and `MaintenanceBucketStoreEventsUnknown` stay quiet; a declared warehouse's bucket that fires one is configured by 3.7's procedure |
 | 7.10 | Network isolation | From a pod in `<ns>` outside the secret store's client list, a request to the store's address times out (the negative probe `chart/templates/network-policy.yaml` names); from `rask-catalog` the same request answers |
 | 7.11 | Alerts | The evaluator has loaded `deploy/alerting/rules.yml` and none fires |
 
@@ -233,9 +232,10 @@ The install is done when each row is observed, not when Argo CD reports Synced.
   [RUNBOOK-restore.md](RUNBOOK-restore.md).
 - **Signing-key rotation** on the platform's store has no procedure in the repository yet (OPERATORS.md § 6); the rule
   stands: the public list before the seed, at most once per 7 days, one previous key kept.
-- **On call:** [RUNBOOK-oncall.md](RUNBOOK-oncall.md); its "The estate is not what git declares" covers 7.5's failures.
-- **Every later change** is a commit to `<env>.yaml` or a new `targetRevision`; Argo CD applies it and the catalog
-  converges `catalog.declared` within a tick (`catalog.declarationConverge.periodSeconds`, 60 s).
+- **On call:** [RUNBOOK-oncall.md](RUNBOOK-oncall.md); its "The estate is not what git declares" covers the estate's grants in 7.5, and a tenant resource that is not Ready names its reason in its status (OPERATORS.md § 2).
+- **Every later change** is a commit to `<env>.yaml`, to the tenant resources, or a new `targetRevision`; Argo CD applies
+  it, the catalog converges the estate's own grants within a tick (`catalog.declarationConverge.periodSeconds`, 60 s),
+  and the rask operator reconciles each tenant resource (OPERATORS.md § 2).
 
 ## The refusals at a glance
 

@@ -44,27 +44,9 @@ nats:
           - $JS.API.CONSUMER.INFO.*.*
         subscribe: [_INBOX_e2e-suites.>]
 
-# The tenants the live suites read back as declared in git (XC-213, ADR 0206;
-# tests/e2e-py/test_the_estate_is_what_git_declares.py): two projects, a warehouse in each and one grant to a principal
-# that is not a person, which the catalog converges with no call to any door. Each is a map keyed by id or name, so these
-# entries join the chart's default project rather than replacing it. The grant's principal is the suites' own
-# ServiceAccount above, in the namespace and under the release name every such release uses (`default`, `rask`); it
-# reads the one warehouse.
-catalog:
-  declared:
-    projects:
-      declared-one: {}
-      declared-two: {}
-    warehouses:
-      declared-one:
-        project: declared-one
-      declared-two:
-        project: declared-two
-        delete_profile:
-          mode: soft
-          grace_days: 1
-    grants:
-      suites-read-declared-one:
-        object: warehouse:declared-one
-        relation: reader
-        principal: kubernetes~system:serviceaccount:default:rask-e2e-suites
+# The rask operator runs beside every release these suites read (ADR 0235), and reconciles the tenants
+# deploy/tenants/e2e-suites.yaml declares; this grants its ServiceAccount the estate role `operator` at the catalog.
+operator:
+  enabled: true
+  serviceAccount:
+    name: rask-operator

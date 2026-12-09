@@ -1,7 +1,7 @@
 <script lang="ts" module>
-	/** Whether git declares a project or warehouse record (XC-213): the catalog then converges it from
-	 *  the chart's `catalog.declared` values and refuses its lifecycle doors (deactivate, activate,
-	 *  protection, delete) with a 403, so a page offers none of them. */
+	/** Whether git declares a project or warehouse record (ADR 0235): a lakehouse resource the rask
+	 *  operator reconciles declares it, and the catalog refuses its lifecycle doors (deactivate,
+	 *  activate, protection, delete) to everyone else with a 403, so a page offers none of them. */
 	export function declaredInGit(
 		record: { managed_by?: string | null } | null | undefined,
 	): boolean {
@@ -10,7 +10,7 @@
 
 	/** Why a control on a git-declared object is disabled, in the words a disabled control carries. */
 	export const DECLARED_IN_GIT_REASON =
-		'Its lifecycle is changed in git’s declaration (the chart’s catalog.declared values); the catalog refuses it here.';
+		'Its lifecycle is changed in git, by its lakehouse resource; the catalog refuses it here.';
 </script>
 
 <script lang="ts">

@@ -868,7 +868,6 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- $clients := .Values.objectStore.provisioning.clients | default dict -}}
 {{- if and $clients (not .Values.objectStore.enabled) }}{{- fail "objectStore.provisioning.clients declares a client on the development store, which this release does not provision: a platform store's operator provisions a client" }}{{- end -}}
 {{- $lakehouse := concat (list .Values.objectStore.bucket) (splitList "," (include "lance.maintenancePlatformBuckets" .)) -}}
-{{- range $id, $warehouse := ((.Values.catalog).declared).warehouses | default dict }}{{- $lakehouse = append $lakehouse ($warehouse.bucket | default $id) }}{{- end -}}
 {{- if (.Values.backups.controlRoot).dest }}{{- $lakehouse = append $lakehouse (first (splitList "/" (trimPrefix "s3://" .Values.backups.controlRoot.dest))) }}{{- end -}}
 {{- $subjects := list -}}
 {{- range $name := include "lance.extraStoreIdentities" . | fromJsonArray }}{{- $subjects = append $subjects (printf "system:serviceaccount:%s:%s" $root.Release.Namespace $name) }}{{- end -}}
@@ -1085,35 +1084,13 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- $admin -}}
 {{- end -}}
 
-{{- define "lance.declaredById" -}}
-{{- $entries := list -}}
-{{- range $id := keys . | sortAlpha -}}
-{{- $entries = append $entries (merge (dict "id" $id) (deepCopy (get $ $id | default dict))) -}}
-{{- end -}}
-{{- toJson $entries -}}
-{{- end -}}
-
 {{- define "lance.declaration" -}}
 {{- $admin := include "lance.bootstrapAdmin" . -}}
-{{- $projects := list -}}
-{{- range (include "lance.declaredById" (.Values.catalog.declared.projects | default dict) | fromJsonArray) -}}
-{{- $project := . -}}
-{{- if and (not $project.admins) $admin -}}{{- $_ := set $project "admins" (list $admin) -}}{{- end -}}
-{{- $projects = append $projects $project -}}
-{{- end -}}
-{{- $warehouses := include "lance.declaredById" (.Values.catalog.declared.warehouses | default dict) | fromJsonArray -}}
 {{- $roles := list -}}
 {{- range $principal, $relations := (include "lance.fgaEstateRoles" . | fromJson) -}}
 {{- range $relations -}}{{- $roles = append $roles (dict "relation" . "principal" $principal) -}}{{- end -}}
 {{- end -}}
-{{- $estate := dict "admins" (ternary (list $admin) list (ne $admin "")) "roles" $roles -}}
-{{- $declared := .Values.catalog.declared.grants | default dict -}}
-{{- $grants := list -}}
-{{- range $name := keys $declared | sortAlpha -}}
-{{- if not (regexMatch "^[a-z0-9][a-z0-9-]*$" $name) }}{{- fail (printf "catalog.declared.grants.%s: an entry's name must match ^[a-z0-9][a-z0-9-]*$" $name) }}{{- end -}}
-{{- $grants = append $grants (get $declared $name) -}}
-{{- end -}}
-{{- dict "projects" $projects "warehouses" $warehouses "grants" $grants "estate" $estate | toJson -}}
+{{- dict "admins" (ternary (list $admin) list (ne $admin "")) "roles" $roles | toJson -}}
 {{- end -}}
 
 {{- define "lance.oidcAudience" -}}

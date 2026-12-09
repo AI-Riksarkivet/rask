@@ -81,7 +81,7 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
         next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "rask-catalog-declaration")["data"]["declaration.json"]
     )
     seeded: dict[str, list[str]] = {}
-    for role in declared.estate.roles:
+    for role in declared.roles:
         seeded.setdefault(role.principal, []).append(role.relation)
     reaching = next(d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "rask-openfga")["spec"]["ingress"][0]["from"]
     reachers = {v for peer in reaching for e in peer["podSelector"]["matchExpressions"] for v in e["values"]}

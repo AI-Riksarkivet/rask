@@ -1,0 +1,14 @@
+# The development estate's tenant (ADR 0235): the project `default`, administered by the development Dex's user alice
+# (her userID, fixed in deploy/fixtures/dex/chart/values.yaml). `make k3s-tenants` applies it once the rask operator
+# runs; the operator adopts the project the catalog already holds and makes it where it holds none. A team's own
+# projects, warehouses, roles and grants are resources in its own repository, applied to the namespace it is given.
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseProject
+metadata:
+  name: default
+  namespace: default
+spec:
+  id: default
+  admins:
+    - dex~08a8684b-db88-4b73-90a9-3cd1661f5466
+  adopt: true

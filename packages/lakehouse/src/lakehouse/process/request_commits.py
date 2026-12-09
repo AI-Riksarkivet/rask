@@ -16,10 +16,7 @@ request would report its later commits to a request already answered and have th
 therefore started by the process, never from a request, as the request's trace and its open transaction require too.
 """
 
-import asyncio
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final
 
@@ -88,29 +85,4 @@ def commit_begins() -> None:
         mark.begin()
 
 
-@contextmanager
-def commits_within(seconds: float) -> Generator[CommitMark]:
-    """Hold the work run inside to a request's rule with no request: a commit it begins ``seconds`` or more after entry is
-    refused (:class:`LateCommitRefusedError`), so it rolls back.
-
-    For a process's own write that makes something a request's door makes too (the declaration converge's warehouse
-    create), so a reader may rely on the catalog's request deadline bounding every such write, whoever ran it. Entered on
-    the event loop; the mark is the running task's until exit, and what the work starts copies it.
-
-    Raises:
-        ValueError: ``seconds`` is not positive.
-        RuntimeError: No event loop is running, so nothing could close the mark when ``seconds`` pass.
-    """
-    if seconds <= 0:
-        raise ValueError(f"a commit deadline is a positive number of seconds, got {seconds}")
-    mark = CommitMark()
-    token = _MARK.set(mark)
-    closing = asyncio.get_running_loop().call_later(seconds, mark.settle)
-    try:
-        yield mark
-    finally:
-        closing.cancel()
-        _MARK.reset(token)
-
-
-__all__ = ["CommitMark", "LateCommitRefusedError", "commit_begins", "commits_within", "marking"]
+__all__ = ["CommitMark", "LateCommitRefusedError", "commit_begins", "marking"]

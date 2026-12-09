@@ -1,0 +1,94 @@
+# The tenants the live suites read back as git declares them (ADR 0235;
+# tests/e2e-py/test_the_estate_is_what_git_declares.py): two projects, a warehouse in each, a role of one project with
+# its member, and two grants on that project's warehouse, one to a principal that is not a person and one to the role,
+# which the rask operator reconciles through the catalog's doors. The first grant's principal is the suites' own
+# ServiceAccount (deploy/values-e2e-suites.yaml), in the namespace and under the release name every such release uses
+# (`default`, `rask`). Applied after deploy/tenants/local.yaml, whose admin these projects name too.
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseProject
+metadata:
+  name: declared-one
+  namespace: default
+spec:
+  id: declared-one
+  admins:
+    - dex~08a8684b-db88-4b73-90a9-3cd1661f5466
+  adopt: true
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseProject
+metadata:
+  name: declared-two
+  namespace: default
+spec:
+  id: declared-two
+  admins:
+    - dex~08a8684b-db88-4b73-90a9-3cd1661f5466
+  adopt: true
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseWarehouse
+metadata:
+  name: declared-one
+  namespace: default
+spec:
+  projectRef:
+    name: declared-one
+  id: declared-one
+  bucket: declared-one
+  active: true
+  adopt: true
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseWarehouse
+metadata:
+  name: declared-two
+  namespace: default
+spec:
+  projectRef:
+    name: declared-two
+  id: declared-two
+  bucket: declared-two
+  active: true
+  deleteProfile:
+    mode: soft
+    graceDays: 1
+  adopt: true
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseGrant
+metadata:
+  name: suites-read-declared-one
+  namespace: default
+spec:
+  target:
+    warehouseRef:
+      name: declared-one
+  relation: reader
+  principal: kubernetes~system:serviceaccount:default:rask-e2e-suites
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseRole
+metadata:
+  name: declared-one-readers
+  namespace: default
+spec:
+  projectRef:
+    name: declared-one
+  name: readers
+  description: Reads the warehouse declared-one.
+  members:
+    - dex~08a8684b-db88-4b73-90a9-3cd1661f5466
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseGrant
+metadata:
+  name: readers-read-declared-one
+  namespace: default
+spec:
+  target:
+    warehouseRef:
+      name: declared-one
+  relation: reader
+  roleRef:
+    name: declared-one-readers

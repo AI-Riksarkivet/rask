@@ -304,7 +304,7 @@ groups:
             `name_step_not_settled` logs for the table and the error, and `name_step_rename_without_a_name` for a rename whose
             two names other tables took. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tables-owed-name-step-is-not-settled
 
-      # The catalog converges the estate's projects, warehouses and service grants onto what git declares, once a minute
+      # The catalog converges the estate's own grants (its administrators and its services' roles) onto what git declares, once a minute
       # (XC-213, ADR 0206). One tick's failure is a blip the next tick repairs; the same object failing on three ticks
       # within fifteen minutes is a declaration the estate does not hold.
       - alert: CatalogDeclarationNotConverging
@@ -315,7 +315,7 @@ groups:
         annotations:
           summary: "The estate is not what git declares"
           description: >-
-            The catalog's declaration converge tick could not make or correct {{ $labels.lance_catalog_object }} on three ticks within fifteen minutes, so the estate is not what git declares: a declared project, warehouse or service grant is missing or drifted, or the declaration itself cannot be read. Read the catalog's `declaration_converge_failed` and `declaration_unreadable` logs for the object and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-is-not-what-git-declares
+            The catalog's declaration converge tick could not grant, revoke or release {{ $labels.lance_catalog_object }} on three ticks within fifteen minutes, so the estate is not what git declares: an administrator or service role of the estate is missing or held beyond the declaration, or the declaration itself cannot be read. Read the catalog's `declaration_converge_failed` and `declaration_unreadable` logs for the object and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-is-not-what-git-declares
 
       # Each fixed timer of the catalog is a loop in every replica that takes the timer's lock and claims each window in
       # the timer's row of the catalog's database (`rask.timer_windows`), and each replica reports when the window it last

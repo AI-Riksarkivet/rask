@@ -424,11 +424,11 @@ class CatalogMaintenanceSettings(BaseSettings):
 
 
 class CatalogDeclarationSettings(BaseSettings):
-    """What git declares of the estate's tenants, and the tick that converges the estate onto it ([[XC-213]], ADR 0206)."""
+    """What git declares of the estate itself, and the tick that converges its grants onto it ([[XC-011]], ADR 0235 §3)."""
 
-    #: The file holding the declaration: the projects, warehouses and service grants the chart renders from its
-    #: values into a ConfigMap this catalog mounts (`catalog/services/declaration.py`). Empty = nothing is declared,
-    #: and every tenant is made at its doors.
+    #: The file holding the estate declaration: the estate's administrators and the roles the release's services hold
+    #: on its root, which the chart renders into a ConfigMap this catalog mounts (`catalog/services/declaration.py`).
+    #: Empty = nothing is declared, and the estate's grants are made at its doors.
     declaration_file: str = Field(default="", alias="LANCE_DECLARATION_FILE")
     #: Seconds between two ticks of the timer that converges the estate onto that declaration
     #: (`catalog/api/declaration_converge.py`). 0 = no timer, so a declaration is mounted and never converged.

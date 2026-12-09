@@ -309,34 +309,27 @@ fell behind past the stream's retention.
 
 ## The estate is not what git declares
 
-**Symptom.** `CatalogDeclarationNotConverging` (warning) names an object (`project:<id>`, `warehouse:<id>`,
-`grant:<object>#<relation>`, `revoke:<object>#<relation>`, `release`, `grants` or `declaration`), and the catalog's
+**Symptom.** `CatalogDeclarationNotConverging` (warning) names an object (`grant:<object>#<relation>`,
+`revoke:<object>#<relation>`, `own:<object>`, `release`, `grants` or `declaration`), and the catalog's
 `declaration_converge_failed` WARN logs carry that object and the error, on at least three ticks within fifteen minutes.
 
-**Cause.** The catalog converges the projects, warehouses and service grants the chart's `catalog.declared` values
-declare, on its `catalog-declaration-converge` timer (XC-213, ADR 0206). One object's failure leaves every other
-object to the same tick, so the alert names exactly what the estate does not hold as declared.
+**Cause.** The catalog converges the estate's own grants the chart renders (its administrators, from
+`auth.bootstrapAdmin`, and its services' roles on the root) on its `catalog-declaration-converge` timer (ADR 0235 §3).
+One grant's failure leaves every other to the same tick, so the alert names exactly what the estate does not hold as
+declared. A tenant that is not as git declares it is read on its lakehouse resource instead: its `Ready` condition
+names the catalog's refusal.
 
 **Diagnose.** The log's error says which:
 
-- `declaration`, with a `declaration_unreadable` ERROR: the mounted file is not a declaration (an id that is no control
-  id, a grant naming a person, a rung the object's type does not define, an id declared twice). Nothing is converged
-  and nothing is released until it reads. Read it as the pod does:
+- `declaration`, with a `declaration_unreadable` ERROR: the mounted file is not a declaration (a person holding a
+  machine role, a machine administering the estate, a role that is no machine role). Nothing is converged and nothing
+  is released until it reads. Read it as the pod does:
   `kubectl get configmap <release>-catalog-declaration -o jsonpath='{.data.declaration\.json}'`.
-- `warehouse:<id>`: its project is not declared and has no record (404), its bucket is reserved or claimed by another
-  project (400, 409), its store failed the probe (400) or could not be probed (503), or its id is registered to another
-  project (409).
-- `project:<id>` or `warehouse:<id>` with `is being deleted` (409): a delete of it began at its door before git
-  declared it, and has not ended (`deleting_by` on its row names who began it). Every tick fails it until that delete
-  ends; a delete that died is finished by sending it again, as its starter sent it, and the next tick makes the object
-  as git declares it.
-- `grant:…`: the object it names has no registry record, or OpenFGA did not answer.
-- `revoke:project:<id>#admin`: without the admin git stopped declaring, the project's `admin` would reach no person (the
-  admin tuples left are roles nobody is in), so it is never revoked (409). Declare another admin first.
+- `grant:…`, `revoke:…` or `own:…`: OpenFGA did not answer, or refused the write.
+- `release`: the catalog's database did not answer the release of what the declaring identity marked.
 
 **Act.** Correct the values and let the reconciler apply them; the next tick converges. A store or OpenFGA outage clears
-on its own. Never make the declared object at its door instead: a project or warehouse git declares refuses a change
-there, and one made by hand before git declared it is taken over as it stands.
+on its own.
 
 ## A timer has stopped
 

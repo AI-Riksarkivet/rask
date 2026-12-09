@@ -39,51 +39,64 @@ The lakehouse runs no compute and submits no job ([ADR 0155](adr/0155-the-medall
 KubeRay, Kueue, GPU operators and whatever orchestrates a pipeline belong to the user who runs that pipeline, and no
 lakehouse service imports `ray` (the import contract `the-lakehouse-knows-no-client`).
 
-## 2 · The catalog converges what git declares; an operator comes later
+## 2 · What git declares: the estate in the chart, the tenants as resources
 
-The tenants an estate holds are declared in git and converged by the catalog itself
-([ADR 0206](adr/0206-the-tenant-stays-above-the-warehouse-names-belong-to-the-warehouse-and-the-catalog-converges-what-git-declares.md),
-XC-213), so an install from git holds its projects, warehouses and service grants with no call to any door. Argo CD
-applies the chart; the catalog reconciles what the chart declares.
+An estate is declared in git in two parts (ADR 0235), so an install from git holds its tenants with no call to any
+door. Argo CD applies both: the lakehouse's chart and the tenant resources.
 
-**What is declared, and where.** The chart's `catalog.declared` values hold three maps. Helm merges maps across values
-files and replaces a list whole, so each values file adds its own entries and none can drop another's: the install's
-values declare the estate's tenants, and a client's own values file, kept in the client's repository and passed to the
-install with `-f`, declares the client's project, its warehouse and the grant on it beside them (XC-229). The render
-refuses a list for any of the three.
-
-- `projects`: `<id>: {admins, protected}`. `admins` are people's principals (`<idp-id>~<user id>`); a project naming none
-  is administered by `auth.bootstrapAdmin` when that is set. The default values declare one project, `default: {}`; an install that wants none sets
-  `default: null`, which removes the entry from the merged values.
-- `warehouses`: `<id>: {project, bucket, delete_profile, protected, active}`. `bucket` defaults to the id;
-  `delete_profile` is `{mode: hard}`, `{mode: soft, grace_days: n}` or `{mode: estate}`; the id is the
-  first segment of every name in the warehouse (`<warehouse>$<namespace>…$<table>`).
-- `grants`: `<name>: {object, relation, principal}` on `project:<id>` or `warehouse:<id>`, to a principal that is not a
-  person (a service account, `kubernetes~system:serviceaccount:<namespace>:<name>`). A person's grant is refused in the
-  declaration; it is made at the catalog's access doors.
-
-A project or warehouse id is a control id (`lakehouse.naming.CONTROL_ID_PATTERN`), refused at the render otherwise.
-
-The chart adds the estate's own grants to the same file ([[XC-011]]): `estate.admins`, from `auth.bootstrapAdmin`
-(`admin` on `estate:rask` and `owner` of the estate's own warehouse, `warehouse:lance_catalog`), and `estate.roles`, the
-machine roles the release's services hold on the estate root (`lance.fgaEstateRoles`). Changing `auth.bootstrapAdmin`
-moves both tuples to the new principal at the next tick, and the audit trail names each revoke and grant
-(`access_tuple_delete`, `access_tuple_write`, subject `system:declaration`). No hook writes OpenFGA.
-
-Namespaces, tables and people's grants other than a project's admins and the estate's are never declared: they stay with
-their doors.
-The chart renders the maps, as lists ordered by id and name, into the ConfigMap `<release>-catalog-declaration` (key `declaration.json`), which the
-catalog mounts as a volume at `/etc/rask/declaration` (`LANCE_DECLARATION_FILE`), so a change reaches a running pod with
-no roll.
+**The estate, in the chart.** The chart renders the estate's own grants into the ConfigMap
+`<release>-catalog-declaration` (key `declaration.json`), which the catalog mounts as a volume at
+`/etc/rask/declaration` (`LANCE_DECLARATION_FILE`), so a change reaches a running pod with no roll ([[XC-011]]):
+`admins`, from `auth.bootstrapAdmin` (`admin` on `estate:rask` and `owner` of the estate's own warehouse,
+`warehouse:lance_catalog`), and `roles`, the machine roles the release's services hold on the estate root
+(`lance.fgaEstateRoles`), the rask operator's `operator` among them where `operator.enabled` names its ServiceAccount.
+Changing `auth.bootstrapAdmin` moves both tuples to the new principal at the next tick, and the audit trail names each
+revoke and grant (`access_tuple_delete`, `access_tuple_write`, subject `system:declaration`). No hook writes OpenFGA.
 
 **The tick.** The catalog's fixed timer `catalog-declaration-converge` (`catalog.declarationConverge.periodSeconds`,
 every 60 s by default) runs in every replica and one replica claims each window on the catalog's database
-(`catalog.services.timer_windows`); that replica reads the mounted file and converges onto it in order: projects, then
-warehouses, then what git stopped declaring, then grants (`catalog/api/declaration_converge.py`). It makes what is
-missing and corrects what drifted (a warehouse's bucket, delete profile, status and protection; a project's
-protection) through the same functions the doors call, so each change is audited and announced as a door's is, its
-actor `system:declaration`. One object's failure leaves every other object to that tick, and the next tick tries again.
-A file that cannot be read as a declaration converges nothing and releases nothing.
+(`catalog.services.timer_windows`); that replica reads the mounted file and writes the grants it asks for, and takes
+from the release's own accounts each machine role on the root git stopped declaring
+(`catalog/api/declaration_converge.py`). A grant it writes is recorded as a row of `rask.declared_grants`
+(`source = 'converge'`) before its tuple, and only a recorded tuple is revoked once git stops declaring it, so a grant
+made at a door is never taken. The estate's administrator moves only once the successor holds both rungs. A file that
+cannot be read as a declaration converges nothing and releases nothing.
+
+**The tenants, as resources.** Projects, warehouses, a project's roles and grants on a project, warehouse or namespace
+are lakehouse resources (`rask.dev/v1alpha1`: `LakehouseProject`, `LakehouseWarehouse`, `LakehouseRole`,
+`LakehouseGrant`), applied to the namespaces the rask operator watches. The operator is its own release
+(`operator/charts/rask-operator-crds`, then `operator/charts/rask-operator`, ADR 0235) and reaches the catalog only
+through its doors, as the declaring identity (below); each resource reads `Ready` once the catalog holds what it
+declares. A lakehouse installed with no operator holds no tenant until a door makes one. Namespaces, tables and
+people's grants other than a project's admins stay with their doors.
+
+A first tenant, a project administered by one person and its warehouse on a bucket of its own, applied beside the
+operator's release:
+
+```yaml
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseProject
+metadata: {name: research, namespace: <a namespace the operator watches>}
+spec:
+  id: research
+  admins: ["<idp-id>~<user id>"]
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseWarehouse
+metadata: {name: research, namespace: <the same namespace>}
+spec:
+  projectRef: {name: research}
+  id: research
+  bucket: research
+  active: true
+  deleteProfile: {mode: soft, graceDays: 7}
+```
+
+`kubectl wait --for=condition=Ready -f <file>` returns once both stand, marked `managed_by: git`. A project or warehouse
+that already stands is taken over only with `adopt: true` on its resource, and is otherwise refused and left as it
+stood. A grant to a pipeline's ServiceAccount is a `LakehouseGrant` (`target: {warehouseRef: {name: research}}`,
+`relation: writer`, `principal: kubernetes~system:serviceaccount:<namespace>:<name>`). `make k3s-tenants` applies the
+development estate's own files under `deploy/tenants/`.
 
 **`managed_by: git` and the lock.** Each declared project and warehouse carries `managed_by: git` on its record. A
 door asked to change what git declares of it answers 403 code 15 naming the declaration, audited as a denial with reason
@@ -114,28 +127,20 @@ project, is released only once no declared role is held by it (409, the roles in
 project ends every role of it. Once the declaration names no declaring identity, the catalog's converge hands every declared role back to its project's role doors, with the projects it releases. The identity may not put itself in a role, fills a role that administers a project on
 `can_declare_grants`, and is refused, like anyone, removing the last person a project's `admin` reaches (409 code 14). A warehouse is
 marked only once the catalog has established it to the end (its record, its row in its own catalog, its grants), so
-one whose establish failed part-way is established again by the next tick and is not locked meanwhile.
+one whose establish failed part-way is established again by the operator's next reconcile and is not locked meanwhile.
 
-**A warehouse does not move between projects.** A declaration naming a standing warehouse under another project than
-its record's is refused for that warehouse on every tick (`warehouse:<id>` under `failed`), and its status, protection
-and mark stay as they are: correct the declaration, or delete the warehouse and declare it anew.
-
-**Removal from git.** A project or warehouse removed from the chart's lists is released: its `managed_by` clears, its
-data and records stay, and its doors change it again. That holds while the release declares no operator
-(`operator.enabled: false`). Where it declares one, the operator also marks objects these lists never name, so no tick
-releases anything: the operator releases an object when its resource is deleted, at the object's release door. A declared grant is recorded as a row of the catalog's database
-(`rask.declared_grants`) before its tuple is written, and only a recorded tuple is revoked once git stops declaring it; a tuple the store already
-held when the declaration asked for it is not recorded, so a grant made at a door is never taken. A project's declared
-admin is revoked through the members door's own rule, which keeps a project its last administrator: that revoke is
-refused, and counted as a failure on each tick, until another admin is granted.
+**Removal from git.** The operator releases an object when its resource is deleted under `deletionPolicy: Retain` (the default), at the
+object's release door: its `managed_by` clears, its data and records stay, and its doors change it again. While the
+estate declaration names no declaring identity (`operator.enabled: false`), nothing would ever release what the
+identity marked, so the catalog's tick releases every marked project, warehouse and role to its doors.
 
 **Grants the declaring identity makes.** The identity hands out a rung on a project, a warehouse or a namespace at the
 object's own grant door (`POST .../access/grant` and `.../access/revoke`, and a project's `PUT`/`DELETE .../members`),
 admitted on `can_declare_grants` on the estate root in place of the object's own grant rung; a table's rungs and the estate's own warehouse, with every name in it, are not its to hand out on, and it may not name itself (403 code 15). A rung it grants that the store lacked is recorded in
 `rask.declared_grants` under `source = 'identity'`, before its tuple is written; a rung somebody already held is theirs
 and is not recorded. Its revoke removes a rung it recorded and answers 200 for any other, changing nothing, so a grant
-made at a door outlives a declaration of the same shape. The catalog's own converge reads only the rows it wrote
-(`source = 'converge'`) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
+made at a door outlives a declaration of the same shape. The catalog's own tick reads only the rows it wrote
+(`source = 'converge'`, on the estate's own objects) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
 records on it with its row. A namespace that does not exist is answered 404 code 1. The last-administrator rule refuses
 the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). A rung the identity recorded that
 anyone else revokes at a grant door loses its record with its tuple, so the same rung granted again at a door is the

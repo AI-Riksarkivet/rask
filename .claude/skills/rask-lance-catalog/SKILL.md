@@ -1,6 +1,6 @@
 ---
 name: rask-lance-catalog
-description: "The Lance catalog and the governance layer above it — the Lance Namespace spec (54 ops, the 24-code problem+json error model, the `POST /v1/<object>/{id}/<action>` route grammar) and rask's own `project > warehouse > namespace > table` hierarchy (a name's first segment is its warehouse): the guards, the registries, the declaration git holds, protection/trash, and `services/maintenance`. Use when adding or changing a catalog endpoint; raising an error from the catalog; touching the hierarchy guards, the project/warehouse registries, the declaration converge (`catalog.declared`, `managed_by: git`) or `seed_ownership`; designing create/drop/undrop/cascade or protection semantics; working on compaction, maintenance's work queue and a table's pass, the hourly audit or the daily scan, a table's orphan check or the listing-floor raise, or the reconciler; or answering \"is this spec-conformant\"."
+description: "The Lance catalog and the governance layer above it — the Lance Namespace spec (54 ops, the 24-code problem+json error model, the `POST /v1/<object>/{id}/<action>` route grammar) and rask's own `project > warehouse > namespace > table` hierarchy (a name's first segment is its warehouse): the guards, the registries, the declaration git holds, protection/trash, and `services/maintenance`. Use when adding or changing a catalog endpoint; raising an error from the catalog; touching the hierarchy guards, the project/warehouse registries, the declaration (the estate declaration the catalog converges, the tenant resources the operator reconciles, `managed_by: git`) or `seed_ownership`; designing create/drop/undrop/cascade or protection semantics; working on compaction, maintenance's work queue and a table's pass, the hourly audit or the daily scan, a table's orphan check or the listing-floor raise, or the reconciler; or answering \"is this spec-conformant\"."
 ---
 
 # rask lance catalog — the spec and the estate's layer above it
@@ -625,39 +625,31 @@ the rule:
   `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`. A destroying drop, a deregister and each table of a cascade are judged landed by `Unregistered`, never by the name alone: the table's uuid resolves neither at the door's name nor at the name its row holds it under (a rename changes the name the row holds, so a table renamed since a door that never reached it is no retire), read between two reads of the row that find it at one revision, and no recoverable drop keeps it (`Announcer._unregistered`); while the row owes a step other than a drop, a door is at work on it and the filing stays untold until the step settles, and a drop whose detach is still owed is told once the catalog completes it; a recoverable drop is judged landed by its mark on the row (`TrashedUnder`); a filing whose evidence carries an unknown field is never judged: the relay deletes it unread once past its lease (`event_owed_filing_unreadable`, `catalog.events_owed.filings_unreadable`); one whose judgement raises or a drop at work leaves is counted (`catalog.events_owed.filings_left`) and measured (`catalog.events_owed.oldest_intended_age`, alert `CatalogEventsIntendedPastLease`), and the next pass resumes past it; the trash release's wait for a standing filing (409 code 19) notes nothing on the record. Pinned by
   `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`.
 
-## The declaration: the catalog converges what git declares ([[XC-213]], ADR 0206)
+## The declaration: what git declares, and who converges it (ADR 0235)
 
-An install from git holds its tenants with no call to any door. The chart's `catalog.declared` values, three maps so that a
-client's own values file adds entries beside the install's (Helm merges maps and replaces lists, XC-229: `projects`
-`<id>: {admins, protected}`, `warehouses` `<id>: {project, bucket, delete_profile, protected, active}`, `grants`
-`<name>: {object, relation, principal}` on `project:<id>` or `warehouse:<id>`), render to the ConfigMap
-`<release>-catalog-declaration`, mounted as a volume at `LANCE_DECLARATION_FILE`, so a change reaches the pod with no
-roll. The models are `catalog.services.declaration` (`Declaration`, `DeclaredProject`, `DeclaredWarehouse`,
-`DeclaredGrant`, each `extra="forbid"`): a grant to a person is refused at load (`is_person_subject`), and so is a
-relation the model does not admit for a principal on that type (`fga_model.admits`). People's other grants, namespaces and
-tables are never declared.
+An install from git holds its tenants with no call to any door, in two parts. **The tenants** (projects, warehouses, a
+project's roles, grants on a project, warehouse or namespace) are lakehouse resources (`rask.dev/v1alpha1`) the rask
+operator (`operator/`) reconciles at the catalog's doors as the **declaring identity**; the development estate's are
+`deploy/tenants/*.yaml` (`make k3s-tenants`). **The estate declaration** (its administrators and its services' roles on
+the root) is the chart's ConfigMap `<release>-catalog-declaration`, mounted as a volume at `LANCE_DECLARATION_FILE` so a
+change reaches the pod with no roll, and converged by the catalog itself, since no other identity may grant the
+estate's first administrator or the operator its role. The model is `catalog.services.declaration.Declaration`
+(`admins`, `roles`, `extra="forbid"`). People's other grants, namespaces and tables are never declared.
 
 - **The tick** runs on the catalog's `catalog-declaration-converge` timer (`catalog.api.declaration_converge`,
   `catalog.declarationConverge.periodSeconds`, 60 s), once a window whatever the replica count: each replica's loop
   takes the timer's lock and claims the window on the catalog's database, and only the replica holding both runs it
-  (`catalog.services.timer_windows`). It converges projects, then warehouses, then releases what git stopped declaring, then
-  grants, each object in `_attempt`, so one failure is logged (`declaration_converge_failed`), counted
-  (`catalog.declaration_converge.failed`, by `lance.catalog.object`) and leaves the rest; a file that cannot be read as a
-  declaration converges and releases nothing (`declaration_unreadable`). A tick that changed or failed anything logs
-  `declaration_converged` with what it did (`ConvergeTick`).
-- **Through the doors' own functions, authored by the declaration** (`catalog.api.declared.DECLARATION`, actor and
-  subject `system:declaration`), so every change is audited and announced as a door's: `establish_project`
-  (`endpoints/projects.py`), `establish_warehouse` and `change_warehouse_status` (`endpoints/warehouses.py`),
-  `protect_project` and `protect_warehouse`. A standing warehouse whose bucket or delete profile drifted from git is
-  established again; its status and protection are corrected one by one. A warehouse is established until it carries
-  the mark, which is written only after an establish ran to its end, so a failure after the record (its catalog row,
-  its grants) is completed by the next tick. One whose record names another project than git does is refused whole
-  (`InvalidInputError`, counted), nothing about it touched.
-- **`managed_by: git` and the lock.** The tick marks each declared project and warehouse `managed_by: git`
-  (`catalog.services.registries.GIT` in the row's `managed_by`, `projects.set_manager`; a warehouse's is written with its row by `warehouses.add` and `warehouses.converge`), and
+  (`catalog.services.timer_windows`). It releases what the declaring identity marked (only while git names none), then
+  converges the estate's grants, each step in `_attempt`, so one failure is logged (`declaration_converge_failed`),
+  counted (`catalog.declaration_converge.failed`, by `lance.catalog.object`) and leaves the rest; a file that cannot be
+  read as a declaration converges and releases nothing (`declaration_unreadable`). A tick that changed or failed
+  anything logs `declaration_converged` with what it did (`ConvergeTick`). Its actor and subject are
+  `catalog.api.declared.DECLARATION` (`system:declaration`).
+- **`managed_by: git` and the lock.** The declaring identity's create marks a project or warehouse `managed_by: git`
+  (`catalog.services.registries.GIT` in the row's `managed_by`; a warehouse's is written with its row by `warehouses.add` and `warehouses.converge`), and
   `ProjectResponse.managed_by`/`WarehouseResponse.managed_by` answer it (`git`, else `self`). `catalog.api.declared.refuse_what_git_declares`
   refuses a door's change, after that door's own authorization, 403 code 15 audited `managed_by_git`: on a warehouse its
-  plain re-`POST /management/v1/warehouses` (whoever makes it but the declaration, a stack with no caller included), `deactivate`, `activate`, `protection`, `DELETE` and `release`
+  plain re-`POST /management/v1/warehouses` (whoever makes it but the declaring identity, a stack with no caller included), `deactivate`, `activate`, `protection`, `DELETE` and `release`
   (`changeable_warehouse`, `_set_warehouse_status`, `_to_delete`, each through `declared.admit_change`), on a project its `protection`, `DELETE` and `release` (`administered_project`,
   `project_to_delete`, both through `declared.admit_change`), and its plain re-`POST`, which would re-assert an admin
   (refused before the create files what it announces, and again in `projects.establish`).
@@ -694,23 +686,21 @@ tables are never declared.
   or `force` (400 code 13), and of a marked project no `force`: it ends only what is empty and unprotected, and a
   marked warehouse whose trash holds a dropped object refuses it 409 naming them. Every create is judged against the
   row it locks (`warehouses.converge`), so one that read the warehouse before a mark or a release changes nothing; a
-  warehouse deleted with its bytes kept comes back as git's only with `adopt`. The catalog's own converge creates with
-  `managed_by: git, adopt: true`, so the mark commits with the row, its catalog row and its grants. A delete
+  warehouse deleted with its bytes kept comes back as git's only with `adopt`. A delete
   that keeps the bucket clears the mark on the kept row (`warehouses.mark_deleted`), so the project's admin can purge it
   or bring the warehouse back. The claim's rule is one function, `registries.judge_claim`.
   `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py`.
-- **Release on removal.** A row still `managed_by: git` that the chart's declaration no longer names has the marker
-  cleared and keeps its data, records and doors (`_release`: `projects.release_undeclared`,
-  `warehouses.release_undeclared`), only while the declaration names no declaring identity
-  (`Declaration.names_declaring_identity`): where it names one, that identity marks objects the chart never lists, and
-  each is released at its own release door.
+- **Release on removal.** The operator releases an object at its release door when its resource is deleted under
+  `deletionPolicy: Retain`. While the estate declaration names no declaring identity
+  (`Declaration.names_declaring_identity`), nothing would ever release what that identity marked, so the tick's
+  `_release` clears every mark (`projects.release_marked`, `warehouses.release_marked`, `roles.release_declared`, one
+  transaction), keeping each object's data, records and doors.
 - **The grant ledger** `rask.declared_grants` (`catalog.core.rows.DeclaredGrantRow`, one row per tuple and writer, keyed by its
-  object, relation, grantee and `source`): a declared tuple the store lacks is recorded BEFORE it is written (`declaration.record_grant`), so a tuple
-  never outlives its declaration unrecorded; a declared tuple the store already holds is not recorded, so a grant made at
-  a door is never taken. A recorded tuple git no longer asks for is revoked, then its row deleted. A project
-  `admin` goes through `project_admins.withdraw`, which keeps a project its last administrator: that revoke fails,
-  and is counted on every tick, until another admin is granted. A grant on an object with no row is not
-  written (`LookupError`, counted). With FGA off no grant is converged.
+  object, relation, grantee and `source`): an estate tuple the store lacks is recorded BEFORE it is written
+  (`declaration.record_grant`), so a tuple never outlives its declaration unrecorded; one the store already holds is not
+  recorded, so a grant made at a door is never taken. A recorded tuple git no longer asks for is revoked, then its row
+  deleted. With FGA off no grant is converged. Revision 0026 handed the tick's rows on tenants' objects to the
+  declaring identity (`source = 'identity'`), so the operator's resources own them.
 - **The declaring identity's grants** (`catalog.api.declared_grants`, ADR 0235 §8): each row of the ledger names its
   writer in `source`, `converge` or `identity` (revision 0025), and each reads and removes only its own. The grant
   gates (`grant_authority.authorize_grant`, `authorize_revoke`, and the members doors' `_admitted`) admit the holder of
@@ -721,10 +711,10 @@ tables are never declared.
   warehouse's row. Pinned by `tests/integration/test_the_catalog_converges_what_git_declares.py` (the ledger rule and
   the tick) and `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py` (the doors, the
   refusals on data, vend and raw tuples, the last administrator).
-- **The estate's own grants** ([[XC-011]]). The declaration's `estate` section carries `admins` (people:
+- **The estate's own grants** ([[XC-011]]). The declaration carries `admins` (people:
   `auth.bootstrapAdmin`, which the chart renders there) and `roles` (`{relation, principal}`, a machine relation of the
   estate root held by one of the release's services: `lance.fgaEstateRoles`, maintenance's `reclaimer` and
-  `reconciler`); `catalog.services.declaration.DeclaredEstate`
+  `reconciler`, and the operator's `operator` where `operator.enabled`); `catalog.services.declaration.Declaration`
   refuses a machine as an admin and a person or a non-machine relation as a role. An admin is `admin` on the estate root
   (`RASK_FGA_ROOT_OBJECT`) and `owner` of the estate's own warehouse (`RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`); a role is
   held on the root; `LANCE_FGA_MAINTAINERS` are `maintenance` on the estate's own warehouse, which has no record for
@@ -738,10 +728,10 @@ tables are never declared.
   writes OpenFGA: only the catalog and the model hook hold a `rask-openfga` token.
 
 Pinned by `tests/integration/test_the_catalog_converges_what_git_declares.py` (the real app, a real OpenFGA, moto, the
-tick run on the app's loop as its timer runs it), `tests/chart/test_the_chart_declares_the_tenants_the_catalog_converges.py`
-(the render: the default project `default`, administered by `auth.bootstrapAdmin` when it names no admin, and the
-estate's admin and roles) and, live,
-`tests/e2e-py/test_the_estate_is_what_git_declares.py`. `docs/OPERATORS.md` § 2 is the operator's procedure.
+tick run on the app's loop as its timer runs it), `tests/chart/test_the_chart_declares_the_estate_the_catalog_converges.py`
+(the render: the estate's admin and roles, and no tenant) and, live,
+`tests/e2e-py/test_the_estate_is_what_git_declares.py` (every tenant resource Ready, its objects `managed_by: git`, the
+tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator's procedure.
 
 ## Storage — what state lives where
 
@@ -1105,8 +1095,8 @@ governing their data. The project-scoped surface is the console's project page, 
   every table row's uuid (trashed and mid-create included), as the catalog's revoke judges (`grant_reconcile.row_refusal`);
   `unreferenced_projects` counts only projects standing both before the census and after. A bucket younger than the
   deadline and claimed by no row is left to the next sweep as an `incomplete` note, since a warehouse create provisions
-  its bucket before its row's transaction begins. That holds for the declaration converge too, whose create runs under
-  `request_commits.commits_within`, so a row commits within the deadline or not at all.
+  its bucket before its row's transaction begins. Every warehouse create is a request to that door, the rask operator's
+  included, so a row commits within the deadline or not at all.
 - **OpenFGA rejects a bare-type Read.** `read_tuples(obj="project:")` with no user is HTTP 400
   (*"the object id and user cannot be empty"*), and the wrapper reports it as
   `ServiceUnavailableError` — so it presents as a permanent outage on a healthy server. To enumerate

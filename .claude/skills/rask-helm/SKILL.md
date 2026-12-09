@@ -118,9 +118,9 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   logins, verified against the client's own CA that ESO copies from its namespace, kv, rotating transit keys, all
   `client.<id>.*` and `clients/<id>/`) are the `openbao` fixture's `clients` map, which its seed converges and prunes
   (docs/OPERATORS.md § 10, XC-230, XC-231). A client's roles
-  on the catalog are grants to its own identity: made at the catalog's access doors ([[LH-563]]), or, on a project or
-  warehouse, declared in `catalog.declared.grants` from the client's own values, beside any project and warehouse of its
-  own in `catalog.declared.projects` and `catalog.declared.warehouses` (§ 5). Every client lives outside this repository
+  on the catalog are grants to its own identity: made at the catalog's access doors ([[LH-563]]), or declared as a
+  `LakehouseGrant` beside its own `LakehouseProject` and `LakehouseWarehouse`, resources in the client's own repository
+  the rask operator reconciles (§ 5). Every client lives outside this repository
   (XC-192) and are recovered from git history (`64ef118a9`) as each moves to its own repository. A fixture's `SET_FILES` passes an
   artefact from outside its chart with `--set-file` (the alert rules), and a local fixture chart with upstream
   `dependencies:` is vendored from its own `Chart.lock` (`scripts/fixtures.sh --vendor`, run by `make k3s-deps`, so a
@@ -193,20 +193,16 @@ provisioned by its operator and attested by `signing.provisioned`).
 - The release stores image tags. A chart apply after a `kubectl set image` roll **reverts the roll**
   unless the tag is pinned on the command: `--set image.tags.lance-rest-catalog=<tag>`.
 - Every helm call goes through `scripts/helm.sh`.
-- **The estate's tenants are chart values too** ([[XC-213]], ADR 0206). `catalog.declared` (`projects` and `warehouses`, maps
-  keyed by id, and `grants` to principals that are not people, a map keyed by a name its values file chooses: all three
-  are maps so several files merge, and the schema refuses a list for each ([[XC-221]], XC-229); a client declares its
-  own project, warehouse and grant on it in its own values file; the default declares the project `default`, administered by
-  `auth.bootstrapAdmin` when it names no admin), with the estate's own grants (`estate.admins`: `auth.bootstrapAdmin`;
-  `estate.roles`: `lance.fgaEstateRoles`, [[XC-011]]; no hook writes OpenFGA), renders to the ConfigMap
-  `<release>-catalog-declaration`
-  (`templates/catalog-declaration.yaml`, key `declaration.json`, built by `lance.declaration` in `_helpers.tpl`). The
-  catalog mounts it as a VOLUME at `/etc/rask/declaration` (`LANCE_DECLARATION_FILE`), never through env, so a changed
-  declaration reaches the running pod with no roll (the kubelet refreshes the file), and the
-  `catalog-declaration-converge` timer (`catalog.declarationConverge.periodSeconds`, 60 s) converges the estate onto it.
-  Read a declared change back on the catalog (`managed_by: "git"` on the project or warehouse read, the
-  `declaration_converged` log line), not on the Deployment's revision: none moves. `docs/OPERATORS.md` § 2 is the
-  procedure. Pinned by `tests/chart/test_the_chart_declares_the_tenants_the_catalog_converges.py`.
+- **The estate's tenants are NOT chart values** (ADR 0235). Projects, warehouses, roles and their grants are lakehouse
+  resources (`rask.dev/v1alpha1`) the rask operator reconciles, its own two releases (`operator/charts/rask-operator-crds`,
+  `operator/charts/rask-operator`; `make k3s-operator`), and the development estate's are `deploy/tenants/*.yaml`
+  (`make k3s-tenants`, which waits each Ready). The chart declares only the estate itself: `auth.bootstrapAdmin` and
+  `lance.fgaEstateRoles` (the operator's `operator` where `operator.enabled` names its ServiceAccount), built by
+  `lance.declaration` in `_helpers.tpl` into the ConfigMap `<release>-catalog-declaration` (key `declaration.json`),
+  which the catalog mounts as a VOLUME at `/etc/rask/declaration` (`LANCE_DECLARATION_FILE`), never through env, so a
+  changed declaration reaches the running pod with no roll; the `catalog-declaration-converge` timer
+  (`catalog.declarationConverge.periodSeconds`, 60 s) converges the estate's grants onto it. `docs/OPERATORS.md` § 2 is
+  the procedure. Pinned by `tests/chart/test_the_chart_declares_the_estate_the_catalog_converges.py`.
 - **The first segment of every name is its warehouse** ([[LH-593]]). There is no `catalog.warehouses` value and no `auth.lockRootCreate`: every namespace is created inside a warehouse,
   and nothing reads either key (the schema refuses unknown keys only at the root, so a stale overlay setting one renders
   silently).

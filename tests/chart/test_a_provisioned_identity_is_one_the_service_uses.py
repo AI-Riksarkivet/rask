@@ -260,7 +260,6 @@ def _client(**changes: object) -> dict[str, object]:
             id="the-lakehouses-own-account",
         ),
         pytest.param({"client": {**_CLIENT, "buckets": ["lance-catalog"]}}, (), 'bucket "lance-catalog" is the lakehouse\'s', id="the-lakehouses-root-bucket"),
-        pytest.param({"client": {**_CLIENT, "buckets": ["acme"]}}, (), 'bucket "acme" is the lakehouse\'s', id="a-declared-warehouses-bucket"),
         pytest.param(
             {"client": {**_CLIENT, "buckets": ["rask-backups"]}},
             ("--set", "backups.controlRoot.enabled=true", "--set", "backups.controlRoot.dest=s3://rask-backups/control"),
@@ -286,15 +285,13 @@ def _client(**changes: object) -> dict[str, object]:
     ],
 )
 def test_a_client_declared_beyond_its_own_store_objects_is_refused_at_the_render(clients: dict[str, object], values: tuple[str, ...], refusal: str) -> None:
-    """A client is granted only object actions on buckets it declares, none the lakehouse owns or declares, under a subject
-    no lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy, and one naming
-    a warehouse's or the backups' bucket would read and write it around the catalog. A warehouse a door created holds a
-    bucket the render cannot see; the hook refuses that one (`scripts/rustfs_admin.py`, its client-bucket mark)."""
+    """A client is granted only object actions on buckets it declares, none the lakehouse owns, under a subject no
+    lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy, and one naming
+    the backups' bucket would read and write it around the catalog. A warehouse holds a bucket the render cannot see;
+    the hook refuses that one (`scripts/rustfs_admin.py`, its client-bucket mark)."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render(
             *_VALUES,
-            "--set-json",
-            'catalog.declared.warehouses={"acme": {"project": "acme"}}',
             "--set-json",
             f"objectStore.provisioning.clients={json.dumps(clients)}",
             *values,

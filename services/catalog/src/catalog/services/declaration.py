@@ -1,34 +1,31 @@
-"""What git declares of the estate's tenants, and the record of the tuples written from it ([[XC-213]], ADR 0206).
+"""What git declares of the estate itself, and the record of the tuples written from it ([[XC-011]], ADR 0235 §3).
 
-The chart renders its ``catalog.declared`` values into a file the catalog mounts: the projects, the warehouses, the
-grants to principals that are not people, and the estate's own grants (its administrators, ``auth.bootstrapAdmin``, and
-the roles the release's services hold on its root, [[XC-011]]). The catalog converges the estate onto it (``catalog.api.declaration_converge``),
-so an install from git holds its tenants with no call to any door. People's grants, namespaces and tables are not
-declared: they stay with their doors.
+The chart renders the estate declaration into a file the catalog mounts: the people who administer the estate
+(``auth.bootstrapAdmin``) and the roles the release's own services hold on its root, the rask operator's ``operator``
+among them. The catalog converges the estate onto it (``catalog.api.declaration_converge``), so the operator cannot grant
+itself authority and no hook holds an OpenFGA token. Tenants (projects, warehouses, roles and their grants) are not in
+it: they are lakehouse resources the rask operator reconciles through the catalog's doors as the declaring identity.
 
-A project or warehouse the declaration names carries ``managed_by: git`` on its row, and its doors refuse a change to
-what git declares of it. A tuple written from the declaration is recorded as a row of ``rask.declared_grants`` before it
-is written, so the tuple git stops declaring is revoked and a grant of the same shape that somebody made at a door, which
-no row names, is never taken. The declaring identity's grants at the grant doors are recorded in the same table under
-their own source (ADR 0235), and neither writer reads the other's rows.
+A tuple written from the declaration is recorded as a row of ``rask.declared_grants`` before it is written, so the
+tuple git stops declaring is revoked and a grant of the same shape that somebody made at a door, which no row names, is
+never taken. The declaring identity's grants at the grant doors are recorded in the same table under their own source
+(ADR 0235), and neither writer reads the other's rows.
 """
 
 import logging
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.rows import DeclaredGrantRow
-from catalog.schemas import DeleteProfile
 from lakehouse.governed import fga_ids, fga_model, fga_writes
 from lakehouse.governed.principal import PrincipalKey
 from lakehouse.governed.subjects import is_person_subject
-from lakehouse.naming import CONTROL_ID_PATTERN, CONTROL_ID_RE
 
 
 log = logging.getLogger(__name__)
@@ -38,58 +35,9 @@ type Source = Literal["converge", "identity"]
 CONVERGE: Final = "converge"
 IDENTITY: Final = "identity"
 
-#: The object types a declared grant may name: the two the declaration itself makes.
-_GRANTED_TYPES: Final = ("project", "warehouse")
-
-#: A project, warehouse or bucket id. pydantic's regex engine anchors ``$`` at the end of the text alone.
-type ControlId = Annotated[str, StringConstraints(pattern=rf"^{CONTROL_ID_PATTERN}$")]
-
 
 class _Declared(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class DeclaredProject(_Declared):
-    """A tenant git declares: its id, the people who administer it, and its deletion protection."""
-
-    id: ControlId
-    admins: list[PrincipalKey] = Field(default_factory=list)
-    protected: bool = False
-
-
-class DeclaredWarehouse(_Declared):
-    """A warehouse git declares. ``bucket`` defaults to the id, as at the create door."""
-
-    id: ControlId
-    project: ControlId
-    bucket: ControlId | None = None
-    delete_profile: DeleteProfile | None = None
-    protected: bool = False
-    active: bool = True
-
-
-class DeclaredGrant(_Declared):
-    """A rung on a project or warehouse, granted to a principal that is not a person."""
-
-    object: str
-    relation: str
-    principal: PrincipalKey
-
-    @model_validator(mode="after")
-    def _a_machine_on_a_declared_object(self) -> Self:
-        fga_type, _, object_id = self.object.partition(":")
-        if fga_type not in _GRANTED_TYPES or not CONTROL_ID_RE.fullmatch(object_id):
-            raise ValueError(f"a declared grant names a project or a warehouse (`project:<id>`, `warehouse:<id>`), not {self.object!r}")
-        if is_person_subject(self.principal):
-            raise ValueError(f"{self.principal!r} is a person: a person's grant is made at the catalog's access doors, never declared")
-        if not fga_model.admits(fga_type, self.relation, fga_ids.user_object(self.principal)):
-            raise ValueError(f"{self.relation!r} is not a rung a principal is granted on a {fga_type}")
-        return self
-
-    @property
-    def grant(self) -> GrantTuple:
-        """The tuple this grant asks the store to hold."""
-        return GrantTuple(user=fga_ids.user_object(self.principal), relation=self.relation, object=self.object)
 
 
 class GrantTuple(BaseModel):
@@ -122,7 +70,7 @@ class DeclaredEstateRole(_Declared):
         return self
 
 
-class DeclaredEstate(_Declared):
+class Declaration(_Declared):
     """The estate's own grants: the people who administer it and the roles the release's services hold on its root.
 
     An administrator holds ``admin`` on the estate root and ``owner`` of the estate's own warehouse, the grant every
@@ -138,50 +86,28 @@ class DeclaredEstate(_Declared):
             raise ValueError(f"{', '.join(machines)} administer nothing: the estate's administrator is a person, and a service holds a role")
         return self
 
-
-class Declaration(_Declared):
-    """Everything git declares of the estate and its tenants."""
-
-    projects: list[DeclaredProject] = Field(default_factory=list)
-    warehouses: list[DeclaredWarehouse] = Field(default_factory=list)
-    grants: list[DeclaredGrant] = Field(default_factory=list)
-    estate: DeclaredEstate = Field(default_factory=DeclaredEstate)
-
-    @model_validator(mode="after")
-    def _each_id_once(self) -> Self:
-        for kind, ids in (("project", [p.id for p in self.projects]), ("warehouse", [w.id for w in self.warehouses])):
-            if repeated := sorted({i for i in ids if ids.count(i) > 1}):
-                raise ValueError(f"{kind} declared more than once: {', '.join(repeated)}")
-        return self
-
     @property
     def names_declaring_identity(self) -> bool:
-        """Whether an account holds ``operator`` on the estate root: it declares objects this declaration never lists."""
-        return any(role.relation == "operator" for role in self.estate.roles)
+        """Whether an account holds ``operator`` on the estate root: the identity that declares the estate's tenants."""
+        return any(role.relation == "operator" for role in self.roles)
 
     def tuples(self, *, root: str, estate_warehouse: str) -> set[GrantTuple]:
-        """Every tuple the declaration asks for: each project's admins, each grant, and the estate's own.
+        """Every tuple the declaration asks for: each administrator's two and each role on the root.
 
         Args:
             root: The estate root's object (``RASK_FGA_ROOT_OBJECT``).
             estate_warehouse: The estate's own warehouse's object (``RASK_FGA_DEFAULT_WAREHOUSE_OBJECT``).
         """
         admins = {
-            GrantTuple(user=fga_ids.user_object(admin), relation="admin", object=fga_ids.project_object(project.id))
-            for project in self.projects
-            for admin in project.admins
-        }
-        estate = {
             GrantTuple(user=fga_ids.user_object(admin), relation=relation, object=obj)
-            for admin in self.estate.admins
+            for admin in self.admins
             for relation, obj in (("admin", root), ("owner", estate_warehouse))
         }
-        roles = {GrantTuple(user=fga_ids.user_object(role.principal), relation=role.relation, object=root) for role in self.estate.roles}
-        return admins | {declared.grant for declared in self.grants} | estate | roles
+        return admins | {GrantTuple(user=fga_ids.user_object(role.principal), relation=role.relation, object=root) for role in self.roles}
 
 
 class DeclarationUnreadableError(ValueError):
-    """The mounted declaration is absent or is not one: nothing is converged from it, and nothing it named is released."""
+    """The mounted declaration is absent or is not one: nothing is converged from it, and nothing is released."""
 
 
 def load(path: str) -> Declaration:

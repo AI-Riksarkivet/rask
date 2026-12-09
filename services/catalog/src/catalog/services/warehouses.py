@@ -429,9 +429,9 @@ async def remove_deleted(session: AsyncSession, wanted: WantedWarehouse) -> bool
     return removed.first() is not None
 
 
-async def release_undeclared(session: AsyncSession, declared: list[str]) -> list[str]:
-    """Hand back to their own doors the warehouses git marked and no longer declares; their ids, sorted."""
-    statement = update(WarehouseRow).where(col(WarehouseRow.managed_by).is_not(None), col(WarehouseRow.id).not_in(declared)).values(managed_by=None)
+async def release_marked(session: AsyncSession) -> list[str]:
+    """Hand back to their own doors every warehouse git marked; their ids, sorted."""
+    statement = update(WarehouseRow).where(col(WarehouseRow.managed_by).is_not(None)).values(managed_by=None)
     released = await session.exec(statement.returning(col(WarehouseRow.id)))
     return sorted(released.scalars())
 

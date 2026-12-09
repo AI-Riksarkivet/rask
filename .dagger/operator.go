@@ -164,15 +164,8 @@ test -s /out/token`}).
 	}
 
 	declaration, err := json.Marshal(map[string]any{
-		// A project and warehouse the estate declares, which no resource does: a team's resource naming the warehouse's id
-		// in a project of its own must leave it as it stands.
-		"projects":   []any{map[string]any{"id": "lane-declared", "admins": []any{laneAuditorPrincipal}}},
-		"warehouses": []any{map[string]any{"id": "lane-declared-wh", "project": "lane-declared"}},
-		"grants":     []any{},
-		"estate": map[string]any{
-			"admins": []any{laneAuditorPrincipal},
-			"roles":  []any{map[string]string{"relation": "operator", "principal": laneOperatorPrincipal}},
-		},
+		"admins": []any{laneAuditorPrincipal},
+		"roles":  []any{map[string]string{"relation": "operator", "principal": laneOperatorPrincipal}},
 	})
 	if err != nil {
 		return "", err

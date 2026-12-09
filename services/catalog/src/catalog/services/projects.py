@@ -9,7 +9,7 @@ delete ([[LH-576]]); a warehouse's create holds the project's row while it inser
 for it and then finds the warehouse.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final
 
@@ -132,9 +132,9 @@ async def set_manager(session: AsyncSession, project_id: str, *, manager: str | 
     return await _updated(session, project_id, {"managed_by": manager})
 
 
-async def release_undeclared(session: AsyncSession, declared: Collection[str]) -> list[str]:
-    """Hand back to their own doors the projects git marked and no longer declares; their ids, sorted."""
-    statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None), col(ProjectRow.id).not_in(list(declared))).values(managed_by=None)
+async def release_marked(session: AsyncSession) -> list[str]:
+    """Hand back to their own doors every project git marked; their ids, sorted."""
+    statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None)).values(managed_by=None)
     released = await session.exec(statement.returning(col(ProjectRow.id)))
     return sorted(released.scalars())
 

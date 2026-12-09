@@ -53,20 +53,19 @@ A client that tells people about the lakehouse's events, targeting each from the
 _Avoid_: inbox, notification service
 
 **Declaration**:
-What git declares of the estate's tenants, in the product chart's `catalog.declared` values: projects with their admins,
-warehouses, and grants on a project or warehouse to principals that are not people. The catalog converges the estate
-onto it on a tick, making what is missing and correcting what drifted through the same functions its doors call
-(ADR 0206). Namespaces, tables and people's other grants are never declared.
-_Avoid_: manifest, desired state, custom resource
+What git declares of the estate. Its tenants (projects with their admins, warehouses, a project's roles, and grants on
+a project, warehouse or namespace) are lakehouse resources the rask operator reconciles at the catalog's doors as the
+declaring identity (ADR 0235). The estate's own grants (its administrators and its services' roles on the root) are the
+**estate declaration**, rendered by the product chart and converged by the catalog itself on a tick. Namespaces,
+tables and people's other grants are never declared.
+_Avoid_: manifest, desired state
 
 **Managed by git**:
 A declared project or warehouse, marked `managed_by: git` on its record: its doors refuse a change to what git declares
 of it (its status, deletion protection, delete profile and existence), so it changes only in git. Its doors admit one
-caller past that refusal, the **declaring identity**. A project or warehouse is marked by the declaration's converge, which takes
-over one that stands, or by a create that declares it (an existing one only with `adopt`). Its mark ends at its release
-door, or, while the declaration names no declaring identity, when the declaration stops listing it; either way its data
-is kept. A declared grant removed is revoked, and only one
-the declaration wrote. A role of a declared project is marked the same way, by a create that declares it, and then who is in it and
+caller past that refusal, the **declaring identity**. A project or warehouse is marked by the declaring identity's create that declares it (an existing one only with
+`adopt`). Its mark ends at its release door, or, while the estate declaration names no declaring identity, at the
+catalog's next tick; either way its data is kept. A role of a declared project is marked the same way, by a create that declares it, and then who is in it and
 its end are the declaring identity's alone: it holds only people and other declared roles, and its project is released
 only once its declared roles are. With no declaring identity named in git, every declared role goes back to its project's role doors. It is granted to at the grant doors as any role is. The declaring identity also hands out rungs on a project, a warehouse and a namespace at their grant doors: a rung it granted where nobody held it is recorded as git's, and its revoke takes back only such a rung, so a grant made at a door stays.
 _Avoid_: locked, read-only, operator-owned

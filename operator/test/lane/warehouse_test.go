@@ -314,34 +314,6 @@ func TestDeletingAWarehouseResourceRetainsItOrDeletesOnlyAnEmptyUnprotectedWareh
 	retainedEndsReleasedWithWhatItHolds(t, retained)
 	deletedOnlyOnceEmptyAndUnprotected(t, deleted)
 	gone[raskv1alpha1.LakehouseProject](t, home)
-	anotherProjectsWarehouseIsLeftAsItStands(t)
-}
-
-// anotherProjectsWarehouseIsLeftAsItStands deletes, with Delete, a team's resource that names the id of a warehouse the
-// estate declares in another project: the catalog refuses it the warehouse, and its deletion leaves the warehouse as
-// it stands, git's, never deleted (and so never made again by the estate's converge, with another creation time).
-func anotherProjectsWarehouseIsLeftAsItStands(t *testing.T) {
-	t.Helper()
-
-	before := warehouseOf(t, "lane-declared-wh")
-	if before == nil || before.ManagedBy != byGit || before.Project != "lane-declared" {
-		t.Fatalf("the catalog holds %+v, want lane-declared-wh the estate's, in lane-declared", before)
-	}
-
-	declareProject(t, namespace, "claiming-home", "lane-wh-claiming")
-
-	claiming := ofProject("claiming-home", "lane-declared-wh")
-	claiming.DeletionPolicy = raskv1alpha1.DeletionPolicyDelete
-	claimer := applyWarehouse(t, namespace, "claimer", claiming)
-	conditionOf[raskv1alpha1.LakehouseWarehouse](t, claimer, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonRefused)
-
-	remove[raskv1alpha1.LakehouseWarehouse](t, claimer)
-	gone[raskv1alpha1.LakehouseWarehouse](t, claimer)
-
-	after := warehouseOf(t, "lane-declared-wh")
-	if after == nil || after.ManagedBy != byGit || after.Project != "lane-declared" || after.CreatedAt != before.CreatedAt {
-		t.Errorf("the catalog holds %+v, want lane-declared-wh as it stood: %+v", after, before)
-	}
 }
 
 // retainedEndsReleasedWithWhatItHolds deletes the Retain resource of lane-wh-retained, which holds a namespace, while

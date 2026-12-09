@@ -1,9 +1,11 @@
 # Operators: what Lakekeeper's and Polaris's own, and what rask's should
 
-> **2026-11-13:** [ADR 0206](../adr/0206-the-tenant-stays-above-the-warehouse-names-belong-to-the-warehouse-and-the-catalog-converges-what-git-declares.md) decided this record's question: the catalog converges the projects, warehouses and service
-> grants git declares (XC-213: the chart's `catalog.declared`, `services/catalog/src/catalog/api/declaration_converge.py`),
-> and the operator comes later and adds a status per object. A warehouse is the first segment of every name, so the
-> binding level this record reads is gone (LH-593, `services/catalog/src/catalog/api/dependencies.py`).
+> **2026-12-09:** [ADR 0235](../adr/0235-the-rask-operator-declares-projects-warehouses-roles-and-grants-as-kubernetes-resources.md)
+> decided this record's question: projects, warehouses, a project's roles and grants are lakehouse resources the rask
+> operator (`operator/`) reconciles through the catalog's doors, and the chart keeps only the estate declaration (its
+> administrators and its services' roles), which the catalog converges. Section 2.5 corrects what this record missed:
+> Lakekeeper's Terraform provider, the upgrade branch of its operator, and two Polaris operators that do reconcile
+> catalog objects. Summary points 2 and 3 are wrong where 2.5 says so.
 
 > Research note. Lakekeeper and Polaris are references, never the stack: every proposal is stated on rask's own stack
 > (Lance and lance-namespace, OpenFGA, Dex, Kubernetes ServiceAccounts, NATS JetStream, one Helm chart under Argo CD).
@@ -30,10 +32,12 @@
    principal or grant; those are listed as planned CRDs. It is a work in progress: three commits, no release.
 2. **Apache Polaris ships no Kubernetes operator.** Its first-party Kubernetes tooling is a Helm chart with a
    maintenance CronJob; a realm is bootstrapped by a hand-run `kubectl run` of the admin tool, schema migration is a
-   database administrator's manual step, and the first-party Terraform provider is an empty repository. The only
-   third-party operator with code is Canonical's Juju charm, which also manages the server alone.
-3. **Neither reference converges catalog objects from Kubernetes today**, so neither has met the two-writer, deletion
-   and drift problems rask would meet. Lakekeeper's server already carries the seam for it: a `server#operator` relation
+   database administrator's manual step, and the first-party Terraform provider is an empty repository. Two
+   third-party operators reconcile Polaris's catalog objects through its APIs (2.5), beside Canonical's Juju charm,
+   which manages the server alone.
+3. **Neither reference's own operator converges catalog objects from Kubernetes today**, but Lakekeeper declares them
+   in Terraform and two third-party Polaris operators do from Kubernetes (2.5), and each meets the two-writer, deletion
+   and drift problems rask would meet on its own side only. Lakekeeper's server already carries the seam for it: a `server#operator` relation
    "designed to be used by machines that provision resources inside Lakekeeper, i.e. a `KubernetesOperator`".
 4. **rask's chart under Argo CD already does what Lakekeeper's operator does.** An operator that rendered rask's
    Deployments would be a second writer of objects Argo CD owns. None of rask's provisioning Jobs gains enough from a
@@ -183,6 +187,40 @@ OAuth, TLS, ingress and observability (`metadata.yaml:49-98`) and one action, `s
 | Lakekeeper (planned) | `LakekeeperProject`, `LakekeeperWarehouse`, `LakekeeperNamespace`, `LakekeeperUser`, `LakekeeperRole` | Not written | Not written | Not written ("go-lakekeeper SDK") | Placeholder comment only ("we would clean up external resources here") |
 | Polaris (first party) | none: Helm chart | Deployment, Services, HPA, routes, maintenance CronJobs | Intent: the server's config; realm bootstrap and schema are manual | Chart values reference Secrets; bootstrap by hand with the password in `kubectl run` env | Helm uninstall; nothing in the database |
 | Polaris (Canonical, third party) | Juju charm, no CRD | Container config and restart, realm bootstrap on each leader update, root credential rotation | Intent from Juju config and relations; state in Postgres | Juju secrets and peer databag; written into a properties file and `AWS_*` env; API called as the root principal | Juju removal; nothing in the catalog |
+
+### 2.5 Corrections: what this record did not read
+
+Read from source on 2026-12-07 (ADR 0235) and 2026-12-09; nothing was run.
+
+- **Lakekeeper's Terraform provider** (`lakekeeper/terraform-provider-lakekeeper`, read at `f93f551`; `main` at
+  `665279d` on 2026-12-09, latest release `v0.5.0` of 2026-11-04) is where Lakekeeper declares catalog objects today:
+  resources for a project, warehouse, namespace, user and role, the assignments of users and roles on the server, a
+  project, a warehouse, a namespace and a role, and table, view and generic-table protection (its `docs/resources`). It
+  signs in with an OAuth client secret. A create fails on an object that exists until it is imported, a destroy deletes
+  without `force`, and drift is corrected at the next apply; ownership is recorded in Terraform's state alone, so a
+  change made at the server by hand stands until then.
+- **The upgrade branch of Lakekeeper's operator** (`patrick/vak-448-improve-the-upgrade-path-for-the-lakekeeper-operator`
+  at `dfd122e`, 13 commits ahead of `main` `27fa1e1`, last commit 2026-06-23, unmerged) adds what the install resource
+  does on an image change that needs a migration: `spec.upgrade.strategy` `ReadOnlyMigration` (the default) restarts the
+  server in Lakekeeper's read-only maintenance mode (`LAKEKEEPER__MAINTENANCE_MODE=read-only`, from v0.12.3: writes
+  answered 503 with `Retry-After`, reads and health unaffected), runs the migration Job with the new image, then rolls
+  the Deployment forward; `Simple` migrates and rolls with no gating. A `status.upgradePhase` (`Quiescing`, `Migrating`,
+  `RollingOut`), written before each step, makes it resumable after an operator restart, and a failed migration leaves
+  the old pods read-only with `Degraded=True` (`docs/architecture.md`, `internal/controller/lakekeeper_upgrade.go`). It
+  still owns the server alone: no entity resource is written on it. rask's catalog refuses to start against a schema
+  behind or ahead of its image, and its migration runs as the release's Job before the roll (CLAUDE.md, State surface).
+- **`antoniocali/polaris-k8s`** (`7ce2d0d`) and **`crflynn/polaris-kubernetes-operator`** (read at `6b7826a`; `main`
+  at `7bde6a3` on 2026-12-09): Go on kubebuilder, 12 and 14 resources reconciled through Polaris's management and
+  catalog APIs with an admin client secret read from a Secret. The first adopts an existing object silently, always
+  deletes the object when its resource goes, and reconciles only on a changed spec. The second has an explicit
+  `ownershipMode` and `deletionPolicy`, references only within its resource's namespace, a configured watch scope and a
+  30-second recheck.
+
+What rask took and where it differs on purpose (ADR 0235): it took the explicit adoption and the deletion policy, the
+same-namespace references, the watch scope and the recheck; it differs in holding no admin secret (the operator
+presents its pod's short-lived token under a role git declares), in a lock on the server (the catalog refuses every
+other caller a change to what git declares, where the references record ownership only on their own side), and in
+keeping data by default (`deletionPolicy: Retain`).
 
 ## 3. rask
 

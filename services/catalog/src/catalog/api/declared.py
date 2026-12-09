@@ -1,9 +1,11 @@
-"""Who makes a control-plane change, and the lock git holds on what it declares ([[XC-213]], ADR 0206).
+"""Who makes a control-plane change, and the lock git holds on what it declares (ADR 0206, ADR 0235).
 
-A project or a warehouse is made and changed by a signed-in caller at a door, or by the catalog itself converging what
-git declares (``catalog.api.declaration_converge``). Both go through the same functions, which name whoever made the
-change as its :class:`Author`. A record git declares carries ``managed_by: git``, and a door asked to change what git
-declares of it refuses: the declaration is the only writer of those fields, so the estate is what git says.
+A project, a warehouse or a role is made and changed by a signed-in caller at a door: a person, or the declaring
+identity, the rask operator, which reconciles the lakehouse resources a cluster holds from git. Each change names
+whoever made it as its :class:`Author`; the catalog's converge of the estate's own grants
+(``catalog.api.declaration_converge``) is the one change no caller makes. A record git declares carries
+``managed_by: git``, and a door asked to change what git declares of it refuses anyone but the declaring identity, so
+the estate is what git says.
 """
 
 from collections.abc import Awaitable, Callable
@@ -30,7 +32,7 @@ class Author(BaseModel):
     actor: str
 
 
-#: The catalog converging what git declares: no caller at a door.
+#: The catalog converging the estate's own grants git declares: no caller at a door.
 DECLARATION: Final = Author(subject="system:declaration", actor="system:declaration")
 
 

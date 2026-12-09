@@ -79,7 +79,7 @@ class ProtectionChange(BaseModel):
 def protection_values(change: ProtectionChange, *, protected: Mapped[bool], protected_by: Mapped[str | None]) -> dict[str, Any]:
     """The column values ``change`` writes on a row whose protection columns are ``protected`` and ``protected_by``.
 
-    Arming an armed row keeps who armed it, so a declaration applied again on every converge writes nothing new; clearing
+    Arming an armed row keeps who armed it, so a declaration applied again on every reconcile writes nothing new; clearing
     removes both, as on a row never armed.
     """
     if not change.protected:

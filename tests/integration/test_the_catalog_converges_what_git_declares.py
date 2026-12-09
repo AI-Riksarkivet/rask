@@ -1,33 +1,30 @@
-"""The catalog converges the projects, warehouses and service grants git declares, and the estate's own grants ([[XC-213]], [[XC-011]], ADR 0206).
+"""The catalog converges the estate's own grants git declares ([[XC-011]], ADR 0235 §3).
 
-The declaration is the file the chart renders from its values and the catalog mounts. A tick creates what it names and
-corrects what drifted, through the functions the doors call, so an install from git holds its tenants with no call to
-any door. Driven on the deployed shape: the real app with authorization on (a loopback Dex, a real OpenFGA store of the
-test's own) over an S3 store, the tick run on the app's own event loop as the catalog's timer runs it.
+The estate declaration is the file the chart renders from its values and the catalog mounts: the estate's
+administrators and the roles the release's services hold on its root. A tick writes the tuples it asks for and takes
+back what git stopped declaring, and while git names no declaring identity it hands back to their doors what that
+identity marked git's. Tenants are lakehouse resources the operator reconciles at the doors, so a test makes its project
+and warehouses at them. Driven on the deployed shape: the real app with authorization on (a loopback Dex, a real
+OpenFGA store of the test's own) over an S3 store, the tick run on the app's own event loop as the catalog's timer runs
+it.
 """
 
 import json
 import logging
-import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import boto3
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from lance_namespace import ServiceUnavailableError
-from psycopg import sql
 
 from catalog.api import declaration_converge
 from catalog.api.ticks import Tick
-from catalog.services import warehouses
-from lakehouse.database import SCHEMA
 from lakehouse.governed import fga_ids, fga_writes
-from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
-from lakehouse.storage.options import StorageOptions
+from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction
 from tests import seeding
 from tests.app_state import app_of
 from tests.postgres_server import PostgresDatabase
@@ -43,9 +40,6 @@ OPERATOR = "kubernetes~system:serviceaccount:rask-operator:rask-operator"
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
 WRITE, DELETE = AuditAction.ACCESS_TUPLE_WRITE, AuditAction.ACCESS_TUPLE_DELETE
-PROBLEM = "application/problem+json"
-#: How long a provisioning the test slows takes: three times the deadline it runs under.
-_PAST_THE_DEADLINE_S = 0.3
 
 
 class Estate:
@@ -142,143 +136,25 @@ def open_estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
         yield Estate(client, None, None, declaration, catalog_database.url)
 
 
-def _project(project_id: str, *, admin: str = "alice") -> dict[str, Any]:
-    return {"id": project_id, "admins": [f"{IDP}~{admin}"]}
-
-
-def _warehouse(warehouse_id: str, project: str, **spec: Any) -> dict[str, Any]:  # noqa: ANN401 — a declaration's own fields
-    return {"id": warehouse_id, "project": project, "bucket": f"{warehouse_id}-bucket", **spec}
-
-
-def _grant(obj: str, relation: str) -> dict[str, str]:
-    return {"object": obj, "relation": relation, "principal": PIPELINE}
-
-
-def test_a_tick_makes_every_declared_project_warehouse_and_service_grant_with_no_door_called(estate: Estate) -> None:
-    estate.declare(
-        projects=[_project("acme"), _project("research", admin="bob")],
-        warehouses=[_warehouse("acme", "acme"), _warehouse("lab", "research")],
-        grants=[_grant("warehouse:acme", "writer")],
-    )
-
-    estate.tick()
-
-    alice, bob = estate.bearer("alice"), estate.bearer("bob")
-    projects = {project: estate.client.get(f"/management/v1/projects/{project}", headers=who).json() for project, who in (("acme", alice), ("research", bob))}
-    listed = {who: sorted(estate.client.get("/v1/namespace/$/list", headers=headers).json()["namespaces"]) for who, headers in (("alice", alice), ("bob", bob))}
-    assert {project: (answer["project"], answer["managed_by"]) for project, answer in projects.items()} == {
-        "acme": ("acme", "git"),
-        "research": ("research", "git"),
-    }
-    assert listed == {"alice": ["acme"], "bob": ["lab"]}
-    assert (fga_ids.user_object(PIPELINE), "writer", "warehouse:acme") in estate.store.tuples()
-
-
-def _declared_acme(estate: Estate) -> None:
-    """An estate whose declaration names project ``acme`` and its warehouse ``acme``, converged."""
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")])
-    estate.tick()
-
-
-@pytest.mark.parametrize(
-    ("method", "path", "body"),
-    [
-        pytest.param("POST", "/management/v1/warehouses/acme/deactivate", None, id="warehouse-status"),
-        pytest.param("POST", "/management/v1/warehouses/acme/protection", {"protected": True}, id="warehouse-protection"),
-        pytest.param("POST", "/management/v1/warehouses", {"id": "acme", "project": "acme", "bucket": "acme-bucket"}, id="warehouse-re-post"),
-        pytest.param("DELETE", "/management/v1/warehouses/acme", None, id="warehouse-delete"),
-        pytest.param("POST", "/management/v1/projects/acme/protection", {"protected": True}, id="project-protection"),
-        pytest.param("DELETE", "/management/v1/projects/acme", None, id="project-delete"),
-    ],
-)
-def test_a_door_refuses_to_change_what_git_declares(
-    estate: Estate, caplog: pytest.LogCaptureFixture, method: str, path: str, body: dict[str, Any] | None
-) -> None:
-    """Each door that changes what a declaration owns, asked by the project's own admin, who could otherwise make the change."""
-    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
-    _declared_acme(estate)
-    before = (estate.record("acme"), estate.client.get("/management/v1/projects/acme", headers=estate.bearer("alice")).json())
-
-    refused = estate.client.request(method, path, json=body, headers=estate.bearer("alice"))
-
-    assert (refused.status_code, refused.headers["content-type"], refused.json()["code"]) == (403, PROBLEM, 15), refused.text
-    assert "declared in git" in refused.json()["detail"]
-    assert (estate.record("acme"), estate.client.get("/management/v1/projects/acme", headers=estate.bearer("alice")).json()) == before
-    denied = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__.get("audit.reason") == "managed_by_git"]
-    assert [(d["audit.outcome"], d["audit.subject"], d["audit.resource"].partition(":")[2]) for d in denied] == [(AuditOutcome.DENY, f"{IDP}~alice", "acme")]
-
-
-def test_a_stack_that_authenticates_nobody_still_refuses_a_re_post_of_a_declared_warehouse(open_estate: Estate) -> None:
-    _declared_acme(open_estate)
-    before = open_estate.record("acme")
-
-    refused = open_estate.client.post("/management/v1/warehouses", json={"id": "acme", "project": "acme", "bucket": "acme-bucket", "protected": True})
-
-    assert (refused.status_code, refused.json()["code"], open_estate.record("acme")) == (403, 15, before), refused.text
-
-
-def test_a_warehouse_whose_establish_failed_is_completed_by_the_next_tick_and_then_left_alone(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The failure is the warehouse's row in its own catalog, written after its record: a tick that took the record
-    for the whole warehouse would leave it without a row for good, and locked against the re-POST that mends it."""
-    row, attempts = warehouses.ensure_catalog_row, []
-
-    def failing_once(ns: Any, warehouse_id: str) -> None:  # noqa: ANN401 — the namespace connection the door hands it
-        attempts.append(warehouse_id)
-        if attempts.count("acme") == 1:
-            raise OSError("the store did not answer")
-        row(ns, warehouse_id)
-
-    monkeypatch.setattr(warehouses, "ensure_catalog_row", failing_once)
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")])
-
-    ticks = [estate.tick() for _ in range(3)]
-
-    made = estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=estate.bearer("alice"))
-    assert [(tick.converged, tick.failed) for tick in ticks] == [(["project:acme"], ["warehouse:acme"]), (["warehouse:acme"], []), ([], [])]
-    assert (made.status_code, (estate.record("acme") or {}).get("managed_by")) == (200, "git"), made.text
-
-
-def test_a_declared_warehouse_whose_create_outlives_the_request_deadline_writes_no_row(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The converge's create is held to a door's deadline: its row's commit is refused once the deadline has passed since
-    the create began, so a bucket older than the deadline is claimed by a committed row or by none, which the drift report
-    relies on to judge every bucket older than the deadline."""
-    provision = warehouses.provision_bucket
-
-    def provisioned_past_the_deadline(bucket: str, storage_options: StorageOptions) -> None:
-        time.sleep(_PAST_THE_DEADLINE_S)
-        provision(bucket, storage_options)
-
-    monkeypatch.setattr(warehouses, "provision_bucket", provisioned_past_the_deadline)
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")])
-    app = app_of(estate.client)
-    assert estate.client.portal is not None, "the converge ticks inside the app's lifespan"
-    hurried = app.state.settings.model_copy(update={"request_deadline_seconds": _PAST_THE_DEADLINE_S / 3})
-
-    tick = estate.client.portal.call(declaration_converge.tick, Tick(app, hurried))
-
-    assert (tick.failed, estate.record("acme")) == (["warehouse:acme"], None)
-
-
-def test_a_warehouse_git_declares_in_another_project_than_it_stands_in_is_left_as_it_is(estate: Estate) -> None:
-    projects = [_project("acme"), _project("research", admin="bob")]
-    estate.declare(projects=projects, warehouses=[_warehouse("shared", "acme")])
-    estate.tick()
-    before = estate.record("shared")
-    estate.declare(projects=projects, warehouses=[_warehouse("shared", "research", active=False, protected=True)])
-
-    answer = estate.tick()
-
-    assert (answer.converged, answer.failed, estate.record("shared")) == ([], ["warehouse:shared"], before)
+def _made_acme(estate: Estate, *warehouses: str) -> dict[str, str]:
+    """Project ``acme`` and ``warehouses`` in it (``acme`` alone by default), made at their doors by alice, whom the
+    estate's root administers; alice's headers."""
+    estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "admin", ROOT))
+    alice = estate.bearer("alice")
+    made = [estate.client.post("/management/v1/projects", json={"id": "acme"}, headers=alice)]
+    made += [
+        estate.client.post("/management/v1/warehouses", json={"id": w, "project": "acme", "bucket": f"{w}-bucket"}, headers=alice)
+        for w in warehouses or ("acme",)
+    ]
+    assert [answer.status_code for answer in made] == [200] * len(made), [answer.text for answer in made]
+    return alice
 
 
 def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Estate) -> None:
     """Warehouses sort before the estate's own id and one after it, and two of them sort one way by code point and the
     other by the database's collation (`a-ac` and `aab`): the cursor walks them all in one order, a page at a time."""
-    warehouses = [_warehouse(name, "acme") for name in ("aab", "a-ac", "aad", "zzz")]
-    estate.declare(projects=[_project("acme")], warehouses=warehouses)
-    estate.tick()
-    estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "reader", "warehouse:lance_catalog"))
-    alice, seen, token = estate.bearer("alice"), [], ""
+    alice, seen, token = _made_acme(estate, "aab", "a-ac", "aad", "zzz"), [], ""
+    estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "reader", ESTATE_WAREHOUSE))
 
     while token is not None:
         page = estate.client.get("/v1/namespace/$/list", params={"limit": 1, **({"page_token": token} if token else {})}, headers=alice).json()
@@ -291,10 +167,9 @@ def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Esta
 def test_a_deactivated_warehouse_is_told_only_to_a_caller_its_door_would_admit(estate: Estate) -> None:
     """Bob holds nothing on the warehouse: he is answered for a namespace that stands in it as for a name in no
     warehouse at all. Alice administers it, and is told at a door that opens the namespace and at one that does not."""
-    _declared_acme(estate)
-    assert estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=estate.bearer("alice")).status_code == 200
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme", active=False)])
-    estate.tick()
+    alice = _made_acme(estate)
+    assert estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=alice).status_code == 200
+    assert estate.client.post("/management/v1/warehouses/acme/deactivate", headers=alice).status_code == 200
     describe, managed_access = "/v1/namespace/{name}/describe", "/management/v1/namespace/{name}/managed-access/describe"
 
     def answered(who: str, name: str, door: str) -> tuple[int, int, str]:
@@ -319,7 +194,7 @@ def _declared_writes(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, s
 
 def test_a_fresh_install_grants_the_estate_admin_git_declares_and_audits_each_tuple(estate: Estate, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
-    estate.declare(estate={"admins": [f"{IDP}~alice"]})
+    estate.declare(admins=[f"{IDP}~alice"])
 
     estate.tick()
 
@@ -330,27 +205,23 @@ def test_a_fresh_install_grants_the_estate_admin_git_declares_and_audits_each_tu
 
 def test_a_tick_on_an_estate_as_declared_changes_nothing(estate: Estate, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
-    estate.declare(
-        projects=[_project("acme")],
-        warehouses=[_warehouse("acme", "acme")],
-        estate={"admins": [f"{IDP}~alice"], "roles": [{"relation": "reclaimer", "principal": MAINTENANCE}]},
-    )
+    estate.declare(admins=[f"{IDP}~alice"], roles=[{"relation": "reclaimer", "principal": MAINTENANCE}])
     estate.tick()
     held = estate.store.tuples()
     caplog.clear()
 
     answer = estate.tick()
 
-    assert (answer.converged, answer.grants_written, answer.grants_revoked, answer.failed) == ([], 0, 0, [])
+    assert (answer.grants_written, answer.grants_revoked, answer.failed) == (0, 0, [])
     assert (_declared_writes(caplog), estate.store.tuples()) == ([], held)
 
 
 def test_another_estate_admin_in_git_moves_both_grants_and_the_audit_trail_names_each(estate: Estate, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
-    estate.declare(estate={"admins": [f"{IDP}~alice"]})
+    estate.declare(admins=[f"{IDP}~alice"])
     estate.tick()
     caplog.clear()
-    estate.declare(estate={"admins": [f"{IDP}~carol"]})
+    estate.declare(admins=[f"{IDP}~carol"])
 
     estate.tick()
 
@@ -370,7 +241,7 @@ def test_another_estate_admin_in_git_moves_both_grants_and_the_audit_trail_names
 def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """The store refuses carol's grant on the tick that moves the estate to her: alice keeps both rungs until carol
     holds them, so the estate never stands without an administrator between ticks."""
-    estate.declare(estate={"admins": [f"{IDP}~alice"]})
+    estate.declare(admins=[f"{IDP}~alice"])
     estate.tick()
     alice, carol = fga_ids.user_object(f"{IDP}~alice"), fga_ids.user_object(f"{IDP}~carol")
     write = fga_writes.write_tuples
@@ -381,7 +252,7 @@ def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(e
         return await write(client, tuples, **kwargs)
 
     monkeypatch.setattr(fga_writes, "write_tuples", refusing_carol)
-    estate.declare(estate={"admins": [f"{IDP}~carol"]})
+    estate.declare(admins=[f"{IDP}~carol"])
 
     answer = estate.tick()
 
@@ -394,7 +265,7 @@ def test_a_machine_role_git_stopped_declaring_is_taken_from_the_release_and_one_
     outside the release was made a ``decider`` at a door. Git declares neither, so only the release's role goes."""
     maintenance, pipeline = fga_ids.user_object(MAINTENANCE), fga_ids.user_object(PIPELINE)
     estate.store.write((maintenance, "reconciler", ROOT), (maintenance, "reclaimer", ROOT), (pipeline, "decider", ROOT))
-    estate.declare(estate={"roles": [{"relation": "reclaimer", "principal": MAINTENANCE}]})
+    estate.declare(roles=[{"relation": "reclaimer", "principal": MAINTENANCE}])
 
     estate.tick()
 
@@ -405,114 +276,75 @@ def test_a_machine_role_git_stopped_declaring_is_taken_from_the_release_and_one_
 @pytest.mark.parametrize(
     "granted",
     [
-        pytest.param({"grants": [{"object": "warehouse:../acme", "relation": "writer", "principal": PIPELINE}]}, id="object-id-no-control-id"),
-        pytest.param({"grants": [{"object": "warehouse:acme", "relation": "writer", "principal": f"{IDP}~alice"}]}, id="a-person"),
-        pytest.param({"estate": {"admins": [PIPELINE]}}, id="a-machine-administers-the-estate"),
-        pytest.param({"estate": {"roles": [{"relation": "reclaimer", "principal": f"{IDP}~alice"}]}}, id="a-person-holds-a-machine-role"),
-        pytest.param({"estate": {"roles": [{"relation": "admin", "principal": MAINTENANCE}]}}, id="a-role-that-is-no-machine-role"),
+        pytest.param({"admins": [PIPELINE]}, id="a-machine-administers-the-estate"),
+        pytest.param({"roles": [{"relation": "reclaimer", "principal": f"{IDP}~alice"}]}, id="a-person-holds-a-machine-role"),
+        pytest.param({"roles": [{"relation": "admin", "principal": MAINTENANCE}]}, id="a-role-that-is-no-machine-role"),
     ],
 )
 def test_a_declaration_granting_what_it_may_not_converges_nothing(estate: Estate, granted: dict[str, Any]) -> None:
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")], **granted)
+    estate.store.write((fga_ids.user_object(MAINTENANCE), "reconciler", ROOT))
+    held = estate.store.tuples()
+    estate.declare(**granted)
 
     answer = estate.tick()
 
-    assert (answer.converged, answer.failed, estate.record("acme")) == ([], ["declaration"], None)
+    assert (answer.failed, estate.store.tuples()) == (["declaration"], held)
 
 
-def test_a_tick_corrects_a_declared_warehouse_that_drifted(estate: Estate) -> None:
-    """The drift is planted on the row itself, as nothing but a write past the doors can make it."""
-    _declared_acme(estate)
-    with psycopg.connect(estate.database_url, autocommit=True) as owner:
-        owner.execute(sql.SQL("UPDATE {} SET status = 'deactivated' WHERE id = 'acme'").format(sql.Identifier(SCHEMA, "warehouses")))
+def test_a_stack_that_authenticates_nobody_still_refuses_a_re_post_of_a_warehouse_git_declares(open_estate: Estate) -> None:
+    seeding.put_warehouse(open_estate.database_url, {"id": "acme", "project": "acme", "bucket": "acme-bucket", "managed_by": "git"})
+    before = open_estate.record("acme")
 
-    answer = estate.tick()
+    refused = open_estate.client.post("/management/v1/warehouses", json={"id": "acme", "project": "acme", "bucket": "acme-bucket", "protected": True})
 
-    assert (answer.converged, (estate.record("acme") or {}).get("status")) == (["warehouse:acme"], "active")
+    assert (refused.status_code, refused.json()["code"], open_estate.record("acme")) == (403, 15, before), refused.text
 
 
-def test_a_grant_removed_from_git_is_revoked_and_one_made_at_a_door_stands(estate: Estate) -> None:
-    """The catalog revokes only a tuple it wrote from the declaration: the reader grant here was made at the warehouse's
-    access door before git ever declared it, so removing it from git takes nothing."""
-    _declared_acme(estate)
-    at_the_door = estate.client.post(
-        "/management/v1/warehouse/acme/access/grant", json={"user": PIPELINE, "relation": "reader"}, headers=estate.bearer("alice")
-    )
-    assert at_the_door.status_code == 200, at_the_door.text
-    estate.declare(
-        projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")], grants=[_grant("warehouse:acme", "reader"), _grant("warehouse:acme", "writer")]
-    )
-    estate.tick()
-    estate.declare(projects=[_project("acme")], warehouses=[_warehouse("acme", "acme")])
-
-    estate.tick()
-
-    held = {relation for user, relation, obj in estate.store.tuples() if user == fga_ids.user_object(PIPELINE) and obj == "warehouse:acme"}
-    assert held == {"reader"}
-
-
-def _released_acme(estate: Estate) -> dict[str, str]:
-    """An estate whose project ``acme`` and warehouse ``acme`` were declared, hold a table, and are declared no more; alice's headers."""
-    alice = estate.bearer("alice")
-    _declared_acme(estate)
-    assert estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=alice).status_code == 200
-    assert estate.client.post("/v1/table/acme$sales$t/declare", json={}, headers=alice).status_code == 200
-    estate.declare()
-    return alice
-
-
-def test_a_project_removed_from_git_is_released_and_keeps_its_data(estate: Estate) -> None:
-    alice = _released_acme(estate)
-
-    answer = estate.tick()
-
-    project = estate.client.get("/management/v1/projects/acme", headers=alice).json()
-    assert (sorted(answer.released), answer.grants_revoked, answer.failed) == (["project:acme", "warehouse:acme"], 0, [])
-    assert (fga_ids.user_object(f"{IDP}~alice"), "admin", "project:acme") in estate.store.tuples()
-    assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("self", None)
-    assert estate.client.get("/v1/namespace/acme$sales/table/list", headers=alice).json()["tables"] == ["t"]
+def _adopted_acme(estate: Estate) -> tuple[dict[str, str], dict[str, str]]:
+    """Project ``acme`` and its warehouse ``acme``, made at their doors and adopted by the declaring identity, as the
+    operator adopts what a resource with ``adopt`` names; alice's headers and the identity's."""
+    alice = _made_acme(estate)
+    estate.store.write((fga_ids.user_object(f"{IDP}~reconciler"), "operator", ROOT))
+    operator = estate.bearer("reconciler")
+    adopted = [
+        estate.client.post("/management/v1/projects", json={"id": "acme", "managed_by": "git", "adopt": True}, headers=operator),
+        estate.client.post(
+            "/management/v1/warehouses", json={"id": "acme", "project": "acme", "bucket": "acme-bucket", "managed_by": "git", "adopt": True}, headers=operator
+        ),
+    ]
+    assert [answer.status_code for answer in adopted] == [200, 200], [answer.text for answer in adopted]
+    return alice, operator
 
 
 def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Estate) -> None:
     """The declaring identity marks what this declaration never lists (ADR 0235), so a tick that released every mark
     the declaration does not name would unlock each of those."""
-    _declared_acme(estate)
-    estate.declare(estate={"roles": [{"relation": "operator", "principal": OPERATOR}]})
+    alice, _ = _adopted_acme(estate)
+    estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
 
     answer = estate.tick()
 
-    project = estate.client.get("/management/v1/projects/acme", headers=estate.bearer("alice")).json()
+    project = estate.client.get("/management/v1/projects/acme", headers=alice).json()
     assert (answer.released, answer.failed) == ([], [])
     assert (project["managed_by"], (estate.record("acme") or {}).get("managed_by")) == ("git", "git")
 
 
-def test_a_role_the_declaring_identity_made_is_released_once_git_names_no_declaring_identity(estate: Estate) -> None:
-    """A declared role is the declaring identity's alone, so once git names none the tick hands it to its project's
-    role doors, where the project's admin fills it again."""
-    acme = {"projects": [_project("acme")], "warehouses": [_warehouse("acme", "acme")]}
-    estate.declare(**acme, estate={"roles": [{"relation": "operator", "principal": OPERATOR}]})
-    estate.tick()
-    estate.store.write((fga_ids.user_object(f"{IDP}~reconciler"), "operator", ROOT))
-    operator = estate.bearer("reconciler")
+def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_names_no_declaring_identity(estate: Estate) -> None:
+    """A project, warehouse and role marked git's are the declaring identity's alone, so once git names none the tick
+    hands each to its doors, where the project's admin changes them again."""
+    estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
+    alice, operator = _adopted_acme(estate)
     roles = "/management/v1/projects/acme/roles"
     made = estate.client.post(roles, json={"name": "analysts", "managed_by": "git"}, headers=operator)
-    estate.declare(**acme)
+    estate.declare()
 
     answer = estate.tick()
 
-    alice = estate.bearer("alice")
     role = made.json()["id"]
     filled = estate.client.put(f"{roles}/{role}/assignees", json={"user": f"{IDP}~bob"}, headers=alice)
-    assert (made.status_code, answer.released, answer.failed) == (201, [f"role:{role}"], [])
-    assert (filled.status_code, filled.json()["managed_by"]) == (200, "self")
-
-
-def test_a_released_warehouse_is_changed_at_its_doors_again(estate: Estate) -> None:
-    alice = _released_acme(estate)
-    estate.tick()
-
     deactivated = estate.client.post("/management/v1/warehouses/acme/deactivate", headers=alice)
-
+    assert (made.status_code, sorted(answer.released), answer.failed) == (201, sorted(["project:acme", "warehouse:acme", f"role:{role}"]), [])
+    assert (filled.status_code, filled.json()["managed_by"]) == (200, "self")
     assert (deactivated.status_code, deactivated.json().get("status")) == (200, "deactivated"), deactivated.text
 
 
@@ -522,18 +354,9 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     identity's grant of it records nothing and its revoke leaves it, at a warehouse's door, a namespace's and a
     project's members alike. Its records of a project and a warehouse end with them: a rung granted at a door on one
     made again under the id is not the identity's to take back, and neither is a rung somebody took away and granted
-    again at the door, on the members door and a namespace's. Each writer keeps its own record of one tuple: a record
-    of the identity's whose rung was removed at the raw tuple door does not stand in for the tick's record of that rung, which the tick writes and later takes back."""
-    acme = {
-        "projects": [_project("acme")],
-        "warehouses": [_warehouse("acme", "acme")],
-        "estate": {"roles": [{"relation": "operator", "principal": OPERATOR}]},
-    }
-    estate.declare(**acme)
-    estate.tick()
-    identity = (fga_ids.user_object(f"{IDP}~reconciler"), "operator", ROOT)
-    estate.store.write(identity, (fga_ids.user_object(f"{IDP}~alice"), "admin", ROOT))
-    operator, alice = estate.bearer("reconciler"), estate.bearer("alice")
+    again at the door, on the members door and a namespace's."""
+    estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
+    alice, operator = _adopted_acme(estate)
     beta = [("/management/v1/projects", {"id": "beta"}), ("/management/v1/warehouses", {"id": "beta", "project": "beta", "bucket": "beta-bucket"})]
     made = [estate.client.post(door, json=body, headers=alice) for door, body in (*beta, ("/v1/namespace/acme$sales/create", {}))]
     doors = {name: f"/management/v1/{name}/access" for name in ("warehouse/acme", "namespace/acme$sales", "warehouse/beta", "projects/beta")}
@@ -569,15 +392,6 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     ]
 
     after_the_revokes = _pipeline_holds(estate)
-    raw = {"user": fga_ids.user_object(PIPELINE), "relation": "writer", "object": "warehouse:acme"}
-    regranted += [
-        estate.client.post(f"{doors['warehouse/acme']}/grant", json=writer, headers=operator),
-        estate.client.request("DELETE", "/management/v1/access/tuples", json=raw, headers=alice),
-    ]
-    estate.declare(**acme, grants=[_grant("warehouse:acme", "writer")])
-    written = estate.tick()
-    estate.declare(**acme)
-    taken_back = estate.tick()
 
     sales = f"namespace:{estate.client.post('/v1/namespace/acme$sales/describe', json={}, headers=alice).json()['properties']['rask.uuid']}"
     kept = {("reader", "warehouse:acme"), ("reader", sales), ("reader", "warehouse:beta"), ("decider", "project:beta")}
@@ -589,7 +403,6 @@ def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_
     assert after_the_tick == kept | {("writer", "warehouse:acme"), ("writer", sales)}
     regranted_at_a_door = kept | {("writer", sales)}
     assert (after_the_revokes, _pipeline_holds(estate)) == (regranted_at_a_door, regranted_at_a_door)
-    assert (written.grants_written, taken_back.grants_revoked, taken_back.failed) == (1, 1, [])
     members_of_acme = {user for user, relation, obj in estate.store.tuples() if (relation, obj) == ("member", "project:acme")}
     assert members_of_acme == {fga_ids.user_object(f"{IDP}~{person}") for person in ("bob", "dave")}
 
