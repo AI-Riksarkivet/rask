@@ -176,7 +176,11 @@ async def _assignees(client: OpenFgaClient, role_id: uuid.UUID) -> list[str]:
     return sorted(t.user for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj and t.relation == roles.ASSIGNEE)
 
 
-@management_router.post("/{project_id}/roles", status_code=status.HTTP_201_CREATED)
+@management_router.post(
+    "/{project_id}/roles",
+    status_code=status.HTTP_201_CREATED,
+    responses={status.HTTP_200_OK: {"model": Role, "description": "A declared create of a role that stands: the role as it stands, with its assignees"}},
+)
 async def create_role(  # noqa: PLR0913 — the project, the role, the answer's status and the request's wiring
     *,
     project_id: ProjectId,

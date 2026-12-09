@@ -29,7 +29,7 @@ type LakehouseProjectSpec struct {
 	// doors stays. A change that would leave the project with no administrator is refused by the catalog.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9-]+~.+$`
 	Admins []string `json:"admins,omitempty"`
 
 	// Protected is the project's deletion protection.

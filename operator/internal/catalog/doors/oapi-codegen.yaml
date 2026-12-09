@@ -22,3 +22,9 @@ output-options:
     - set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post
     - activate_warehouse_management_v1_warehouses__warehouse_id__activate_post
     - deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post
+    - create_role_management_v1_projects__project_id__roles_post
+    - delete_role_management_v1_projects__project_id__roles__role_id__delete
+    - assign_role_management_v1_projects__project_id__roles__role_id__assignees_put
+    - unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete
+    - release_role_management_v1_projects__project_id__roles__role_id__release_post
+    - get_role_management_v1_projects__project_id__roles__role_id__get

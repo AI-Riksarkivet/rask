@@ -1,0 +1,204 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: lakehouseroles.rask.dev
+spec:
+  group: rask.dev
+  names:
+    categories:
+    - lakehouse
+    kind: LakehouseRole
+    listKind: LakehouseRoleList
+    plural: lakehouseroles
+    singular: lakehouserole
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.name
+      name: Role
+      type: string
+    - jsonPath: .spec.projectRef.name
+      name: Project
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          LakehouseRole declares a role of a declared project in the lakehouse's catalog, and its members, marked as managed
+          by git.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'LakehouseRoleSpec is what git declares of a project''s role:
+              its name, what it is for, and exactly who is in it.'
+            properties:
+              adopt:
+                description: |-
+                  Adopt takes a role of the name that already stands in the project and git does not declare. Without it such a
+                  role is a conflict, and nothing about it changes.
+                type: boolean
+              deletionPolicy:
+                default: Retain
+                description: |-
+                  DeletionPolicy is what deleting the resource does to the role: Retain keeps it, its members and every grant made
+                  to it, and releases it to its project's role doors; Delete ends it as the role door does, revoking what it holds,
+                  which the catalog refuses while ending it would leave its project with no administrator.
+                enum:
+                - Retain
+                - Delete
+                type: string
+              description:
+                description: Description says what the role is for.
+                maxLength: 1024
+                type: string
+              members:
+                description: |-
+                  Members are the principals in the role, as the catalog names them (dex~alice, or a machine identity such as
+                  kubernetes~system:serviceaccount:<namespace>:<name>). The role holds exactly these: anyone else found in it was
+                  put there behind the declaration and is taken out.
+                items:
+                  pattern: ^[a-z0-9-]+~.+$
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              name:
+                description: |-
+                  Name is the role's name, unique in its project. It is fixed once the resource exists: the catalog renames no role,
+                  so another name is another role.
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: name is fixed after creation
+                  rule: self == oldSelf
+              projectRef:
+                description: |-
+                  ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the role. While that
+                  resource is missing or not Ready the role waits, and it is not deleted while this resource names it. It is fixed
+                  once the resource exists, so an edit cannot move the declaration to another project.
+                properties:
+                  name:
+                    description: Name is the LakehouseProject resource's name.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: projectRef is fixed after creation
+                  rule: self == oldSelf
+            required:
+            - name
+            - projectRef
+            type: object
+          status:
+            description: LakehouseRoleStatus is what the operator found of the role.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
+                  resource changes nothing, `Drifted` the last difference found behind the declaration and corrected, and, on a
+                  resource that names a project, `Waiting` while that project's resource is missing or not Ready.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              id:
+                description: |-
+                  ID is the role's id in the catalog, which its grants name (role:<id>#assignee), as the catalog last answered it.
+                  The resource's deletion finds its role by it, and ends it only where the catalog answers that id as the declared
+                  role, git's, of this name in this resource's project.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec the
+                  conditions describe.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

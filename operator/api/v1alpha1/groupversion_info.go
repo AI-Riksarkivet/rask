@@ -22,7 +22,8 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &LakehouseProject{}, &LakehouseProjectList{}, &LakehouseWarehouse{}, &LakehouseWarehouseList{})
+	scheme.AddKnownTypes(GroupVersion, &LakehouseProject{}, &LakehouseProjectList{}, &LakehouseWarehouse{}, &LakehouseWarehouseList{},
+		&LakehouseRole{}, &LakehouseRoleList{})
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 
 	return nil

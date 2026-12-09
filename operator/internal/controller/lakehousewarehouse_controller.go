@@ -7,15 +7,10 @@ import (
 	"strings"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -75,7 +70,7 @@ func (r *LakehouseWarehouseReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.declarations().finish(ctx, &warehouse, others, successorOf(&warehouse), r.ending(&warehouse))
 	}
 
-	project, err := r.project(ctx, &warehouse)
+	project, err := r.declarations().readyProject(ctx, &warehouse, warehouse.Spec.ProjectRef)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -109,59 +104,6 @@ func (r *LakehouseWarehouseReconciler) declaring(ctx context.Context, id string)
 	}
 
 	return objects(listed.Items), nil
-}
-
-// project is the Ready project resource the warehouse names in its own namespace, or nil, with the resource marked
-// Waiting, where that resource is missing, not Ready for its generation, or being deleted. Only a resource in the
-// warehouse's namespace is read, so a team attaches a warehouse only to a project it declares itself.
-func (r *LakehouseWarehouseReconciler) project(ctx context.Context, warehouse *raskv1alpha1.LakehouseWarehouse) (*raskv1alpha1.LakehouseProject, error) {
-	name := warehouse.Spec.ProjectRef.Name
-
-	var project raskv1alpha1.LakehouseProject
-
-	err := r.Get(ctx, client.ObjectKey{Namespace: warehouse.Namespace, Name: name}, &project)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("reading the project resource %s/%s: %w", warehouse.Namespace, name, err)
-	}
-
-	reason := ReasonProjectReady
-	message := fmt.Sprintf("the project resource %q is Ready", name)
-
-	switch {
-	case apierrors.IsNotFound(err):
-		reason, message = ReasonProjectMissing, fmt.Sprintf("no project resource %q stands in namespace %s", name, warehouse.Namespace)
-	case !project.DeletionTimestamp.IsZero():
-		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is being deleted", name)
-	case !wasReady(&project):
-		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is not Ready", name)
-	}
-
-	waiting := reason != ReasonProjectReady
-	generation := warehouse.Generation
-
-	if err := r.declarations().writeStatus(ctx, warehouse, func(status *raskv1alpha1.DeclarationStatus) {
-		state := metav1.ConditionFalse
-		if waiting {
-			state = metav1.ConditionTrue
-
-			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-				Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonWaiting,
-				Message: "waiting: " + message,
-			})
-		}
-
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type: ConditionWaiting, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
-		})
-	}); err != nil {
-		return nil, err
-	}
-
-	if waiting {
-		return nil, nil
-	}
-
-	return &project, nil
 }
 
 // converge makes the catalog hold the warehouse as declared, in project: made where it is absent, adopted where the
@@ -244,7 +186,7 @@ func (r *LakehouseWarehouseReconciler) ending(warehouse *raskv1alpha1.LakehouseW
 		deleting:  warehouse.Spec.DeletionPolicy == raskv1alpha1.DeletionPolicyDelete,
 		protected: warehouse.Spec.Protected,
 		held: func(ctx context.Context) (bool, error) {
-			project, err := r.heldProject(ctx, warehouse)
+			project, err := r.declarations().heldProject(ctx, warehouse.Namespace, warehouse.Spec.ProjectRef)
 			if err != nil {
 				return false, err
 			}
@@ -264,33 +206,6 @@ func (r *LakehouseWarehouseReconciler) ending(warehouse *raskv1alpha1.LakehouseW
 		unprotect: func(ctx context.Context) error { return r.Catalog.SetWarehouseProtection(ctx, id, false) },
 		remove:    func(ctx context.Context) error { return r.Catalog.DeleteWarehouse(ctx, id) },
 	}
-}
-
-// heldProject is the project id the warehouse's project resource declares, where that resource stands in the
-// warehouse's namespace and holds its id: the project a warehouse this resource declares stands in. A project resource is
-// not removed while a warehouse resource names it, and its id is fixed, so this is the project the warehouse was made in.
-func (r *LakehouseWarehouseReconciler) heldProject(ctx context.Context, warehouse *raskv1alpha1.LakehouseWarehouse) (string, error) {
-	var project raskv1alpha1.LakehouseProject
-
-	key := client.ObjectKey{Namespace: warehouse.Namespace, Name: warehouse.Spec.ProjectRef.Name}
-	if err := r.Get(ctx, key, &project); err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", errNotHeld
-		}
-
-		return "", fmt.Errorf("reading the project resource %s: %w", key, err)
-	}
-
-	var declaring raskv1alpha1.LakehouseProjectList
-	if err := r.List(ctx, &declaring, client.MatchingFields{idField: project.Spec.ID}); err != nil {
-		return "", fmt.Errorf("listing the resources that declare project %q: %w", project.Spec.ID, err)
-	}
-
-	if holderOf(&project, objects(declaring.Items), ProjectFinalizer) != nil {
-		return "", errNotHeld
-	}
-
-	return project.Spec.ID, nil
 }
 
 // wantedWarehouse is the declared create of a warehouse resource's spec in project. An absent delete profile is sent as
@@ -397,18 +312,7 @@ func (d warehouseDifference) String() string {
 // its deletion starts, the others declaring its id when one is made or removed, and every warehouse naming a project
 // resource when that resource changes, so a warehouse waiting for its project goes on once the project is Ready.
 func (r *LakehouseWarehouseReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
-		For(&raskv1alpha1.LakehouseWarehouse{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
-		Watches(&raskv1alpha1.LakehouseWarehouse{}, handler.EnqueueRequestsFromMapFunc(r.sameID),
-			builder.WithPredicates(arrivedOrGone())).
-		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(r.ofProject),
-			builder.WithPredicates(readinessChanged())).
-		Named("lakehousewarehouse").
-		Complete(r); err != nil {
-		return fmt.Errorf("registering the warehouse controller: %w", err)
-	}
-
-	return nil
+	return namingAProject(mgr, &raskv1alpha1.LakehouseWarehouse{}, "lakehousewarehouse", r.sameID, r.ofProject, r)
 }
 
 // sameID are the other resources that declare the warehouse o declares.
@@ -439,12 +343,7 @@ func (r *LakehouseWarehouseReconciler) ofProject(ctx context.Context, o client.O
 		return nil
 	}
 
-	requests := make([]reconcile.Request, 0, len(listed.Items))
-	for i := range listed.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&listed.Items[i])})
-	}
-
-	return requests
+	return requestsOf(objects(listed.Items))
 }
 
 // readinessChanged admits a project resource's arrival and removal, and an update that changes whether it is Ready or

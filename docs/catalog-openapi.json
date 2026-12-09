@@ -20702,6 +20702,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "A declared create of a role that stands: the role as it stands, with its assignees"
+          },
           "201": {
             "content": {
               "application/json": {

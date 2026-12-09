@@ -14440,6 +14440,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description A declared create of a role that stands: the role as it stands, with its assignees */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {

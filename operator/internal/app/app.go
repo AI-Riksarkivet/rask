@@ -157,21 +157,7 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config, log *slog.Log
 		return err
 	}
 
-	if err := (&controller.LakehouseProjectReconciler{
-		Client:  mgr.GetClient(),
-		Catalog: doors,
-		Events:  mgr.GetEventRecorder("rask-operator"),
-		Recheck: cfg.Recheck,
-	}).SetupWithManager(mgr); err != nil {
-		return err
-	}
-
-	if err := (&controller.LakehouseWarehouseReconciler{
-		Client:  mgr.GetClient(),
-		Catalog: doors,
-		Events:  mgr.GetEventRecorder("rask-operator"),
-		Recheck: cfg.Recheck,
-	}).SetupWithManager(mgr); err != nil {
+	if err := register(mgr, doors, cfg.Recheck); err != nil {
 		return err
 	}
 
@@ -187,6 +173,25 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config, log *slog.Log
 
 	if err := mgr.Start(ctx); err != nil {
 		return fmt.Errorf("running the manager: %w", err)
+	}
+
+	return nil
+}
+
+// register adds a reconciler of each kind the operator declares to the manager, every one calling doors and reading
+// what it declares again after recheck.
+func register(mgr ctrl.Manager, doors *catalog.Client, recheck time.Duration) error {
+	events := mgr.GetEventRecorder("rask-operator")
+	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
+		&controller.LakehouseProjectReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
+		&controller.LakehouseWarehouseReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
+		&controller.LakehouseRoleReconciler{Client: mgr.GetClient(), Catalog: doors, Events: events, Recheck: recheck},
+	}
+
+	for _, r := range reconcilers {
+		if err := r.SetupWithManager(mgr); err != nil {
+			return err
+		}
 	}
 
 	return nil

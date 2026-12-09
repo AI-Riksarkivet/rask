@@ -27,6 +27,7 @@ rules:
   - rask.dev
   resources:
   - lakehouseprojects
+  - lakehouseroles
   - lakehousewarehouses
   verbs:
   - get
@@ -38,6 +39,7 @@ rules:
   - rask.dev
   resources:
   - lakehouseprojects/finalizers
+  - lakehouseroles/finalizers
   - lakehousewarehouses/finalizers
   verbs:
   - update
@@ -45,6 +47,7 @@ rules:
   - rask.dev
   resources:
   - lakehouseprojects/status
+  - lakehouseroles/status
   - lakehousewarehouses/status
   verbs:
   - get

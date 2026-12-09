@@ -10,13 +10,16 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -73,8 +76,8 @@ const (
 	ReasonProjectNotReady = "ProjectNotReady"
 	// ReasonProjectReady: the project resource the resource names is Ready.
 	ReasonProjectReady = "ProjectReady"
-	// ReasonWarehousesRemain: a deleted project resource waits for the warehouse resources that name it.
-	ReasonWarehousesRemain = "WarehousesRemain"
+	// ReasonDependentsRemain: a deleted project resource waits for the warehouse and role resources that name it.
+	ReasonDependentsRemain = "DependentsRemain"
 )
 
 // declaring is a resource that declares one object in the catalog, and the status the operator writes on it.
@@ -416,14 +419,36 @@ func arrivedOrGone() predicate.Funcs {
 
 // requestsFor are the reconcile requests of the resources in others other than resource.
 func requestsFor(others []client.Object, resource client.Object) []reconcile.Request {
-	requests := make([]reconcile.Request, 0, len(others))
-	for _, other := range others {
-		if other.GetUID() != resource.GetUID() {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
-		}
+	return requestsOf(slices.DeleteFunc(slices.Clone(others), func(other client.Object) bool {
+		return other.GetUID() == resource.GetUID()
+	}))
+}
+
+// requestsOf are the reconcile requests of listed.
+func requestsOf(listed []client.Object) []reconcile.Request {
+	requests := make([]reconcile.Request, 0, len(listed))
+	for _, o := range listed {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o)})
 	}
 
 	return requests
+}
+
+// namingAProject registers reconciler for kind, a resource that declares an object in the project a project resource
+// names: a resource is reconciled when its spec changes or its deletion starts, the others declaring its object (same)
+// when one is made or removed, and every resource naming a project resource (naming) when that resource changes, so a
+// resource waiting for its project goes on once the project is Ready.
+func namingAProject(mgr ctrl.Manager, kind client.Object, name string, same, naming handler.MapFunc, reconciler reconcile.Reconciler) error {
+	if err := ctrl.NewControllerManagedBy(mgr).
+		For(kind, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
+		Watches(kind, handler.EnqueueRequestsFromMapFunc(same), builder.WithPredicates(arrivedOrGone())).
+		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(naming), builder.WithPredicates(readinessChanged())).
+		Named(name).
+		Complete(reconciler); err != nil {
+		return fmt.Errorf("registering the %s controller: %w", name, err)
+	}
+
+	return nil
 }
 
 // objects are pointers to items, as the objects an index lists.
@@ -439,13 +464,101 @@ func objects[T any, P interface {
 	return listed
 }
 
+// readyProject is the Ready project resource ref names in resource's own namespace, or nil, with resource marked
+// Waiting, where that resource is missing, not Ready for its generation, or being deleted. Only a resource in the
+// declaring resource's namespace is read, so a team attaches what it declares only to a project it declares itself.
+func (d declarations) readyProject(ctx context.Context, resource declaring, ref raskv1alpha1.ProjectReference) (*raskv1alpha1.LakehouseProject, error) {
+	namespace := resource.GetNamespace()
+
+	var project raskv1alpha1.LakehouseProject
+
+	err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &project)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("reading the project resource %s/%s: %w", namespace, ref.Name, err)
+	}
+
+	reason := ReasonProjectReady
+	message := fmt.Sprintf("the project resource %q is Ready", ref.Name)
+
+	switch {
+	case apierrors.IsNotFound(err):
+		reason, message = ReasonProjectMissing, fmt.Sprintf("no project resource %q stands in namespace %s", ref.Name, namespace)
+	case !project.DeletionTimestamp.IsZero():
+		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is being deleted", ref.Name)
+	case !wasReady(&project):
+		reason, message = ReasonProjectNotReady, fmt.Sprintf("the project resource %q is not Ready", ref.Name)
+	}
+
+	waiting := reason != ReasonProjectReady
+	generation := resource.GetGeneration()
+
+	if err := d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
+		state := metav1.ConditionFalse
+		if waiting {
+			state = metav1.ConditionTrue
+
+			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+				Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonWaiting,
+				Message: "waiting: " + message,
+			})
+		}
+
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type: ConditionWaiting, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
+		})
+	}); err != nil {
+		return nil, err
+	}
+
+	if waiting {
+		return nil, nil
+	}
+
+	return &project, nil
+}
+
+// heldProject is the project id the project resource ref names in namespace declares, where that resource stands and
+// holds its id: the project what a resource naming it declares stands in. A project resource is not removed while a
+// resource names it, and its id is fixed, so this is the project the object was made in; anything else is errNotHeld.
+func (d declarations) heldProject(ctx context.Context, namespace string, ref raskv1alpha1.ProjectReference) (string, error) {
+	var project raskv1alpha1.LakehouseProject
+
+	key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
+	if err := d.client.Get(ctx, key, &project); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", errNotHeld
+		}
+
+		return "", fmt.Errorf("reading the project resource %s: %w", key, err)
+	}
+
+	var declaring raskv1alpha1.LakehouseProjectList
+	if err := d.client.List(ctx, &declaring, client.MatchingFields{idField: project.Spec.ID}); err != nil {
+		return "", fmt.Errorf("listing the resources that declare project %q: %w", project.Spec.ID, err)
+	}
+
+	if holderOf(&project, objects(declaring.Items), ProjectFinalizer) != nil {
+		return "", errNotHeld
+	}
+
+	return project.Spec.ID, nil
+}
+
 // The fields the reconcilers list resources by.
 const (
 	// idField indexes a declaring resource by the id it declares.
 	idField = ".spec.id"
-	// projectRefField indexes a warehouse resource by the project resource it names, in its own namespace.
+	// projectRefField indexes a warehouse or role resource by the project resource it names, in its own namespace.
 	projectRefField = ".spec.projectRef.name"
+	// roleField indexes a role resource by the role it declares: the project resource it names and the role's name,
+	// listed in the resource's own namespace.
+	roleField = ".spec.role"
 )
+
+// roleKey is the role a role resource declares, as roleField indexes it.
+func roleKey(spec raskv1alpha1.LakehouseRoleSpec) string {
+	return spec.ProjectRef.Name + "/" + spec.Name
+}
 
 // IndexFields registers, once for the manager, the fields every reconciler lists resources by.
 func IndexFields(ctx context.Context, mgr ctrl.Manager) error {
@@ -482,6 +595,28 @@ func IndexFields(ctx context.Context, mgr ctrl.Manager) error {
 		return []string{warehouse.Spec.ProjectRef.Name}
 	}); err != nil {
 		return fmt.Errorf("indexing warehouses by project resource: %w", err)
+	}
+
+	if err := indexer.IndexField(ctx, &raskv1alpha1.LakehouseRole{}, projectRefField, func(o client.Object) []string {
+		role, ok := o.(*raskv1alpha1.LakehouseRole)
+		if !ok {
+			return nil
+		}
+
+		return []string{role.Spec.ProjectRef.Name}
+	}); err != nil {
+		return fmt.Errorf("indexing roles by project resource: %w", err)
+	}
+
+	if err := indexer.IndexField(ctx, &raskv1alpha1.LakehouseRole{}, roleField, func(o client.Object) []string {
+		role, ok := o.(*raskv1alpha1.LakehouseRole)
+		if !ok {
+			return nil
+		}
+
+		return []string{roleKey(role.Spec)}
+	}); err != nil {
+		return fmt.Errorf("indexing roles by the role they declare: %w", err)
 	}
 
 	return nil

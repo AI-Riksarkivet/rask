@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oapi-codegen/runtime"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // Defines values for CreateProjectRequestManagedBy.
@@ -98,6 +99,57 @@ func (e ProjectResponseManagedBy) Valid() bool {
 	case ProjectResponseManagedByGit:
 		return true
 	case ProjectResponseManagedBySelf:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoleManagedBy.
+const (
+	RoleManagedByGit  RoleManagedBy = "git"
+	RoleManagedBySelf RoleManagedBy = "self"
+)
+
+// Valid indicates whether the value is a known member of the RoleManagedBy enum.
+func (e RoleManagedBy) Valid() bool {
+	switch e {
+	case RoleManagedByGit:
+		return true
+	case RoleManagedBySelf:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoleCreateRequestManagedBy.
+const (
+	RoleCreateRequestManagedByGit RoleCreateRequestManagedBy = "git"
+)
+
+// Valid indicates whether the value is a known member of the RoleCreateRequestManagedBy enum.
+func (e RoleCreateRequestManagedBy) Valid() bool {
+	switch e {
+	case RoleCreateRequestManagedByGit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoleRecordManagedBy.
+const (
+	RoleRecordManagedByGit  RoleRecordManagedBy = "git"
+	RoleRecordManagedBySelf RoleRecordManagedBy = "self"
+)
+
+// Valid indicates whether the value is a known member of the RoleRecordManagedBy enum.
+func (e RoleRecordManagedBy) Valid() bool {
+	switch e {
+	case RoleRecordManagedByGit:
+		return true
+	case RoleRecordManagedBySelf:
 		return true
 	default:
 		return false
@@ -193,6 +245,12 @@ type AccessExpandNode struct {
 type AccessExpandTupleToUserset struct {
 	Computed *[]string `json:"computed,omitempty"`
 	Tupleset *string   `json:"tupleset"`
+}
+
+// AssigneeRequest One assignee of a role: a principal (“dex~gina“), its “user:“ id, or another role of the same project
+// (“role:<id>#assignee“).
+type AssigneeRequest struct {
+	User string `json:"user"`
 }
 
 // BooleanQuery Boolean query with must, should, and must_not clauses
@@ -442,6 +500,54 @@ type ProtectionResponse struct {
 	SetBy     *string `json:"set_by"`
 }
 
+// Role A role and its direct assignees, each the FGA user string a revoke sends back (“user:<principal>“, or
+// “role:<id>#assignee“ for a nested role). The assignees are left out of a listing.
+type Role struct {
+	Assignees   *[]string          `json:"assignees"`
+	CreatedAt   time.Time          `json:"created_at"`
+	CreatedBy   string             `json:"created_by"`
+	Description *string            `json:"description"`
+	Id          openapi_types.UUID `json:"id"`
+	ManagedBy   *RoleManagedBy     `json:"managed_by,omitempty"`
+	Name        string             `json:"name"`
+	Project     string             `json:"project"`
+}
+
+// RoleManagedBy defines model for Role.ManagedBy.
+type RoleManagedBy string
+
+// RoleCreateRequest A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for.
+type RoleCreateRequest struct {
+	Adopt       *bool                       `json:"adopt,omitempty"`
+	Description *string                     `json:"description"`
+	ManagedBy   *RoleCreateRequestManagedBy `json:"managed_by"`
+	Name        string                      `json:"name"`
+}
+
+// RoleCreateRequestManagedBy defines model for RoleCreateRequest.ManagedBy.
+type RoleCreateRequestManagedBy string
+
+// RoleDeleted What one delete of a role did: the role, and how many tuples on it and naming it went with it.
+type RoleDeleted struct {
+	// Role A project's role: ``role:<id>`` in OpenFGA is this ``id``.
+	Role          RoleRecord `json:"role"`
+	TuplesRevoked int        `json:"tuples_revoked"`
+}
+
+// RoleRecord A project's role: “role:<id>“ in OpenFGA is this “id“.
+type RoleRecord struct {
+	CreatedAt   time.Time            `json:"created_at"`
+	CreatedBy   string               `json:"created_by"`
+	Description *string              `json:"description"`
+	Id          openapi_types.UUID   `json:"id"`
+	ManagedBy   *RoleRecordManagedBy `json:"managed_by,omitempty"`
+	Name        string               `json:"name"`
+	Project     string               `json:"project"`
+}
+
+// RoleRecordManagedBy defines model for RoleRecord.ManagedBy.
+type RoleRecordManagedBy string
+
 // Rung defines model for Rung.
 type Rung string
 
@@ -533,6 +639,42 @@ type ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// CreateRoleManagementV1ProjectsProjectIdRolesPostParams defines parameters for CreateRoleManagementV1ProjectsProjectIdRolesPost.
+type CreateRoleManagementV1ProjectsProjectIdRolesPostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams defines parameters for DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete.
+type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams defines parameters for GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet.
+type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams defines parameters for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete.
+type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams defines parameters for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut.
+type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams defines parameters for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost.
+type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // CreateWarehouseManagementV1WarehousesPostParams defines parameters for CreateWarehouseManagementV1WarehousesPost.
 type CreateWarehouseManagementV1WarehousesPostParams struct {
 	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
@@ -593,6 +735,15 @@ type GrantMemberManagementV1ProjectsProjectIdMembersPutJSONRequestBody = GrantRe
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody defines body for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost for application/json ContentType.
 type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostJSONRequestBody = SetProtectionRequest
+
+// CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody defines body for CreateRoleManagementV1ProjectsProjectIdRolesPost for application/json ContentType.
+type CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody = RoleCreateRequest
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody defines body for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete for application/json ContentType.
+type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody = AssigneeRequest
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody defines body for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut for application/json ContentType.
+type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody = AssigneeRequest
 
 // CreateWarehouseManagementV1WarehousesPostJSONRequestBody defines body for CreateWarehouseManagementV1WarehousesPost for application/json ContentType.
 type CreateWarehouseManagementV1WarehousesPostJSONRequestBody = CreateWarehouseRequest
@@ -1064,6 +1215,132 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 	ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
+	//
+	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	//
+	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+	// minting it.
+	//
+	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
+	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
+	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
+	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+	CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
+	//
+	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	//
+	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+	// minting it.
+	//
+	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
+	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
+	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
+	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+	CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
+	//
+	// End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
+	// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
+	// is ended by the declaring identity alone.
+	//
+	// Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
+	// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
+	// took is announced though the ending failed after it ([[LH-576]]).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
+	DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
+	//
+	// One role and its direct assignees, gated on the role's ``can_read``.
+	//
+	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
+	GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
+	//
+	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	//
+	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
+	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
+	//
+	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	//
+	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
+	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
+	//
+	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
+	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
+	// declares is the declaring identity's alone to change.
+	//
+	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
+	// read that found whether ``admin`` reaches the role.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
+	//
+	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
+	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
+	// declares is the declaring identity's alone to change.
+	//
+	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
+	// read that found whether ``admin`` reaches the role.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
+	//
+	// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
+	// assignees and every grant made to it.
+	//
+	// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
+	// releases every declared role once git names no declaring identity.
+	// A role its own doors already manage is answered as it stands, to whoever may fill it.
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
+	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
 	//
@@ -1574,6 +1851,222 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 // Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(c.Server, projectId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
+//
+// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+//
+// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
+// minting it.
+//
+// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
+// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+// description the create names: one git declares already, and one it does not only when the create says “adopt“,
+// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
+// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(c.Server, projectId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
+//
+// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+//
+// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
+// minting it.
+//
+// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
+// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+// description the create names: one git declares already, and one it does not only when the create says “adopt“,
+// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
+// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest(c.Server, projectId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
+//
+// End a role, gated on its “can_delete“, and on the project's “can_grant_admin“ while the project's “admin“
+// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
+// is ended by the declaring identity alone.
+//
+// Refused 409 (code 14) while ending it would leave a project whose “admin“ reaches nobody, before anything is revoked. An
+// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
+// took is announced though the ending failed after it ([[LH-576]]).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
+func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest(c.Server, projectId, roleId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
+//
+// One role and its direct assignees, gated on the role's “can_read“.
+//
+// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
+func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest(c.Server, projectId, roleId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
+//
+// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+//
+// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
+// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
+//
+// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+//
+// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
+// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest(c.Server, projectId, roleId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
+//
+// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
+// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
+// declares is the declaring identity's alone to change.
+//
+// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
+// read that found whether “admin“ reaches the role.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(c.Server, projectId, roleId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
+//
+// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
+// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
+// declares is the declaring identity's alone to change.
+//
+// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
+// read that found whether “admin“ reaches the role.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest(c.Server, projectId, roleId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
+//
+// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
+// assignees and every grant made to it.
+//
+// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
+// releases every declared role once git names no declaring identity.
+// A role its own doors already manage is answered as it stands, to whoever may fill it.
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
+func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(c.Server, projectId, roleId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2407,6 +2900,446 @@ func NewReleaseProjectManagementV1ProjectsProjectIdReleasePostRequest(server str
 	return req, nil
 }
 
+// NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest calls the generic CreateRoleManagementV1ProjectsProjectIdRolesPost builder with application/json body
+func NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequest(server string, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(server, projectId, params, "application/json", bodyReader)
+}
+
+// NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody constructs an http.Request for the CreateRoleManagementV1ProjectsProjectIdRolesPost method, with any body, and a specified content type
+func NewCreateRoleManagementV1ProjectsProjectIdRolesPostRequestWithBody(server string, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest constructs an http.Request for the DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete method
+func NewDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteRequest(server string, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "role_id", roleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest constructs an http.Request for the GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet method
+func NewGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetRequest(server string, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "role_id", roleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest calls the generic UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete builder with application/json body
+func NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequest(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
+}
+
+// NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody constructs an http.Request for the UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete method, with any body, and a specified content type
+func NewUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "role_id", roleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles/" + pathParam1 + "/assignees"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest calls the generic AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut builder with application/json body
+func NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequest(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(server, projectId, roleId, params, "application/json", bodyReader)
+}
+
+// NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody constructs an http.Request for the AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut method, with any body, and a specified content type
+func NewAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutRequestWithBody(server string, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "role_id", roleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles/" + pathParam1 + "/assignees"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest constructs an http.Request for the ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost method
+func NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(server string, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "project_id", projectId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "role_id", roleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/roles/" + pathParam1 + "/release"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewCreateWarehouseManagementV1WarehousesPostRequest calls the generic CreateWarehouseManagementV1WarehousesPost builder with application/json body
 func NewCreateWarehouseManagementV1WarehousesPostRequest(server string, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -3181,6 +4114,138 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 	ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse, error)
 
+	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
+	//
+	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	//
+	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+	// minting it.
+	//
+	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
+	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
+	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
+	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+	CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error)
+
+	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
+	//
+	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	//
+	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
+	// minting it.
+	//
+	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
+	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
+	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
+	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+	CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error)
+
+	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
+	//
+	// End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
+	// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
+	// is ended by the declaring identity alone.
+	//
+	// Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
+	// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
+	// took is announced though the ending failed after it ([[LH-576]]).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
+	DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error)
+
+	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
+	//
+	// One role and its direct assignees, gated on the role's ``can_read``.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
+	GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error)
+
+	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
+	//
+	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	//
+	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
+	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error)
+
+	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
+	//
+	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	//
+	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
+	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+	UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error)
+
+	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
+	//
+	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
+	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
+	// declares is the declaring identity's alone to change.
+	//
+	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
+	// read that found whether ``admin`` reaches the role.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error)
+
+	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
+	//
+	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
+	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
+	// declares is the declaring identity's alone to change.
+	//
+	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
+	// read that found whether ``admin`` reaches the role.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+	AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error)
+
+	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
+	//
+	// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
+	// assignees and every grant made to it.
+	//
+	// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
+	// releases every declared role once git names no declaring identity.
+	// A role its own doors already manage is answered as it stands, to whoever may fill it.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
+	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error)
+
 	// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 	//
 	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
@@ -3911,6 +4976,427 @@ func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) StatusCo
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers the declared response headers of an HTTP 503 response for CreateRoleManagementV1ProjectsProjectIdRolesPost
+type CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type CreateRoleManagementV1ProjectsProjectIdRolesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Role
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *Role
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetJSON200() *Role {
+	return r.JSON200
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetJSON201() *Role {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateRoleManagementV1ProjectsProjectIdRolesPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers the declared response headers of an HTTP 503 response for DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete
+type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RoleDeleted
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetJSON200() *RoleDeleted {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers the declared response headers of an HTTP 503 response for GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet
+type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Role
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetJSON200() *Role {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers the declared response headers of an HTTP 503 response for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete
+type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers struct {
+	RetryAfter *int
+}
+
+type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Role
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetJSON200() *Role {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers the declared response headers of an HTTP 503 response for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut
+type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers struct {
+	RetryAfter *int
+}
+
+type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Role
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetJSON200() *Role {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers the declared response headers of an HTTP 503 response for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost
+type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Role
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetJSON200() *Role {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -4705,6 +6191,192 @@ func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdRelease
 	return ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp)
 }
 
+// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
+//
+// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+//
+// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
+// minting it.
+//
+// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
+// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+// description the create names: one git declares already, and one it does not only when the create says “adopt“,
+// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
+// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
+	rsp, err := c.CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx, projectId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp)
+}
+
+// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
+//
+// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+//
+// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
+// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
+// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
+// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
+// minting it.
+//
+// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
+// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
+// description the create names: one git declares already, and one it does not only when the create says “adopt“,
+// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
+// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles (the `CreateRoleManagementV1ProjectsProjectIdRolesPost` operationId).
+func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse(ctx context.Context, projectId string, params *CreateRoleManagementV1ProjectsProjectIdRolesPostParams, body CreateRoleManagementV1ProjectsProjectIdRolesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
+	rsp, err := c.CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx, projectId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp)
+}
+
+// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
+//
+// End a role, gated on its “can_delete“, and on the project's “can_grant_admin“ while the project's “admin“
+// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
+// is ended by the declaring identity alone.
+//
+// Refused 409 (code 14) while ending it would leave a project whose “admin“ reaches nobody, before anything is revoked. An
+// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
+// took is announced though the ending failed after it ([[LH-576]]).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
+func (c *ClientWithResponses) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error) {
+	rsp, err := c.DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx, projectId, roleId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp)
+}
+
+// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
+//
+// One role and its direct assignees, gated on the role's “can_read“.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
+func (c *ClientWithResponses) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error) {
+	rsp, err := c.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx, projectId, roleId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp)
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
+//
+// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+//
+// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
+// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
+	rsp, err := c.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp)
+}
+
+// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
+//
+// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+//
+// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
+// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete` operationId).
+func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams, body UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
+	rsp, err := c.UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete(ctx, projectId, roleId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp)
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
+//
+// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
+// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
+// declares is the declaring identity's alone to change.
+//
+// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
+// read that found whether “admin“ reaches the role.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
+	rsp, err := c.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody(ctx, projectId, roleId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp)
+}
+
+// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
+//
+// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
+// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
+// declares is the declaring identity's alone to change.
+//
+// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
+// read that found whether “admin“ reaches the role.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /management/v1/projects/{project_id}/roles/{role_id}/assignees (the `AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut` operationId).
+func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams, body AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutJSONRequestBody, reqEditors ...RequestEditorFn) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
+	rsp, err := c.AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(ctx, projectId, roleId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp)
+}
+
+// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
+//
+// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
+// assignees and every grant made to it.
+//
+// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
+// releases every declared role once git names no declaring identity.
+// A role its own doors already manage is answered as it stands, to whoever may fill it.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
+func (c *ClientWithResponses) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error) {
+	rsp, err := c.ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx, projectId, roleId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse(rsp)
+}
+
 // CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 //
 // Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
@@ -5409,6 +7081,373 @@ func ParseReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse(rsp *ht
 	switch {
 	case rsp.StatusCode == 503:
 		var headers ReleaseProjectManagementV1ProjectsProjectIdReleasePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse parses an HTTP response from a CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse call
+func ParseCreateRoleManagementV1ProjectsProjectIdRolesPostResponse(rsp *http.Response) (*CreateRoleManagementV1ProjectsProjectIdRolesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateRoleManagementV1ProjectsProjectIdRolesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers CreateRoleManagementV1ProjectsProjectIdRolesPostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse parses an HTTP response from a DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse call
+func ParseDeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse(rsp *http.Response) (*DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RoleDeleted
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse parses an HTTP response from a GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse call
+func ParseGetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse(rsp *http.Response) (*GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse parses an HTTP response from a UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse call
+func ParseUnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse(rsp *http.Response) (*UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse parses an HTTP response from a AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse call
+func ParseAssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse(rsp *http.Response) (*AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse parses an HTTP response from a ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse call
+func ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse(rsp *http.Response) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Role
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

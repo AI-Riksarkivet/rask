@@ -59,7 +59,7 @@ spec:
                   Each is granted directly; one removed from the list loses the grant git made, and a grant made at the catalog's
                   doors stays. A change that would leave the project with no administrator is refused by the catalog.
                 items:
-                  minLength: 1
+                  pattern: ^[a-z0-9-]+~.+$
                   type: string
                 type: array
                 x-kubernetes-list-type: set

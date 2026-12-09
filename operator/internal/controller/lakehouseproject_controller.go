@@ -72,7 +72,7 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 
 	if !project.DeletionTimestamp.IsZero() {
-		if waiting, err := r.warehousesRemain(ctx, &project); err != nil || waiting {
+		if waiting, err := r.dependentsRemain(ctx, &project); err != nil || waiting {
 			return ctrl.Result{RequeueAfter: r.Recheck}, err
 		}
 
@@ -91,30 +91,41 @@ func (r *LakehouseProjectReconciler) declarations() declarations {
 	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck}
 }
 
-// warehousesRemain says whether a deleted resource still waits for the warehouse resources of its namespace that name
-// it, and says so on its status: they are ended first, so each of them can still read the project its own deletion
-// judges by.
-func (r *LakehouseProjectReconciler) warehousesRemain(ctx context.Context, project *raskv1alpha1.LakehouseProject) (bool, error) {
-	var naming raskv1alpha1.LakehouseWarehouseList
-	if err := r.List(ctx, &naming, client.InNamespace(project.Namespace), client.MatchingFields{projectRefField: project.Name}); err != nil {
+// dependentsRemain says whether a deleted resource still waits for the warehouse and role resources of its namespace
+// that name it, and says so on its status: they are ended first, so each of them can still read the project its own
+// deletion judges by.
+func (r *LakehouseProjectReconciler) dependentsRemain(ctx context.Context, project *raskv1alpha1.LakehouseProject) (bool, error) {
+	naming := []client.ListOption{client.InNamespace(project.Namespace), client.MatchingFields{projectRefField: project.Name}}
+
+	var warehouses raskv1alpha1.LakehouseWarehouseList
+	if err := r.List(ctx, &warehouses, naming...); err != nil {
 		return false, fmt.Errorf("listing the warehouse resources that name %s/%s: %w", project.Namespace, project.Name, err)
 	}
 
-	if len(naming.Items) == 0 {
+	var roles raskv1alpha1.LakehouseRoleList
+	if err := r.List(ctx, &roles, naming...); err != nil {
+		return false, fmt.Errorf("listing the role resources that name %s/%s: %w", project.Namespace, project.Name, err)
+	}
+
+	names := make([]string, 0, len(warehouses.Items)+len(roles.Items))
+	for i := range warehouses.Items {
+		names = append(names, "warehouse "+warehouses.Items[i].Name)
+	}
+
+	for i := range roles.Items {
+		names = append(names, "role "+roles.Items[i].Name)
+	}
+
+	if len(names) == 0 {
 		return false, nil
 	}
 
-	names := make([]string, 0, len(naming.Items))
-	for i := range naming.Items {
-		names = append(names, naming.Items[i].Name)
-	}
-
-	message := "waits for the warehouse resources that name it to be deleted first: " + strings.Join(names, ", ")
+	message := "waits for the resources that name it to be deleted first: " + strings.Join(names, ", ")
 
 	return true, r.declarations().writeStatus(ctx, project, func(status *raskv1alpha1.DeclarationStatus) {
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: project.Generation,
-			Reason: ReasonWarehousesRemain, Message: message,
+			Reason: ReasonDependentsRemain, Message: message,
 		})
 	})
 }
@@ -243,9 +254,9 @@ func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectRe
 
 	declared := make(map[string]bool, len(spec.Admins))
 	for _, principal := range spec.Admins {
-		declared[userOf(principal)] = true
+		declared[catalog.UserOf(principal)] = true
 
-		if !held[userOf(principal)] {
+		if !held[catalog.UserOf(principal)] {
 			differs.missing = append(differs.missing, principal)
 		}
 	}
@@ -261,11 +272,6 @@ func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectRe
 	}
 
 	return differs
-}
-
-// userOf is the subject the catalog stores for a principal.
-func userOf(principal string) string {
-	return "user:" + principal
 }
 
 func (d difference) none() bool {
@@ -291,13 +297,15 @@ func (d difference) String() string {
 
 // SetupWithManager registers the reconciler for LakehouseProject: a resource is reconciled when its spec changes or its
 // deletion starts, the others declaring its id when one is made or removed, so the next holder takes over, and the one
-// a warehouse resource names when that resource is removed, so a deletion that waited for it goes on.
+// a warehouse or role resource names when that resource is removed, so a deletion that waited for it goes on.
 func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&raskv1alpha1.LakehouseProject{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
 		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(r.sameID),
 			builder.WithPredicates(arrivedOrGone())).
 		Watches(&raskv1alpha1.LakehouseWarehouse{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
+			builder.WithPredicates(gone())).
+		Watches(&raskv1alpha1.LakehouseRole{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
 			builder.WithPredicates(gone())).
 		Named("lakehouseproject").
 		Complete(r); err != nil {
@@ -325,12 +333,18 @@ func (r *LakehouseProjectReconciler) sameID(ctx context.Context, o client.Object
 	return requestsFor(others, project)
 }
 
-// projectNamed is the project resource the warehouse resource o names, in its namespace.
+// projectNamed is the project resource the warehouse or role resource o names, in its namespace.
 func projectNamed(_ context.Context, o client.Object) []reconcile.Request {
-	warehouse, ok := o.(*raskv1alpha1.LakehouseWarehouse)
-	if !ok {
+	var ref raskv1alpha1.ProjectReference
+
+	switch named := o.(type) {
+	case *raskv1alpha1.LakehouseWarehouse:
+		ref = named.Spec.ProjectRef
+	case *raskv1alpha1.LakehouseRole:
+		ref = named.Spec.ProjectRef
+	default:
 		return nil
 	}
 
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: warehouse.Namespace, Name: warehouse.Spec.ProjectRef.Name}}}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: o.GetNamespace(), Name: ref.Name}}}
 }

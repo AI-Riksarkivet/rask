@@ -306,10 +306,10 @@ func TestDeletingAWarehouseResourceRetainsItOrDeletesOnlyAnEmptyUnprotectedWareh
 	warehouseReady(t, retained)
 	warehouseReady(t, deleted)
 
-	// The project resource is deleted first, and waits for the warehouse resources that name it.
+	// The project resource is deleted first, and waits for the warehouse and role resources that name it.
 	home := client.ObjectKey{Namespace: namespace, Name: "ending-home"}
 	remove[raskv1alpha1.LakehouseProject](t, home)
-	conditionOf[raskv1alpha1.LakehouseProject](t, home, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonWarehousesRemain)
+	conditionOf[raskv1alpha1.LakehouseProject](t, home, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonDependentsRemain)
 
 	retainedEndsReleasedWithWhatItHolds(t, retained)
 	deletedOnlyOnceEmptyAndUnprotected(t, deleted)
