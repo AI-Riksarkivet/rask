@@ -52,6 +52,23 @@
 
 	/** The container edges a graph answers beside its grants: the object's own `parent` or `project`. */
 	const CONTAINER: readonly string[] = ['parent', 'project'];
+	/** Whether an edge's source can hold a grant: a person (`user:…`) or a userset (`role:<id>#assignee`,
+	 *  `project:<p>#member`). The graph also answers the model's structural tuples into the object (its
+	 *  `child` tables and namespaces, a project's `admin_revision`), whose source is an object, not a grantee. */
+	function isGrantee(source: string): boolean {
+		return source.startsWith('user:') || source.includes('#');
+	}
+	/** The principal key a stored `user:` id names (the catalog's `subject_of`: the id percent-decoded), the
+	 *  form the listing shows and every access door takes back; a userset passes as written. */
+	function grantee(source: string): string {
+		if (!source.startsWith('user:')) return source;
+		const id = source.slice('user:'.length);
+		try {
+			return decodeURIComponent(id);
+		} catch {
+			return id;
+		}
+	}
 
 	type Row = { level: Level; own: boolean; subject: string; rung: string };
 	const rows = $derived(
@@ -61,9 +78,13 @@
 			const g = answer.data;
 			return g.edges
 				.filter(
-					(e) => e.target === g.object && e.source !== g.object && !CONTAINER.includes(e.relation),
+					(e) =>
+						e.target === g.object &&
+						e.source !== g.object &&
+						!CONTAINER.includes(e.relation) &&
+						isGrantee(e.source),
 				)
-				.map((e) => ({ level, own: i === 0, subject: e.source, rung: e.relation }));
+				.map((e) => ({ level, own: i === 0, subject: grantee(e.source), rung: e.relation }));
 		}),
 	);
 	/** One line per level that did not answer its grants, naming the level and why. */

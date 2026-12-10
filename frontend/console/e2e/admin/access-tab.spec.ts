@@ -103,6 +103,14 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			],
 			edges: [
 				{ source: 'user:dex~wendy', target: 'warehouse:acme-wh', relation: 'manage_grants' },
+				// A service account's key as the store holds it: its `:` percent-encoded.
+				{
+					source: 'user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-maintenance',
+					target: 'warehouse:acme-wh',
+					relation: 'maintenance',
+				},
+				// A structural tuple into the warehouse: a namespace it holds, no grantee.
+				{ source: 'namespace:5e1f0c2a', target: 'warehouse:acme-wh', relation: 'child' },
 				{ source: 'warehouse:acme-wh', target: 'project:acme', relation: 'project' },
 			],
 		},
@@ -112,7 +120,10 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 				{ id: 'project:acme', type: 'project', label: 'acme' },
 				{ id: ROLE_SUBJECT, type: 'role', label: `${ROLE}#assignee` },
 			],
-			edges: [{ source: ROLE_SUBJECT, target: 'project:acme', relation: 'admin' }],
+			edges: [
+				{ source: ROLE_SUBJECT, target: 'project:acme', relation: 'admin' },
+				{ source: 'revision:7', target: 'project:acme', relation: 'admin_revision' },
+			],
 		},
 		'POST /management/v1/warehouse/acme-wh/access/list': {
 			object: 'warehouse:acme-wh',
@@ -174,32 +185,34 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	// Open as the tab renders: nothing to click before the grants show.
 	const held = page.getByTestId('grants-held');
 	const heldBy = (who: string) => held.getByRole('row').filter({ hasText: who });
-	await expect(heldBy('user:dex~alice')).toContainText('owner');
-	await expect(heldBy('user:dex~alice')).toContainText('this table');
+	await expect(heldBy('dex~alice')).toContainText('owner');
+	await expect(heldBy('dex~alice')).toContainText('this table');
 	await expect(heldBy('role stewards').filter({ hasText: 'this table' })).toContainText('reader');
 	// Dana's grant is on the namespace: one row, held there, never attributed to the table.
-	await expect(heldBy('user:dex~dana')).toHaveCount(1);
-	await expect(heldBy('user:dex~dana')).toContainText('reader');
-	await expect(heldBy('user:dex~dana')).not.toContainText('this table');
-	await expect(heldBy('user:dex~dana').getByRole('link')).toHaveText(
-		'namespace acme-wh › gold › sub',
-	);
-	await expect(heldBy('user:dex~dana').getByRole('link')).toHaveAttribute(
+	await expect(heldBy('dex~dana')).toHaveCount(1);
+	await expect(heldBy('dex~dana')).toContainText('reader');
+	await expect(heldBy('dex~dana')).not.toContainText('this table');
+	await expect(heldBy('dex~dana').getByRole('link')).toHaveText('namespace acme-wh › gold › sub');
+	await expect(heldBy('dex~dana').getByRole('link')).toHaveAttribute(
 		'href',
 		`/catalog/namespaces/${SUB}`,
 	);
-	await expect(heldBy('user:dex~wendy')).toContainText('manage_grants');
-	await expect(held.getByRole('link', { name: 'warehouse acme-wh' })).toHaveAttribute(
-		'href',
-		'/catalog/warehouses/acme-wh',
-	);
+	await expect(heldBy('dex~wendy')).toContainText('manage_grants');
+	await expect(
+		heldBy('dex~wendy').getByRole('link', { name: 'warehouse acme-wh' }),
+	).toHaveAttribute('href', '/catalog/warehouses/acme-wh');
 	// The project's level, read from the project the warehouse's record names.
 	await expect(heldBy('role stewards').getByRole('link', { name: 'project acme' })).toHaveAttribute(
 		'href',
 		'/projects/acme',
 	);
-	// The container edges are no grant.
-	await expect(held.getByRole('row').filter({ hasText: 'parent' })).toHaveCount(0);
+	await expect(
+		heldBy('kubernetes~system:serviceaccount:default:rask-sa-maintenance'),
+	).toContainText('maintenance');
+	// The container edges and the model's structural tuples are no grant.
+	for (const structural of ['parent', 'child', 'admin_revision', 'namespace:5e1f0c2a']) {
+		await expect(held.getByRole('row').filter({ hasText: structural })).toHaveCount(0);
+	}
 	await expect(held).toContainText('Grants held on namespace acme-wh › gold: not visible to you.');
 
 	// Who can act, inheritance included, from the table's own listing alone.
@@ -282,7 +295,7 @@ test('a warehouse checks at its own door, and a refused people read leaves paste
 	await page.goto('/catalog/warehouses/acme-wh');
 	const grants = page.getByTestId('access-grants');
 	await expect(grants.getByRole('row').filter({ hasText: 'this warehouse' })).toContainText(
-		'user:dex~wendy',
+		'dex~wendy',
 	);
 	await expect(grants).toContainText(
 		'Project acme does not list its members: not visible to you; its roles: not visible to you. Paste an id for anyone else.',

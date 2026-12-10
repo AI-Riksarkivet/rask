@@ -99,8 +99,9 @@ branches, the deleted ones the catalog still keeps, each with its deadline and a
 Access; a namespace has Overview, Connect and Access; a project's page and a warehouse's page each carry an Access
 section. All four render `#lib/access/grants-panel` (`GrantsPanel kind id`, ADR 0236), open as it renders with nothing to
 click. **Grants held**: each grant at the level it is held, one table of who, rung and "held on", from the DIRECT
-tuples each level's `access/graph` answers (the edges into that level's object; its `parent`/`project` container edge is
-no grant), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
+tuples each level's `access/graph` answers (the edges into that level's object whose source is a grantee, `user:…` or
+a userset `…#…`: its `parent`/`project` container edge and the model's structural tuples, `child` and `admin_revision`,
+are no grant; a stored `user:` id is shown percent-decoded, as the principal key every door takes back), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
 segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page
 (`#lib/access/levels.ts`), a role named from the project's roles read. Never build this from `access/list`: that door is
 OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
