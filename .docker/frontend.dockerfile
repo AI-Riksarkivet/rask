@@ -48,7 +48,7 @@ RUN bun run --cwd=console build
 # Debian packages age with the bun version the workspace pins. distroless/base-nossl is glibc, CA certificates and
 # tzdata with no shell, package manager or OpenSSL, rebuilt by Google as Debian publishes fixes.
 # hadolint ignore=DL3026  # Reason: gcr.io/distroless is Google's official distroless registry; digest-pinned.
-FROM gcr.io/distroless/base-nossl-debian13@sha256:d710a5c8bfe4cf7e726d7e1afd73e363a9fb02c2a11ad893d2d6185c1b9a89cb
+FROM gcr.io/distroless/base-nossl-debian13@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603
 
 ARG BUILD_DATE
 ARG VCS_REF
