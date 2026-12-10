@@ -915,6 +915,34 @@ async def graph_namespace_access(
     return await _access_graph(context, resolver=resolver, fga_type="namespace", id=id)
 
 
+# A warehouse's and a project's check and graph clear the bar their listing does (`can_read_assignments`): probing who holds
+# a rung, or drawing the grants around the object, discloses the same principals the listing enumerates.
+
+
+@warehouse_router.post("/{id}/access/check", dependencies=[Depends(require_warehouse_review)])
+async def check_warehouse_access(*, id: str, context: AuthzContextDep, resolver: ResolverDep, body: AccessCheckRequest) -> AccessCheckResponse:
+    """Whether ``user`` holds ``relation`` on the warehouse, to who may see its grants."""
+    return await _access_check(context, resolver=resolver, fga_type="warehouse", id=id, body=body)
+
+
+@warehouse_router.post("/{id}/access/graph", dependencies=[Depends(require_warehouse_review)])
+async def graph_warehouse_access(*, id: str, context: AuthzContextDep, resolver: ResolverDep) -> AccessGraphResponse:
+    """One hop of the authorization graph around the warehouse: its direct grants and its project, to who may see its grants."""
+    return await _access_graph(context, resolver=resolver, fga_type="warehouse", id=id)
+
+
+@project_router.post("/{id}/access/check", dependencies=[Depends(require_project_review)])
+async def check_project_access(*, id: str, context: AuthzContextDep, resolver: ResolverDep, body: AccessCheckRequest) -> AccessCheckResponse:
+    """Whether ``user`` holds ``relation`` on the project, to its security admins."""
+    return await _access_check(context, resolver=resolver, fga_type="project", id=id, body=body)
+
+
+@project_router.post("/{id}/access/graph", dependencies=[Depends(require_project_review)])
+async def graph_project_access(*, id: str, context: AuthzContextDep, resolver: ResolverDep) -> AccessGraphResponse:
+    """One hop of the authorization graph around the project: its direct grants, members and roles, to its security admins."""
+    return await _access_graph(context, resolver=resolver, fga_type="project", id=id)
+
+
 # --------------------------------------------------------------------------- #
 # Managed access — centralize granting for a whole container
 # --------------------------------------------------------------------------- #

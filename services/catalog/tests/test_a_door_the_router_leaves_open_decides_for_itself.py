@@ -193,6 +193,10 @@ _DOORS: list[_Door] = [
     ),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/my-permissions", params={"id": PROJECT}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/list", params={"id": PROJECT}, body={}),
+    _Refusing(
+        method="POST", route="/management/v1/projects/{id}/access/check", params={"id": PROJECT}, body={"user": "dex~erin", "relation": "can_create_warehouse"}
+    ),
+    _Refusing(method="POST", route="/management/v1/projects/{id}/access/graph", params={"id": PROJECT}, body={}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/grant", params={"id": PROJECT}, body={"user": "dex~erin", "relation": "decider"}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/revoke", params={"id": PROJECT}, body={"user": "dex~erin", "relation": "decider"}),
     _Refusing(method="GET", route="/management/v1/projects/{id}/policies", params={"id": PROJECT}),
@@ -240,6 +244,10 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/grants/tenancy/rebuild", body={"warehouses": [WAREHOUSE]}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/my-permissions", params={"id": WAREHOUSE}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/list", params={"id": WAREHOUSE}, body={}),
+    _Refusing(
+        method="POST", route="/management/v1/warehouse/{id}/access/check", params={"id": WAREHOUSE}, body={"user": "dex~erin", "relation": "can_get_metadata"}
+    ),
+    _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/graph", params={"id": WAREHOUSE}, body={}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/grant", params={"id": WAREHOUSE}, body={"user": "dex~erin", "relation": "reader"}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/revoke", params={"id": WAREHOUSE}, body={"user": "dex~erin", "relation": "reader"}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/managed-access/describe", params={"id": WAREHOUSE}),
