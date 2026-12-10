@@ -20,24 +20,9 @@
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 	import WarehouseTrash from '#lib/data/WarehouseTrash.svelte';
 	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
-	import { GrantsPanel, type GrantsClient } from '#lib/access/grants-panel/index.ts';
-	import {
-		fetchAccess,
-		fetchMyPermissions,
-		grantAccess,
-		revokeAccess,
-	} from '#lib/data/remote/access-objects.api.ts';
+	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 
 	const id = $derived(page.params.id ?? '');
-
-	// A warehouse has the list, grant, revoke and self-view doors, and no check door, so the panel
-	// offers no simulator here.
-	const grantsClient: GrantsClient = {
-		fetchAccess: (kind, id) => fetchAccess({ kind, id }),
-		grantAccess: (kind, id, user, relation) => grantAccess({ kind, id, user, relation }),
-		revokeAccess: (kind, id, user, relation) => revokeAccess({ kind, id, user, relation }),
-		fetchMyPermissions: (kind, id) => fetchMyPermissions({ kind, id }),
-	};
 
 	// The record, the warehouse's own listing, the table registry and the root listing, read together;
 	// the page settles once all four have answered. Each is one instance per argument, so a navigation
@@ -91,12 +76,12 @@
 	// genuinely holds none — the count is enrichment, so its absence never hides a row).
 	const namespaces = $derived.by(() => {
 		if (bound === null) return [];
-		const counts = new Map<string, number>();
+		const counts: Record<string, number> = {};
 		for (const t of tables ?? []) {
 			const ns = parentNamespace(t);
-			counts.set(ns, (counts.get(ns) ?? 0) + 1);
+			counts[ns] = (counts[ns] ?? 0) + 1;
 		}
-		return bound.map((ns) => ({ ns, count: counts.get(ns) ?? 0 }));
+		return bound.map((ns) => ({ ns, count: counts[ns] ?? 0 }));
 	});
 
 	function statusOf(w: Warehouse): string {
@@ -142,7 +127,7 @@
 		<WarehouseIcon size={15} />
 		<h1 class="mono">{id}</h1>
 		{#if wh}
-			<span class="chip mono" class:off={statusOf(wh) !== 'active'}>{statusOf(wh)}</span>
+			<span class={['chip mono', { off: statusOf(wh) !== 'active' }]}>{statusOf(wh)}</span>
 			{#if declaredInGit(wh)}<DeclaredInGit />{/if}
 		{/if}
 	</header>
@@ -203,7 +188,9 @@
 
 		<section>
 			<h2>Access</h2>
-			<GrantsPanel dataset={id} kind="warehouse" client={grantsClient} />
+			{#key id}
+				<GrantsPanel kind="warehouse" {id} />
+			{/key}
 		</section>
 	{/if}
 </div>

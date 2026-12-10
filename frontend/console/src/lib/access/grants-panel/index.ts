@@ -1,1 +1,1 @@
-export { default as GrantsPanel, type GrantsClient } from './grants-panel.svelte';
+export { default as GrantsPanel } from './grants-panel.svelte';

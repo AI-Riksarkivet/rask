@@ -106,14 +106,11 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 	});
 	await page.goto('/catalog/warehouses/acme-wh');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
-	await access.getByRole('button', { name: 'Access review' }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:alice',
 	);
-	// A warehouse has no check door, so no simulator is offered.
-	await expect(access.getByText('Check a specific access')).toHaveCount(0);
 
-	await access.getByLabel('Subject to grant to').fill('dex~svc');
+	await access.getByLabel('Grant to: principal id').fill('dex~svc');
 	await access.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: /^decider/ }).click();
 	await access.getByRole('button', { name: 'Grant', exact: true }).click();

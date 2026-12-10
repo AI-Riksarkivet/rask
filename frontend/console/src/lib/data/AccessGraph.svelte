@@ -1,9 +1,8 @@
 <script lang="ts" module>
-	// #81 Authorization graph — an interactive relationship explorer for a table's OpenFGA grants, the
-	// visual upgrade of the #68 who-can-do-what form. One hop: the focus object, every subject directly
-	// granted a rung (edges subject→object labelled owner/writer/reader), and the parent/project
-	// container edge. Click a subject to prefill the grant form; grant/revoke re-fetches so the graph
-	// reflects the change. SvelteFlow + the design system's Select + GSAP.
+	// The authorization graph around one object, read one hop at a time: the object's own grants and its
+	// container edge first (`access/graph`), then, as the reader asks, the container's (namespace,
+	// warehouse, project), and a role's assignees (the project's role door). Subjects on the left, the
+	// objects they hold rungs on to the right, so the path that grants a rung reads left to right.
 	import AccessNode, { type AccessNodeType } from '#lib/data/AccessNode.svelte';
 	import type { NodeTypes } from '@xyflow/svelte';
 
@@ -12,170 +11,210 @@
 </script>
 
 <script lang="ts">
-	import { GrantForm } from '#lib/access/grant-form/index.ts';
-	import { enter } from '@riksarkivet/ui/motion';
-	import { Network, ShieldAlert } from '@lucide/svelte';
+	import { Button } from '@riksarkivet/ui/button';
 	import type { Edge } from '@xyflow/svelte';
-	import type { AccessGraph } from './namespace';
-	import {
-		fetchAccessGraph,
-		fetchMyPermissions,
-		grantAccess,
-		revokeAccess,
-	} from './remote/access-objects.api';
-	import { GraphCanvas } from '#lib/flow/index.ts';
+	import { GraphCanvas, layout } from '#lib/flow/index.ts';
+	import { levelName, refusalReason, type Level } from '#lib/access/levels.ts';
+	import { fetchProjectRole, fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
+	import { fetchAccessGraph } from './remote/access-objects.api';
 
-	let { dataset }: { dataset: string } = $props();
+	let {
+		levels,
+		project,
+		subject = null,
+	}: {
+		/** The object first, then each container above it, nearest first. */
+		levels: readonly Level[];
+		/** The project whose roles the graph names and opens; `null` when there is none to read. */
+		project: string | null;
+		/** The subject the reader asked about, marked on the canvas. */
+		subject?: string | null;
+	} = $props();
 
-	const target = $derived({ kind: 'table' as const, id: dataset });
-	const graphRead = $derived(fetchAccessGraph(target));
-	// The caller's own verdicts, for the #143 gate on Grant/Revoke below, read beside the graph: a failed
-	// permission read must not blank the graph, it just leaves the verdicts unknown, which renders the
-	// controls live. Each read is the object's own, so one object's verdicts never gate another's.
-	const permsRead = $derived(fetchMyPermissions(target));
-	const permMap = $derived(permsRead.current?.ok ? permsRead.current.data.permissions : null);
-	const result = $derived(graphRead.current);
-	const graph = $derived(result?.ok ? result.data : null);
-	const status = $derived<'loading' | 'ok' | 'denied' | 'offline'>(
-		result === undefined
-			? 'loading'
-			: result.ok
-				? 'ok'
-				: result.status === 401 || result.status === 403
-					? 'denied'
-					: 'offline',
+	const focus = $derived(levels[0]);
+	const focusKey = $derived(focus ? `${focus.kind}:${focus.id}` : '');
+
+	// How many levels are drawn, and which roles are opened: both held for the object they were opened
+	// on, so another object starts from its own hop.
+	let opened = $state<{ for: string; depth: number; roles: string[] } | null>(null);
+	const depth = $derived(opened?.for === focusKey ? opened.depth : 1);
+	const openRoles = $derived(opened?.for === focusKey ? opened.roles : []);
+
+	const graphReads = $derived(
+		levels.slice(0, depth).map((level) => ({ level, read: fetchAccessGraph(level) })),
 	);
+	const roleNamesRead = $derived(project === null ? null : fetchProjectRoles(project));
+	const roleReads = $derived(
+		project === null
+			? []
+			: openRoles.map((role) => ({ role, read: fetchProjectRole({ project, role }) })),
+	);
+	const roleNames = $derived.by(() => {
+		const answer = roleNamesRead?.current;
+		return new Map(answer?.ok ? answer.data.map((r) => [r.id, r.name]) : []);
+	});
 
-	// The node clicked last, keyed by the object it was clicked on.
-	let selection = $state<{ for: string; id: string } | null>(null);
-	const selectedId = $derived(selection?.for === dataset ? selection.id : null);
-	let mgUser = $state('');
+	type Drawn = {
+		types: Record<string, string>;
+		labels: Record<string, string>;
+		depths: Record<string, number>;
+		edges: { source: string; target: string; relation: string }[];
+		/** The node that stands for the next level, once the last drawn level names its container. */
+		next: string | null;
+		failures: string[];
+		loading: boolean;
+	};
 
-	function build(g: AccessGraph, selected: string | null): AccessNodeType[] {
-		const obj = g.object;
-		const inbound = g.edges.filter((e) => e.target === obj); // grants: subject → obj
-		const outbound = g.edges.filter((e) => e.source === obj); // container: obj → parent
-		const byId = new Map(g.nodes.map((n) => [n.id, n]));
-		const mk = (id: string, x: number, y: number): AccessNodeType => {
-			const n = byId.get(id) ?? { id, type: id.split(':')[0] || 'unknown', label: id };
-			return {
-				id,
-				type: 'access',
-				position: { x, y },
-				data: {
-					fgaId: id,
-					fgaType: n.type,
-					label: n.label,
-					focus: id === obj,
-					selected: id === selected,
-				},
-			};
+	const drawn = $derived.by((): Drawn => {
+		const types: Record<string, string> = {};
+		const labels: Record<string, string> = {};
+		const depths: Record<string, number> = {};
+		const edges: Drawn['edges'] = [];
+		const failures: string[] = [];
+		let next: string | null = null;
+		let loading = false;
+		const add = (id: string, type: string, label: string): void => {
+			types[id] ??= type;
+			labels[id] ??= label;
 		};
-		const next: AccessNodeType[] = [];
-		inbound.forEach((e, i) => next.push(mk(e.source, 20, 20 + i * 82)));
-		next.push(mk(obj, 330, 20 + (Math.max(1, inbound.length) - 1) * 41));
-		outbound.forEach((e, i) => next.push(mk(e.target, 640, 20 + i * 82)));
-		return next;
-	}
+		graphReads.forEach(({ level, read }, i) => {
+			const answer = read.current;
+			if (answer === undefined) {
+				loading = true;
+				return;
+			}
+			if (!answer.ok) {
+				failures.push(
+					`The grants around ${level.kind} ${levelName(level)}: ${refusalReason(answer.status, answer.detail)}.`,
+				);
+				return;
+			}
+			const g = answer.data;
+			labels[g.object] = levelName(level);
+			depths[g.object] = 2 + i;
+			for (const n of g.nodes) {
+				const role = roleIdOf(n.id);
+				add(n.id, n.type, role === null ? n.label : `role ${roleNames.get(role) ?? role}`);
+			}
+			for (const e of g.edges) {
+				edges.push(e);
+				const above = levels[i + 1];
+				if (e.source === g.object && above !== undefined) {
+					// The container is the next level up: name it by its path, not its stored id.
+					labels[e.target] = levelName(above);
+					depths[e.target] = 3 + i;
+					if (i === depth - 1) next = e.target;
+				}
+			}
+		});
+		for (const { role, read } of roleReads) {
+			const answer = read.current;
+			const id = `role:${role}#assignee`;
+			if (answer === undefined) {
+				loading = true;
+				continue;
+			}
+			if (!answer.ok) {
+				failures.push(
+					`Who holds role ${roleNames.get(role) ?? role}: ${refusalReason(answer.status, answer.detail)}.`,
+				);
+				continue;
+			}
+			for (const assignee of answer.data.assignees ?? []) {
+				const nested = roleIdOf(assignee);
+				add(
+					assignee,
+					nested === null ? 'user' : 'role',
+					nested === null
+						? assignee.replace(/^user:/, '')
+						: `role ${roleNames.get(nested) ?? nested}`,
+				);
+				edges.push({ source: assignee, target: id, relation: 'assignee' });
+			}
+		}
+		return { types, labels, depths, edges, next, failures, loading };
+	});
 
-	// Writable deriveds: Svelte Flow writes a drag back through the binding, and the next graph or
-	// selection replaces it.
-	let nodes = $derived(graph ? build(graph, selectedId) : []);
+	/** A subject's column: a person first, then a role or other userset, then the objects in order. */
+	const columnOf = (id: string): number =>
+		drawn.depths[id] ?? (id.includes('#') ? 1 : drawn.types[id] === 'user' ? 0 : 1);
+
+	// Writable deriveds: Svelte Flow writes a drag back through the binding, and the next answer
+	// replaces it.
+	let nodes = $derived.by((): AccessNodeType[] => {
+		const ids = Object.keys(drawn.types);
+		const placed = layout(ids, drawn.edges, columnOf, { column: 260 });
+		return ids.map((id) => ({
+			id,
+			type: 'access',
+			position: placed.get(id) ?? { x: 0, y: 0 },
+			data: {
+				fgaId: id,
+				fgaType: drawn.types[id] ?? 'unknown',
+				label: drawn.labels[id] ?? id,
+				focus: drawn.depths[id] === 2,
+				selected: id === subject,
+			},
+		}));
+	});
 	let edges = $derived<Edge[]>(
-		(graph?.edges ?? []).map((e, i) => ({
-			id: `e${i}`,
+		drawn.edges.map((e) => ({
+			id: `${e.source}|${e.relation}|${e.target}`,
 			source: e.source,
 			target: e.target,
 			label: e.relation,
 			animated: e.relation !== 'parent' && e.relation !== 'project',
 		})),
 	);
-	// The canvas re-frames when the object, its graph's shape or the selection changes.
-	const fitTrigger = $derived(
-		`${dataset}:${graph?.nodes.length ?? 0}:${graph?.edges.length ?? 0}:${selectedId ?? ''}`,
+	const fitTrigger = $derived(`${focusKey}:${nodes.length}:${edges.length}`);
+
+	const nextLevel = $derived(drawn.next === null ? undefined : levels[depth]);
+	/** The roles on the canvas that are not opened yet. */
+	const closedRoles = $derived(
+		project === null
+			? []
+			: Object.keys(drawn.types)
+					.map((id) => roleIdOf(id))
+					.filter((role): role is string => role !== null && !openRoles.includes(role)),
 	);
 
-	/** After a grant or revoke: read the graph and the verdicts again (the write refreshes the graph
-	 *  itself, so that read is joined rather than repeated). */
-	function reread(): void {
-		fetchAccessGraph(target);
-		fetchMyPermissions(target);
+	function deeper(): void {
+		opened = { for: focusKey, depth: depth + 1, roles: openRoles };
 	}
-
-	function selectNode(e: { node: { id: string; data: unknown } }): void {
-		selection = { for: dataset, id: e.node.id };
-		const t = (e.node.data as { fgaType?: string }).fgaType ?? '';
-		// clicking a subject prefills the grant form with its node id: a user's is the OpenFGA user the store holds,
-		// which a grant names as written (the catalog reads a `user:` grantee as that stored id)
-		if (['user', 'role'].includes(t)) {
-			mgUser = e.node.id;
-		}
+	function openRole(role: string): void {
+		opened = { for: focusKey, depth, roles: [...openRoles, role] };
+	}
+	function selectNode(e: { node: { id: string } }): void {
+		if (e.node.id === drawn.next) deeper();
+		const role = roleIdOf(e.node.id);
+		if (role !== null && closedRoles.includes(role)) openRole(role);
 	}
 </script>
 
-<div class="ag" {@attach enter({ y: 6 })}>
-	<header>
-		<Network size={15} />
-		<h3>Authorization graph</h3>
-		<span class="sub mono">who holds which rung · click a subject to grant/revoke</span>
-	</header>
-
-	{#if status === 'denied'}
-		<div class="empty"><ShieldAlert size={15} /> Owner access is required to view the graph.</div>
-	{:else if status === 'offline'}
-		<div class="empty">Graph unavailable right now — reopen to retry.</div>
-	{:else if status === 'loading'}
-		<div class="empty">Loading the authorization graph…</div>
-	{:else}
-		<div class="canvas">
+<div class="flex flex-col gap-2" data-testid="access-graph">
+	{#each drawn.failures as failure (failure)}
+		<p class="text-muted-foreground m-0 text-xs">{failure}</p>
+	{/each}
+	{#if nodes.length > 0}
+		<div class="border-border h-85 overflow-hidden rounded-sm border">
 			<GraphCanvas bind:nodes bind:edges {nodeTypes} {fitTrigger} onnodeclick={selectNode} />
 		</div>
-
-		<!-- The grant form the grants panel renders too, so both offer the same rungs behind the same
-		     gates. `bind:subject` is what keeps clicking a subject node prefilling the form. -->
-		<GrantForm
-			kind="table"
-			bind:subject={mgUser}
-			permissions={permMap}
-			knownSubjects={(graph?.nodes ?? []).map((n) => n.id)}
-			grant={(user, relation) => grantAccess({ kind: 'table', id: dataset, user, relation })}
-			revoke={(user, relation) => revokeAccess({ kind: 'table', id: dataset, user, relation })}
-			onmutated={reread}
-		/>
+	{:else if drawn.loading}
+		<p class="text-muted-foreground m-0 text-xs">Reading the grants around this {focus?.kind}…</p>
+	{/if}
+	{#if nextLevel !== undefined || closedRoles.length > 0}
+		<div class="flex flex-wrap items-center gap-1.5">
+			{#if nextLevel !== undefined}
+				<Button variant="outline" size="sm" onclick={deeper}>
+					Show the grants on {nextLevel.kind}
+					{levelName(nextLevel)}
+				</Button>
+			{/if}
+			{#each closedRoles as role (role)}
+				<Button variant="outline" size="sm" onclick={() => openRole(role)}>
+					Show who holds role {roleNames.get(role) ?? role}
+				</Button>
+			{/each}
+		</div>
 	{/if}
 </div>
-
-<style>
-	.ag {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-	header {
-		display: flex;
-		align-items: baseline;
-		gap: 9px;
-	}
-	h3 {
-		font-size: 14px;
-		margin: 0;
-	}
-	.sub {
-		color: var(--muted-foreground);
-		font-size: 11px;
-	}
-	.canvas {
-		height: 340px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		overflow: hidden;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		font-size: 12px;
-		padding: 24px 0;
-	}
-</style>

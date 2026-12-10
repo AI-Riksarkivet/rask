@@ -9,8 +9,9 @@
 		/** The object's type. Names it in every message ("…on this table"), and decides which rungs are
 		 *  offered: those the catalog's grant door takes on that type. */
 		kind: GrantKind;
-		/** The subject being granted to. `$bindable` because AccessGraph prefills it when a subject node
-		 *  is clicked on the canvas, which is that component's whole reason for existing. */
+		/** The project whose members and roles the subject picker offers; `null` leaves paste alone. */
+		project: string | null;
+		/** The subject being granted to: the FGA user string the picker settled on. */
 		subject?: string;
 		/** The caller's own verdicts (`{ can_grant_reader: true, … }`). `null`/absent means UNKNOWN, which
 		 *  renders the controls live — this gate exists to explain a refusal, never to invent one from a
@@ -27,17 +28,18 @@
 </script>
 
 <script lang="ts">
-	// THE grant/revoke form, the one the grants panel and the access graph both render, so the rungs
-	// offered, the gate each button names and the subject advisory are decided once. `grant` and
-	// `revoke` arrive as props, bound by the page to its object.
+	// THE grant/revoke form every object's Access tab renders, so the rungs offered, the gate each
+	// button names and the subject advisory are decided once. `grant` and `revoke` arrive as props,
+	// bound to the object.
 	import { GatedAction } from '../gated-action/index.ts';
 	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
+	import { PrincipalPicker } from '../principal-picker/index.ts';
 	import { Select } from '@riksarkivet/ui/select';
 	import { TriangleAlert } from '@lucide/svelte';
 
 	let {
 		kind,
+		project,
 		subject = $bindable(''),
 		permissions = null,
 		knownSubjects = [],
@@ -202,12 +204,7 @@
 </script>
 
 <div data-slot="grant-form" class="form">
-	<Input
-		class="min-w-0 flex-[1_1_220px] font-mono text-xs"
-		placeholder="principal (idp~user id), or role:…#assignee"
-		aria-label="Subject to grant to"
-		bind:value={subject}
-	/>
+	<PrincipalPicker {project} label="Grant to" bind:value={subject} />
 	<Select
 		bind:value={relation}
 		ariaLabel="Grant rung"

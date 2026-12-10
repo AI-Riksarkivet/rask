@@ -230,14 +230,11 @@ test('a project admin reviews, grants and revokes access on the project', async 
 	});
 	await page.goto('/projects/acme');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
-	await access.getByRole('button', { name: 'Access review' }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:e2e',
 	);
-	// A project has no check door, so no simulator is offered.
-	await expect(access.getByText('Check a specific access')).toHaveCount(0);
 
-	await access.getByLabel('Subject to grant to').fill('dex~bob');
+	await access.getByLabel('Grant to: principal id').fill('dex~bob');
 	await access.getByLabel('Grant rung').click();
 	// Exactly the rungs the project's grant door takes.
 	await expect(page.getByRole('option')).toHaveText([/^describer/, /^modifier/, /^decider/]);

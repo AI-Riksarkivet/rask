@@ -111,7 +111,7 @@ test('the table detail opens on its overview, and the Access tab hosts the FGA v
 		'true',
 	);
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByRole('button', { name: 'Access review' })).toBeVisible();
+	await expect(page.getByTestId('access-grants')).toBeVisible();
 	// Overview content is not rendered on the access tab.
 	await expect(page.getByRole('heading', { name: 'Schema' })).toHaveCount(0);
 });

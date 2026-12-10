@@ -116,9 +116,8 @@ test('a grant posts the exact {user, relation} body to the NAMESPACE access rout
 }) => {
 	await page.goto('/catalog/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_delete');
-	await page.getByPlaceholder('principal (idp~user id), or role:…#assignee').last().fill('bob');
+	await page.getByLabel('Grant to: principal id').fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by aria-label, click option.
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
@@ -194,10 +193,7 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 	});
 	await page.goto('/catalog/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
-	await expect(
-		page.getByText('Owner access required to review who can reach this namespace.'),
-	).toBeVisible();
+	await expect(page.getByText('Grants held on this namespace: not visible to you.')).toBeVisible();
 	await expect(page.locator('table.acl')).toHaveCount(0);
 });
 
@@ -271,7 +267,6 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 }) => {
 	await page.goto('/catalog/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
 	await page.getByLabel('Grant rung').click();
 
 	// The four data rungs keep their bare names — `reader` means what it says.
@@ -309,8 +304,7 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	});
 	await page.reload();
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
-	await page.getByPlaceholder('principal (idp~user id), or role:…#assignee').last().fill('bob');
+	await page.getByLabel('Grant to: principal id').fill('bob');
 	await page.getByLabel('Grant rung').click();
 	await page
 		.getByRole('option', {
@@ -356,9 +350,7 @@ test('an UNMANAGED namespace stays silent — no policy, no notice', async ({ pa
 	});
 	await page.goto('/catalog/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByRole('button', { name: 'Access review' })).toBeVisible({
-		timeout: 15_000,
-	});
+	await expect(page.getByTestId('access-grants')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText(/Granting here is/)).toHaveCount(0);
 });
 

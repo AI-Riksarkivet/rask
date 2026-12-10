@@ -1,7 +1,7 @@
 // The NAMESPACE-scoped catalog CONTRACTS (sweep group 3: the catalog's namespace_router has served
 // access list/check/grant/revoke/graph + policy set/describe/delete since #50/#51/#72). The access
-// contracts are kind-generalized ('table' | 'namespace') so one code path targets either object type
-// — the table-scoped surfaces speak exactly the same wire shapes. Types come from the generated
+// contracts are kind-generalized (a table, a namespace, a warehouse or a project) so one code path targets any of
+// them — every kind speaks exactly the same wire shapes. Types come from the generated
 // catalog spec (never hand-mirrored); every response is valibot-parsed at the wire boundary because
 // the catalog serializes with response_model_exclude_none (absent-not-null fields), so a drift is
 // surfaced instead of lying downstream.
@@ -20,17 +20,9 @@ export type MyPermissions = components['schemas']['MyPermissionsResponse'];
 export type ManagedAccess = components['schemas']['ManagedAccessResponse'];
 export type PolicyRequest = components['schemas']['PolicyRequest'];
 
-/** The FGA object kinds that also have `access/check` and `access/graph`: a project and a warehouse
- * have neither (`docs/catalog-openapi.json`), so a wider type here would advertise routes that 404. */
-export type AccessKind = 'table' | 'namespace';
-
-/** The kinds whose access is listed, granted and revoked: each has `access/list`, `access/grant`,
- * `access/revoke` and `access/my-permissions`. */
-export type GrantKind = AccessKind | 'warehouse' | 'project';
-
-/** Whether `kind` has the check and graph doors as well. */
-export const hasAccessCheck = (kind: GrantKind): kind is AccessKind =>
-	kind === 'table' || kind === 'namespace';
+/** The kinds with access doors: each has `access/list`, `access/check`, `access/graph`, `access/grant`,
+ * `access/revoke` and `access/my-permissions` (`docs/catalog-openapi.json`). */
+export type GrantKind = 'table' | 'namespace' | 'warehouse' | 'project';
 
 /** kind -> URL segment. NOT the identity function, and that is the whole reason this exists: the
  * catalog mounts the warehouse access router at `/management/v1/warehouse` (SINGULAR) and the project one at

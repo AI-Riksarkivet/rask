@@ -97,7 +97,19 @@ Lance has them: each tag with the version, and the branch, it names, and no tag 
 branches, the deleted ones the catalog still keeps, each with its deadline and a restore, `fetchDeletedBranches` and
 `restoreTableBranch`, ADR 0229), Lineage, Connect and
 Access; a namespace has Overview, Connect and Access; a project's page and a warehouse's page each carry an Access
-section (list, grant and revoke at their own `access/*` doors, which have no check or graph door). A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
+section. All four render `#lib/access/grants-panel` (`GrantsPanel kind id`, ADR 0236), open as it renders with nothing to
+click: **every grant at the level it is held**, one table of action, who and "held on", read from the object's own
+`access/list` and each container's (its namespaces, the id's prefixes by `$` segment; its warehouse, the first segment;
+its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page (`#lib/access/levels.ts`). A
+level whose listing is refused or fails is one line naming it and why ("not visible to you" for a 403 or a 404, else
+the status), never folded into empty. Under it, **Why**: a principal and an action the reader picks, answered by the
+object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
+over `access/graph`), read one hop at a time: each container's grants and each role's assignees
+(`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask; the check clears the listing's bar, so a
+refused listing says so instead. The principal is picked, never typed as a tuple (`#lib/access/principal-picker`): the
+project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), plus "Paste an id…" for anyone
+else; a refused members or roles read leaves paste with one line saying why. The grant form (`#lib/access/grant-form`)
+uses the same picker, gated on `my-permissions` as before. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
 columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds

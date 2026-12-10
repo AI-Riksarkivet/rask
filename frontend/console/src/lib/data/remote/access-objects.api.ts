@@ -9,11 +9,9 @@ import {
 	ManagedAccessSchema,
 	MyPermissionsSchema,
 	ACCESS_SEGMENT,
-	hasAccessCheck,
 	type AccessCheck,
 	type AccessGrant,
 	type AccessGraph,
-	type AccessKind,
 	type AccessList,
 	type GrantKind,
 	type ManagedAccess,
@@ -27,19 +25,15 @@ import { catalogJSON, parsed } from '#lib/doors.ts';
 // `/management/v1/{table|namespace|warehouse|projects}/{id}/access/*`; the estate-wide FGA workbench
 // (`lib/admin/access*`) is a different surface with its own module.
 //
-// Kind-generalized: list, grant, revoke and the self-view exist for all four kinds; check, graph and
-// managed access only where `docs/catalog-openapi.json` mounts them. The gates are the CATALOG's,
+// Kind-generalized: list, check, graph, grant, revoke and the self-view exist for all four kinds; managed
+// access only where `docs/catalog-openapi.json` mounts it. The gates are the CATALOG's,
 // enforced against the signed-in user's own bearer (no service credential is ever sent).
 //
 // The wire contracts live in `../namespace`, beside the types the components import.
 
 const enc = encodeURIComponent;
 
-/** The kinds with `access/check` and `access/graph` — `satisfies` keeps the list and the type together. */
-const KINDS = ['table', 'namespace'] as const satisfies readonly AccessKind[];
-
-/** The kinds with `access/{list,grant,revoke,my-permissions}`. Its own picklist, so widening these
- *  cannot widen `check` or `graph` into routes that do not exist. */
+/** The kinds with the access doors. */
 const GRANT_KINDS = [
 	'table',
 	'namespace',
@@ -47,9 +41,12 @@ const GRANT_KINDS = [
 	'project',
 ] as const satisfies readonly GrantKind[];
 
+/** The kinds with `managed-access/describe`: a namespace and a warehouse (`docs/catalog-openapi.json`). */
+const MANAGED_KINDS = ['namespace', 'warehouse'] as const satisfies readonly GrantKind[];
+
 /** The FGA object an access call targets — `kind` picks the catalog surface, never the gate. */
-const TargetSchema = v.object({
-	kind: v.picklist(KINDS),
+const ManagedTargetSchema = v.object({
+	kind: v.picklist(MANAGED_KINDS),
 	id: v.string(),
 });
 
@@ -58,15 +55,7 @@ const GrantTargetSchema = v.object({
 	id: v.string(),
 });
 
-/** A target plus the (subject, rung) pair a check carries in its body. */
-const SubjectSchema = v.object({
-	kind: v.picklist(KINDS),
-	id: v.string(),
-	user: v.string(),
-	relation: v.string(),
-});
-
-/** The (subject, rung) pair a grant or revoke carries, on any kind that has those doors. */
+/** The (subject, rung) pair a check, a grant or a revoke carries. */
 const GrantSubjectSchema = v.object({
 	kind: v.picklist(GRANT_KINDS),
 	id: v.string(),
@@ -83,7 +72,7 @@ const accessPath = (kind: GrantKind, id: string, door: string): string =>
  *  (`policy/describe` / `policy/set`) — the authz suffix map is keyed on the path alone, so a read and
  *  a write sharing one suffix could only ever carry one gate, and it would be the write's. */
 export const fetchManagedAccess = query(
-	TargetSchema,
+	ManagedTargetSchema,
 	async ({ kind, id }): Promise<ApiResult<ManagedAccess>> =>
 		parsed(
 			await catalogJSON(`/management/v1/${kind}/${enc(id)}/managed-access/describe`, {
@@ -122,9 +111,9 @@ export const fetchAccess = query(
 );
 
 /** #68 "who can do what" simulator — a live OpenFGA Check: does `user` hold `relation` on this
- *  object? Owner-gated by the catalog, the same bar as the review (probing the graph == disclosing it). */
+ *  object? Gated by the catalog at the same bar as the listing (probing the graph discloses what it lists). */
 export const checkAccess = query(
-	SubjectSchema,
+	GrantSubjectSchema,
 	async ({ kind, id, user, relation }): Promise<ApiResult<AccessCheck>> =>
 		parsed(
 			await catalogJSON(accessPath(kind, id, 'check'), {
@@ -135,10 +124,11 @@ export const checkAccess = query(
 		),
 );
 
-/** #81 one hop of the authorization graph around the object — its direct grantees + the parent edge.
- *  Owner-gated by the catalog; the SvelteFlow explorer and the namespace page's list card read it. */
+/** #81 one hop of the authorization graph around the object — its direct grantees + the container edge
+ *  (a table's or namespace's `parent`, a warehouse's `project`). Gated by the catalog at the same bar as
+ *  the object's listing; the Access tab's why-graph reads it one object at a time. */
 export const fetchAccessGraph = query(
-	TargetSchema,
+	GrantTargetSchema,
 	async ({ kind, id }): Promise<ApiResult<AccessGraph>> =>
 		parsed(await catalogJSON(accessPath(kind, id, 'graph'), { method: 'POST' }), AccessGraphSchema),
 );
@@ -160,7 +150,7 @@ export const grantAccess = command(
 		);
 		if (result.ok) {
 			void fetchAccess({ kind, id }).refresh();
-			if (hasAccessCheck(kind)) void fetchAccessGraph({ kind, id }).refresh();
+			void fetchAccessGraph({ kind, id }).refresh();
 		}
 		return result;
 	},
@@ -181,7 +171,7 @@ export const revokeAccess = command(
 		);
 		if (result.ok) {
 			void fetchAccess({ kind, id }).refresh();
-			if (hasAccessCheck(kind)) void fetchAccessGraph({ kind, id }).refresh();
+			void fetchAccessGraph({ kind, id }).refresh();
 		}
 		return result;
 	},

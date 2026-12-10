@@ -19,25 +19,10 @@
 	import { fetchProject, namespaceTables, projectEvents } from '#lib/remote/warehouses.api.ts';
 	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ProjectLabels from '#lib/data/ProjectLabels.svelte';
-	import { GrantsPanel, type GrantsClient } from '#lib/access/grants-panel/index.ts';
-	import {
-		fetchAccess,
-		fetchMyPermissions,
-		grantAccess,
-		revokeAccess,
-	} from '#lib/data/remote/access-objects.api.ts';
+	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 
 	const project = $derived(page.params.project ?? '');
-
-	// A project has the list, grant, revoke and self-view doors, and no check door, so the panel
-	// offers no simulator here.
-	const grantsClient: GrantsClient = {
-		fetchAccess: (kind, id) => fetchAccess({ kind, id }),
-		grantAccess: (kind, id, user, relation) => grantAccess({ kind, id, user, relation }),
-		revokeAccess: (kind, id, user, relation) => revokeAccess({ kind, id, user, relation }),
-		fetchMyPermissions: (kind, id) => fetchMyPermissions({ kind, id }),
-	};
 
 	// The graph is a map: every rung below the project links to the catalog page that owns it.
 	// `project` returns null: from `/projects/<id>`, the project rung IS this page.
@@ -199,7 +184,9 @@
 		     members door's, not this one's. -->
 		<section>
 			<h2>Access</h2>
-			<GrantsPanel dataset={project} kind="project" client={grantsClient} />
+			{#key project}
+				<GrantsPanel kind="project" id={project} />
+			{/key}
 		</section>
 
 		<!-- The labels this project defines, which its objects' owners attach (ADR 0211). Keyed by the

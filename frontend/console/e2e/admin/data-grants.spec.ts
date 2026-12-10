@@ -2,8 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
-// Hermetic grant/revoke coverage (#72): the GrantsPanel "Manage access" form mutates the ACL on a
-// TABLE. The review, the grant and the revoke are seeded on, and asserted through, the mock catalog's
+// Hermetic grant/revoke coverage (#72): the Access tab's grant form mutates the ACL on a TABLE. The review, the grant and the revoke are seeded on, and asserted through, the mock catalog's
 // per-bearer ledger: the grant carries {user, relation}, the review re-fetches, revoke hits its own
 // endpoint.
 
@@ -86,9 +85,8 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('grant writes a base rung and shows the result', async ({ page }) => {
 	await page.goto('/catalog/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_read_data');
-	await page.getByPlaceholder('principal (idp~user id), or role:…#assignee').last().fill('bob');
+	await page.getByLabel('Grant to: principal id').fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by its aria-label, click option.
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
@@ -106,8 +104,7 @@ test('grant writes a base rung and shows the result', async ({ page }) => {
 test('revoke hits the revoke endpoint', async ({ page }) => {
 	await page.goto('/catalog/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
-	await page.getByPlaceholder('principal (idp~user id), or role:…#assignee').last().fill('bob');
+	await page.getByLabel('Grant to: principal id').fill('bob');
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'writer', exact: true }).click();
 	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
@@ -135,7 +132,6 @@ test('a principal is shown by its full id, and its copy control puts the id on t
 	});
 	await page.goto('/catalog/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByRole('button', { name: 'Access review' }).click();
 	const holders = page.getByRole('row', { name: /can_read_data/ });
 	await expect(holders).toContainText(BOB);
 	await holders.getByRole('button', { name: `Copy ${BOB}` }).click();

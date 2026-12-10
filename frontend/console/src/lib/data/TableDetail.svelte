@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	// `/tables/<id>` — the catalog table-detail view (#52): schema, stats, version + tag history, the
-	// #50 maintenance policy (owner-gated set/delete), and the #51 access review. Data comes from the
+	// #50 maintenance policy (owner-gated set/delete), and its Access tab (every grant at the level it is held, and why). Data comes from the
 	// `fetchTableDetail` query, which fans out the six catalog reads from the browser and answers them as
 	// one aggregate; every write is a command carrying the signed-in user's bearer. A dataset the
 	// catalog does not register renders the honest not-in-catalog state instead of a broken page.
@@ -12,19 +12,10 @@
 	// part-splits, the tab bar and the page states. The workflow sections mount under `{#key table}`
 	// (the TableHistory precedent), so a navigation REMOUNTS them: every editor, draft and armed
 	// confirm belongs to one table and resets by construction, with no hand-written reset.
-	import { GrantsPanel, type GrantsClient } from '#lib/access/grants-panel/index.ts';
+	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Database, RefreshCw, ShieldAlert } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import AccessGraph from './AccessGraph.svelte';
-	import {
-		checkAccess,
-		fetchAccess,
-		fetchMyPermissions,
-		grantAccess,
-		revokeAccess,
-	} from './remote/access-objects.api';
 	import type { Policy } from '#lib/policies.ts';
 	import { partErrored, type TableStats, type TableDetail } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
@@ -76,19 +67,6 @@
 		goto(url, { replace: true, reset: false });
 	}
 
-	// The catalog calls the grants panel makes, bound to this page's reads and writes: the panel's
-	// positional signature onto the data functions' single argument.
-	const grantsClient: GrantsClient = {
-		fetchAccess: (kind, id) => fetchAccess({ kind, id }),
-		checkAccess: (kind, id, user, relation) => checkAccess({ kind, id, user, relation }),
-		grantAccess: (kind, id, user, relation) => grantAccess({ kind, id, user, relation }),
-		revokeAccess: (kind, id, user, relation) => revokeAccess({ kind, id, user, relation }),
-		// #143: the panel renders a refused Grant/Revoke DISABLED WITH ITS REASON rather than letting
-		// the user discover the denial from a 403. It needs the caller's own verdicts to do that, and
-		// the console owns the transport — so the seam gains a fifth member like the four above.
-		fetchMyPermissions: (kind, id) => fetchMyPermissions({ kind, id }),
-	};
-
 	// The detail aggregate, held through the read layer: one instance per table, so a navigation reads
 	// the new table's instance (no latest-wins guard to hand-write) and a write's `load()` re-reads it.
 	const detailRead = $derived(fetchTableDetail({ table }));
@@ -118,11 +96,6 @@
 		if (detailVisit.current?.ok) readThisVisit = detailVisit;
 		return readThisVisit === detailVisit;
 	});
-
-	// #81 the SvelteFlow authorization graph is lazy-mounted (heavy) behind this toggle, open only for
-	// the table it was opened on, so a navigation closes it by derivation.
-	let graphFor = $state<string | null>(null);
-	const showGraph = $derived(graphFor === table);
 
 	const unauthorized = $derived(detail === null && lastStatus === 401);
 	const notInCatalog = $derived(detail === null && lastStatus === 404);
@@ -282,17 +255,9 @@
 		{:else if tab === 'access'}
 			<section>
 				<h2>Access</h2>
-				<GrantsPanel dataset={table} client={grantsClient} />
-				<!-- #81 the relationship graph is heavy (SvelteFlow) — lazy-mount behind a toggle. -->
-				<Button
-					variant="ghost"
-					size="sm"
-					class="mt-2.5 mb-2"
-					onclick={() => (graphFor = showGraph ? null : table)}
-				>
-					{showGraph ? 'Hide' : 'Show'} authorization graph
-				</Button>
-				{#if showGraph}<AccessGraph dataset={table} />{/if}
+				{#key table}
+					<GrantsPanel kind="table" id={table} />
+				{/key}
 			</section>
 		{/if}
 		<!-- The overview is HIDDEN on the other tabs, not unmounted — the original kept every section's

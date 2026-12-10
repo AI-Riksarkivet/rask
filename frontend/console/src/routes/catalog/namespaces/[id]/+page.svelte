@@ -1,36 +1,26 @@
 <script lang="ts">
 	// `/namespaces/<id>` — the namespace detail page (sweep group 3): the catalog's namespace-scoped
-	// governance surfaces (access list/check/grant/revoke + maintenance policy set/describe/delete).
+	// governance surfaces (its Access tab + maintenance policy set/describe/delete).
 	// Header (id + table count from the registry the /namespaces page already derives from), the
-	// kind-generalized GrantsPanel, and the maintenance-policy section (`NamespacePolicy`). Same
+	// Access tab (`GrantsPanel`), and the maintenance-policy section (`NamespacePolicy`). Same
 	// stack-mode states as the registry — governed without a session ⇒ sign-in, unreachable ⇒ retrying.
 	//
 	// Every read is held through the read layer, one instance per namespace, so a navigation reads the
 	// new namespace's instances with no latest-wins guard to hand-write; what the reader opened or typed
-	// (the tab, the graph card, the policy editor) is keyed by the namespace, so none of it survives
+	// (the tab, the policy editor) is keyed by the namespace, so none of it survives
 	// into the next one.
-	import { GrantsPanel, type GrantsClient } from '#lib/access/grants-panel/index.ts';
+	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { Boxes, RefreshCw, ShieldAlert } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import DetailTabs from '#lib/data/DetailTabs.svelte';
-	import NamespaceGraphCard from '#lib/data/NamespaceGraphCard.svelte';
 	import NamespacePolicy from '#lib/data/NamespacePolicy.svelte';
 	import ObjectLabels from '#lib/data/ObjectLabels.svelte';
 	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
-	import {
-		checkAccess,
-		fetchAccess,
-		fetchAccessGraph,
-		fetchManagedAccess,
-		fetchMyPermissions,
-		grantAccess,
-		revokeAccess,
-	} from '#lib/data/remote/access-objects.api.ts';
+	import { fetchManagedAccess, fetchMyPermissions } from '#lib/data/remote/access-objects.api.ts';
 	import {
 		describeNamespace,
 		fetchNamespacePolicy,
@@ -49,19 +39,6 @@
 	// namespace's labels. The choice holds for the namespace it was made on.
 	let tabChoice = $state<{ for: string; value: string } | null>(null);
 	const tab = $derived(tabChoice?.for === ns ? tabChoice.value : 'overview');
-
-	// The catalog calls the grants panel makes, bound to this page's reads and writes: the panel's
-	// positional signature onto the data functions' single argument.
-	const grantsClient: GrantsClient = {
-		fetchAccess: (kind, id) => fetchAccess({ kind, id }),
-		checkAccess: (kind, id, user, relation) => checkAccess({ kind, id, user, relation }),
-		grantAccess: (kind, id, user, relation) => grantAccess({ kind, id, user, relation }),
-		revokeAccess: (kind, id, user, relation) => revokeAccess({ kind, id, user, relation }),
-		// #143: the panel renders a refused Grant/Revoke DISABLED WITH ITS REASON rather than letting
-		// the user discover the denial from a 403. It needs the caller's own verdicts to do that, and
-		// the console owns the transport — so the seam gains a fifth member like the four above.
-		fetchMyPermissions: (kind, id) => fetchMyPermissions({ kind, id }),
-	};
 
 	// The registry, the describe and the child listing go out together on each namespace the page shows.
 	// A read held in a derivation goes out when the markup first reads it, and each of these is read only
@@ -171,11 +148,6 @@
 	// The one case worth naming separately: the caller owns this namespace, and granting is still
 	// denied. That is managed access doing its job.
 	const grantsCentralized = $derived(managed === true && perms?.can_delete === true);
-
-	// #81 the graph card, open only for the namespace it was opened on; each opening reads the graph.
-	let graphFor = $state<string | null>(null);
-	const showGraph = $derived(graphFor === ns);
-	const graphRead = $derived(showGraph ? fetchAccessGraph({ kind: 'namespace', id: ns }) : null);
 </script>
 
 <svelte:head><title>{catalogPath(ns)} · namespaces · rask</title></svelte:head>
@@ -303,17 +275,9 @@
 						Clearing it is theirs too — a policy you can switch off from inside is not a policy.
 					</p>
 				{/if}
-				<GrantsPanel dataset={ns} kind="namespace" client={grantsClient} />
-				<!-- #81 one hop of the authorization graph, read each time it is opened. -->
-				<Button
-					variant="ghost"
-					size="sm"
-					class="mt-2.5 mb-2"
-					onclick={() => (graphFor = showGraph ? null : ns)}
-				>
-					{showGraph ? 'Hide' : 'Show'} authorization graph
-				</Button>
-				{#if graphRead}<NamespaceGraphCard {ns} read={graphRead} />{/if}
+				{#key ns}
+					<GrantsPanel kind="namespace" id={ns} />
+				{/key}
 			</section>
 		{/if}
 	{/if}
