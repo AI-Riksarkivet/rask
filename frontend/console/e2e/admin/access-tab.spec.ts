@@ -2,8 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
-// An object's Access, open as the tab renders: every grant at the level it is held (the object's own
-// listing and each container's), a level the catalog refuses as one line naming it, and why a person or
+// An object's Access, open as the tab renders: every grant at the level it is held (each level's direct
+// tuples, from its own `access/graph`), a level the catalog refuses as one line naming it, who can do
+// each action with inheritance (the object's own `access/list` alone), and why a person or
 // role the reader picks from the project may act, with the graph read one hop at a time. The doors are
 // seeded on the mock catalog with the shapes the catalog answers (`access.py`, `members.py`,
 // `roles.py`) and asserted through its per-bearer ledger.
@@ -80,29 +81,42 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await seed(page, {
 		...DETAIL_ROUTES,
 		'GET /management/v1/warehouses/acme-wh': WAREHOUSE,
+		// The effective holders: Dana reads the table through the namespace above it.
 		[`POST /management/v1/table/${TABLE}/access/list`]: {
 			object: TABLE_OBJ,
 			name: TABLE_ID,
 			grants: [
-				{ relation: 'can_read_data', users: ['user:dex~alice'] },
+				{ relation: 'can_read_data', users: ['user:dex~alice', 'user:dex~dana'] },
 				{ relation: 'can_write_data', users: [] },
 			],
 		},
-		[`POST /management/v1/namespace/${SUB}/access/list`]: {
-			object: SUB_OBJ,
-			grants: [{ relation: 'can_get_metadata', users: ['user:dex~dana'] }],
-		},
-		[`POST /management/v1/namespace/${GOLD}/access/list`]: {
+		[`POST /management/v1/namespace/${GOLD}/access/graph`]: {
 			status: 403,
 			body: { detail: 'forbidden' },
+		},
+		'POST /management/v1/warehouse/acme-wh/access/graph': {
+			object: 'warehouse:acme-wh',
+			nodes: [
+				{ id: 'warehouse:acme-wh', type: 'warehouse', label: 'acme-wh' },
+				{ id: 'user:dex~wendy', type: 'user', label: 'dex~wendy' },
+				{ id: 'project:acme', type: 'project', label: 'acme' },
+			],
+			edges: [
+				{ source: 'user:dex~wendy', target: 'warehouse:acme-wh', relation: 'manage_grants' },
+				{ source: 'warehouse:acme-wh', target: 'project:acme', relation: 'project' },
+			],
+		},
+		'POST /management/v1/projects/acme/access/graph': {
+			object: 'project:acme',
+			nodes: [
+				{ id: 'project:acme', type: 'project', label: 'acme' },
+				{ id: ROLE_SUBJECT, type: 'role', label: `${ROLE}#assignee` },
+			],
+			edges: [{ source: ROLE_SUBJECT, target: 'project:acme', relation: 'admin' }],
 		},
 		'POST /management/v1/warehouse/acme-wh/access/list': {
 			object: 'warehouse:acme-wh',
 			grants: [{ relation: 'can_read_assignments', users: ['user:dex~wendy'] }],
-		},
-		'POST /management/v1/projects/acme/access/list': {
-			object: 'project:acme',
-			grants: [{ relation: 'can_read_assignments', users: [ROLE_SUBJECT] }],
 		},
 		'GET /management/v1/projects/acme/members': {
 			members: [
@@ -127,10 +141,12 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			name: TABLE_ID,
 			nodes: [
 				{ id: TABLE_OBJ, type: 'table', label: TABLE_OBJ.slice(6) },
+				{ id: 'user:dex~alice', type: 'user', label: 'dex~alice' },
 				{ id: ROLE_SUBJECT, type: 'role', label: `${ROLE}#assignee` },
 				{ id: SUB_OBJ, type: 'namespace', label: SUB_OBJ.slice(10) },
 			],
 			edges: [
+				{ source: 'user:dex~alice', target: TABLE_OBJ, relation: 'owner' },
 				{ source: ROLE_SUBJECT, target: TABLE_OBJ, relation: 'reader' },
 				{ source: TABLE_OBJ, target: SUB_OBJ, relation: 'parent' },
 			],
@@ -140,45 +156,60 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			name: 'acme-wh$gold$sub',
 			nodes: [
 				{ id: SUB_OBJ, type: 'namespace', label: SUB_OBJ.slice(10) },
+				{ id: 'user:dex~dana', type: 'user', label: 'dex~dana' },
 				{ id: GOLD_OBJ, type: 'namespace', label: GOLD_OBJ.slice(10) },
 			],
-			edges: [{ source: SUB_OBJ, target: GOLD_OBJ, relation: 'parent' }],
+			edges: [
+				{ source: 'user:dex~dana', target: SUB_OBJ, relation: 'reader' },
+				{ source: SUB_OBJ, target: GOLD_OBJ, relation: 'parent' },
+			],
 		},
 	});
 });
 
-test('the Access tab lists every grant at the level it is held, and a refused level in words', async ({
+test('the Access tab lists each grant once, at the level it is held, and a refused level in words', async ({
 	page,
 }) => {
 	await page.goto(`/catalog/tables/${TABLE}?tab=access`);
-	const grants = page.getByTestId('access-grants');
 	// Open as the tab renders: nothing to click before the grants show.
-	const row = (relation: string) => grants.getByRole('row').filter({ hasText: relation });
-	await expect(row('can_read_data')).toContainText('user:dex~alice');
-	await expect(row('can_read_data')).toContainText('this table');
-	await expect(row('can_get_metadata')).toContainText('user:dex~dana');
-	await expect(row('can_get_metadata').getByRole('link')).toHaveText(
+	const held = page.getByTestId('grants-held');
+	const heldBy = (who: string) => held.getByRole('row').filter({ hasText: who });
+	await expect(heldBy('user:dex~alice')).toContainText('owner');
+	await expect(heldBy('user:dex~alice')).toContainText('this table');
+	await expect(heldBy('role stewards').filter({ hasText: 'this table' })).toContainText('reader');
+	// Dana's grant is on the namespace: one row, held there, never attributed to the table.
+	await expect(heldBy('user:dex~dana')).toHaveCount(1);
+	await expect(heldBy('user:dex~dana')).toContainText('reader');
+	await expect(heldBy('user:dex~dana')).not.toContainText('this table');
+	await expect(heldBy('user:dex~dana').getByRole('link')).toHaveText(
 		'namespace acme-wh › gold › sub',
 	);
-	await expect(row('can_get_metadata').getByRole('link')).toHaveAttribute(
+	await expect(heldBy('user:dex~dana').getByRole('link')).toHaveAttribute(
 		'href',
 		`/catalog/namespaces/${SUB}`,
 	);
-	await expect(row('can_read_assignments').first()).toContainText('user:dex~wendy');
-	await expect(grants.getByRole('link', { name: 'warehouse acme-wh' })).toHaveAttribute(
+	await expect(heldBy('user:dex~wendy')).toContainText('manage_grants');
+	await expect(held.getByRole('link', { name: 'warehouse acme-wh' })).toHaveAttribute(
 		'href',
 		'/catalog/warehouses/acme-wh',
 	);
 	// The project's level, read from the project the warehouse's record names.
-	await expect(grants.getByRole('link', { name: 'project acme' })).toHaveAttribute(
+	await expect(heldBy('role stewards').getByRole('link', { name: 'project acme' })).toHaveAttribute(
 		'href',
 		'/projects/acme',
 	);
-	// The relation nobody holds is not a row.
-	await expect(row('can_write_data')).toHaveCount(0);
-	await expect(grants).toContainText(
-		'Grants held on namespace acme-wh › gold: not visible to you.',
+	// The container edges are no grant.
+	await expect(held.getByRole('row').filter({ hasText: 'parent' })).toHaveCount(0);
+	await expect(held).toContainText('Grants held on namespace acme-wh › gold: not visible to you.');
+
+	// Who can act, inheritance included, from the table's own listing alone.
+	const effective = page.getByTestId('grants-effective');
+	await expect(effective).toContainText('including access inherited');
+	await expect(effective.getByRole('row').filter({ hasText: 'can_read_data' })).toContainText(
+		'user:dex~dana',
 	);
+	await expect(effective.getByRole('row').filter({ hasText: 'can_write_data' })).toHaveCount(0);
+	expect(await calls(page, `/management/v1/namespace/${SUB}/access/list`)).toHaveLength(0);
 });
 
 test('why: a role picked from the project is checked, and the graph opens one hop at a time', async ({
@@ -208,14 +239,15 @@ test('why: a role picked from the project is checked, and the graph opens one ho
 	const graph = grants.getByTestId('access-graph');
 	await expect(graph).toContainText('role stewards');
 	await expect(graph).toContainText('acme-wh › gold › sub › t');
-	// The container is named by its path before its own grants are read.
+	// The container is named by its path, and its own grants are not drawn until asked for.
 	await expect(graph).toContainText('acme-wh › gold › sub');
-	expect(await calls(page, `/management/v1/namespace/${SUB}/access/graph`)).toHaveLength(0);
+	await expect(graph).not.toContainText('dex~dana');
 
 	await graph
 		.getByRole('button', { name: 'Show the grants on namespace acme-wh › gold › sub' })
 		.click();
-	await expect(graph).toContainText('acme-wh › gold');
+	await expect(graph).toContainText('dex~dana');
+	// The hop draws the read the grants table already made: one request for the namespace's tuples.
 	expect(await calls(page, `/management/v1/namespace/${SUB}/access/graph`)).toHaveLength(1);
 
 	await graph.getByRole('button', { name: 'Show who holds role stewards' }).click();
@@ -238,9 +270,13 @@ test('a warehouse checks at its own door, and a refused people read leaves paste
 			object: 'warehouse:acme-wh',
 			nodes: [
 				{ id: 'warehouse:acme-wh', type: 'warehouse', label: 'acme-wh' },
+				{ id: 'user:dex~wendy', type: 'user', label: 'dex~wendy' },
 				{ id: 'project:acme', type: 'project', label: 'acme' },
 			],
-			edges: [{ source: 'warehouse:acme-wh', target: 'project:acme', relation: 'project' }],
+			edges: [
+				{ source: 'user:dex~wendy', target: 'warehouse:acme-wh', relation: 'manage_grants' },
+				{ source: 'warehouse:acme-wh', target: 'project:acme', relation: 'project' },
+			],
 		},
 	});
 	await page.goto('/catalog/warehouses/acme-wh');

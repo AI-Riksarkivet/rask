@@ -193,7 +193,7 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 	});
 	await page.goto('/catalog/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByText('Grants held on this namespace: not visible to you.')).toBeVisible();
+	await expect(page.getByText('Who can act on this namespace: not visible to you.')).toBeVisible();
 	await expect(page.locator('table.acl')).toHaveCount(0);
 });
 

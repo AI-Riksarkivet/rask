@@ -1,15 +1,17 @@
 <script lang="ts">
-	// An object's Access, read as it renders: every grant that reaches it, each at the level it is held
-	// (the object's own `access/list` and each container's: its namespaces, its warehouse, its project),
-	// then why a picked person or role may or may not act here, then grant and revoke. A level whose
-	// listing the catalog refuses, or that fails, is one line naming that level and why, never an empty
-	// list. Each listing is gated by the catalog on that level's own bar, so a reader sees exactly the
-	// levels they may review.
+	// An object's Access, read as it renders. First the grants HELD at each level: the direct tuples on
+	// the object and on each container (its namespaces, its warehouse, its project), read from each
+	// level's `access/graph`, which answers the object's own tuples and no inherited holder. Then who can
+	// do each action here, inheritance included, from the object's own `access/list` (OpenFGA's ListUsers
+	// over every `can_*`): the effective view, which names the same people at every level it is read on,
+	// so it is read on the object alone. Then why a picked person or role may act, and grant and revoke.
+	// A level whose read the catalog refuses, or that fails, is one line naming that level and why.
 	import { resolve } from '$app/paths';
 	import { Subject } from '../identity/index.ts';
 	import { GrantForm } from '../grant-form/index.ts';
 	import {
 		fetchAccess,
+		fetchAccessGraph,
 		fetchMyPermissions,
 		grantAccess,
 		revokeAccess,
@@ -17,6 +19,7 @@
 	import { fetchWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import type { GrantKind } from '#lib/data/namespace.ts';
 	import { levelName, levelsOf, refusalReason, type Level } from '../levels.ts';
+	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import WhyAccess from './why-access.svelte';
 
 	let { kind, id }: { kind: GrantKind; id: string } = $props();
@@ -33,37 +36,46 @@
 		kind === 'project' || project === null ? chain : [...chain, { kind: 'project', id: project }],
 	);
 
-	const listings = $derived(levels.map((level) => ({ level, read: fetchAccess(level) })));
+	// Each level's direct tuples; the why-graph reads the same instances, so nothing is read twice.
+	const graphs = $derived(levels.map((level) => ({ level, read: fetchAccessGraph(level) })));
+	// Who can do each action here, inheritance included: the object's own listing only.
+	const effectiveRead = $derived(fetchAccess({ kind, id }));
+	const effective = $derived(effectiveRead.current);
+	const rolesRead = $derived(project === null ? null : fetchProjectRoles(project));
+	const roleNames = $derived.by(() => {
+		const answer = rolesRead?.current;
+		return new Map(answer?.ok ? answer.data.map((r) => [r.id, r.name]) : []);
+	});
 	// The caller's own verdicts gate Grant and Revoke; an unanswered read leaves them live.
 	const permsRead = $derived(fetchMyPermissions({ kind, id }));
 	const permissions = $derived(permsRead.current?.ok ? permsRead.current.data.permissions : null);
 
-	type Row = { level: Level; own: boolean; relation: string; users: string[] };
+	/** The container edges a graph answers beside its grants: the object's own `parent` or `project`. */
+	const CONTAINER: readonly string[] = ['parent', 'project'];
+
+	type Row = { level: Level; own: boolean; subject: string; rung: string };
 	const rows = $derived(
-		listings.flatMap(({ level, read }, i): Row[] => {
+		graphs.flatMap(({ level, read }, i): Row[] => {
 			const answer = read.current;
 			if (!answer?.ok) return [];
-			return answer.data.grants
-				.filter((g) => g.users.length > 0)
-				.map((g) => ({ level, own: i === 0, relation: g.relation, users: g.users }));
+			const g = answer.data;
+			return g.edges
+				.filter(
+					(e) => e.target === g.object && e.source !== g.object && !CONTAINER.includes(e.relation),
+				)
+				.map((e) => ({ level, own: i === 0, subject: e.source, rung: e.relation }));
 		}),
 	);
 	/** One line per level that did not answer its grants, naming the level and why. */
 	const notes = $derived.by(() => {
 		const lines: { key: string; text: string }[] = [];
-		listings.forEach(({ level, read }, i) => {
+		graphs.forEach(({ level, read }, i) => {
 			const answer = read.current;
 			const where = i === 0 ? `this ${kind}` : `${level.kind} ${levelName(level)}`;
-			if (answer === undefined) return;
-			if (!answer.ok) {
+			if (answer !== undefined && !answer.ok) {
 				lines.push({
 					key: `${level.kind}:${level.id}`,
 					text: `Grants held on ${where}: ${refusalReason(answer.status, answer.detail)}.`,
-				});
-			} else if (answer.data.truncated) {
-				lines.push({
-					key: `${level.kind}:${level.id}`,
-					text: `Grants held on ${where}: the catalog cut the list at its ceiling, so more hold some of these actions than are shown.`,
 				});
 			}
 		});
@@ -76,13 +88,21 @@
 		return lines;
 	});
 	const loading = $derived(
-		listings.some(({ read }) => read.current === undefined) ||
+		graphs.some(({ read }) => read.current === undefined) ||
 			(warehouseRead !== null && warehouseAnswer === undefined),
 	);
 
-	const own = $derived(listings[0]?.read.current);
+	const held = $derived(
+		effective?.ok ? effective.data.grants.filter((g) => g.users.length > 0) : [],
+	);
 	// Every can_* action the model defines on this object, held or not: what may be checked.
-	const relations = $derived(own?.ok ? own.data.grants.map((g) => g.relation) : []);
+	const relations = $derived(effective?.ok ? effective.data.grants.map((g) => g.relation) : []);
+
+	/** A role subject by its name, as the project's roles read answers it. */
+	const subjectName = (subject: string): string | null => {
+		const role = roleIdOf(subject);
+		return role === null ? null : `role ${roleNames.get(role) ?? role}`;
+	};
 
 	let subject = $state('');
 </script>
@@ -101,54 +121,94 @@
 	{/if}
 {/snippet}
 
+{#snippet who(user: string)}
+	<!-- The full subject with a copy control: no directory resolves an id to a name, and the raw value
+	     is what a grant or a support ticket needs. A role is named too, beside its id. -->
+	{#if user === '*'}
+		<span class="who mono wild">everyone (*)</span>
+	{:else}
+		{@const name = subjectName(user)}
+		{#if name}<span class="role">{name}</span>{/if}
+		<Subject value={user} class="bg-muted border-border mr-1 mb-[3px] rounded-sm border px-1.5" />
+	{/if}
+{/snippet}
+
 <div class="flex flex-col gap-3" data-testid="access-grants">
-	{#if rows.length > 0}
-		<table class="acl">
-			<thead><tr><th>action</th><th>who</th><th>held on</th></tr></thead>
-			<tbody>
-				{#each rows as row (`${row.level.kind}:${row.level.id}:${row.relation}`)}
-					<tr>
-						<td class="mono rel">{row.relation}</td>
-						<!-- One chip per holder, the full subject with a copy control: no directory resolves
-						     an id to a name, and the raw value is what a grant or a support ticket needs. -->
-						<td class="whos">
-							{#each row.users as user (user)}
-								{#if user === '*'}
-									<span class="who mono wild">everyone (*)</span>
+	<section class="sub first" data-testid="grants-held">
+		<h3>Grants held</h3>
+		<p class="mut">Each grant on this {kind} and on what contains it, at the level it is made.</p>
+		{#if rows.length > 0}
+			<table class="acl">
+				<thead><tr><th>who</th><th>rung</th><th>held on</th></tr></thead>
+				<tbody>
+					{#each rows as row (`${row.level.kind}:${row.level.id}:${row.subject}:${row.rung}`)}
+						<tr>
+							<td class="whos">{@render who(row.subject)}</td>
+							<td class="mono rel">{row.rung}</td>
+							<td class="held">
+								{#if row.own}
+									this {kind}
 								{:else}
-									<Subject
-										value={user}
-										class="bg-muted border-border mr-1 mb-[3px] rounded-sm border px-1.5"
-									/>
+									{@render levelLink(row.level)}
 								{/if}
-							{/each}
-						</td>
-						<td class="held">
-							{#if row.own}
-								this {kind}
-							{:else}
-								{@render levelLink(row.level)}
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	{:else if !loading}
-		<p class="mut">No one you can see holds an action on this {kind} at any level shown.</p>
-	{/if}
-	{#each notes as note (note.key)}
-		<p class="mut">{note.text}</p>
-	{/each}
-	{#if loading}
-		<p class="mut">Reading who holds access…</p>
-	{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		{:else if !loading}
+			<p class="mut">No grant you can see is held on this {kind} or on what contains it.</p>
+		{/if}
+		{#each notes as note (note.key)}
+			<p class="mut">{note.text}</p>
+		{/each}
+		{#if loading}
+			<p class="mut">Reading the grants held…</p>
+		{/if}
+	</section>
+
+	<section class="sub" data-testid="grants-effective">
+		<h3>Who can do each action</h3>
+		<p class="mut">
+			On this {kind}, including access inherited from what contains it and through roles.
+		</p>
+		{#if effective === undefined}
+			<p class="mut">Reading who can act here…</p>
+		{:else if !effective.ok}
+			<p class="mut">
+				Who can act on this {kind}: {refusalReason(effective.status, effective.detail)}.
+			</p>
+		{:else}
+			{#if held.length > 0}
+				<table class="acl">
+					<thead><tr><th>action</th><th>who</th></tr></thead>
+					<tbody>
+						{#each held as grant (grant.relation)}
+							<tr>
+								<td class="mono rel">{grant.relation}</td>
+								<td class="whos">
+									{#each grant.users as user (user)}{@render who(user)}{/each}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{:else}
+				<p class="mut">No one you can see can act on this {kind}.</p>
+			{/if}
+			{#if effective.data.truncated}
+				<p class="mut">
+					The catalog cut these lists at its ceiling, so more can act than are shown.
+				</p>
+			{/if}
+		{/if}
+	</section>
 
 	<section class="sub">
 		<h3>Why</h3>
-		{#if own?.ok}
+		{#if effective?.ok}
 			<WhyAccess {levels} {project} {relations} />
-		{:else if own !== undefined}
+		{:else if effective !== undefined}
 			<p class="mut">
 				Asking why someone holds an action here needs the same grant as seeing who holds it here.
 			</p>
@@ -162,7 +222,7 @@
 			{project}
 			bind:subject
 			{permissions}
-			knownSubjects={rows.flatMap((r) => r.users)}
+			knownSubjects={rows.map((r) => r.subject)}
 			grant={(user, relation) => grantAccess({ kind, id, user, relation })}
 			revoke={(user, relation) => revokeAccess({ kind, id, user, relation })}
 		/>
@@ -174,6 +234,14 @@
 		color: var(--muted-foreground);
 		font-size: 12px;
 		margin: 0;
+	}
+	.sub.first {
+		border-top: none;
+		padding-top: 0;
+	}
+	.role {
+		font-size: 12px;
+		margin-right: 4px;
 	}
 	.sub {
 		border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);

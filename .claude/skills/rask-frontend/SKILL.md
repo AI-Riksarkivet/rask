@@ -98,14 +98,19 @@ branches, the deleted ones the catalog still keeps, each with its deadline and a
 `restoreTableBranch`, ADR 0229), Lineage, Connect and
 Access; a namespace has Overview, Connect and Access; a project's page and a warehouse's page each carry an Access
 section. All four render `#lib/access/grants-panel` (`GrantsPanel kind id`, ADR 0236), open as it renders with nothing to
-click: **every grant at the level it is held**, one table of action, who and "held on", read from the object's own
-`access/list` and each container's (its namespaces, the id's prefixes by `$` segment; its warehouse, the first segment;
-its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page (`#lib/access/levels.ts`). A
-level whose listing is refused or fails is one line naming it and why ("not visible to you" for a 403 or a 404, else
-the status), never folded into empty. Under it, **Why**: a principal and an action the reader picks, answered by the
+click. **Grants held**: each grant at the level it is held, one table of who, rung and "held on", from the DIRECT
+tuples each level's `access/graph` answers (the edges into that level's object; its `parent`/`project` container edge is
+no grant), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
+segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page
+(`#lib/access/levels.ts`), a role named from the project's roles read. Never build this from `access/list`: that door is
+OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
+above it and "this table" would name people who hold nothing on the table. A level whose read is refused or fails is
+one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. **Who
+can do each action** is that effective view, labelled as including inherited access, read from the object's own
+`access/list` alone. Under them, **Why**: a principal and an action the reader picks, answered by the
 object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
 over `access/graph`), read one hop at a time: each container's grants and each role's assignees
-(`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask; the check clears the listing's bar, so a
+(`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask, drawing the same graph reads the grants table made; the check clears the listing's bar, so a
 refused listing says so instead. The principal is picked, never typed as a tuple (`#lib/access/principal-picker`): the
 project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), plus "Paste an id…" for anyone
 else; a refused members or roles read leaves paste with one line saying why. The grant form (`#lib/access/grant-form`)
