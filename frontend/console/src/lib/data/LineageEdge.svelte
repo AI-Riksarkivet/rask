@@ -1,7 +1,8 @@
 <script lang="ts">
 	// One step of a table's lineage: the link from the table read to the table written, labelled with
 	// the newest commit that declared it (its job or operation, the version it wrote, its run and its
-	// time; its author on hover). A broken edge stands for a path through at least one table the reader
+	// time; its author on hover), which opens that commit's run on the Versions tab of the table it
+	// wrote. A broken edge stands for a path through at least one table the reader
 	// may not see, and says only that.
 	import { BaseEdge, EdgeLabel, getBezierPath, type EdgeProps } from '@xyflow/svelte';
 	import { formatZoned } from '@riksarkivet/ui/utils';
@@ -32,9 +33,15 @@
 	style={broken ? 'stroke-dasharray: 6 5;' : undefined}
 />
 <EdgeLabel x={geometry[1]} y={geometry[2]} class="nopan">
-	<div
+	<svelte:element
+		this={data?.runHref ? 'a' : 'div'}
+		href={data?.runHref ?? undefined}
 		data-slot="lineage-step"
-		class="bg-card text-muted-foreground max-w-[150px] rounded border px-1.5 py-0.5 text-[10px] leading-tight"
+		class={[
+			'bg-card text-muted-foreground block max-w-[150px] rounded border px-1.5 py-0.5 text-[10px] leading-tight no-underline',
+			data?.runHref &&
+				'hover:border-primary hover:bg-primary/5 focus-visible:ring-ring transition-colors focus-visible:ring-2 focus-visible:outline-none',
+		]}
 		title={data?.author ? `by ${data.author}` : undefined}
 	>
 		{#if broken}
@@ -50,5 +57,5 @@
 			{#if data.run}<div class="truncate font-mono" title={data.run}>run {data.run}</div>{/if}
 			{#if data.at}<div class="tabular-nums">{formatZoned(data.at)}</div>{/if}
 		{/if}
-	</div>
+	</svelte:element>
 </EdgeLabel>

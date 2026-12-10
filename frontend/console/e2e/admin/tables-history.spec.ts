@@ -308,3 +308,99 @@ test('the history tab is deep-linkable (#113)', async ({ page }) => {
 	);
 	await expect(page.locator('section.hist')).toBeVisible({ timeout: 20_000 });
 });
+
+/** The run behind v4, as the catalog's `provenance` door answers it: an input the reader sees at the
+ *  version it read, one on a branch that no longer stands, and one left out (`complete: false`). */
+const RUN_V4 = {
+	table: 'db1$t',
+	uuid: 'u-t',
+	version: 4,
+	operation: 'Update',
+	author: 'user:alice@example.org',
+	job: 'clean-orders',
+	job_namespace: 'pipelines',
+	run_id: '0198c3a1-run',
+	committed_at: '2026-12-01T10:00:00Z',
+	inputs: [
+		{ uuid: 'u-src', name: 'db1$src', standing: true, version: 7 },
+		{ uuid: 'u-old', name: 'db1$old', standing: false, version: 2, branch: 'exp' },
+	],
+	complete: false,
+};
+
+test('a version’s run names its author, job, run and the inputs it read; a version with no recorded run says so', async ({
+	page,
+}) => {
+	await seed(page, { [`GET /management/v1/table/${TABLE}/provenance?version=4`]: RUN_V4 });
+	await openLog(page);
+	// The log's run column reads each row on screen: v4's job, a dash where the catalog recorded none.
+	await expect(rowFor(page, 4).getByTestId('run-job')).toHaveText('clean-orders');
+	await expect(rowFor(page, 5).getByTestId('run-job')).toHaveText('—');
+
+	await page.getByRole('button', { name: 'details for v4', exact: true }).click();
+	await expect(page).toHaveURL(/[?&]version=4/);
+	const run = page.getByTestId('commit-panel').getByTestId('version-run');
+	await expect(run).toContainText('user:alice@example.org');
+	await expect(run).toContainText('pipelines / clean-orders');
+	await expect(run).toContainText('0198c3a1-run');
+	const source = run.getByRole('link', { name: 'db1 › src' });
+	await expect(source).toHaveAttribute('href', '/catalog/tables/db1%24src?tab=versions&version=7');
+	await expect(run).toContainText('v7');
+	// A table that no longer stands is named, not linked; its branch is said.
+	await expect(run.getByRole('link', { name: 'db1 › old' })).toHaveCount(0);
+	await expect(run).toContainText('db1 › old');
+	await expect(run).toContainText('v2 @ exp');
+	await expect(run.getByTestId('run-incomplete')).toContainText('tables you cannot see');
+
+	await page.getByRole('button', { name: 'details for v5', exact: true }).click();
+	await expect(page.getByTestId('commit-panel').getByTestId('version-run')).toContainText(
+		'The catalog recorded no run for this version',
+	);
+});
+
+test('a lineage edge opens the run that declared it on the Versions tab', async ({ page }) => {
+	await seed(page, {
+		[`GET /management/v1/table/${TABLE}/provenance?version=4`]: RUN_V4,
+		[`GET /management/v1/table/${TABLE}/upstream`]: {
+			table: 'db1$t',
+			uuid: 'u-t',
+			direction: 'upstream',
+			depth: 20,
+			tables: [{ uuid: 'u-src', name: 'db1$src', standing: true, depth: 1, via_hidden: false }],
+			links: [
+				{
+					output: 'u-t',
+					input: 'u-src',
+					commit: { version: 4, committed_at: '2026-12-01T10:00:00Z', job: 'clean-orders' },
+				},
+			],
+			complete: true,
+		},
+		[`GET /management/v1/table/${TABLE}/downstream`]: {
+			table: 'db1$t',
+			uuid: 'u-t',
+			direction: 'downstream',
+			depth: 20,
+			tables: [{ uuid: 'u-out', name: 'db1$out', standing: true, depth: 1, via_hidden: false }],
+			links: [
+				{
+					output: 'u-out',
+					input: 'u-t',
+					commit: { version: 9, committed_at: '2026-12-02T10:00:00Z', job: 'publish' },
+				},
+			],
+			complete: true,
+		},
+	});
+	await page.goto('/catalog/tables/db1%24t?tab=lineage');
+	const lineage = page.getByTestId('table-lineage');
+	// The step into another table opens that table's commit.
+	await expect(lineage.getByRole('link', { name: /publish · v9/ })).toHaveAttribute(
+		'href',
+		'/catalog/tables/db1%24out?tab=versions&version=9',
+	);
+	await lineage.getByRole('link', { name: /clean-orders · v4/ }).click();
+	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t\?tab=versions&version=4$/);
+	await expect(page.getByTestId('commit-panel')).toContainText('v4');
+	await expect(page.getByTestId('version-run')).toContainText('pipelines / clean-orders');
+});

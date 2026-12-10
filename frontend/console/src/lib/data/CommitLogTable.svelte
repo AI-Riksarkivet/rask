@@ -19,8 +19,10 @@
 		type SortingState,
 	} from '@riksarkivet/ui/data-table';
 	import { fmtEpoch, opTone, type LogRow } from './history';
+	import RunJobCell from './RunJobCell.svelte';
 
 	let {
+		table,
 		rows,
 		empty,
 		loading,
@@ -30,6 +32,8 @@
 		onselect,
 		summary,
 	}: {
+		/** The table whose log this is: the run column reads each row's run from it. */
+		table: string;
 		/** The rows to show, after the log's filters. */
 		rows: LogRow[];
 		/** Whether the table has no version at all (rather than none matching the filters). */
@@ -71,6 +75,12 @@
 			id: 'change',
 			header: 'what changed',
 			cell: ({ row }) => renderSnippet(changeCell, row.original),
+		},
+		{
+			id: 'run',
+			header: 'job',
+			cell: ({ row }) => renderComponent(RunJobCell, { table, version: row.original.version }),
+			meta: { headerClass: 'w-32' },
 		},
 		{
 			id: 'when',

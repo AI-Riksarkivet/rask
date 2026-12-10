@@ -31,6 +31,7 @@ import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import { PolicyDescribeSchema, PolicyResponseSchema, type Policy } from '#lib/policies.ts';
 import { ContractResponseSchema, type ContractResponse } from '../contract';
 import { LINEAGE_MAX_DEPTH, TableLineageSchema, type TableLineage } from '../lineage';
+import { VersionProvenanceSchema, type VersionProvenance } from '../provenance';
 // Transport: the console's catalog door, `#lib/doors`.
 // The catalog TABLE-LIFECYCLE plane, declared with `query`/`command`: one named function per door, each
 // answering the shared `ApiResult` union, so no call site indexes a door by a client-supplied string.
@@ -146,6 +147,25 @@ export const fetchTableLineage = query(
 			await catalogJSON(`/management/v1/table/${enc(table)}/${direction}?depth=${depth}`),
 			TableLineageSchema,
 		),
+);
+
+/** The commit the catalog recorded behind `version` of the table on `branch` (absent for main): its
+ *  author, job, run, time and the tables it declared it read, read at `can_get_metadata` (ADR 0231).
+ *  A version it recorded no commit of answers 404 `TableVersionNotFoundError` (`noRecordedCommit`). */
+export const fetchVersionProvenance = query(
+	v.object({
+		table: v.string(),
+		version: v.pipe(v.number(), v.integer(), v.minValue(0)),
+		branch: v.optional(v.string()),
+	}),
+	async ({ table, version, branch }): Promise<ApiResult<VersionProvenance>> => {
+		const params = new URLSearchParams({ version: String(version) });
+		if (branch !== undefined) params.set('branch', branch);
+		return parsed(
+			await catalogJSON(`/management/v1/table/${enc(table)}/provenance?${params.toString()}`),
+			VersionProvenanceSchema,
+		);
+	},
 );
 
 /** Recover a dropped table from the trash (#75). Owner-gated at the catalog; a 404 means the grace

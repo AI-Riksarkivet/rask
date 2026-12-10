@@ -4,6 +4,8 @@ import { lineageGraph, type TableLineage } from './lineage';
 
 const ROOT = 'u-root';
 const href = (name: string): string => `/catalog/tables/${encodeURIComponent(name)}`;
+const runHref = (name: string, version: number, branch: string | null): string =>
+	`${href(name)}@${version}${branch ? `@${branch}` : ''}`;
 
 function answer(
 	direction: TableLineage['direction'],
@@ -43,7 +45,7 @@ describe('lineageGraph', () => {
 			[{ output: 'u-b', input: ROOT, commit: { ...COMMIT, job: null } }],
 		);
 
-		const { nodes, edges } = lineageGraph(up, down, href);
+		const { nodes, edges } = lineageGraph(up, down, href, runHref);
 
 		const x = (id: string) => nodes.find((n) => n.id === id)?.position.x ?? NaN;
 		expect(x('u-a')).toBeLessThan(x(ROOT));
@@ -51,10 +53,13 @@ describe('lineageGraph', () => {
 		expect(nodes.find((n) => n.id === ROOT)?.data).toMatchObject({ focus: true });
 		expect(nodes.find((n) => n.id === ROOT)?.data.href).toBeUndefined();
 		expect(nodes.find((n) => n.id === 'u-a')?.data.href).toBe('/catalog/tables/acme%24bronze%24a');
-		expect(edges.map((e) => [e.source, e.target, e.data?.step, e.data?.run])).toEqual([
-			['u-a', ROOT, 'clean', 'run-1'],
+		// Each label opens its commit on the table it wrote.
+		expect(
+			edges.map((e) => [e.source, e.target, e.data?.step, e.data?.run, e.data?.runHref]),
+		).toEqual([
+			['u-a', ROOT, 'clean', 'run-1', '/catalog/tables/acme%24silver%24t@4'],
 			// No job named: the step is the commit's operation.
-			[ROOT, 'u-b', 'Append', 'run-1'],
+			[ROOT, 'u-b', 'Append', 'run-1', '/catalog/tables/acme%24gold%24b@4'],
 		]);
 	});
 
@@ -65,7 +70,7 @@ describe('lineageGraph', () => {
 			[],
 		);
 
-		const { nodes, edges } = lineageGraph(up, null, href);
+		const { nodes, edges } = lineageGraph(up, null, href, runHref);
 
 		expect(nodes.map((n) => n.id).sort()).toEqual(['u-far', ROOT].sort());
 		expect(edges).toHaveLength(1);
@@ -86,7 +91,7 @@ describe('lineageGraph', () => {
 			[{ output: 'u-next', input: 'u-near', commit: COMMIT }],
 		);
 
-		const { nodes, edges } = lineageGraph(null, down, href);
+		const { nodes, edges } = lineageGraph(null, down, href, runHref);
 
 		expect(edges.filter((e) => e.data?.broken).map((e) => [e.source, e.target])).toEqual([
 			[ROOT, 'u-near'],
@@ -108,7 +113,7 @@ describe('lineageGraph', () => {
 			],
 		);
 
-		const { edges } = lineageGraph(up, null, href);
+		const { edges } = lineageGraph(up, null, href, runHref);
 
 		expect(edges.filter((e) => e.data?.broken)).toHaveLength(1);
 	});
@@ -120,7 +125,7 @@ describe('lineageGraph', () => {
 			[{ output: ROOT, input: 'u-gone', commit: null }],
 		);
 
-		const { nodes, edges } = lineageGraph(up, null, href);
+		const { nodes, edges } = lineageGraph(up, null, href, runHref);
 
 		expect(nodes.find((n) => n.id === 'u-gone')?.data).toMatchObject({ standing: false });
 		expect(nodes.find((n) => n.id === 'u-gone')?.data.href).toBeUndefined();
@@ -128,6 +133,6 @@ describe('lineageGraph', () => {
 	});
 
 	it('draws nothing when neither door answered', () => {
-		expect(lineageGraph(null, null, href)).toEqual({ nodes: [], edges: [] });
+		expect(lineageGraph(null, null, href, runHref)).toEqual({ nodes: [], edges: [] });
 	});
 });

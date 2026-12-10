@@ -106,12 +106,19 @@ line. A table's Lineage (`#lib/data/TableLineage.svelte`, ADR 0231) draws what t
 `GET /management/v1/table/{id}/upstream` and `/downstream` answer the reader (`fetchTableLineage`, one read per
 direction at the depth picked, 1 to 20) as one `GraphCanvas`: the tables it was written from on the left, those written
 from it on the right, each a link to its own page while it stands, each edge labelled with the newest commit that
-declared it (job or operation, version, run, time). `lineageGraph` (`#lib/data/lineage.ts`) maps the two answers to
+declared it (job or operation, version, run, time), and that label links to the commit on the Versions tab of the table
+it wrote (`?tab=versions&version=<n>`, `&branch=<b>` off main; `versionSearch`, `#lib/data/provenance.ts`). `lineageGraph` (`#lib/data/lineage.ts`) maps the two answers to
 nodes and edges: a `via_hidden` table no visible link leads towards the page's table gets a dashed edge saying it passes
 through a table the reader cannot see, in a band below the rest, and nothing of the hidden table is drawn. `complete:
 false` from either door is said in one line, an empty answer in words, and a door's failure (403, 404, 429, 503) as one
-line beside what the other door answered. Nothing else in the console reads provenance: a version's run
-(`/provenance`) is not shown on the Versions tab. Both Overviews hold the object's labels
+line beside what the other door answered. A version's run is on the Versions tab (`#lib/data/VersionRun.svelte`,
+`fetchVersionProvenance`, `GET /management/v1/table/{id}/provenance?version=<n>`): the selected commit's panel opens with
+its author (`Subject`), job, run id, time and the tables it read, each by its path at the version (and branch) it read
+and linked to that commit while it stands; `complete: false` is one line, and a 404 `TableVersionNotFoundError` says the
+catalog recorded no run for that version. The log's job column (`RunJobCell.svelte`) reads that same door for the rows
+of the page on screen only (25 by default), never for every version read. The selection is the page's address
+(`?version=`, `?branch=`): a commit the log does not list (one on a branch, or older than the newest commits read) gets
+a panel holding its run alone. Both Overviews hold the object's labels
 (`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips and, for whoever the catalog lets label it, an add form offering the
 `available` definitions its own `labels/describe` answers, so an owner who is no member of the project can label. A
 project's page defines its labels (`ProjectLabels.svelte`); the Tables and Namespaces lists carry a labels column and a

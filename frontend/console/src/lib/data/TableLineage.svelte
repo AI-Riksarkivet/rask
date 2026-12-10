@@ -29,6 +29,7 @@
 		type LineageNodeType,
 		type TableLineage,
 	} from './lineage.ts';
+	import { versionSearch } from './provenance.ts';
 	import { fetchTableLineage } from './remote/catalog.api.ts';
 
 	let { table }: { table: string } = $props();
@@ -50,7 +51,12 @@
 
 	const hrefFor = (name: string): string =>
 		`${resolve('/catalog/tables/[table]', { table: encodeURIComponent(name) })}?tab=lineage`;
-	const graph = $derived(lineageGraph(upstream, downstream, hrefFor));
+	// A step's label opens the commit that declared it, on the Versions tab of the table it wrote.
+	const runHrefFor = (name: string, version: number, branch: string | null): string =>
+		resolve(`/catalog/tables/[table]?${versionSearch(version, branch)}`, {
+			table: encodeURIComponent(name),
+		});
+	const graph = $derived(lineageGraph(upstream, downstream, hrefFor, runHrefFor));
 
 	// Writable deriveds: Svelte Flow writes its measurements back through the binding, and the next
 	// answer replaces them.
@@ -141,8 +147,8 @@
 		</div>
 		<p class="text-muted-foreground mt-1.5 text-xs">
 			Data flows left to right: the tables this one was written from on the left, those written from
-			it on the right. Each step names the newest commit that declared it. A dashed edge passes
-			through a table you cannot see.
+			it on the right. Each step names the newest commit that declared it, and opens that commit's
+			run. A dashed edge passes through a table you cannot see.
 		</p>
 	{:else if bothAnswered && !incomplete}
 		<p class="text-muted-foreground text-xs" data-testid="lineage-empty">

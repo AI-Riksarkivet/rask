@@ -91,6 +91,9 @@ export type LineageEdgeData = {
 	run: string | null;
 	author: string | null;
 	at: string | null;
+	/** The commit on the written table's Versions tab; absent with no commit, or once that table no
+	 *  longer stands. */
+	runHref: string | null;
 };
 export type LineageEdgeType = Edge<LineageEdgeData, 'lineage'>;
 
@@ -104,18 +107,28 @@ const BROKEN_SPAN = 2;
 
 type Side = { answer: TableLineage; sign: -1 | 1 };
 
-const NO_COMMIT = { step: null, version: null, branch: null, run: null, author: null, at: null };
+const NO_COMMIT = {
+	step: null,
+	version: null,
+	branch: null,
+	run: null,
+	author: null,
+	at: null,
+	runHref: null,
+};
 
 /**
  * The graph of a table's two lineage answers, either of which may be missing (its read failed): one
  * node per table (by uuid, so a renamed table is one node), one edge per link from its input to its
  * output, and a broken edge between the table of the page and each `via_hidden` table no link the
- * reader may see leads towards it. `hrefFor` names a table's page from its name.
+ * reader may see leads towards it. `hrefFor` names a table's page from its name, and `runHrefFor` the
+ * commit a link's label names, on the Versions tab of the table it wrote.
  */
 export function lineageGraph(
 	upstream: TableLineage | null,
 	downstream: TableLineage | null,
 	hrefFor: (name: string) => string,
+	runHrefFor: (name: string, version: number, branch: string | null) => string,
 ): LineageGraph {
 	const sides: Side[] = [];
 	if (upstream) sides.push({ answer: upstream, sign: -1 });
@@ -151,6 +164,7 @@ export function lineageGraph(
 			const id = `${link.input}>${link.output}`;
 			if (edges.has(id)) continue;
 			const commit = link.commit ?? null;
+			const written = tables.get(link.output)?.data;
 			edges.set(id, {
 				id,
 				type: 'lineage',
@@ -166,6 +180,10 @@ export function lineageGraph(
 							run: commit.run_id ?? null,
 							author: commit.author ?? null,
 							at: commit.committed_at,
+							runHref:
+								written?.standing === true
+									? runHrefFor(written.name, commit.version, commit.ref ?? null)
+									: null,
 						}
 					: { broken: false, clone: true, ...NO_COMMIT },
 			});

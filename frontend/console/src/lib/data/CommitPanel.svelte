@@ -1,5 +1,6 @@
 <script lang="ts">
-	// The commit log's selected commit (#113): its raw transaction fields, uninterpreted, and the two
+	// The commit log's selected commit (#113): the run the catalog recorded behind it (`VersionRun`), its
+	// raw transaction fields, uninterpreted, and the two
 	// actions that act on THIS version, tag it and restore it. Its drafts and the armed restore are its
 	// own; the log mounts it keyed by version, so selecting another commit starts it afresh.
 	//
@@ -11,6 +12,7 @@
 	import { fetchTableHistory } from './catalog';
 	import { fmtBytes, fmtEpoch, rawFields, type LogRow } from './history';
 	import { createTableTag, restoreTableVersion } from './remote/catalog.api';
+	import VersionRun from './VersionRun.svelte';
 
 	let {
 		table,
@@ -117,6 +119,8 @@
 		<span class="mut">{row.operation ?? 'operation not recorded'}</span>
 		<Button variant="ghost" size="xs" onclick={onclose}>close</Button>
 	</div>
+
+	<VersionRun {table} version={row.version} />
 
 	<dl class="kv">
 		<dt>committed</dt>

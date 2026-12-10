@@ -185,6 +185,22 @@ Bun.serve({
 				404,
 			);
 		}
+		// A version's run: the catalog recorded no commit of a version no spec seeded, as for one written
+		// before it kept provenance, and says so with the spec's own problem.
+		const provenance = /^\/management\/v1\/table\/([^/]+)\/provenance$/.exec(url.pathname);
+		if (provenance && req.method === 'GET') {
+			const id = decodeURIComponent(provenance[1] ?? '');
+			return json(
+				{
+					type: 'https://lance.org/problems/tableversionnotfounderror',
+					title: 'TableVersionNotFoundError',
+					status: 404,
+					code: 11,
+					detail: `no commit of version ${url.searchParams.get('version')} of table '${id}' is recorded`,
+				},
+				404,
+			);
+		}
 		// A warehouse's trash holds nothing until a spec seeds a drop, as a warehouse nobody dropped from.
 		if (/^\/management\/v1\/warehouses\/[^/]+\/trash$/.test(url.pathname) && req.method === 'GET') {
 			return json({ objects: [] });

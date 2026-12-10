@@ -23,11 +23,14 @@
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
 	import { RefreshCw } from '@lucide/svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import CommitLogTable from './CommitLogTable.svelte';
 	import CommitPanel from './CommitPanel.svelte';
 	import { isSchemaChange, summarizeChange, type LogRow } from './history';
 	import { fetchTableLog } from './remote/catalog.api';
 	import TableRefs from './TableRefs.svelte';
+	import VersionRun from './VersionRun.svelte';
 
 	type Manifest = {
 		version?: number;
@@ -155,18 +158,43 @@
 		}),
 	);
 
-	// ── selection: the row's actions and its raw fields hang off the selected commit (`CommitPanel`), the
-	// way the reference console anchors its actions menu — a dense log stays scannable and the detail has
-	// room. ──
-	let selectedVersion = $state<number | null>(null);
-	const selected = $derived(filtered.find((r) => r.version === selectedVersion) ?? null);
+	// ── selection: the row's run, actions and raw fields hang off the selected commit (`CommitPanel`), so
+	// a dense log stays scannable and the detail has room. The selection is the page's address
+	// (`?version=`, and `?branch=` for a commit on a branch), so a lineage edge, an input of another run
+	// and a shared link each open one commit. ──
+	const selectedVersion = $derived.by((): number | null => {
+		const wanted = page.url.searchParams.get('version');
+		if (wanted === null || !/^\d+$/.test(wanted)) return null;
+		return Number(wanted);
+	});
+	const selectedBranch = $derived(page.url.searchParams.get('branch') ?? undefined);
+	const selected = $derived(
+		selectedBranch === undefined
+			? (filtered.find((r) => r.version === selectedVersion) ?? null)
+			: null,
+	);
+	/** A selected commit the log does not list: one on a branch (the log is main's), or one older than
+	 *  the newest commits read. Its run is still the catalog's to answer. */
+	const unlisted = $derived(
+		selectedVersion !== null &&
+			(selectedBranch !== undefined ||
+				(history !== null && !rows.some((r) => r.version === selectedVersion))),
+	);
+	function showVersion(version: number | null): void {
+		const url = new URL(page.url.href);
+		url.searchParams.delete('branch');
+		if (version === null) url.searchParams.delete('version');
+		else url.searchParams.set('version', String(version));
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page's own URL with a new selection
+		void goto(url, { replace: true, reset: false });
+	}
 	function select(version: number): void {
-		selectedVersion = selectedVersion === version ? null : version;
+		showVersion(selectedVersion === version && selectedBranch === undefined ? null : version);
 	}
 	let restoreNote = $state<string | null>(null);
 
 	async function restored(): Promise<void> {
-		selectedVersion = null;
+		showVersion(null);
 		await reloadLog();
 		onchange();
 	}
@@ -262,6 +290,7 @@
 	</div>
 
 	<CommitLogTable
+		{table}
 		rows={filtered}
 		empty={rows.length === 0}
 		loading={loading && history === null && manifests.length === 0}
@@ -283,11 +312,28 @@
 				{table}
 				row={selected}
 				{currentVersion}
-				onclose={() => (selectedVersion = null)}
+				onclose={() => showVersion(null)}
 				onrestored={restored}
 				onnote={(note) => (restoreNote = note)}
 				{onchange}
 			/>
+		{/key}
+	{:else if unlisted && selectedVersion !== null}
+		{#key `${selectedVersion}@${selectedBranch ?? ''}`}
+			<div class="panel" data-testid="commit-panel">
+				<div class="phead">
+					<span class="mono strong"
+						>v{selectedVersion}{selectedBranch ? ` @ ${selectedBranch}` : ''}</span
+					>
+					<Button variant="ghost" size="xs" onclick={() => showVersion(null)}>close</Button>
+				</div>
+				<p class="mut">
+					{selectedBranch
+						? `This commit is on branch ${selectedBranch}; the log lists main's commits.`
+						: `This commit is older than the newest ${limit} read; raise the limit to list it.`}
+				</p>
+				<VersionRun {table} version={selectedVersion} branch={selectedBranch} />
+			</div>
 		{/key}
 	{/if}
 
@@ -324,6 +370,21 @@
 	.banner.fail {
 		border-color: color-mix(in oklab, var(--destructive) 45%, transparent);
 		background: color-mix(in oklab, var(--destructive) 12%, transparent);
+	}
+	.panel {
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		margin-top: 12px;
+		padding: 12px;
+	}
+	.phead {
+		align-items: center;
+		display: flex;
+		gap: 8px;
+		margin-bottom: 8px;
+	}
+	.strong {
+		font-weight: 600;
 	}
 	.toolbar {
 		display: flex;

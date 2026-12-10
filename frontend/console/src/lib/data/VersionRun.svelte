@@ -1,0 +1,110 @@
+<script lang="ts">
+	// The run behind one version of a table (ADR 0231): who made the commit, under which job and run,
+	// when, and the tables it declared it read, each by its path at the version and on the branch it
+	// read, linked to that commit on its own table's Versions tab while the table stands. What the
+	// catalog's `provenance` door answers the reader is all it shows: an input the reader may not see is
+	// left out by the catalog and said in one line.
+	import { resolve } from '$app/paths';
+	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { Subject } from '#lib/access/identity/index.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { noRecordedCommit, versionSearch } from './provenance.ts';
+	import { fetchVersionProvenance } from './remote/catalog.api.ts';
+
+	let {
+		table,
+		version,
+		branch = undefined,
+	}: {
+		table: string;
+		version: number;
+		/** The branch the version is on; absent for main. */
+		branch?: string | undefined;
+	} = $props();
+
+	const read = $derived(
+		fetchVersionProvenance(branch === undefined ? { table, version } : { table, version, branch }),
+	);
+	const answer = $derived(read.current);
+</script>
+
+<section class="mb-3" aria-labelledby="run-heading-{version}" data-testid="version-run">
+	<h3
+		id="run-heading-{version}"
+		class="m-0 mb-1.5 text-[11px] font-semibold tracking-wider uppercase"
+	>
+		Run
+	</h3>
+	{#if answer === undefined}
+		<p class="text-muted-foreground m-0 text-xs">Loading…</p>
+	{:else if !answer.ok}
+		<p class="text-muted-foreground m-0 text-xs">
+			{#if noRecordedCommit(answer)}
+				The catalog recorded no run for this version.
+			{:else}
+				The run could not be read ({answer.status === 0
+					? 'the catalog did not answer'
+					: `HTTP ${answer.status}`}): {answer.detail}
+			{/if}
+		</p>
+	{:else}
+		{@const run = answer.data}
+		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-xs">
+			<dt class="text-muted-foreground text-[11px]">author</dt>
+			<dd class="m-0"><Subject value={run.author} fallback="not recorded" /></dd>
+			<dt class="text-muted-foreground text-[11px]">job</dt>
+			<dd class="m-0 font-mono break-all">
+				{#if run.job}{run.job_namespace ? `${run.job_namespace} / ${run.job}` : run.job}{:else}<span
+						class="text-muted-foreground font-sans">not recorded</span
+					>{/if}
+			</dd>
+			<dt class="text-muted-foreground text-[11px]">run</dt>
+			<dd class="m-0">
+				{#if run.run_id}
+					<span class="inline-flex items-center gap-0.5">
+						<span class="font-mono break-all select-all">{run.run_id}</span>
+						<CopyButton value={run.run_id} label="run id" />
+					</span>
+				{:else}<span class="text-muted-foreground">not recorded</span>{/if}
+			</dd>
+			<dt class="text-muted-foreground text-[11px]">committed</dt>
+			<dd class="m-0 font-mono tabular-nums">{formatZoned(run.committed_at)}</dd>
+			<dt class="text-muted-foreground text-[11px]">read from</dt>
+			<dd class="m-0">
+				{#if run.inputs.length === 0}
+					<span class="text-muted-foreground"
+						>{run.complete ? 'no table' : 'no table that you can see'}</span
+					>
+				{:else}
+					<ul class="m-0 list-none p-0">
+						{#each run.inputs as input (input.uuid)}
+							<li>
+								{#if input.standing}
+									<a
+										class="text-primary hover:underline"
+										href={resolve(
+											`/catalog/tables/[table]?${versionSearch(input.version, input.branch)}`,
+											{ table: encodeURIComponent(input.name) },
+										)}>{catalogPath(input.name)}</a
+									>
+								{:else}
+									<span>{catalogPath(input.name)}</span>
+									<span class="text-muted-foreground">(no longer stands)</span>
+								{/if}
+								<span class="text-muted-foreground font-mono"
+									>v{input.version}{input.branch ? ` @ ${input.branch}` : ''}</span
+								>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</dd>
+		</dl>
+		{#if !run.complete}
+			<p class="text-muted-foreground m-0 mt-1 text-xs" role="note" data-testid="run-incomplete">
+				It also read tables you cannot see, which are left out.
+			</p>
+		{/if}
+	{/if}
+</section>
