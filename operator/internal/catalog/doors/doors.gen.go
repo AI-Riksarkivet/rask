@@ -1612,10 +1612,12 @@ type ClientInterface interface {
 	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
 	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
-	// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-	// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-	// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-	// after a request's lease, which judges the bucket by its mark.
+	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+	// over by the next create after a request's lease, which judges the bucket by its mark.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1643,10 +1645,12 @@ type ClientInterface interface {
 	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
 	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
-	// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-	// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-	// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-	// after a request's lease, which judges the bucket by its mark.
+	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+	// over by the next create after a request's lease, which judges the bucket by its mark.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1697,8 +1701,10 @@ type ClientInterface interface {
 	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
 	//    so re-issuing the call finishes it.
 	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-	//    other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
-	//    with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+	//    other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
+	//    of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
+	//    and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
+	//    catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
 	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
 	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
 	//    the warehouse marked for the re-issue that finishes it.
@@ -2662,10 +2668,12 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ct
 // row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
 // “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
-// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-// after a request's lease, which judges the bucket by its mark.
+// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+// over by the next create after a request's lease, which judges the bucket by its mark.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2703,10 +2711,12 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.C
 // row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
 // “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
-// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-// after a request's lease, which judges the bucket by its mark.
+// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+// over by the next create after a request's lease, which judges the bucket by its mark.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2767,8 +2777,10 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, 
 //     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
 //     so re-issuing the call finishes it.
 //  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-//     other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
-//     with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+//     other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
+//     of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
+//     and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
+//     catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
 //     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
 //     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
 //     the warehouse marked for the re-issue that finishes it.
@@ -5629,10 +5641,12 @@ type ClientWithResponsesInterface interface {
 	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
 	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
-	// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-	// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-	// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-	// after a request's lease, which judges the bucket by its mark.
+	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+	// over by the next create after a request's lease, which judges the bucket by its mark.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5660,10 +5674,12 @@ type ClientWithResponsesInterface interface {
 	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
 	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
-	// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-	// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-	// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-	// after a request's lease, which judges the bucket by its mark.
+	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+	// over by the next create after a request's lease, which judges the bucket by its mark.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5714,8 +5730,10 @@ type ClientWithResponsesInterface interface {
 	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
 	//    so re-issuing the call finishes it.
 	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-	//    other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
-	//    with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+	//    other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
+	//    of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
+	//    and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
+	//    catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
 	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
 	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
 	//    the warehouse marked for the re-issue that finishes it.
@@ -8642,10 +8660,12 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 // row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
 // “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
-// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-// after a request's lease, which judges the bucket by its mark.
+// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+// over by the next create after a request's lease, which judges the bucket by its mark.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8679,10 +8699,12 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyW
 // row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
 // “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
-// **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-// create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-// answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-// after a request's lease, which judges the bucket by its mark.
+// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+// over by the next create after a request's lease, which judges the bucket by its mark.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8739,8 +8761,10 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithRespo
 //     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
 //     so re-issuing the call finishes it.
 //  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-//     other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
-//     with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+//     other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
+//     of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
+//     and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
+//     catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
 //     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
 //     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
 //     the warehouse marked for the re-issue that finishes it.
