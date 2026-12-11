@@ -7,7 +7,7 @@ The same lock, named by a key, orders work outside the database across every rep
 store's one-at-a-time work, its creation and its tuple migrations (:func:`store_work`)."""
 
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Final
 
 import psycopg
@@ -58,21 +58,27 @@ async def hold_key(session: AsyncSession, key: str) -> None:
 @asynccontextmanager
 async def alone(database: Database, key: str) -> AsyncGenerator[None]:
     """The block, run while this process holds the lock named ``key``, which no other session holds meanwhile: one
-    read-only transaction on one pooled connection holds it, and a block another session runs under the key is waited
-    for at most the lock wait (10 s). Meant for a block of a few calls.
+    read-only transaction on one pooled connection holds it for the whole block, and a block another session runs under
+    the key is waited for at most the lock wait (10 s). The block may be long (the store's tuple migrations, each
+    paging the root's tuples and deleting in batches, run under one hold); it costs the pool one connection while it runs.
 
     The transaction sits idle while the block calls out (to OpenFGA, for the store's work), so the server's
     ``idle_in_transaction_session_timeout``, set on every session the catalog opens (300 s by default,
-    ``RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS``), bounds how long a block that stopped answering holds the key. What the block does must be right without the lock all the same: the lock spares a second process
-    the same work, and a block whose session the server ended is run again by the next holder.
+    ``RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS``), bounds how long the key stays held: the block runs no
+    statement on that session, so a block that runs longer loses the lock while it still runs. What the block does must be right
+    without the lock all the same: the lock spares a second process the same work, and a block whose session the
+    server ended is run again by the next holder.
+
+    Only taking the lock is bounded and translated: an error the block raises leaves as it was raised.
 
     Raises:
         ConcurrentModificationError: Another session held the key past the wait; the block did not run.
         ServiceUnavailableError: The catalog's database gave no connection in time or did not answer; the block did not
             run.
     """
-    async with database.reading() as session, waiting_at_most(session, what=key):
-        await hold_key(session, key)
+    async with database.reading() as session:
+        async with waiting_at_most(session, what=key):
+            await hold_key(session, key)
         yield
 
 
@@ -95,13 +101,15 @@ def store_work(database: Database) -> fga_provision.StoreWorkOrder:
 
     @asynccontextmanager
     async def ordered(key: str) -> AsyncGenerator[None]:
-        try:
-            async with alone(database, f"{_STORE_WORK}{key}"):
-                yield
-        except ConcurrentModificationError as exc:
-            raise StoreWorkWaitedOutError(
-                f"another catalog replica held the authorization store {key!r} (its creation or its tuple migrations) past the "
-                "lock wait; this boot ends, and its restart finds what that replica made"
-            ) from exc
+        async with AsyncExitStack() as held:
+            # Only the lock's taking is a wait to relabel: a conflict the work itself raises leaves as it was raised.
+            try:
+                await held.enter_async_context(alone(database, f"{_STORE_WORK}{key}"))
+            except ConcurrentModificationError as exc:
+                raise StoreWorkWaitedOutError(
+                    f"another catalog replica held the authorization store {key!r} (its creation or its tuple migrations) past "
+                    "the lock wait; this boot ends, and its restart finds what that replica made"
+                ) from exc
+            yield
 
     return ordered

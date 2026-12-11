@@ -14,7 +14,9 @@ current name beside it, and its ``object`` filter, like every door, takes the ob
 
 Every answer is the real OpenFGA's, on a store of this test's own. The estate admin's ``owner`` tuple on the estate is
 seeded as the catalog's declaration grants it; the label tuples are written through the raw-tuple door the browser
-reads them back from.
+reads them back from. The store holds the release's former lineage account's ``decider`` before the catalog boots with
+its own account spelled as the chart spells it, so the whole store read after the boot shows that account named and its
+``decider`` taken by the tuple migration the boot recorded.
 """
 
 from pathlib import Path
@@ -26,6 +28,7 @@ import pytest
 
 from lakehouse.governed import fga_ids
 from lakehouse.governed.auth import tuple_migrations
+from tests.governed_catalog import FORMER_LINEAGE_USER
 
 
 TUPLES = "/management/v1/access/tuples"
@@ -38,6 +41,9 @@ ALICE_CURATES_PII = (fga_ids.user_object("dex~alice"), "curator", "classificatio
 BOB_APPLIES_PII = (fga_ids.user_object("dex~bob"), "apply", "classification:pii")
 ALICE_APPLIES_RESTRICTED = (fga_ids.user_object("dex~alice"), "apply", "classification:restricted")
 STEWARDS_APPLY_RESTRICTED = ("role:stewards#assignee", "apply", "classification:restricted")
+#: The ``decider`` the release's former lineage service held, which the catalog's boot takes from the account it names
+#: beside its own in ``LANCE_OWN_ACCOUNTS``.
+LINEAGE_DECIDES = (FORMER_LINEAGE_USER, "decider", "estate:rask")
 #: The record of each tuple migration the catalog's boot ran on the store it found new.
 MIGRATIONS_RUN = {(f"tuple_migration:{m.id}", "tuple_migration", "estate:rask") for m in tuple_migrations.MIGRATIONS}
 
@@ -50,6 +56,13 @@ USER_ALONE = (
     "add object_type= (that subject's tuples of one type) or object= (one object's tuples)"
 )
 NOT_A_TYPE = "'gizmo' is not a type the authorization model defines"
+
+
+@pytest.fixture
+def openfga_store(openfga_store: Any) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    """The test's store, holding the former lineage account's ``decider`` before the catalog boots on it."""
+    openfga_store.write(LINEAGE_DECIDES)
+    return openfga_store
 
 
 @pytest.fixture

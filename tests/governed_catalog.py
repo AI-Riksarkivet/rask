@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.governed import fga_ids
 from lakehouse.records.warehouse_records import WarehouseRecord
 from tests import served_warehouses
 
@@ -29,6 +30,11 @@ if TYPE_CHECKING:
 
 #: A table's rows as the create door takes them.
 ROWS = encode_arrow_stream(pa.table({"id": pa.array([1, 2], pa.int64())}))
+#: The catalog's own account as the chart spells it in ``LANCE_OWN_ACCOUNTS`` (``lance.subjectOf``, release ``rask`` in
+#: namespace ``rask``), from which the catalog's boot names the former lineage account a tuple migration takes from.
+CATALOG_ACCOUNT = "kubernetes~system:serviceaccount:rask:rask-sa-catalog"
+#: The account the catalog's boot derives from :data:`CATALOG_ACCOUNT` for that migration.
+FORMER_LINEAGE_USER = fga_ids.user_object("kubernetes~system:serviceaccount:rask:rask-sa-lineage")
 
 
 class GovernedCatalog:
@@ -139,6 +145,7 @@ def governed_catalog_app(  # noqa: PLR0913 - the root conftest's fixtures and th
         "RASK_FGA_ENABLED": "true",
         "RASK_FGA_API_URL": openfga_store.url,
         "RASK_FGA_STORE_ID": openfga_store.store_id,
+        "LANCE_OWN_ACCOUNTS": json.dumps([CATALOG_ACCOUNT]),
         **env,
     }.items():
         monkeypatch.setenv(key, value)

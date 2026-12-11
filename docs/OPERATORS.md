@@ -170,10 +170,13 @@ any of its revokes; no holder is reviewed or removed by hand.
 **Tuples a model change leaves behind are the catalog's to remove.** A model change that rewrites or removes tuples
 ships a tuple migration (`lakehouse/governed/auth/tuple_migrations.py`; the model's `CHANGELOG.md` names each under
 `Tuples:`). The catalog's boot runs every migration the store does not record, after it publishes its image's model and
-before it serves, one replica at a time, and records each on the estate root once it has run; there is no step to take
-at a door. Migration `2026-12-03-lineage-account-leaves` deletes `governance_prober` on the root from every holder and
+before it serves, one replica at a time, and records each on the estate root once it has run to its end; there is no
+step to take at a door. Migration `2026-12-03-lineage-account-leaves` deletes `governance_prober` on the root from every holder and
 `decider` from the release's former ServiceAccount `<release>-sa-lineage`, which the catalog names from its own account
-in `LANCE_OWN_ACCOUNTS`. To read it back, the catalog logs `openfga_tuple_migration_ran` (`service`, `store_id`,
+in `LANCE_OWN_ACCOUNTS` (`<release>-sa-catalog`). A catalog whose list names no such account takes the probes, leaves
+every `decider`, logs `openfga_tuple_migration_step_skipped` (WARNING, `migration`, `step`, `changed`, and the
+migrations after it left `waiting`) and records nothing, so the next boot that names the account runs the migration
+again and then the ones waiting. To read it back, the catalog logs `openfga_tuple_migration_ran` (`service`, `store_id`,
 `migration`, `model_change`, `changed`) for each migration it ran and `openfga_tuple_migrations_current` (`service`,
 `store_id`, `ran`, `already_recorded`) at every boot, and the root's records are read at the tuple door, which refuses
 to write or delete one:
@@ -185,6 +188,18 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
 where each migration the store has run is a `tuple_migration:<id>` user on the relation `tuple_migration`. A migration
 that fails leaves no record and ends the boot, which the next start runs again.
+
+**The drift report's grant census is bounded by time, not by the store's size.** Maintenance's hourly audit reads the
+store's grants through the catalog (`GET /management/v1/grants/census`), which pages the whole store within the
+catalog's request deadline (`LANCE_REQUEST_DEADLINE_SECONDS`, 300 s by default); a page of 100 tuples took 5.5 ms on the
+development store (measured 2026-12-11), so the bound is about 54,000 pages. A store the catalog cannot read to its last
+page in that time is answered 503 (code 17) and logged `openfga_census_deadline_passed` (ERROR) by the catalog;
+maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the six
+categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`,
+`ghost_tables`, `ghost_namespaces`, `ungoverned_tables`; their `maintenance_drift_items` series are absent, not 0), and
+the expired-trash purge waits, as it does on any report with a category unavailable. No alert fires on it: read those
+log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's deadline and,
+with a few seconds' margin, maintenance's wait for the answer.
 
 **Reading whether it converged.** Until the operator exists there is no per-object status in Kubernetes; read the
 catalog:

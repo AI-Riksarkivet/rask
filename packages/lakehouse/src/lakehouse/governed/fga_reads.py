@@ -931,14 +931,18 @@ async def census(client: OpenFgaClient, *, deadline_seconds: float, exclude: Col
     real server while passing against a double that accepted the filter (measured live 2026-08-04), and the wrapper
     reported that 400 as ``ServiceUnavailableError``, a permanent outage on a healthy server.
 
-    **Counted page by page, with no ceiling on the pages.** Each page is folded into the counts and dropped, so what is
-    held is one count per object and the continuation tokens already handed out, never the store's tuples, and a store of
-    any size is counted whole. A token the server hands out twice is a cursor that does not advance, and ends the read as
-    the outage an unanswered page is: a census read in part is no census, since the drift report would take every object
-    it missed for one holding no grant. A server handing out a new token on every page without end is bounded by
-    ``deadline_seconds``, the caller's own request deadline: the catalog's deadline answers the caller and lets the door
-    run on uncancelled (`lakehouse.service_app.deadline`), so without its own bound such a read would run for ever.
-    Ending it is safe at any page, since it reads and holds nothing past its counts.
+    **Counted page by page, bounded by time rather than by a page count.** Each page is folded into the counts and
+    dropped, so what is held is one count per object and the continuation tokens already handed out, never the store's
+    tuples. The read is bounded by ``deadline_seconds``, the caller's own request deadline (the catalog's
+    ``LANCE_REQUEST_DEADLINE_SECONDS``, 300 s by default): a page of :data:`READ_PAGE_SIZE` tuples took 5.5 ms on the
+    development store (measured 2026-12-11), so the bound is about 54,000 pages, some 5 million tuples (extrapolated, not
+    measured at that size). A store not read to its last page within it is no census: the read ends as an outage, logged
+    ``openfga_census_deadline_passed``, the census door answers 503 (code 17), and the drift report marks the categories
+    built on it unavailable. The catalog's deadline answers the caller and lets the door run on uncancelled
+    (`lakehouse.service_app.deadline`), so without its own bound a server handing out a new token on every page would be
+    read for ever. A token the server hands out twice is a cursor that does not advance, and ends the read as the outage
+    an unanswered page is: a census read in part is no census, since the drift report would take every object it missed
+    for one holding no grant. Ending it is safe at any page, since it reads and holds nothing past its counts.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a page, handed out a continuation token it had handed out

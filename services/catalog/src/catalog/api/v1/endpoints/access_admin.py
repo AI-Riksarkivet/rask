@@ -459,15 +459,23 @@ async def _change_tuple(
 _NAMED_BY_GIT: Final = declaration.DECLARING_ROLE
 
 
-def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings) -> None:
-    """Refuse a write of the declaring identity's role: its holder passes the lock on everything git declares, so the
-    estate's declaration names it and the catalog's converge writes it, and takes back each holder git does not name.
+def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings, token: Caller | None) -> None:
+    """Refuse a write of the declaring identity's role, audited as a denial: its holder passes the lock on everything git
+    declares, so the estate's declaration names it and the catalog's converge writes it, and takes back each holder git
+    does not name.
 
     Raises:
         PermissionDeniedError: The tuple names that role on the estate root.
     """
     if (body.relation, body.object) == (_NAMED_BY_GIT, settings.fga_root_object):
+        _audit_refusal(body, token, reason="managed_by_git")
         raise PermissionDeniedError(f"{_NAMED_BY_GIT!r} on {settings.fga_root_object} is named by the estate's declaration in git, not written at a door")
+
+
+def _audit_refusal(body: AccessTuple, token: Caller | None, *, reason: str) -> None:
+    """The denial row of a raw tuple door's refusal after the estate gate allowed its caller, so the audit trail shows
+    the request refused, as it shows every other refusal of a door's policy."""
+    audit(AuditAction.AUTHZ, AuditOutcome.DENY, subject=caller_subject(token), resource=body.object, grantee=body.user, relation=body.relation, reason=reason)
 
 
 #: The store's bookkeeping, written and read by the catalog alone: the record of each tuple migration the store has run,
@@ -475,15 +483,16 @@ def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings) -> None
 _BOOKKEEPING: Final = fga_reads.BOOKKEEPING_RELATIONS
 
 
-def _refuse_bookkeeping(body: AccessTuple) -> None:
-    """Refuse a write or a delete of the store's bookkeeping: a record written here would skip a tuple migration on this
-    store, one deleted would run it again, and an admin revision moved here would refuse the next change of the project's
-    administration.
+def _refuse_bookkeeping(body: AccessTuple, token: Caller | None) -> None:
+    """Refuse a write or a delete of the store's bookkeeping, audited as a denial: a record written here would skip a
+    tuple migration on this store, one deleted would run it again, and an admin revision moved here would refuse the next
+    change of the project's administration.
 
     Raises:
         PermissionDeniedError: The tuple names a bookkeeping relation.
     """
     if body.relation in _BOOKKEEPING:
+        _audit_refusal(body, token, reason="catalog_bookkeeping")
         raise PermissionDeniedError(f"{body.relation!r} is the catalog's bookkeeping, not written or deleted at a door")
 
 
@@ -500,8 +509,8 @@ async def write_access_tuple(
     declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the
     catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).
     """
-    _refuse_the_role_git_names(body, settings)
-    _refuse_bookkeeping(body)
+    _refuse_the_role_git_names(body, settings, token)
+    _refuse_bookkeeping(body, token)
     held = body.model_copy(update={"object": await _held_object(resolver, body.object)})
     return await _change_tuple(client, announcer, token, body=held, change=_WRITE, store=fga_writes.write_tuples)  # noqa: TID251
 
@@ -518,7 +527,7 @@ async def delete_access_tuple(
     decides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused
     (403, :func:`_refuse_bookkeeping`).
     """
-    _refuse_bookkeeping(body)
+    _refuse_bookkeeping(body, token)
     held = AccessTuple(user=body.user, relation=body.relation, object=await _held_object(resolver, body.object), condition=body.condition)
     return await _change_tuple(client, announcer, token, body=held, change=_DELETE, store=fga_writes.delete_tuples)  # noqa: TID251
 

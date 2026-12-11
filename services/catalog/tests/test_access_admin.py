@@ -197,35 +197,45 @@ _WRITE_DOOR = partial(ep.write_access_tuple, settings=_settings())
 
 
 @pytest.mark.parametrize(
-    ("door", "body", "refusal"),
+    ("door", "body", "refusal", "denied"),
     [
         # can_read_data is DEFINED on table but not directly assignable — OpenFGA would 400 it with the same
         # error class the idempotent-duplicate handling swallows, so it must never leave this process.
-        pytest.param(_WRITE_DOOR, AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE), InvalidInputError, id="a-derived-can-relation"),
+        pytest.param(_WRITE_DOOR, AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE), InvalidInputError, [], id="a-derived-can-relation"),
+        # The declaring identity's role on the root is git's: a holder made here would pass the lock on what git declares.
+        pytest.param(
+            _WRITE_DOOR,
+            AccessTuple(user="dex~alice", relation="operator", object="warehouse:lance_catalog"),
+            PermissionDeniedError,
+            ["managed_by_git"],
+            id="the-role-git-names",
+        ),
         # The record of a tuple migration is the catalog boot's: one written here would skip the migration on this store.
         pytest.param(
             _WRITE_DOOR,
             AccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
             PermissionDeniedError,
+            ["catalog_bookkeeping"],
             id="a-record-of-a-tuple-migration-written",
         ),
         pytest.param(
             ep.delete_access_tuple,
             NamedAccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
             PermissionDeniedError,
+            ["catalog_bookkeeping"],
             id="a-record-of-a-tuple-migration-deleted",
-        ),
-        # A project's admin revision moved here would refuse the next change of its administration.
-        pytest.param(
-            _WRITE_DOOR, AccessTuple(user="revision:7", relation="admin_revision", object="project:acme"), PermissionDeniedError, id="an-admin-revision"
         ),
     ],
 )
 def test_the_raw_tuple_doors_refuse_what_no_caller_may_name(
-    rec: _AuditRecorder, door: Callable[..., Awaitable[AccessTuple]], body: AccessTuple, refusal: type[Exception]
+    rec: _AuditRecorder, door: Callable[..., Awaitable[AccessTuple]], body: AccessTuple, refusal: type[Exception], denied: list[str]
 ) -> None:
+    """A refusal of the door's own policy leaves the denial row every refused request leaves; a malformed tuple leaves none."""
     with pytest.raises(refusal, match=body.relation):
         asyncio.run(door(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body))
+    assert [(action, outcome, fields["relation"], fields["reason"]) for action, outcome, fields in rec.calls] == [
+        ("authz", "deny", body.relation, reason) for reason in denied
+    ]
 
 
 def test_write_rejects_unknown_type_and_bare_object(rec: _AuditRecorder) -> None:

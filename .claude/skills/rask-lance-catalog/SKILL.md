@@ -1405,11 +1405,18 @@ governing their data. The project-scoped surface is the console's project page, 
   repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`;
   `api/v1/endpoints/grant_reconcile.py`, judgement `services/grant_reconcile.py`), each asking `can_reconcile_grants`,
   which only the `reconciler` estate role opens. The census leaves out the deployment's own objects, and the catalog
-  judges each candidate again on its own reads. It reads the whole store page by page with no page ceiling, keeping one
-  count per object, and ends as a 503 on a page OpenFGA does not answer, on a continuation token it hands out twice, or
-  when the catalog's request deadline passes before the last page (`fga_reads.census`, [[LH-635]]); `READ_MAX_PAGES`
-  bounds one object's or one subject's read alone. Maintenance waits for the census up to the same deadline
-  (`catalog_request_deadline_s`), every other door ten seconds.
+  judges each candidate again on its own reads. It reads the whole store page by page, keeping one count per object,
+  bounded by time, not pages: the catalog's request deadline (300 s; 5.5 ms a page of 100 tuples on the dev store,
+  measured 2026-12-11, so about 54,000 pages). It ends as a 503 (code 17) on a page OpenFGA does not answer, on a
+  continuation token it hands out twice, or when that deadline passes before the last page (`fga_reads.census`, log
+  `openfga_census_deadline_passed`, [[LH-635]]); maintenance then logs `reconcile_source_unavailable` (source
+  `fga:tuples`), its `reconcile_report` lists the six categories built on the census as unavailable
+  (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `ghost_tables`, `ghost_namespaces`,
+  `ungoverned_tables`; their `maintenance_drift_items` series absent, not 0), and the expired-trash purge waits, since it runs only on a report
+  with no category unavailable. No alert names it. `READ_MAX_PAGES` bounds one object's or one subject's read alone.
+  Maintenance waits for the census and for a ghost's revoke up to the same deadline (`catalog_request_deadline_s`) and a
+  small margin past it (`_PAST_THE_CATALOGS_DEADLINE_S`), so the catalog's own deadline answer arrives first; every
+  other door ten seconds.
   **The catalog is the one creator of the authorization store**, and every replica boots as it: the listing of the
   stores named `lance-catalog` and the create run under the advisory lock of that name on the catalog's database
   (`row_locks.store_work`, carried by `auth_lifespan.Publisher`, which cannot be built without an order), since
@@ -1418,9 +1425,12 @@ governing their data. The project-scoped surface is the console's project page, 
   replica that waits out the lock ends its boot with `StoreWorkWaitedOutError`, and its restart finds the store.
   The same order, keyed by the store's id, holds the store's **tuple migrations** to one replica at a time
   (`lakehouse.governed.auth.tuple_migrations`, [[LH-635]]): after the model is published and before the pod serves, the
-  boot runs each migration the store does not record and records it as `tuple_migration:<id>#tuple_migration` on the
-  estate root, so a restored or replaced store is judged by its own record. A migration that fails records nothing and
-  ends the boot.
+  boot runs each migration the store does not record and records each that ran to its end as
+  `tuple_migration:<id>#tuple_migration` on the estate root, so a restored or replaced store is judged by its own record.
+  A migration that fails records nothing and ends the boot; one that skips a step for an input the publisher lacks (the
+  former lineage account, named from `<release>-sa-catalog` in `LANCE_OWN_ACCOUNTS`) records nothing, logs
+  `openfga_tuple_migration_step_skipped`, runs no later migration (they wait, named in its `waiting`), and the boot
+  goes on.
 - **A classified column is never vended raw** ([[LH-058]], [[LH-207]]). A label is field metadata `rask.classification`,
   set and cleared only through `update_field_metadata` under `can_classify` (plus `can_apply` on each value). Classifying
   is not writing (ADR 0225): a body that changes `rask.*` keys and nothing else asks `can_classify` in `can_write_data`'s

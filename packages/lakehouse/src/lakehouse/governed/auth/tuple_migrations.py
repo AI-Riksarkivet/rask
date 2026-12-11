@@ -9,8 +9,11 @@ step at a door.
 ``tuple_migration:<id>`` on the estate's root, written after its last change, and "already run" is a read of those
 tuples. The record travels with the tuples it describes: a store restored from a backup taken before a migration, or put
 in place of another, holds no record of it and runs it, which a record kept in any other database would not. A migration
-that fails leaves no record, so the next boot runs it again. No door writes or deletes a record (the raw tuple door
-refuses the relation).
+that fails leaves no record, so the next boot runs it again, and so does one that could not run to its end because the
+publisher did not give it an input it needs (:class:`MigrationOutcome`): it logs the step it skipped and the migrations
+left waiting behind it, leaves no record, runs none of those, and the boot goes on, so a later boot whose publisher
+names the input finishes it and then runs the rest. No door writes or deletes a record (the raw tuple door refuses the
+relation).
 
 **What a migration must be,** since it may stop at any write and run again from the start, and since the pods of the
 release before keep checking against their own model until the rollout replaces them:
@@ -23,13 +26,16 @@ release before keep checking against their own model until the rollout replaces 
   this image carries does not read: a grant the new release takes back.
 - Named, never inferred: a grant it takes from a principal names that principal from what the publisher knows
   (:class:`MigrationInputs`), so a grant another principal holds is never taken because it looks like the one meant.
+- Run after every earlier one: the store runs them in :data:`MIGRATIONS`' order and runs none past one that has not run
+  to its end, so a migration may rely on every earlier one's record.
 
 **A migration announces nothing.** No announcer exists yet at boot, and none is owed: a migration takes from a service's
 own account, which names nobody a notifier tells (the targeting contract, ``docs/COMMIT-EVENTS.md``: a service
-account's principal names nobody), or a relation the model this image carries does not define, which confers nothing. A change that takes a
-person's access is a door's or the declaration converge's, each of which announces its revoke.
+account's principal names nobody), or a relation the model this image carries does not define, which confers nothing.
+A change that takes a person's access is a door's or the declaration converge's, each of which announces its revoke.
 
-A store created at this model holds no tuple of an old shape: each migration runs on it, finds nothing, and is recorded.
+A store created at this model holds no tuple of an old shape: each migration given its inputs runs on it, finds
+nothing, and is recorded.
 """
 
 import logging
@@ -64,8 +70,20 @@ class MigrationInputs(BaseModel):
     #: The estate's root object (``estate:<id>``), on which the declaration's grants and the records are held.
     root: str
     #: The OpenFGA user the release's former lineage service ran as, or ``None`` where the publisher cannot name it, in
-    #: which case no ``decider`` is taken.
+    #: which case no ``decider`` is taken and the migration that takes it does not run to its end.
     lineage_account: str | None = None
+
+
+class MigrationOutcome(BaseModel):
+    """What one run of a migration did: how many tuples it changed, and the step it skipped for a missing input."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: How many tuples the run changed.
+    changed: int
+    #: The step the run skipped because its inputs lacked what the step needs, or ``None`` when it ran to its end. A run
+    #: that skipped a step is not recorded and the migrations after it wait, so a boot given the input runs it again.
+    skipped: str | None = None
 
 
 class TupleMigration(BaseModel):
@@ -77,8 +95,8 @@ class TupleMigration(BaseModel):
     id: str
     #: The ``CHANGELOG.md`` entry of the model change that left the tuples it changes.
     model_change: str
-    #: Changes the store's tuples as its inputs direct; answers how many it changed.
-    run: Callable[[OpenFgaClient, MigrationInputs], Awaitable[int]]
+    #: Changes the store's tuples as its inputs direct; answers what it changed and any step it skipped.
+    run: Callable[[OpenFgaClient, MigrationInputs], Awaitable[MigrationOutcome]]
 
 
 async def _deleted(client: OpenFgaClient, tuples: list[ClientTuple]) -> int:
@@ -87,25 +105,24 @@ async def _deleted(client: OpenFgaClient, tuples: list[ClientTuple]) -> int:
     return len(removed)
 
 
-async def _lineage_account_leaves(client: OpenFgaClient, inputs: MigrationInputs) -> int:
+async def _lineage_account_leaves(client: OpenFgaClient, inputs: MigrationInputs) -> MigrationOutcome:
     """Take ``governance_prober`` on the root from every holder, and ``decider`` from the former lineage account alone.
 
     The model this image carries does not define ``governance_prober``, so no holder loses a power with it, and the raw
     tuple door refuses the relation, so only code removes it. ``decider`` is a role the model still defines and a client
-    of the decision door may hold, so it is taken only from the account the publisher names as the lineage service's.
+    of the decision door may hold, so it is taken only from the account the publisher names as the lineage service's;
+    where it names none, the probes go and the run reports that step skipped.
     """
-    if inputs.lineage_account is None:
-        log.warning(
-            "openfga_tuple_migration_step_skipped",
-            extra={"step": "decider of the former lineage account", "reason": "the publisher names no lineage account", "root": inputs.root},
-        )
     held = await fga_reads.read_all_tuples(client, obj=inputs.root)
     probes = [found for found in held if found.relation == GOVERNANCE_PROBER]
     decides = [found for found in held if found.relation == DECIDER and found.user == inputs.lineage_account]
-    return await _deleted(client, decides) + await _deleted(client, probes)
+    changed = await _deleted(client, decides) + await _deleted(client, probes)
+    skipped = "the decider of the former lineage account, which the publisher does not name" if inputs.lineage_account is None else None
+    return MigrationOutcome(changed=changed, skipped=skipped)
 
 
-#: Every tuple migration, in the order a store runs them: a later one may rely on an earlier one having run.
+#: Every tuple migration, in the order a store runs them: a later one runs only once every earlier one is recorded, so
+#: it may rely on each having run.
 MIGRATIONS: Final = (
     TupleMigration(
         id="2026-12-03-lineage-account-leaves",
@@ -131,7 +148,9 @@ async def recorded(client: OpenFgaClient, *, root: str) -> frozenset[str]:
 
 
 async def migrate(client: OpenFgaClient, inputs: MigrationInputs, *, service: str, store_id: str) -> list[str]:
-    """Run, in order, each migration the store does not record, and record each once it has run; answer the ids run.
+    """Run, in order, each migration the store does not record, and record each that ran to its end; answer the ids
+    recorded. The first migration that skipped a step for a missing input is logged with those left waiting behind it,
+    and none is recorded or run from it on; the caller's boot goes on.
 
     The caller runs it on a client pinned to the model its image just published (a record is written under that model)
     and alone among the processes that publish to the store, so one replica's audit trail holds the changes. Its
@@ -144,10 +163,24 @@ async def migrate(client: OpenFgaClient, inputs: MigrationInputs, *, service: st
     """
     held = await recorded(client, root=inputs.root)
     ran: list[str] = []
-    for migration in MIGRATIONS:
+    for at, migration in enumerate(MIGRATIONS):
         if migration.id in held:
             continue
-        changed = await migration.run(client, inputs)
+        outcome = await migration.run(client, inputs)
+        if outcome.skipped is not None:
+            waiting = [later.id for later in MIGRATIONS[at + 1 :] if later.id not in held]
+            log.warning(
+                "openfga_tuple_migration_step_skipped",
+                extra={
+                    "service": service,
+                    "store_id": store_id,
+                    "migration": migration.id,
+                    "step": outcome.skipped,
+                    "changed": outcome.changed,
+                    "waiting": waiting,
+                },
+            )
+            break
         await fga_writes.write_tuples(client, [record_of(migration, root=inputs.root)], actor=ACTOR, origin="tuple_migration")  # noqa: TID251 — the record
         log.info(
             "openfga_tuple_migration_ran",
@@ -156,7 +189,7 @@ async def migrate(client: OpenFgaClient, inputs: MigrationInputs, *, service: st
                 "store_id": store_id,
                 "migration": migration.id,
                 "model_change": migration.model_change,
-                "changed": changed,
+                "changed": outcome.changed,
                 "lineage_account": inputs.lineage_account,
             },
         )
@@ -168,4 +201,16 @@ async def migrate(client: OpenFgaClient, inputs: MigrationInputs, *, service: st
     return ran
 
 
-__all__ = ["ACTOR", "DECIDER", "GOVERNANCE_PROBER", "MIGRATIONS", "RECORD", "MigrationInputs", "TupleMigration", "migrate", "record_of", "recorded"]
+__all__ = [
+    "ACTOR",
+    "DECIDER",
+    "GOVERNANCE_PROBER",
+    "MIGRATIONS",
+    "RECORD",
+    "MigrationInputs",
+    "MigrationOutcome",
+    "TupleMigration",
+    "migrate",
+    "record_of",
+    "recorded",
+]

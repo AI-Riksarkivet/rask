@@ -20,55 +20,42 @@ from contextlib import ExitStack, contextmanager
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
-from fastapi import FastAPI, Request, Response
+from fastapi import Response
+from lance_namespace import ConcurrentModificationError
 from openfga_sdk.models.store import Store
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
-from catalog.services.row_locks import store_work
+from catalog.services.row_locks import StoreWorkWaitedOutError, store_work
 from lakehouse.governed import fga_provision
 from lakehouse.process.own_threads import ThreadSet
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.database_credentials import IssuedCredential
-from tests.live_server import serve
+from tests.forwarding_gateway import forwarding_gateway
 from tests.postgres_fixtures import OpenedPool, opened_pool
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
 #: How many replicas boot at once: the chart's production count and one more.
 REPLICAS = 3
+#: The name the store's lock carries on the catalog's database, before the key it is entered with.
+_STORE_WORK_LOCK = "rask.openfga-store:"
 
 
 @contextmanager
 def _a_gateway_losing_the_first_create(upstream: str) -> Generator[str]:
     """A gateway in front of ``upstream`` that forwards every request and answers the first store create it forwarded 502,
     as a proxy does whose upstream answered after its timeout: the store exists, and its creator was told nothing."""
-    gateway = FastAPI()
     lost: list[str] = []
 
-    async def forwarded(request: Request, path: str) -> Response:
-        async with httpx.AsyncClient(timeout=10) as client:
-            answered = await client.request(
-                request.method,
-                f"{upstream}/{path}",
-                params=request.query_params,
-                content=await request.body(),
-                headers={"content-type": request.headers.get("content-type", "application/json")},
-            )
-        if request.method == "POST" and path == "stores" and not lost:
+    async def losing_the_first_create(method: str, path: str, answered: httpx.Response) -> Response | None:
+        if method == "POST" and path == "stores" and not lost:
             lost.append(answered.json()["id"])
             return Response(b'{"code":"bad_gateway","message":"upstream timed out"}', status_code=502, media_type="application/json")
-        return Response(answered.content, status_code=answered.status_code, media_type="application/json")
+        return None
 
-    @gateway.get("/{path:path}")
-    async def read(request: Request, path: str) -> Response:
-        return await forwarded(request, path)
-
-    @gateway.post("/{path:path}")
-    async def write(request: Request, path: str) -> Response:
-        return await forwarded(request, path)
-
-    with serve(gateway) as url:
+    with forwarding_gateway(upstream, after=losing_the_first_create) as url:
         yield url
 
 
@@ -126,3 +113,40 @@ def test_replicas_booting_at_once_against_no_store_create_one_and_all_answer_it(
 
     stores = [store["id"] for store in httpx.get(f"{openfga.url}/stores", params={"name": name}, timeout=10).json()["stores"]]
     assert (len(stores), {store_id for store_id, _ in answered}) == (1, set(stores))
+
+
+@pytest.mark.parametrize(
+    ("held_elsewhere", "raised"),
+    [
+        pytest.param(True, StoreWorkWaitedOutError, id="the-lock-held-past-the-wait"),
+        pytest.param(False, ConcurrentModificationError, id="a-conflict-the-work-raises"),
+    ],
+)
+def test_the_store_work_order_names_a_wait_for_its_lock_and_nothing_else(  # noqa: PLR0913 — the root conftest's fixtures
+    postgres: PostgresServer,
+    postgres_database: PostgresDatabase,
+    catalog_credential: IssuedCredential,
+    tmp_path_factory: pytest.TempPathFactory,
+    held_elsewhere: bool,
+    raised: type[ConcurrentModificationError],
+) -> None:
+    """A replica that cannot take the store's lock within the wait ends its boot naming that wait; a conflict the work
+    under the lock raises leaves as the work raised it. The other replica's hold is a session of the test's own on the
+    catalog's database, holding the key the order takes."""
+    key = f"store-{uuid.uuid4().hex}"
+    with (
+        psycopg.connect(postgres_database.url) as replica,
+        opened_pool(
+            postgres, postgres_database, tmp_path_factory.mktemp("replica"), catalog_credential, role=ROLES.catalog, application_name=DATABASE_APPLICATION_NAME
+        ) as pool,
+    ):
+        if held_elsewhere:
+            replica.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{_STORE_WORK_LOCK}{key}",))
+
+        async def worked() -> None:
+            async with store_work(pool.database)(key):
+                raise ConcurrentModificationError("the work's own conflict")
+
+        with pytest.raises(ConcurrentModificationError) as ended:
+            pool.loop.call(worked)
+    assert type(ended.value) is raised

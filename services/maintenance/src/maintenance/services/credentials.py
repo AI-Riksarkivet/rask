@@ -83,6 +83,10 @@ logger = logging.getLogger(__name__)
 #: blocks longer than this on ONE credential retries the dataset next tick rather than stall the
 #: datasets behind it.
 _TIMEOUT_SECONDS = 10.0
+#: How long past the catalog's request deadline a door whose work grows with the estate is waited for: the catalog
+#: answers such a request itself when its deadline passes (503, code 17), and a client timeout set to the same second
+#: would race that answer and report a read that timed out instead of the catalog's own verdict.
+_PAST_THE_CATALOGS_DEADLINE_S = 5.0
 
 #: The 404 codes that answer about the TABLE rather than the request: spec.yaml `ErrorResponse.code` 1 and 4 name an
 #: absence, where 13 is the malformed request and 0 a path no door serves.
@@ -428,8 +432,8 @@ class Door(BaseModel):
     answer: str
     #: What it is asked about: a table id, or a trash record's ``<kind>:<uuid>``.
     asked_for: str
-    #: How long the door's answer is waited for, in seconds: :data:`_TIMEOUT_SECONDS` unless the door reads in
-    #: proportion to the estate (the grant census).
+    #: How long the door's answer is waited for, in seconds: :data:`_TIMEOUT_SECONDS` unless the door's work grows with
+    #: the estate (the grant census, a ghost's revoke), which is waited for just past the catalog's request deadline.
     wait_s: float = Field(default=_TIMEOUT_SECONDS, gt=0)
     #: The sentence a 403 there ends with.
     denial: str
@@ -576,20 +580,27 @@ def finish_clone_ending(ending: CloneEndingEntry, settings: MaintenanceCatalogDo
     return _parsed(_answered(settings, door), CloneEndingFinishResponse, asked_for=door.asked_for)
 
 
+def _past_the_catalogs_deadline(settings: MaintenanceCatalogDoor) -> float:
+    """How long a door whose work grows with the estate is waited for: the catalog's request deadline
+    (``catalog_request_deadline_s``) and :data:`_PAST_THE_CATALOGS_DEADLINE_S`, so the catalog's own answer at its
+    deadline reaches maintenance before maintenance gives up."""
+    return settings.catalog_request_deadline_s + _PAST_THE_CATALOGS_DEADLINE_S
+
+
 def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | None:
     """The store's grants counted by object, as the catalog reads them for the drift report; ``None`` when the catalog
     answers that authorization is off.
 
-    The catalog reads the whole store to count it, so its answer is waited for as long as the catalog's own request
-    deadline (``catalog_request_deadline_s``) rather than a door's ten seconds: the census of a large store is not a
-    failed one.
+    The catalog reads the whole store to count it, so its answer is waited for past the catalog's own request deadline
+    (:func:`_past_the_catalogs_deadline`) rather than a door's ten seconds: the census of a large store is not a failed
+    one.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
         MaintenanceDenied: The door refused: this identity holds no reconciler rung (403).
         VendUndecided: The door could not be asked or decided nothing.
     """
-    door = _grants_door(settings, act="/census", answer="a grant census", method="GET", wait_s=settings.catalog_request_deadline_s)
+    door = _grants_door(settings, act="/census", answer="a grant census", method="GET", wait_s=_past_the_catalogs_deadline(settings))
     answer = _parsed(_answered(settings, door), GrantCensusResponse, asked_for=door.asked_for)
     return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type) if answer.enabled else None
 
@@ -597,6 +608,11 @@ def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | No
 def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit: int) -> GhostRevokeResponse:
     """Have the catalog revoke every grant on each of ``objects``, which the drift report found no registry naming, ending
     at most ``limit`` objects in all, those beneath a ghost namespace included.
+
+    The catalog judges each object against its rows and reads and revokes every grant on each it ends, a ghost namespace's
+    descendants included, so its answer is waited for past the catalog's own request deadline
+    (:func:`_past_the_catalogs_deadline`), as the census's is, rather than a door's ten seconds: a revoke of many objects
+    is not a failed one.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
@@ -610,7 +626,7 @@ def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit
         body = GhostRevokeRequest(objects=objects, limit=limit)
     except ValidationError as exc:
         raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
-    door = _grants_door(settings, act="/ghosts/revoke", answer=answer, body=body)
+    door = _grants_door(settings, act="/ghosts/revoke", answer=answer, body=body, wait_s=_past_the_catalogs_deadline(settings))
     return _parsed(_answered(settings, door), GhostRevokeResponse, asked_for=door.asked_for)
 
 

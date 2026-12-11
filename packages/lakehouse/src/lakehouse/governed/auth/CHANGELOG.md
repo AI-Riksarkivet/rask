@@ -12,8 +12,10 @@ whether the change writes new tuples into a store. When both are `FALSE`, deploy
 half-way, safe beside the release before), names the migration's id here under `Tuples:`, and adds the old shape to
 `packages/lakehouse/tests/test_a_model_change_brings_the_stores_tuples_to_its_shape_once.py`'s store at the previous
 model. The catalog's boot runs every migration the store does not record, after it publishes its image's model and
-before it serves, and records each in the store (`estate#tuple_migration`) once it has run; a store holding the record
-skips it. Read back on an estate: the catalog's log line `openfga_tuple_migration_ran` per migration it ran and
+before it serves, and records each in the store (`estate#tuple_migration`) once it has run to its end; a store
+holding the record skips it. The store runs them in order: a migration that skipped a step for an input its publisher
+lacked is not recorded, and every migration after it waits (logged as `waiting` on `openfga_tuple_migration_step_skipped`)
+until a boot names the input, so a migration may rely on every earlier one having run. Read back on an estate: the catalog's log line `openfga_tuple_migration_ran` per migration it ran and
 `openfga_tuple_migrations_current` at each boot, and the root's `tuple_migration` tuples at the tuple door.
 
 ## 2026-12-11: a store records the tuple migrations it has run
@@ -29,7 +31,7 @@ Row LH-635 (#906).
   bookkeeping no permission reads, as `project#admin_revision` is. The drift report's census leaves it out
   (`fga_reads.BOOKKEEPING_RELATIONS`).
 - **Tuples:** the catalog's boot writes one `tuple_migration:<id>#tuple_migration` tuple on the estate root per tuple
-  migration the store has run, the one the 2026-12-03 entry names included. No door writes or deletes a record: the raw
+  migration the store has run to its end, the one the 2026-12-03 entry names included. No door writes or deletes a record: the raw
   tuple door refuses `tuple_migration` and `admin_revision` alike.
 
 ## 2026-12-11: a `creator` rung, register above create, and the warehouse's policy verbs

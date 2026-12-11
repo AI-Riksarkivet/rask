@@ -13,22 +13,23 @@ import copy
 import json
 import threading
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI, Request, Response
+from fastapi import Response
 from lance_namespace import ServiceUnavailableError
+from openfga_sdk import OpenFgaClient
 from pydantic_settings import BaseSettings
 
+from lakehouse.governed.auth import tuple_migrations
 from lakehouse.governed.auth.write_model import model_document
 from lakehouse.governed.auth_lifespan import BootFailure, Publisher, build_fga_client
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.process.own_threads import ThreadSet
-from tests.live_server import serve
+from tests.forwarding_gateway import forwarding_gateway
 
 
 ROOT = "estate:rask"
@@ -42,7 +43,13 @@ ADMIN = user_object("dex~alice")
 KEPT = {(CLIENT, "decider", ROOT), (OPERATOR, "operator", ROOT), (ADMIN, "admin", ROOT)}
 LINEAGE_DECIDES = (LINEAGE, "decider", ROOT)
 PROBES = {(LINEAGE, "governance_prober", ROOT), (CLIENT, "governance_prober", ROOT)}
-MIGRATED = frozenset({"2026-12-03-lineage-account-leaves"})
+#: A migration after the store's real one, which changes nothing: it runs only once the one before it is recorded.
+LATER = "2099-12-31-a-later-migration"
+MIGRATED = frozenset({"2026-12-03-lineage-account-leaves", LATER})
+
+
+async def _changes_nothing(_client: OpenFgaClient, _inputs: tuple_migrations.MigrationInputs) -> tuple_migrations.MigrationOutcome:
+    return tuple_migrations.MigrationOutcome(changed=0)
 
 
 class _ServiceSettings(FgaSettings, BaseSettings):
@@ -56,36 +63,15 @@ class _Gateway:
         self.writes: list[dict[str, Any]] = []
         self.armed = threading.Event()
 
-
-@contextmanager
-def _a_gateway(upstream: str) -> Generator[tuple[str, _Gateway]]:
-    """A gateway in front of ``upstream`` that forwards every request, counting tuple writes and refusing while armed."""
-    app, seen = FastAPI(), _Gateway()
-
-    async def forwarded(request: Request, path: str) -> Response:
-        body = await request.body()
-        if request.method == "POST" and path.endswith("/write"):
+    async def before(self, method: str, path: str, body: bytes) -> Response | None:
+        """Note each tuple write; while armed, answer a `governance_prober` delete 503 in OpenFGA's place."""
+        if method == "POST" and path.endswith("/write"):
             written = json.loads(body)
             deletes = (written.get("deletes") or {}).get("tuple_keys") or []
-            if seen.armed.is_set() and any(key["relation"] == "governance_prober" for key in deletes):
+            if self.armed.is_set() and any(key["relation"] == "governance_prober" for key in deletes):
                 return Response(b'{"code":"internal_error","message":"unavailable"}', status_code=503, media_type="application/json")
-            seen.writes.append(written)
-        async with httpx.AsyncClient(timeout=10) as client:
-            answered = await client.request(
-                request.method, f"{upstream}/{path}", params=request.query_params, content=body, headers={"content-type": "application/json"}
-            )
-        return Response(answered.content, status_code=answered.status_code, media_type="application/json")
-
-    @app.get("/{path:path}")
-    async def read(request: Request, path: str) -> Response:
-        return await forwarded(request, path)
-
-    @app.post("/{path:path}")
-    async def write(request: Request, path: str) -> Response:
-        return await forwarded(request, path)
-
-    with serve(app) as url:
-        yield url, seen
+            self.writes.append(written)
+        return None
 
 
 def _model_with_the_old_relations() -> dict[str, Any]:
@@ -140,30 +126,43 @@ async def _booted(settings: _ServiceSettings, threads: ThreadSet, lineage: str |
     return True
 
 
+#: What one boot leaves: whether it built its client, the migrations the store records, every other tuple on the root.
+type _Boot = tuple[bool, frozenset[str], set[tuple[str, str, str]]]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("held", "lineage", "after_the_refused_boot", "after_the_migration"),
+    ("held", "lineages", "boots"),
     [
         # The refused boot stops the migration between its two deletes: no record, and the probes found again. The client
         # holding both the probe and `decider` keeps its `decider`.
         pytest.param(
             {LINEAGE_DECIDES, *PROBES, *KEPT},
-            LINEAGE,
-            (False, frozenset(), {*PROBES, *KEPT}),
-            KEPT,
+            (LINEAGE, LINEAGE),
+            [(False, frozenset(), {*PROBES, *KEPT}), (True, MIGRATED, KEPT), (True, MIGRATED, KEPT)],
             id="a-store-holding-the-old-relations",
         ),
         # The lineage account's probe was revoked before the upgrade: it is named all the same, and loses `decider`.
         pytest.param(
             {LINEAGE_DECIDES, (CLIENT, "governance_prober", ROOT), *KEPT},
-            LINEAGE,
-            (False, frozenset(), {(CLIENT, "governance_prober", ROOT), *KEPT}),
-            KEPT,
+            (LINEAGE, LINEAGE),
+            [(False, frozenset(), {(CLIENT, "governance_prober", ROOT), *KEPT}), (True, MIGRATED, KEPT), (True, MIGRATED, KEPT)],
             id="a-lineage-account-whose-probe-was-revoked",
         ),
-        # Nothing to rewrite: each migration runs, finds nothing, and is recorded at the first boot, also where the
-        # publisher names no lineage account and the migration skips taking its `decider`.
-        pytest.param(None, None, (True, MIGRATED, set()), set(), id="a-store-created-at-this-model"),
+        # A publisher naming no lineage account takes the probes and not `decider`, records nothing and runs no later
+        # migration; the first boot whose publisher names the account takes it, records the migration, then runs the rest.
+        pytest.param(
+            {LINEAGE_DECIDES, (CLIENT, "governance_prober", ROOT), *KEPT},
+            (None, None),
+            [
+                (False, frozenset(), {LINEAGE_DECIDES, (CLIENT, "governance_prober", ROOT), *KEPT}),
+                (True, frozenset(), {LINEAGE_DECIDES, *KEPT}),
+                (True, MIGRATED, KEPT),
+            ],
+            id="a-publisher-naming-no-lineage-account",
+        ),
+        # Nothing to rewrite: each migration runs, finds nothing, and is recorded at the first boot.
+        pytest.param(None, (LINEAGE, LINEAGE), [(True, MIGRATED, set())] * 3, id="a-store-created-at-this-model"),
     ],
 )
 async def test_the_publisher_brings_the_stores_tuples_to_its_model_once_and_records_it(
@@ -171,12 +170,16 @@ async def test_the_publisher_brings_the_stores_tuples_to_its_model_once_and_reco
     monkeypatch: pytest.MonkeyPatch,
     own_threads: ThreadSet,
     held: set[tuple[str, str, str]] | None,
-    lineage: str | None,
-    after_the_refused_boot: tuple[bool, frozenset[str], set[tuple[str, str, str]]],
-    after_the_migration: set[tuple[str, str, str]],
+    lineages: tuple[str | None, str | None],
+    boots: list[_Boot],
 ) -> None:
+    """Boots, in order: one OpenFGA stops answering, one with the same publisher, one whose publisher names the lineage
+    account, and a last that finds nothing to write."""
+    later = tuple_migrations.TupleMigration(id=LATER, model_change="none: a migration after the store's real one", run=_changes_nothing)
+    monkeypatch.setattr(tuple_migrations, "MIGRATIONS", (*tuple_migrations.MIGRATIONS, later))
     store = _store(openfga.url, held)
-    with _a_gateway(openfga.url) as (api, gateway):
+    gateway = _Gateway()
+    with forwarding_gateway(openfga.url, before=gateway.before) as api:
         monkeypatch.setenv("RASK_FGA_ENABLED", "true")
         monkeypatch.setenv("RASK_FGA_API_URL", api)
         monkeypatch.setenv("RASK_FGA_STORE_ID", store)
@@ -184,10 +187,10 @@ async def test_the_publisher_brings_the_stores_tuples_to_its_model_once_and_reco
         settings = _ServiceSettings()
 
         gateway.armed.set()
-        refused = (await _booted(settings, own_threads, lineage), *_root(openfga.url, store))
+        seen = [(await _booted(settings, own_threads, lineages[0]), *_root(openfga.url, store))]
         gateway.armed.clear()
-        finished = (await _booted(settings, own_threads, lineage), *_root(openfga.url, store))
+        seen += [(await _booted(settings, own_threads, lineage), *_root(openfga.url, store)) for lineage in (lineages[1], LINEAGE)]
         written_before_again = len(gateway.writes)
-        again = await _booted(settings, own_threads, lineage)
+        again = await _booted(settings, own_threads, LINEAGE)
 
-    assert (refused, finished, again, gateway.writes[written_before_again:]) == (after_the_refused_boot, (True, MIGRATED, after_the_migration), True, [])
+    assert (seen, again, gateway.writes[written_before_again:]) == (boots, True, [])

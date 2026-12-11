@@ -591,6 +591,10 @@ export interface paths {
          * Grant Census
          * @description Every object's grant count, by type, read whole from the store; the deployment's own objects left out.
          *
+         *     The store is read page by page within the catalog's request deadline (``LANCE_REQUEST_DEADLINE_SECONDS``, 300 s by
+         *     default; a page of 100 tuples took 5.5 ms on the development store, measured 2026-12-11). A store not read to its last
+         *     page within it is answered 503 (code 17) and logged ``openfga_census_deadline_passed``, never counted in part.
+         *
          *     ``enabled`` is false when authorization is off in the catalog, which a drift report reads as nothing to check rather
          *     than as an estate holding no grants.
          */

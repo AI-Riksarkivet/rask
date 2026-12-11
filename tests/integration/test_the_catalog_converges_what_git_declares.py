@@ -31,6 +31,7 @@ from lakehouse.governed.auth import tuple_migrations
 from lakehouse.governed.auth.write_model import model_document
 from tests import seeding
 from tests.app_state import app_of
+from tests.governed_catalog import CATALOG_ACCOUNT
 from tests.postgres_server import PostgresDatabase
 
 
@@ -137,7 +138,7 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
         "RASK_FGA_ENABLED": "true",
         "RASK_FGA_API_URL": openfga_store.url,
         "RASK_FGA_STORE_ID": openfga_store.store_id,
-        "LANCE_OWN_ACCOUNTS": json.dumps([MAINTENANCE]),
+        "LANCE_OWN_ACCOUNTS": json.dumps([MAINTENANCE, CATALOG_ACCOUNT]),
     }
     declaration = tmp_path / "declaration.json"
     with _catalog(moto_url, declaration, monkeypatch, governed) as client:

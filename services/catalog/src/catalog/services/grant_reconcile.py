@@ -103,12 +103,15 @@ async def judging(database: Database, settings: Settings, objects: Sequence[str]
     under a claim on its row, a project or warehouse by its row. A table or namespace whose id is not a uuid as the
     catalog spells it is kept (:data:`UNMINTED`): every row is keyed by the canonical spelling, so another spelling reads
     as no row while its canonical form may name a live object. The claims are withdrawn when the block ends, the rows of
-    the namespaces it ended having gone with them; one a stopped request leaves is the catalog's timer's to withdraw.
+    the namespaces it ended having gone with them; one a stopped request leaves is the catalog's timer's to withdraw. A
+    request naming no namespace claims nothing, and its block ends with no withdrawal.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
     """
     by = uuid.uuid7().hex
+    # Set before the claims are asked for: a claim may land before the judgement fails, and is withdrawn all the same.
+    claimed = False
     try:
         platform = platform_objects(settings)
         governed = [obj for obj in objects if obj.partition(":")[0] in ("table", "namespace") and obj not in platform]
@@ -117,6 +120,7 @@ async def judging(database: Database, settings: Settings, objects: Sequence[str]
         namespaces = {obj: key for obj, key in minted.items() if obj.startswith("namespace:")}
         until = time.monotonic() + namespace_judgements.HELD.total_seconds()
         if namespaces:
+            claimed = True
             judged, until = await namespace_refusals(database, settings, namespaces, by=by)
             refusals |= judged
         tables = {obj: key for obj, key in minted.items() if obj.startswith("table:")}
@@ -129,7 +133,8 @@ async def judging(database: Database, settings: Settings, objects: Sequence[str]
                 refusals[obj] = await _ghost_refusal(database, obj, platform=platform)
         yield Judgement(refusals=refusals, by=by, until=until)
     finally:
-        await _withdrawn(database, by=by)
+        if claimed:
+            await _withdrawn(database, by=by)
 
 
 #: The withdrawals running on past a request the server cancelled, held so none is collected before it ends.

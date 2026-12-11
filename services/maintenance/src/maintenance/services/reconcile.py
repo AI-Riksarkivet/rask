@@ -643,8 +643,9 @@ class Sources(BaseModel):
     that 500s.
     """
 
-    #: ONE census of the store's grants (`_fga_source`), bucketed by object type. All four authz categories read this
-    #: same snapshot, so they cannot disagree about the store's contents.
+    #: ONE census of the store's grants (`_fga_source`), bucketed by object type. All six categories built on it
+    #: (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `ghost_tables`, `ghost_namespaces`,
+    #: `ungoverned_tables`) read this same snapshot, so they cannot disagree about the store's contents.
     tuples: fga_reads.GrantCensus | None = None
     tuples_error: str | None = None
     project_records: list[ProjectRecord] | None = None
@@ -718,7 +719,8 @@ def _bucket_of(root_uri: str) -> str | None:
 
 
 async def _fga_source(sources: Sources, grants: GrantCensusReader | None) -> tuple[fga_reads.GrantCensus | None, str | None]:
-    """ONE census of the store's grants feeding all four authz categories, so they cannot disagree about its contents.
+    """ONE census of the store's grants feeding all six categories built on it (:attr:`Sources.tuples`), so they cannot
+    disagree about its contents.
 
     A census the catalog could not read to the end is no census: the catalog refuses it, and the categories built on it
     are unavailable rather than computed from a short answer, which would invent ghosts on the registry side and hide
