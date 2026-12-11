@@ -1,7 +1,8 @@
 <script lang="ts">
 	// The whole view. One canvas that stays mounted, a query bar that highlights it, a facet rail that
-	// narrows it, and an inspector beside it — replacing four tabs that shared no state, no URL and no
-	// question. Switching "tabs" used to throw away the graph you were looking at; nothing here does.
+	// narrows it, and an inspector beside it. The canvas starts from ONE node (ADR 0236) — the reader,
+	// or a person, role or object they name — drawn with its first hop, and each node the reader opens
+	// adds its own: the store is never read whole.
 	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
 	import { Badge } from '@riksarkivet/ui/badge';
 	import { Button, buttonVariants } from '@riksarkivet/ui/button';
@@ -13,7 +14,8 @@
 	import { page } from '$app/state';
 	import { Filter, RotateCcw, ShieldAlert } from '@lucide/svelte';
 	import { namedObject, parseModelTypes } from '../access';
-	import { accessMe, fetchAccessModel, fetchStore } from '../remote/access.api';
+	import { accessMe, fetchAccessModel, fetchHop, fetchObjectTuples } from '../remote/access.api';
+	import { Input } from '@riksarkivet/ui/input';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import AccessCanvas from './AccessCanvas.svelte';
@@ -31,7 +33,8 @@
 		overlay,
 		type QueryKind,
 	} from './graph';
-	import { buildModelGraph, definedRelations } from './model-graph';
+	import { buildModelGraph, definedRelations, subjectForms } from './model-graph';
+	import { storeSubject } from './principal.ts';
 	import { clearHistory, type HistoryEntry, loadHistory, recordQuery } from './history';
 
 	const EMPTY: BuiltGraph = {
@@ -84,6 +87,7 @@
 		const set = (key: string, value: string) => {
 			if (value) next.set(key, value);
 		};
+		set('from', params.get('from') ?? '');
 		set('q', kind);
 		set('user', user.trim());
 		set('relation', relation.trim());
@@ -126,29 +130,122 @@
 		const read = tablesRead.current;
 		return read?.ok && Array.isArray(read.data.tables) ? [...read.data.tables].sort() : [];
 	});
+	const meRead = accessMe();
+	// Fail-soft to null (no session, catalog down): the "me" chip simply does not render.
+	const me = $derived(meRead.current ?? null);
+
 	/**
-	 * The WHOLE tuple store is the base graph: show every relationship, then let a query highlight within
-	 * it and the facets narrow it. `fetchStore` pages in the browser up to a bounded ceiling, and a store
-	 * larger than it is reported as truncated rather than silently clipped, because a graph that quietly
-	 * omits half the estate is worse than one that admits it.
+	 * The node the graph starts from: the URL's `from`, else the signed-in reader. A node is a tuple-store
+	 * id as the store holds it (`user:<id>`, `role:<id>`, `table:<uuid>`), never the whole store.
 	 */
-	const storeRead = fetchStore();
-	const storeResult = $derived(storeRead.current);
-	/** Every tuple in the store — the canvas's base graph, and what the facet counts are computed on. */
-	const storeTuples = $derived(storeResult?.ok ? storeResult.data.tuples : []);
-	// `focus` on nothing: the whole store has no single centre, so every node is ordinary until a
-	// query names one. buildWholeGraph lays subjects left and objects right off the tuple direction.
-	const neighbourhood = $derived(storeResult?.ok ? buildWholeGraph(storeResult.data.tuples) : null);
-	const storeDenied = $derived(
-		storeResult?.ok === false && (storeResult.status === 401 || storeResult.status === 403),
+	const meNode = $derived(me ? storeSubject(me.sub) : '');
+	const from = $derived(params.get('from') ?? meNode);
+	/** The nodes the reader opened beyond the start, each adding its first hop; reset with the start. */
+	let opened = $state<{ from: string; nodes: string[] }>({ from: '', nodes: [] });
+	const openNodes = $derived(
+		from ? [from, ...(opened.from === from ? opened.nodes.filter((n) => n !== from) : [])] : [],
 	);
+	/** Open `node`: its first hop joins the graph. */
+	function openNode(node: string): void {
+		if (!node || openNodes.includes(node)) return;
+		opened = { from, nodes: [...(opened.from === from ? opened.nodes : []), node] };
+	}
+	/** What a node's first hop asks for: every form the model lets a tuple name it by. */
+	const formsOf = (node: string) => (dsl ? subjectForms(dsl, idType(node)) : []);
+	// Each open node's hop, once the model says what to ask for. One instance per node and forms, so
+	// opening another node reads only that one.
+	const hops = $derived(
+		dsl === null ? [] : openNodes.map((node) => fetchHop({ node, forms: formsOf(node) })),
+	);
+	const hopsSettled = $derived(hops.every((h) => h.current !== undefined));
+	const hopFailure = $derived(hops.map((h) => h.current).find((c) => c !== undefined && !c.ok));
+	/** Every tuple the open nodes' hops hold: the canvas's base graph, and what the facet counts are
+	 *  computed on. */
+	const storeTuples = $derived.by(() => {
+		const seen = new Set<string>();
+		const out = [];
+		for (const hop of hops) {
+			const answer = hop.current;
+			if (!answer?.ok) continue;
+			for (const t of answer.data.tuples) {
+				const key = `${t.user}|${t.relation}|${t.object}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				out.push(t);
+			}
+		}
+		return out;
+	});
+	// buildWholeGraph lays subjects left and objects right off the tuple direction; the start is the
+	// graph's focus, drawn even before (or without) a tuple naming it.
+	const neighbourhood = $derived.by((): BuiltGraph | null => {
+		if (!from || !hopsSettled) return null;
+		const built = buildWholeGraph(storeTuples);
+		const nodes = built.nodes.some((n) => n.id === from)
+			? built.nodes.map((n) => (n.id === from ? { ...n, role: 'focus' as const } : n))
+			: [
+					...built.nodes,
+					{
+						id: from,
+						fgaType: idType(from),
+						label: from,
+						role: 'focus' as const,
+						depth: 0,
+						via: null,
+					},
+				];
+		return { ...built, nodes };
+	});
+	const storeDenied = $derived(
+		hopFailure !== undefined &&
+			!hopFailure.ok &&
+			(hopFailure.status === 401 || hopFailure.status === 403),
+	);
+	/** The text the reader types to start from another node. */
+	let fromDraft = $state('');
+	/** Why the last start the reader named could not be opened, or null. */
+	let startProblem = $state<string | null>(null);
+	/** The types the store holds by the uuid the catalog minted, which the reader names by name. */
+	const NAMED_BY_UUID = new Set(['table', 'namespace', 'materialized_view']);
+	const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+	/**
+	 * Start from what the reader named: a principal key (as `me` shows it), a stored subject or role,
+	 * or a table or namespace by its name. The tuples door's `user=` takes a subject as the store holds
+	 * it and resolves no name, so a name is resolved first through its `object=` half, which answers
+	 * the tuples stored on the uuid object the name resolves to, and the graph starts from that object.
+	 */
+	async function startAt(named: string): Promise<void> {
+		startProblem = null;
+		const typed = named.trim();
+		if (!typed) return;
+		const colon = typed.indexOf(':');
+		if (colon < 0) return startFrom(storeSubject(typed));
+		const type = typed.slice(0, colon);
+		const id = typed.slice(colon + 1);
+		if (!NAMED_BY_UUID.has(type) || UUID.test(id)) return startFrom(typed);
+		const answer = await fetchObjectTuples(typed);
+		const held = answer.ok ? answer.data.tuples[0]?.object : undefined;
+		if (held !== undefined) return startFrom(held);
+		startProblem = answer.ok
+			? `No ${type} ${id} that you can see.`
+			: `The ${type} ${id} could not be read (HTTP ${answer.status}).`;
+	}
+	/** Start the graph from `node`: a new address, so the start is linkable. */
+	function startFrom(node: string): void {
+		const next = new URLSearchParams(page.url.searchParams.toString());
+		if (node && node !== meNode) next.set('from', node);
+		else next.delete('from');
+		lastPushed = null;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- a query on the current page, and resolve() refuses one that does not start with /
+		void goto(`?${next.toString()}`, { replace: false, reset: false });
+	}
 	const modelDenied = $derived(
 		modelRead.current?.ok === false &&
 			(modelRead.current.status === 401 || modelRead.current.status === 403),
 	);
 	const denied = $derived(queryDenied || storeDenied || modelDenied);
 	const failure = $derived(
-		queryFailure ?? (storeResult?.ok === false && !storeDenied ? storeResult.detail : null),
+		queryFailure ?? (hopFailure && !hopFailure.ok && !storeDenied ? hopFailure.detail : null),
 	);
 	/** The names the last query's answer gave its table and namespace objects (`table:<uuid>` → `db$t`). */
 	let answerNames = $state.raw<ReadonlyMap<string, string>>(new Map());
@@ -163,17 +260,14 @@
 	const objectNames = $derived(new Map([...answerNames, ...storeNames]));
 	/** An id as a person reads it: a named object as `<type>:<name>`, anything else as written. */
 	const shown = (id: string): string => namedObject(id, objectNames.get(id));
-	/** The store is bigger than MAX_GRAPH_PAGES. Said out loud rather than silently clipped. */
-	const truncated = $derived(storeResult?.ok ? storeResult.data.truncated : false);
+	/** A hop is bigger than the read's page ceiling. Said out loud rather than silently clipped. */
+	const truncated = $derived(hops.some((h) => h.current?.ok === true && h.current.data.truncated));
 	/**
 	 * The signed-in identity. Load-bearing, not decoration: `sub` here is the principal key the tuple store
 	 * keys on (`<idp-id>~<user id>`, a long id like `dex~08a8684b-…`, LH-063). Nobody types that, and the
 	 * obvious `alice` names no principal. So the subject field is seeded from this, and a "me" chip puts it
 	 * back one click away.
 	 */
-	const meRead = accessMe();
-	// Fail-soft to null (no session, catalog down): the "me" chip simply does not render.
-	const me = $derived(meRead.current ?? null);
 
 	onMount(() => {
 		history = loadHistory();
@@ -183,13 +277,12 @@
 		});
 	});
 
-	// The resting graph is LIVE: read once on mount (liveRead's unconditional first read), then again
-	// whenever the CONTROL cursor advances — a grant landing anywhere on the estate (another admin, the
-	// per-object grant API, a bootstrap job) redraws this canvas without a timer. The registry rides the
-	// same tick because table/namespace mutations move the same cursor. The model does not: model
-	// changes are code migrations, not runtime events, so no cursor can report one.
+	// The graph is LIVE: read again whenever the CONTROL cursor advances — a grant landing anywhere on
+	// the estate (another admin, the per-object grant API, a bootstrap job) redraws the open hops without
+	// a timer. The registry rides the same tick because table/namespace mutations move the same cursor.
+	// The model does not: model changes are code migrations, not runtime events, so no cursor can report one.
 	liveRead(controlTick, () => {
-		fetchStore();
+		for (const hop of hops) void hop.refresh();
 		void tablesRead.refresh();
 	});
 
@@ -207,16 +300,16 @@
 		dsl && selected ? definedRelations(dsl, idType(selected), true) : [],
 	);
 
-	/** The handful of ids worth offering as one-click seeds: the estate root, every namespace, every
-	 *  registered table. Derived from the LIVE store and registry, so it is never a hardcoded guess. */
+	/** The handful of ids worth offering as one-click starts: the objects the graph already shows, then
+	 *  registered tables. Derived from the open hops and the registry, so it is never a hardcoded guess. */
 	const entryPoints = $derived.by(() => {
-		const fromStore = [...new Set(storeTuples.flatMap((t) => [t.user, t.object]))]
-			.filter((id) => !isSubject(id))
+		const shownNow = [...new Set(storeTuples.flatMap((t) => [t.user, t.object]))]
+			.filter((id) => !isSubject(id) && id !== from)
 			.sort((a, b) => shown(a).localeCompare(shown(b)));
-		// A registered table the store already holds by its uuid is offered once, as that uuid object.
-		const named = new Set(fromStore.map(shown));
+		// A registered table the graph already holds by its uuid is offered once, as that uuid object.
+		const named = new Set(shownNow.map(shown));
 		const fromRegistry = registry.map((t) => `table:${t}`).filter((id) => !named.has(id));
-		return [...new Set([...fromStore, ...fromRegistry])].slice(0, 12);
+		return [...new Set([...shownNow, ...fromRegistry])].slice(0, 12);
 	});
 
 	const objectOptions = $derived([
@@ -234,9 +327,13 @@
 		),
 	]);
 
-	/** One object's own tuples, for the inspector — the canvas already holds the whole store. */
+	/** Open `target` in the graph: its first hop joins the canvas, or, open already, is read again (a
+	 *  grant the inspector just wrote). */
 	function loadNeighbourhood(target: string): void {
-		if (target) fetchStore();
+		if (!target) return;
+		const at = openNodes.indexOf(target);
+		if (at < 0) openNode(target);
+		else void hops[at]?.refresh();
 	}
 
 	function fail(res: { status: number; detail: string }): void {
@@ -263,6 +360,9 @@
 			chain = out.chain;
 			selected = out.selected;
 			if (out.seed !== null) seed = out.seed;
+			// The object the question is about joins the graph with its first hop, so the canvas holds
+			// the tuples its answer rests on.
+			if (out.selected) openNode(out.selected);
 			if (out.note !== null) queryFailure = out.note;
 		} finally {
 			busy = false;
@@ -322,7 +422,7 @@
 		void goto(`?${query}`, { reset: false });
 	}
 
-	/** Reset EVERYTHING — query, answer, facets, selection — back to the whole graph at rest. */
+	/** Reset EVERYTHING — query, answer, facets, selection — back to the graph from its start. */
 	function clearAll(): void {
 		kind = 'why';
 		user = me?.sub ?? '';
@@ -383,7 +483,7 @@
 			<Button size="sm" variant="ghost" onclick={clearAll}>
 				<RotateCcw size={12} /> Clear query
 			</Button>
-			<span class="text-xs text-muted-foreground">back to the whole graph</span>
+			<span class="text-xs text-muted-foreground">back to the graph from its start</span>
 		</div>
 	{/if}
 
@@ -458,10 +558,40 @@
 		</span>
 	</div>
 
+	<!-- The graph starts from one node: the reader, or a person, role or object they name, by its
+	     tuple-store id. A click on a node opens its first hop. -->
+	<form
+		class="flex flex-wrap items-center gap-2 text-xs"
+		aria-label="Start the graph from"
+		onsubmit={(e) => {
+			e.preventDefault();
+			void startAt(fromDraft);
+			fromDraft = '';
+		}}
+	>
+		<span class="text-muted-foreground">Starting from</span>
+		<code class="bg-muted rounded px-1.5 py-0.5 font-mono" data-testid="graph-start"
+			>{from ? shown(from) : 'no one: sign in, or name a node'}</code
+		>
+		<Input
+			class="h-8 w-72 font-mono"
+			placeholder="a principal key, role:<id>, or table:<name>"
+			aria-label="A person, role or object to start from"
+			bind:value={fromDraft}
+		/>
+		<Button size="sm" type="submit" disabled={!fromDraft.trim()}>Start here</Button>
+		<span class="text-muted-foreground">Click a node to open what it holds and who holds it.</span>
+		{#if startProblem}
+			<span class="text-destructive" role="status" data-testid="graph-start-problem"
+				>{startProblem}</span
+			>
+		{/if}
+	</form>
+
 	<!-- One-click entry points, so the way in does not depend on already knowing that a person is
 	     `dex~08a8684b-…` and an object is `table:bronze$pages`. -->
 	<div class="flex flex-wrap items-center gap-1.5 text-xs">
-		<span class="text-muted-foreground">Jump to:</span>
+		<span class="text-muted-foreground">Or start from:</span>
 		{#if me}
 			<Button
 				size="sm"
@@ -470,7 +600,7 @@
 				onclick={() => {
 					user = me?.sub ?? '';
 					kind = 'what';
-					pushUrl({});
+					startFrom(meNode);
 				}}
 			>
 				me{me.name ? ` (${me.name})` : ''}
@@ -486,25 +616,24 @@
 					object = entry;
 					selected = entry;
 					kind = 'who';
-					// The visible half of the jump: the canvas glides to the node and the inspector fills. Without
-					// this the click only prefilled form fields, which read as the chip doing nothing.
+					// The graph starts again from the node, and the inspector fills.
 					focusTarget = { id: entry };
-					pushUrl({ seed: entry });
+					void startAt(entry);
 				}}
 			>
 				{shown(entry)}
 			</Button>
 		{:else}
 			<span class="text-muted-foreground">
-				nothing registered yet — the graph below is the whole tuple store
+				nothing else to start from yet — open a node in the graph below
 			</span>
 		{/each}
 	</div>
 
 	{#if truncated}
 		<p class="text-xs text-warning">
-			The store is larger than this view loads — the graph is PARTIAL. Narrow it with the facets, or
-			query for what you need.
+			A node holds more tuples than this view loads — the graph is PARTIAL. Narrow it with the
+			facets, or query for what you need.
 		</p>
 	{/if}
 

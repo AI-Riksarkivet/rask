@@ -14,3 +14,15 @@ export function principalKey(subject: string): string {
 		return id;
 	}
 }
+
+/**
+ * The stored subject a principal key names: `user:` and the key percent-encoded as the catalog stores
+ * it (every character outside `A-Za-z0-9_.-~` encoded), the inverse of `principalKey`.
+ */
+export function storeSubject(key: string): string {
+	const encoded = encodeURIComponent(key).replace(
+		/[!'()*]/g,
+		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
+	return `user:${encoded}`;
+}

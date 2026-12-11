@@ -181,7 +181,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('the Access tab lists each grant once, at the level it is held, and a refused level in words', async ({
 	page,
 }) => {
-	await page.goto(`/catalog/tables/${TABLE}?tab=access`);
+	await page.goto(`/projects/acme/tables/${TABLE}?tab=access`);
 	// Open as the tab renders: nothing to click before the grants show.
 	const held = page.getByTestId('grants-held');
 	const heldBy = (who: string) => held.getByRole('row').filter({ hasText: who });
@@ -195,12 +195,12 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	await expect(heldBy('dex~dana').getByRole('link')).toHaveText('namespace acme-wh › gold › sub');
 	await expect(heldBy('dex~dana').getByRole('link')).toHaveAttribute(
 		'href',
-		`/catalog/namespaces/${SUB}`,
+		`/projects/acme/namespaces/${SUB}`,
 	);
 	await expect(heldBy('dex~wendy')).toContainText('manage_grants');
 	await expect(
 		heldBy('dex~wendy').getByRole('link', { name: 'warehouse acme-wh' }),
-	).toHaveAttribute('href', '/catalog/warehouses/acme-wh');
+	).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
 	// The project's level, read from the project the warehouse's record names.
 	await expect(heldBy('role stewards').getByRole('link', { name: 'project acme' })).toHaveAttribute(
 		'href',
@@ -233,7 +233,7 @@ test('each grant held is one row whose who, rung and place line up, at a desktop
 		{ width: 390, height: 844 },
 	]) {
 		await page.setViewportSize(viewport);
-		await page.goto(`/catalog/tables/${TABLE}?tab=access`);
+		await page.goto(`/projects/acme/tables/${TABLE}?tab=access`);
 		const held = page.getByTestId('grants-held');
 		await expect(held.getByRole('row').filter({ hasText: 'rask-sa-maintenance' })).toHaveCount(1);
 		// Per row: the first line of each cell's text sits on one line with the others, every cell lies
@@ -280,7 +280,7 @@ test('each grant held is one row whose who, rung and place line up, at a desktop
 test('why: a role picked from the project is checked, and the graph opens one hop at a time', async ({
 	page,
 }) => {
-	await page.goto(`/catalog/tables/${TABLE}?tab=access`);
+	await page.goto(`/projects/acme/tables/${TABLE}?tab=access`);
 	const grants = page.getByTestId('access-grants');
 	await grants.getByLabel('Check for').click();
 	// The project's roles and members as the catalog names them, one choice per subject, then paste.
@@ -344,7 +344,7 @@ test('a warehouse checks at its own door, and a refused people read leaves paste
 			],
 		},
 	});
-	await page.goto('/catalog/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh');
 	const grants = page.getByTestId('access-grants');
 	await expect(grants.getByRole('row').filter({ hasText: 'this warehouse' })).toContainText(
 		'dex~wendy',

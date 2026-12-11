@@ -1,39 +1,57 @@
 <script lang="ts">
+	import Link from '#lib/Link.svelte';
 	import { resolve } from '$app/paths';
-	// `/projects/<p>` — ONE project: its metadata and overview (the warehouses claiming it, its
-	// effective admins). A project is the top of the hierarchy — project › warehouse › namespace ›
-	// table — so the page describing one is a top-level page in the main menu, and every rung BELOW it
-	// links to its catalog page.
+	import { goto } from '$app/navigation';
+	// `/projects/<p>` — ONE project's Overview (ADR 0236): the place a reader is in. Its summary (a
+	// search over its namespaces and tables, its warehouses, admins, hierarchy, labels, latest commits,
+	// policies and lifecycle), and its warehouses, namespaces and tables as tabs, each a list of the
+	// project's own with the writes it offers. Every rung below links to its page under this project.
 	//
 	// Gated by the catalog; every degrade state is named honestly rather than collapsed into "empty".
 	import { FolderKanban, RefreshCw, ShieldAlert } from '@lucide/svelte';
-	import * as v from 'valibot';
 	import { ProjectHierarchy, type HierarchyHref } from '#lib/flow/hierarchy/index.ts';
 	import { page } from '$app/state';
-	import ProjectActivity from '#lib/ProjectActivity.svelte';
+	import ProjectCommits from '#lib/ProjectCommits.svelte';
+	import ProjectSearch from '#lib/ProjectSearch.svelte';
+	import DetailTabs from '#lib/data/DetailTabs.svelte';
+	import WarehouseAdmin from '#lib/data/WarehouseAdmin.svelte';
+	import NamespaceRegistry from '#lib/data/NamespaceRegistry.svelte';
+	import TableRegistry from '#lib/data/TableRegistry.svelte';
+	import { labelFilterOf } from '#lib/data/labels.ts';
+	import { showLabel } from '#lib/data/label-url.ts';
+	import { objectHref, projectHref } from '#lib/scope.ts';
 	import ProjectDangerZone from '#lib/ProjectDangerZone.svelte';
 	import ProjectMaintenance from '#lib/ProjectMaintenance.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { isEstateAdmin } from '#lib/estate-admin.ts';
+	import { principalKey } from '#lib/access/principal.ts';
 	import { fetchProjectPolicies } from '#lib/remote/policies.api.ts';
-	import { fetchProject, namespaceTables, projectEvents } from '#lib/remote/warehouses.api.ts';
+	import { fetchProject, namespaceTables } from '#lib/remote/warehouses.api.ts';
 	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ProjectLabels from '#lib/data/ProjectLabels.svelte';
-	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 
 	const project = $derived(page.params.project ?? '');
 
-	// The graph is a map: every rung below the project links to the catalog page that owns it.
+	/** The Overview's tabs: its summary, then the project's warehouses, namespaces and tables. */
+	const TABS = ['overview', 'warehouses', 'namespaces', 'tables'];
+	// The tab is the address's (`?tab=`), so a tab is linkable, reload-stable and back-button-able.
+	const tab = $derived.by(() => {
+		const wanted = page.url.searchParams.get('tab') ?? 'overview';
+		return TABS.includes(wanted) ? wanted : 'overview';
+	});
+	function selectTab(next: string): void {
+		const url = new URL(page.url.href);
+		url.searchParams.delete('label');
+		if (next === 'overview') url.searchParams.delete('tab');
+		else url.searchParams.set('tab', next);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page's own URL with a new tab parameter
+		void goto(url, { replace: true, reset: false });
+	}
+
+	// The graph is a map: every rung below the project links to its page under this project.
 	// `project` returns null: from `/projects/<id>`, the project rung IS this page.
-	const rungHref: HierarchyHref = (rung) => {
-		if (rung.level === 'project') return null;
-		if (rung.level === 'warehouse')
-			return resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(rung.id) });
-		if (rung.level === 'namespace')
-			return resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(rung.id) });
-		return resolve('/catalog/tables/[table]', { table: encodeURIComponent(rung.id) });
-	};
+	const rungHref: HierarchyHref = (rung) =>
+		rung.level === 'project' ? null : objectHref(project, rung.level, rung.id);
 
 	// The project's record first; its policies and events only once there is a project to read them for,
 	// since a project the catalog does not show this caller has neither. Each read is one instance per
@@ -51,31 +69,13 @@
 		detail === null && settled && ![200, 401, 403, 404].includes(lastStatus),
 	);
 
-	// The events feed is estate-wide and estate-admin gated at the catalog, so it is read only for an
-	// estate admin: anyone else would be refused on every visit, and sees the panel's quiet denial.
-	const estateAdmin = $derived(isEstateAdmin(page.data.me));
-	// By value, so a re-read of the same record issues nothing new.
+	// Read once the project is there to read them for.
 	const visible = $derived(detail !== null);
-	const warehouseIds = $derived(JSON.stringify(detail?.warehouses.map((w) => w.id) ?? []));
-	/** The ids back from their key, narrowed rather than asserted. */
-	const WAREHOUSE_IDS = v.array(v.string());
-	// Issued together, policies first, once the project is there to read them for.
-	const reads = $derived(
-		visible
-			? {
-					policies: fetchProjectPolicies(project),
-					events: estateAdmin
-						? projectEvents({
-								project,
-								warehouses: v.parse(WAREHOUSE_IDS, JSON.parse(warehouseIds)),
-							})
-						: null,
-				}
-			: null,
-	);
+	const reads = $derived(visible ? { policies: fetchProjectPolicies(project) } : null);
+	const warehouseIds = $derived(detail?.warehouses.map((w) => w.id) ?? []);
 </script>
 
-<svelte:head><title>{project} · projects · rask</title></svelte:head>
+<svelte:head><title>{project} · rask</title></svelte:head>
 
 <div class="page">
 	<header>
@@ -114,109 +114,122 @@
 	{:else if detail === null || reads === null}
 		<div class="empty"><p>Loading…</p></div>
 	{:else}
-		<!-- The catalog's lists, filtered to this project: the same estate-wide lists, narrowed in the
-		     browser by `?project=` (a view, not a boundary). -->
-		<nav class="catalog-links" aria-label="This project in the catalog">
-			<a href={resolve(`catalog/warehouses?project=${encodeURIComponent(project)}`)}>Warehouses</a>
-			<a href={resolve(`catalog/namespaces?project=${encodeURIComponent(project)}`)}>Namespaces</a>
-			<a href={resolve(`catalog/tables?project=${encodeURIComponent(project)}`)}>Tables</a>
-		</nav>
+		<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
+		{#if tab === 'warehouses'}
+			{#key project}<WarehouseAdmin {project} />{/key}
+		{:else if tab === 'namespaces'}
+			{#key project}
+				<NamespaceRegistry
+					{project}
+					label={labelFilterOf(page.url)}
+					onlabelchange={(label) => void showLabel(page.url, label)}
+				/>
+			{/key}
+		{:else if tab === 'tables'}
+			{#key project}
+				<TableRegistry
+					{project}
+					label={labelFilterOf(page.url)}
+					onlabelchange={(label) => void showLabel(page.url, label)}
+				/>
+			{/key}
+		{:else}
+			{#key project}
+				<section><ProjectSearch {project} warehouses={warehouseIds} /></section>
+			{/key}
 
-		<section>
-			<h2>Warehouses</h2>
-			{#if detail.warehouses.length === 0}
-				<p class="mut">No warehouses provisioned for this project.</p>
-			{:else}
-				<table>
-					<thead><tr><th>warehouse</th><th>bucket</th><th>status</th></tr></thead>
-					<tbody>
-						{#each detail.warehouses as w (w.id)}
-							<tr>
-								<td>
-									<!-- DOWN a rung: the warehouse's own catalog page. -->
-									<a
-										class="mono whlink"
-										href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(w.id) })}
-										>{w.id}</a
+			<section>
+				<h2>Warehouses</h2>
+				{#if detail.warehouses.length === 0}
+					<p class="mut">No warehouses provisioned for this project.</p>
+				{:else}
+					<table>
+						<thead><tr><th>warehouse</th><th>bucket</th><th>status</th></tr></thead>
+						<tbody>
+							{#each detail.warehouses as w (w.id)}
+								<tr>
+									<td>
+										<!-- DOWN a rung: the warehouse's own catalog page. -->
+										<Link class="mono whlink" href={objectHref(project, 'warehouse', w.id)}
+											>{w.id}</Link
+										>
+									</td>
+									<td class="mono">{w.bucket}</td>
+									<td
+										><span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span
+										></td
 									>
-								</td>
-								<td class="mono">{w.bucket}</td>
-								<td
-									><span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span></td
-								>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			{/if}
-		</section>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				{/if}
+			</section>
 
-		<section>
-			<h2>Admins</h2>
-			{#if detail.admins.length === 0}
-				<p class="mut">(none listed — FGA off or unavailable)</p>
-			{:else}
-				<div class="refs">
-					{#each detail.admins as a (a)}<Subject
-							value={a}
-							class="bg-muted border-success/45 rounded-sm border px-1.5"
-						/>{/each}
-				</div>
-			{/if}
-		</section>
+			<section>
+				<h2>Admins</h2>
+				{#if detail.admins.length === 0}
+					<p class="mut">(none listed — FGA off or unavailable)</p>
+				{:else}
+					<div class="refs">
+						<!-- Each admin as its principal key, what a grant names and the reader pastes; a role's
+						     userset stays whole. -->
+						{#each detail.admins as a (a)}<Subject
+								value={principalKey(a)}
+								class="bg-muted border-success/45 rounded-sm border px-1.5"
+							/>{/each}
+					</div>
+				{/if}
+			</section>
 
-		<!-- The relationship the estate is built on — project › warehouse › namespace › table — drawn
+			<!-- The relationship the estate is built on — project › warehouse › namespace › table — drawn
 		     under the project's own summary, which stays on the first screen. The view
 		     (`#lib/flow/hierarchy`) takes the two rung reads as async props, so the catalog's gate is
 		     enforced against this user's bearer. -->
-		<section>
-			<h2>Hierarchy</h2>
-			<ProjectHierarchy
-				{project}
-				warehouses={detail.warehouses}
-				fetchNamespaces={fetchWarehouseNamespaces}
-				fetchTables={namespaceTables}
-				hrefFor={rungHref}
-			/>
-		</section>
+			<section>
+				<h2>Hierarchy</h2>
+				<ProjectHierarchy
+					{project}
+					warehouses={detail.warehouses}
+					fetchNamespaces={fetchWarehouseNamespaces}
+					fetchTables={namespaceTables}
+					hrefFor={rungHref}
+				/>
+			</section>
 
-		<!-- Who holds the project's own rungs: `describer` and `modifier` reach every warehouse of the
-		     project, `decider` lets a service ask the decision door about its objects. Membership is the
-		     members door's, not this one's. -->
-		<section>
-			<h2>Access</h2>
-			{#key project}
-				<GrantsPanel kind="project" id={project} />
-			{/key}
-		</section>
-
-		<!-- The labels this project defines, which its objects' owners attach (ADR 0211). Keyed by the
+			<!-- The labels this project defines, which its objects' owners attach (ADR 0211). Keyed by the
 		     project, so a form opened on one project cannot carry its draft into the next. -->
-		{#key project}
-			<ProjectLabels {project} />
-		{/key}
+			{#key project}
+				<ProjectLabels {project} />
+			{/key}
 
-		<!-- #71 what just happened HERE; the read is the page's, issued with the policies. -->
-		<ProjectActivity read={reads.events} />
+			<section>
+				<h2>Latest commits</h2>
+				<ProjectCommits {project} warehouses={warehouseIds} limit={8} />
+				<p class="mut">
+					<Link href={projectHref(project, 'activity')}>All of this project’s activity →</Link>
+				</p>
+			</section>
 
-		<!-- #65 the tenant's maintenance plane, keyed by the project so a draft never crosses tenants. -->
-		{#key project}
-			<ProjectMaintenance {project} read={reads.policies} />
-		{/key}
+			<!-- #65 the tenant's maintenance plane, keyed by the project so a draft never crosses tenants. -->
+			{#key project}
+				<ProjectMaintenance {project} read={reads.policies} />
+			{/key}
 
-		<ProjectDangerZone
-			{project}
-			warehouses={detail.warehouses.length}
-			declared={declaredInGit(detail)}
-		/>
+			<ProjectDangerZone
+				{project}
+				warehouses={detail.warehouses.length}
+				declared={declaredInGit(detail)}
+			/>
+		{/if}
 	{/if}
 </div>
 
 <style>
 	.page {
-		max-width: 860px;
+		max-width: 960px;
 		margin: 0 auto;
-		padding: 56px 20px 40px;
+		padding: 40px 20px;
 	}
 	header {
 		display: flex;
@@ -230,21 +243,6 @@
 		line-height: var(--text-xl--line-height);
 		letter-spacing: var(--text-xl--letter-spacing);
 		margin: 0;
-		color: var(--foreground);
-	}
-	.catalog-links {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px;
-		margin: -4px 0 18px;
-		font-size: 13px;
-	}
-	.catalog-links a {
-		color: var(--muted-foreground);
-		text-decoration: underline;
-		text-underline-offset: 4px;
-	}
-	.catalog-links a:hover {
 		color: var(--foreground);
 	}
 	section {
@@ -275,11 +273,11 @@
 		padding: 5px 14px 5px 0;
 		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
 	}
-	.whlink {
+	td :global(.whlink) {
 		color: var(--foreground);
 		text-decoration: none;
 	}
-	.whlink:hover {
+	td :global(.whlink:hover) {
 		text-decoration: underline;
 	}
 	.chip {

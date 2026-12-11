@@ -1,6 +1,6 @@
 /**
  * The shell's breadcrumb: every path segment of the route is a crumb, the first one the area
- * (`catalog`, `projects`, …), each linking back up its own path.
+ * (`projects`, `settings`, …), each linking back up its own path.
  */
 
 export type Crumb = {
@@ -10,7 +10,7 @@ export type Crumb = {
 	href: string;
 };
 
-/** A crumb as the shell renders it: `page: false` is a group (`/catalog`), printed as plain text, never linked. */
+/** A crumb as the shell renders it: `page: false` is a group (`/admin`), printed as plain text, never linked. */
 export type ShellCrumb = Crumb & { page: boolean };
 
 /** Percent-decode a path segment for display, falling back to the raw text on a malformed
@@ -41,11 +41,11 @@ function humanise(seg: string): string {
 
 /**
  * Crumbs for a domain-relative pathname, in order. Each segment becomes one crumb
- * keyed by its accumulated path prefix (so repeated segments like `/catalog/catalog`
+ * keyed by its accumulated path prefix (so repeated segments like `/estate/estate`
  * stay unique) and carrying the `href` of that prefix, so the trail is navigable —
  * every crumb but the last links back up its own path.
  *
- * `routeId` is the route the pathname matched (`/catalog/tables/[table]`). A segment its route
+ * `routeId` is the route the pathname matched (`/projects/[project]/tables/[table]`). A segment its route
  * declares as a parameter is a NAME the catalog owns (a project, warehouse, namespace or table id),
  * and its label is the percent-decoded segment, exactly as written: a URL segment alone cannot tell
  * the id `acme-wh` from a route word, and un-dashing or capitalising an id misreports the data the

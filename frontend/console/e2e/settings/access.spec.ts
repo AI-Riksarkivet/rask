@@ -6,8 +6,8 @@ import { TABLE } from './access-fixtures';
 
 // `/settings/access` — the ONE query-driven FGA explorer, in the console since #105.
 //
-// It is PLATFORM configuration, not a lakehouse feature: it reads the whole tuple store across every
-// project and takes none. (The lakehouse keeps its PER-OBJECT grants plane — the access tab on one
+// It is PLATFORM configuration, not a lakehouse feature: it starts from one node (the reader, or one
+// they name) with its first hop, opens each node on demand (ADR 0236), and takes no project. (The lakehouse keeps its PER-OBJECT grants plane — the access tab on one
 // table or namespace — which is a different question at a different level and has its own specs.)
 //
 // This replaced four tabs (Graph / Tuples / Check / Model) that shared no state and no URL, and the
@@ -103,6 +103,35 @@ test('the four tabs are gone — one canvas, one query bar, one inspector', asyn
 	await expect(page.getByRole('button', { name: 'Who can…' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Why…' })).toBeVisible();
 	await expect(page.getByText('Filter', { exact: true })).toBeVisible();
+});
+
+test('the graph opens on the reader with their first hop, and each node opens its own', async ({
+	page,
+}) => {
+	const reads: URLSearchParams[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.pathname.endsWith('/management/v1/access/tuples') && req.method() === 'GET')
+			reads.push(url.searchParams);
+	});
+	await open(page);
+	await expect(page.getByTestId('graph-start')).toHaveText('user:alice');
+	const nodes = page.locator('[data-slot="access-node"]');
+	// The reader's own hop: alice owns the table, so the table is drawn; bob, who only reads it, is not.
+	await expect(nodes.filter({ hasText: 'db1$t' }).first()).toBeVisible();
+	await expect(nodes.filter({ hasText: 'bob' })).toHaveCount(0);
+	// Opening the table adds its hop: everyone who holds a rung on it.
+	await nodes.filter({ hasText: 'db1$t' }).first().click();
+	await expect(nodes.filter({ hasText: 'bob' }).first()).toBeVisible();
+	// The store is never read whole: every read names the node it is for.
+	expect(reads.length).toBeGreaterThan(0);
+	for (const q of reads) expect(q.has('object') || q.has('user')).toBe(true);
+
+	// A table named by its name starts the graph from the uuid object its `object=` read resolves it
+	// to: the tuples door's `user=` resolves no name, so the start is never the name itself.
+	await page.getByLabel('A person, role or object to start from').fill('table:db1$t');
+	await page.getByRole('button', { name: 'Start here' }).click();
+	await expect(page).toHaveURL(new RegExp(`from=${encodeURIComponent(TABLE)}`));
 });
 
 test('"why" runs Check + Expand and lights the derivation hop by hop', async ({ page }) => {
@@ -263,7 +292,10 @@ test('a verdict exports as committable .fga.yaml', async ({ page }) => {
 	await expect(page.getByText('ALLOWED')).toBeVisible();
 
 	await expect(page.getByText('Commit as a test')).toBeVisible();
-	const yaml = await page.locator('pre').filter({ hasText: 'tests:' }).first().innerText();
+	const exported = page.locator('pre').filter({ hasText: 'tests:' }).first();
+	// The tuples it rests on are those of the object's own hop, which the question opened on the canvas.
+	await expect(exported).toContainText('relation: parent');
+	const yaml = await exported.innerText();
 	// The shape must paste into model.fga.yaml unedited — same keys, same nesting.
 	expect(yaml).toContain('tests:');
 	expect(yaml).toContain('check:');
@@ -552,8 +584,12 @@ test('a grant landing elsewhere on the estate redraws the canvas, no reload, no 
 	page,
 }) => {
 	await open(page);
-	// The resting canvas holds the fixture store; the subject about to be granted is not on it.
-	await expect(page.locator('[data-slot="access-node"]').first()).toBeVisible();
+	// The table opened on the canvas; the subject about to be granted is not on it.
+	const table = page.locator('[data-slot="access-node"]').filter({ hasText: 'db1$t' }).first();
+	await table.click();
+	await expect(
+		page.locator('[data-slot="access-node"]').filter({ hasText: 'bob' }).first(),
+	).toBeVisible();
 	await expect(
 		page.locator('[data-slot="access-node"]').filter({ hasText: 'live-wire' }),
 	).toHaveCount(0);
@@ -578,7 +614,7 @@ test('a grant landing elsewhere on the estate redraws the canvas, no reload, no 
 		data: { bearer: token, action: 'grant_added', object_type: 'grant', object_id: 'table:db1$t' },
 	});
 
-	// Within one control-cursor poll the canvas re-reads the store and the new grant simply appears.
+	// Within one control-cursor poll the canvas re-reads the open hops and the new grant simply appears.
 	// 15s: the `query.live` probe runs every 5s (POLL_MS) and the re-read follows it.
 	await expect(
 		page.locator('[data-slot="access-node"]').filter({ hasText: 'live-wire' }),

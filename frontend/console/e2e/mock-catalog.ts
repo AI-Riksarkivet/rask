@@ -213,7 +213,12 @@ Bun.serve({
 					let tuples = [...TUPLES, ...state.extraTuples]
 						.map(answered)
 						.filter((t) => !state.deleted.some((d) => sameTuple(d, t)));
-					if (object) tuples = tuples.filter((t) => t.object === object);
+					if (object) tuples = tuples.filter((t) => t.object === held(object));
+					// The catalog's Read with a subject: `user` exactly, on objects of `object_type`.
+					const user = url.searchParams.get('user');
+					const objectType = url.searchParams.get('object_type');
+					if (user) tuples = tuples.filter((t) => t.user === user);
+					if (objectType) tuples = tuples.filter((t) => t.object.startsWith(`${objectType}:`));
 					// PAGED, as the catalog's door is (it answers at most `page_size` tuples and a continuation):
 					// three to a page here, so every read of more than three spans pages, and a reader that
 					// stopped at the first would show part of the store as all of it.

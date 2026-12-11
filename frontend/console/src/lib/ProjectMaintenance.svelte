@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Link from '#lib/Link.svelte';
 	// #65 a project's maintenance plane: the project's own policy (the sweep's fallback for every
 	// dataset no lower record claims) with set/edit/remove, and a read-only view of every record that
 	// SHADOWS it. ONE read answers all three levels: the project's own record plus every table and
@@ -10,7 +11,7 @@
 	// nothing.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
-	import { resolve } from '$app/paths';
+	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
 	import { policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
 	import {
@@ -203,12 +204,11 @@
 							<td class="mono">{p.kind}</td>
 							<td>
 								<!-- DOWN a rung: the namespace's or table's own catalog page. -->
-								<a
+								<Link
 									class="mono whlink"
 									href={p.kind === 'table'
-										? resolve('/catalog/tables/[table]', { table: encodeURIComponent(p.id) })
-										: resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(p.id) })}
-									>{p.id}</a
+										? tableHref(project, p.id)
+										: namespaceHref(project, p.id)}>{p.id}</Link
 								>
 							</td>
 							<td class="mono">{p.retention_days ? `${p.retention_days}d` : '—'}</td>
@@ -264,11 +264,11 @@
 		padding: 5px 14px 5px 0;
 		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
 	}
-	.whlink {
+	td :global(.whlink) {
 		color: var(--foreground);
 		text-decoration: none;
 	}
-	.whlink:hover {
+	td :global(.whlink:hover) {
 		text-decoration: underline;
 	}
 	.chip {

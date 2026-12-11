@@ -179,7 +179,14 @@ class Visit<T> {
 
 const keyOf = (args: unknown[]): string => JSON.stringify(args);
 
-type Read<A extends unknown[], T> = (...args: A) => Query<T>;
+/** A declared read: call it for the instance its arguments name. `refreshIfRead` re-reads that
+ *  instance only if something has read it in this page life, and reads nothing otherwise: what a write
+ *  calls for a listing it changed that no surface may hold (a sidebar level nobody opened). */
+type Read<A extends unknown[], T> = ((...args: A) => Query<T>) & {
+	refreshIfRead(...args: A): void;
+	/** Re-read every instance read in this page life, for a write that cannot name which it changed. */
+	refreshEveryRead(): void;
+};
 
 /** Declare a read. With a schema first, the argument is validated before the read runs. */
 export function query<T>(run: () => Promise<T>): Read<[], T>;
@@ -199,7 +206,7 @@ export function query(
 	// a new one) and grows by the distinct argument sets a person opens in it.
 	const instances = new Map<string, Query<unknown>>();
 	const [schema, run] = declared.length === 1 ? (['unchecked', declared[0]] as const) : declared;
-	return (...args: unknown[]) =>
+	const read = (...args: unknown[]) =>
 		untrack(() => {
 			const key = keyOf(args);
 			const held = instances.get(key);
@@ -211,6 +218,14 @@ export function query(
 			instances.set(key, instance);
 			return instance;
 		});
+	return Object.assign(read, {
+		refreshIfRead: (...args: unknown[]): void => {
+			void instances.get(keyOf(args))?.refresh();
+		},
+		refreshEveryRead: (): void => {
+			for (const instance of instances.values()) void instance.refresh();
+		},
+	});
 }
 
 /** One live cursor: the latest value a generator yielded, read through `.current` (undefined until

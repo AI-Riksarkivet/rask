@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
+import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
 
 // The gallery's DEGRADE contract — the behaviour `#lib/gallery.ts` exists for and that nothing tested
@@ -127,20 +127,6 @@ test('an unreachable catalog degrades the same way — the memberships /manageme
 	await expect(page.locator('a[href="/projects/beta"]')).toContainText('member');
 });
 
-test('a non-estate-admin never reads the estate listing at all', async ({ page }) => {
-	// Seeded with a tenant bob is NOT a member of. If the listing were consulted for a non-estate-admin
-	// it would leak straight onto his gallery, so its ABSENCE is the assertion.
-	await seed(page, {
-		'GET /management/v1/me': ME_MEMBER,
-		'GET /management/v1/projects': {
-			projects: [{ project: 'tenant-b', warehouses: [{ id: 'tenant-b-wh' }] }],
-		},
-	});
-	await page.goto('/projects');
-	await expect(page.locator('a[href="/projects/acme"]')).toContainText('member');
-	await expect(page.locator('a[href="/projects/tenant-b"]')).toHaveCount(0);
-});
-
 test('/projects mounts the same gallery as / — one implementation, two surfaces', async ({
 	page,
 }) => {
@@ -174,14 +160,15 @@ test('a slow estate listing does not hold the navigation: the page shows, its ca
 		},
 	});
 	// The listing answers only when the spec lets it, a catalog as slow as the reader likes. Slow from
-	// the first page on: Home reads the same listing, and the gallery shares that read.
+	// the first page on: the sidebar's project switcher reads the same listing, and the gallery shares
+	// that read.
 	let answer: () => void = () => {};
 	const answered = new Promise<void>((resolve) => (answer = resolve));
 	await page.route('**/api/catalog/management/v1/projects', async (route) => {
 		await answered;
 		await route.continue();
 	});
-	await page.goto('/');
+	await page.goto('/settings');
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 	await page
 		.getByRole('navigation', { name: 'Pages' })

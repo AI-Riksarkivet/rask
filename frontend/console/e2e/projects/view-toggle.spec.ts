@@ -88,9 +88,11 @@ test('the toggle is absent when there is nothing to arrange', async ({ page }) =
 			can_create_project: false,
 			projects: [],
 		},
+		'GET /management/v1/projects': { projects: [] },
+		'GET /management/v1/warehouses': { warehouses: [] },
 	});
 	await page.goto('/projects');
-	await expect(page.getByText('You are not a member of any project yet')).toBeVisible();
+	await expect(page.getByText('You can reach no project yet')).toBeVisible();
 	await expect(gallery(page)).toHaveCount(0);
 	await expect(table(page)).toHaveCount(0);
 });

@@ -49,7 +49,7 @@ test('signed-in: the console API calls carry the issued token as their bearer', 
 }) => {
 	await signIn(context, { token: 'e2e-token:admin:bearer-check' });
 	const me = page.waitForRequest('**/api/catalog/management/v1/me');
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	expect((await me).headers()['authorization']).toBe('Bearer e2e-token:admin:bearer-check');
 });
 
@@ -124,8 +124,9 @@ test('signing out is an act, not a page: a link to /auth/logout ends nobody’s 
 	// Where a link in a mail, or an image on another site, would send a signed-in person.
 	await page.goto('/auth/logout');
 
-	// It is no page, so the visit signs in like any other and, naming no route, lands on the estate home.
-	await expect(page).toHaveURL(`${baseURL}/`);
+	// It is no page, so the visit signs in like any other and, naming no route, lands where `/` sends
+	// the reader: their one project.
+	await expect(page).toHaveURL(`${baseURL}/projects/acme`);
 	expect(ended).toEqual([]);
 	// The issuer's session stands: the next page signs in from it without a login form.
 	await page.goto('/admin/events');
@@ -150,7 +151,7 @@ test('a token about to expire is renewed without leaving the page, and what was 
 		if (new URL(request.url()).pathname === '/oidc/auth') authorizations.push(request.url());
 	});
 	const renewal = page.waitForResponse((response) => isRefresh(response.request()));
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	const typed = page.getByLabel('Table name');
 	await typed.fill('half-typed');
@@ -201,7 +202,7 @@ test('a door that refuses the renewed token too costs the issuer one exchange, n
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	await page.waitForLoadState('networkidle');
 	// More reads, each refused with the token the one renewal gave.
 	// One more door refuses the token the session holds.
@@ -209,10 +210,7 @@ test('a door that refuses the renewed token too costs the issuer one exchange, n
 		route.fulfill({ status: 401, json: { detail: 'not authenticated' } }),
 	);
 	const refusedAgain = page.waitForResponse('**/api/catalog/v1/namespace/**');
-	await page
-		.getByRole('navigation', { name: 'Pages' })
-		.getByRole('link', { name: 'Namespaces' })
-		.click();
+	await page.getByRole('tab', { name: 'namespaces' }).click();
 	expect((await refusedAgain).status()).toBe(401);
 	// The page says the read was refused only once the transport has answered it, so whatever the
 	// transport asked of the issuer for that 401 has been asked by now.
@@ -232,17 +230,14 @@ test('an ended session asks the issuer nothing more, whatever the page reads nex
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	await expect(page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' })).toBeVisible();
 	// One more door refuses the token the session holds.
 	await page.route('**/api/catalog/v1/namespace/**', (route) =>
 		route.fulfill({ status: 401, json: { detail: 'not authenticated' } }),
 	);
 	const refusedAgain = page.waitForResponse('**/api/catalog/v1/namespace/**');
-	await page
-		.getByRole('navigation', { name: 'Pages' })
-		.getByRole('link', { name: 'Namespaces' })
-		.click();
+	await page.getByRole('tab', { name: 'namespaces' }).click();
 	expect((await refusedAgain).status()).toBe(401);
 	// The page says the read was refused only once the transport has answered it, so whatever the
 	// transport asked of the issuer for that 401 has been asked by now.
@@ -258,7 +253,7 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await signIn(context);
 	await issuerBehaviour(context, { expiresIn: 3, refuseRefresh: true });
 	await mockMe(page);
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	const typed = page.getByLabel('Table name');
 	await typed.fill('half-typed');
@@ -266,13 +261,13 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	const ended = page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' });
 	await expect(ended).toBeVisible();
 	await expect(typed).toHaveValue('half-typed');
-	await expect(page).toHaveURL(/\/catalog\/tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 
 	// Signing in again is the person's choice; it comes back to the same page, renewed.
 	await context.clearCookies({ name: 'mock_oidc_expires_in' });
 	await context.clearCookies({ name: 'mock_oidc_refuse_refresh' });
 	await ended.getByRole('button', { name: 'Sign in again' }).click();
-	await expect(page).toHaveURL(/\/catalog\/tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
 	await expect(ended).toHaveCount(0);
 });
@@ -288,7 +283,7 @@ test('a sign-in the issuer refuses says why and offers to try again, and exchang
 		if (request.url().endsWith('/oidc/token')) exchanges.push(request.url());
 	});
 
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 
 	await expect(
 		page.getByText('Sign-in did not complete: the issuer answered access_denied'),

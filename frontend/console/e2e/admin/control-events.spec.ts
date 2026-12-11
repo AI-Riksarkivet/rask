@@ -103,7 +103,7 @@ test('renders recent control-plane events on load', async ({ page }) => {
 	await expect(grant.locator('time')).toHaveText('2026-07-23 10:30:00 UTC');
 	// A hard load of this page renders the rail's groups open WITH their rows, as every other page does.
 	const rail = page.locator('[data-slot="sidebar"]');
-	for (const row of ['Tables', 'Events', 'Workbench']) {
+	for (const row of ['Projects', 'Events', 'Workbench']) {
 		await expect(rail.getByRole('link', { name: row, exact: true })).toBeVisible();
 	}
 });
@@ -140,8 +140,8 @@ test('the events page and the pages before it share ONE poll of the control feed
 }) => {
 	// The warehouses list re-reads on the control cursor, so visiting it opens the feed; the events
 	// page then renders the same feed rather than polling it a second time.
-	await page.goto('/catalog/warehouses');
-	await expect(page.getByRole('heading', { name: 'Warehouses', level: 1 })).toBeVisible();
+	await page.goto('/projects/acme?tab=warehouses');
+	await expect(page.getByRole('heading', { name: 'Warehouses', level: 2 })).toBeVisible();
 	await page
 		.getByRole('navigation', { name: 'Pages' })
 		.getByRole('link', { name: 'Events', exact: true })

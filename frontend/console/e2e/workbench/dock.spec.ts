@@ -242,10 +242,9 @@ test("a panel's data is there again after its tab was switched away and back", a
 	await expect(page.getByRole('link', { name: shown(TABLES[1]) })).toBeVisible();
 });
 
-test("the tables panel's project filter narrows the panel and keeps the reader on the workbench", async ({
+test('the tables panel lists every table with its project, each linked under its own project', async ({
 	page,
 }) => {
-	// The filter offers the projects the catalog lists for the caller.
 	await page.route('**/api/catalog/management/v1/projects', (route) =>
 		json(route, { projects: [{ project: 'acme' }, { project: 'globex' }] }),
 	);
@@ -277,13 +276,14 @@ test("the tables panel's project filter narrows the panel and keeps the reader o
 		json(route, { tables: ['acme-wh$db1$t', 'globex-wh$db2$u'] }),
 	);
 	await page.goto('/workbench');
-	await expect(page.getByRole('link', { name: 'globex-wh › db2 › u' })).toBeVisible();
-
-	await page.getByLabel('Project filter').click();
-	await page.getByRole('option', { name: 'acme' }).click();
-	await expect(page.getByRole('link', { name: 'acme-wh › db1 › t' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'globex-wh › db2 › u' })).toHaveCount(0);
-	await expect(page).toHaveURL(/\/workbench$/);
+	await expect(page.getByRole('link', { name: 'globex-wh › db2 › u' })).toHaveAttribute(
+		'href',
+		'/projects/globex/tables/globex-wh%24db2%24u',
+	);
+	await expect(page.getByRole('link', { name: 'acme-wh › db1 › t' })).toHaveAttribute(
+		'href',
+		'/projects/acme/tables/acme-wh%24db1%24t',
+	);
 });
 
 test('at phone width the views rail sits above the dock, which keeps the full width', async ({

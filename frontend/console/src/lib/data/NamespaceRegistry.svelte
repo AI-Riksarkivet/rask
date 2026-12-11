@@ -1,5 +1,6 @@
 <script lang="ts">
-	// `/namespaces` — the catalog's namespaces on the design system's DataTable (goal cond 4): one
+	import Link from '#lib/Link.svelte';
+	// A project's namespaces (the Namespaces tab of its Overview) on the design system's DataTable: one
 	// sortable/searchable row per namespace, from each warehouse's own listing (the spec's
 	// ListNamespaces on the warehouse's name) and from the table registry's ids, with the labels each
 	// namespace carries (ADR 0211) and a filter by one, the #85 drop action (AlertDialog confirm;
@@ -27,9 +28,8 @@
 	import NamespaceCreateForm, { type Banner } from './NamespaceCreateForm.svelte';
 	import NamespaceDropDialog from './NamespaceDropDialog.svelte';
 	import { listEstateNamespaces, type EstateNamespaces } from './estate-namespaces.ts';
-	import ProjectFilter from './ProjectFilter.svelte';
-	import ProjectFilterNotice from './ProjectFilterNotice.svelte';
-	import { filterVerdict, projectOf, readFailure } from './project-filter.ts';
+	import { projectOf, readFailure } from './project-of.ts';
+	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
 	import { LabelIndexRead } from './label-index.svelte.ts';
@@ -55,23 +55,20 @@
 	let busy = $state(false);
 	let banner = $state<Banner | null>(null);
 
-	/** The project the rows are filtered to (`''`: every project); the namespaces page keeps it in
-	 *  its URL. */
+	/** The project whose namespaces are listed: a view over the rows the catalog answered within the
+	 *  reader's grants, never a boundary. */
 	let {
-		project: projectFilter,
-		onprojectchange,
+		project,
 		label: labelFilter,
 		onlabelchange,
 	}: {
 		project: string;
-		onprojectchange: (project: string) => void;
-		/** The label the rows are filtered to (`''`: any label); the page keeps it in its URL too. */
+		/** The label the rows are filtered to (`''`: any label); the page keeps it in its URL. */
 		label: string;
 		onlabelchange: (label: string) => void;
 	} = $props();
 
-	// Each row's project, its warehouse's (the first segment of its id); the filter narrows the rows
-	// this caller was given, a view and never a boundary.
+	// Each row's project, its warehouse's (the first segment of its id).
 	const projects = new ProjectIndexRead();
 
 	const unauthorized = $derived(tables === null && lastStatus === 401);
@@ -143,23 +140,18 @@
 				.sort((a, b) => a.ns.localeCompare(b.ns))
 		);
 	});
-	// What the filter does, from the rows the catalog answered and the projects the caller can see.
-	const rowProjects = $derived(new Set(allRows.flatMap((r) => (r.project ? [r.project] : []))));
-	const verdict = $derived(
-		filterVerdict({
-			filter: projectFilter,
-			index: projects.state,
-			visible: projects.visible.state,
-			rowProjects,
-		}),
-	);
+	// The project's rows are known once each row's project is: while the index loads the list is
+	// loading, and when it failed the list says why.
+	const indexFailure = $derived(projects.state.kind === 'failed' ? projects.state.reason : null);
 	const rows = $derived(
-		allRows.filter(
-			(r) =>
-				(!labelFilter || labelFilter in r.labels) &&
-				(!projectFilter || r.project === projectFilter),
-		),
+		allRows.filter((r) => (!labelFilter || labelFilter in r.labels) && r.project === project),
 	);
+	/** The project's warehouses among those listed, which a new namespace may be created in. */
+	const ownWarehouses = $derived.by(() => {
+		const index = projects.index;
+		if (index === null) return [];
+		return (listing?.warehouses ?? []).filter((w) => projectOf(index, w) === project);
+	});
 
 	// The drop's confirm, mounted once per opening (`dropOpening` counts them), so its cascade choice
 	// and its recovery read belong to that opening alone.
@@ -206,18 +198,6 @@
 					onclick: column.getToggleSortingHandler(),
 				}),
 			cell: ({ row }) => renderSnippet(nsCell, row.original),
-		},
-		{
-			id: 'project',
-			accessorFn: (r) => r.project ?? '',
-			header: ({ column }) =>
-				renderComponent(DataTableHeaderButton, {
-					label: 'project',
-					sorted: column.getIsSorted(),
-					onclick: column.getToggleSortingHandler(),
-				}),
-			cell: ({ row }) => renderSnippet(projectCell, row.original),
-			meta: { headerClass: 'w-32' },
 		},
 		{
 			id: 'labels',
@@ -290,27 +270,16 @@
 </script>
 
 {#snippet nsCell(row: Row)}
-	<a
-		class="ns-name mono"
-		href={resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(row.ns) })}
-		>{catalogPath(row.ns)}</a
-	>
-{/snippet}
-{#snippet projectCell(row: Row)}
-	<!-- A monospace em dash, as the labels column draws one: a monospace em dash reads as an en dash. -->
-	{#if row.project}<span class="mono">{row.project}</span>{:else}<span class="mut font-mono">—</span>{/if}
+	<Link class="ns-name mono" href={namespaceHref(project, row.ns)}>{catalogPath(row.ns)}</Link>
 {/snippet}
 {#snippet labelsCell(row: Row)}
 	<LabelChips labels={row.labels} />
 {/snippet}
 {#snippet warehouseCell(row: Row)}
 	<!-- A link, because the warehouse has a detail page, the estate's own included. -->
-	<a
-		class="wh"
-		href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(row.warehouse) })}
-	>
+	<Link class="wh" href={warehouseHref(project, row.warehouse)}>
 		{row.warehouse}
-	</a>
+	</Link>
 {/snippet}
 {#snippet actionsCell(row: Row)}
 	<Button
@@ -327,12 +296,9 @@
 
 <div class="page">
 	<header>
-		<h1>Namespaces</h1>
+		<h2>Namespaces</h2>
 		<span class="sub mono"
-			>{projectFilter
-				? `in project ${projectFilter} — the namespaces your grants allow there`
-				: 'every warehouse, estate-wide — every namespace your grants allow'} ·
-			&lt;warehouse&gt;$&lt;namespace&gt;</span
+			>the namespaces your grants allow in this project · &lt;warehouse&gt;$&lt;namespace&gt;</span
 		>
 		<Button
 			variant="outline"
@@ -348,7 +314,7 @@
 
 	<NamespaceCreateForm
 		open={creating && !unauthorized}
-		warehouses={listing?.warehouses ?? []}
+		warehouses={ownWarehouses}
 		bind:busy
 		onresult={(next) => (banner = next)}
 		onchanged={load}
@@ -396,34 +362,24 @@
 	{:else}
 		<div class="toolbar">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search namespaces…" />
-			<ProjectFilter
-				value={projectFilter}
-				visible={projects.visible.ids}
-				ofRows={[...rowProjects]}
-				onchange={onprojectchange}
-			/>
 			<LabelFilter value={labelFilter} names={labels.names} onchange={onlabelchange} />
 		</div>
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}
-		{#if verdict.kind === 'failed' || verdict.kind === 'unseen'}
-			<ProjectFilterNotice
-				project={projectFilter}
-				reason={verdict.kind === 'failed' ? verdict.reason : null}
-				onclear={() => onprojectchange('')}
-			/>
+		{#if indexFailure !== null}
+			<p class="mut" data-testid="project-index-failed">
+				The namespaces could not be placed in their projects: {indexFailure}.
+			</p>
 		{:else}
 			<DataTable
 				{table}
 				loading={tables === null ||
-					verdict.kind === 'waiting' ||
+					projects.state.kind === 'loading' ||
 					(labelFilter !== '' && labels.state.kind === 'loading')}
 				emptyMessage={labelFilter
-					? `No namespace you can see carries the label ${labelFilter}${projectFilter ? ` in project ${projectFilter}` : ''}.`
-					: projectFilter
-						? `No namespaces in project ${projectFilter}.`
-						: 'No namespaces visible to you. The list holds only the namespaces your grants reach: ask a project admin for access, or create one in a warehouse you can write to.'}
+					? `No namespace you can see carries the label ${labelFilter}.`
+					: 'No namespaces visible to you in this project. The list holds only the namespaces your grants reach: ask a project admin for access, or create one in a warehouse you can write to.'}
 				onrowclick={openDrawer}
 			/>
 		{/if}
@@ -447,10 +403,7 @@
 			<dd class="mono">{drawerRow.count}</dd>
 		</dl>
 		<div class="jumps">
-			<Button
-				variant="outline"
-				size="sm"
-				href={resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(drawerRow.ns) })}
+			<Button variant="outline" size="sm" href={namespaceHref(project, drawerRow.ns)}
 				>Open detail</Button
 			>
 		</div>
@@ -473,9 +426,7 @@
 
 <style>
 	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
+		min-width: 0;
 	}
 	header {
 		display: flex;
@@ -483,7 +434,7 @@
 		gap: 12px;
 		margin-bottom: 18px;
 	}
-	h1 {
+	h2 {
 		font-size: var(--text-xl);
 		line-height: var(--text-xl--line-height);
 		letter-spacing: var(--text-xl--letter-spacing);
@@ -521,18 +472,18 @@
 		gap: 8px;
 		margin-bottom: 10px;
 	}
-	.ns-name {
+	.page :global(.ns-name) {
 		color: var(--foreground);
 		text-decoration: none;
 	}
-	.ns-name:hover {
+	.page :global(.ns-name:hover) {
 		text-decoration: underline;
 	}
-	.wh {
+	.page :global(.wh) {
 		color: var(--color-foreground);
 		text-decoration: none;
 	}
-	.wh:hover {
+	.page :global(.wh:hover) {
 		text-decoration: underline;
 	}
 	.mut {

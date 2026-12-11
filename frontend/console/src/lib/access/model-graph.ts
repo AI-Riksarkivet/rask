@@ -275,3 +275,29 @@ export function definedRelations(dsl: string, type: string, assignableOnly = fal
 	}
 	return out;
 }
+
+/** One way a stored tuple may name a subject: as itself (`relation` null, `user:alice`) or as one of its
+ *  usersets (`role:x#assignee`), on the object types whose relations admit that form. */
+export type SubjectForm = { relation: string | null; objectTypes: string[] };
+
+/**
+ * The forms a subject of `type` may take in a stored tuple, each with the object types that admit it,
+ * read off the model's direct-assignment brackets (`[user, role#assignee]`): what to ask the tuples door
+ * for to find everything a node holds, one hop out, without reading the whole store.
+ */
+export function subjectForms(dsl: string, type: string): SubjectForm[] {
+	const forms = new Map<string | null, Set<string>>();
+	for (const object of parseModel(dsl)) {
+		for (const relation of object.relations) {
+			for (const entry of relation.assignable) {
+				const [subjectType, userset] = entry.split(' ')[0]?.split('#') ?? [];
+				if (subjectType?.replace(/:\*$/, '') !== type) continue;
+				const form = userset ?? null;
+				const types = forms.get(form) ?? new Set<string>();
+				types.add(object.name);
+				forms.set(form, types);
+			}
+		}
+	}
+	return [...forms].map(([relation, types]) => ({ relation, objectTypes: [...types].sort() }));
+}

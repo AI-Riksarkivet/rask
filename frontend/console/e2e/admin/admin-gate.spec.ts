@@ -4,8 +4,8 @@ import { ME_ADMIN, ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 // The admin area's estate-admin door: `admin/+layout.ts` refuses with 403 before an admin page renders,
 // on the `/management/v1/me` the console reads (here answered by `mockMe`, or by the mock catalog for the
 // signed-in token). The door is presentation: the catalog enforces estate-admin on every read behind
-// these pages. The sidebar is the other layer: its Operations row is a link for an estate admin and a
-// disabled row naming the relation for anyone else.
+// these pages. The sidebar is the other layer: its Estate rows are links for an estate admin and
+// disabled rows saying who may open them for anyone else.
 
 // No shared beforeEach sign-in: each test signs in AS the identity it is about.
 
@@ -19,11 +19,11 @@ test('a non-estate-admin is refused every admin route, and the sidebar links non
 	// under `/settings/*`, behind ITS own layout gate.
 	await page.goto('/admin/events');
 	await expect(
-		page.getByRole('heading', { name: 'You don’t have access to Operations', level: 1 }),
+		page.getByRole('heading', { name: 'You don’t have access to Events', level: 1 }),
 	).toBeVisible();
 	// The route's own content never renders behind the door.
 	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toHaveCount(0);
-	// The sidebar SHOWS the operations row, disabled, and links none. It says who may open it in plain
+	// The sidebar SHOWS the Estate's rows, disabled, and links none. It says who may open it in plain
 	// words, printed once under the group and read as the row's description, so a keyboard and a touch
 	// reach the reason as a pointer does.
 	const nav = page.getByRole('navigation', { name: 'Pages' });
@@ -31,14 +31,14 @@ test('a non-estate-admin is refused every admin route, and the sidebar links non
 	const row = nav.locator('[aria-disabled="true"]', { hasText: 'Events' });
 	await expect(row).toBeVisible();
 	await expect(row).toHaveAccessibleDescription(reason);
-	await expect(nav.getByText(reason)).toHaveCount(2); // Operations' note, and Settings' in the footer
+	await expect(nav.getByText(reason)).toHaveCount(1); // the Estate group's note
 	await expect(nav.getByText(reason).first()).toBeVisible();
 	await expect(nav.locator('a[href^="/admin"]')).toHaveCount(0);
-	// The catalog rows are no privilege: a non-admin gets them as links.
-	await expect(nav.getByRole('link', { name: 'Tables', exact: true })).toBeVisible();
+	// The workbench is no privilege: a non-admin gets it as a link.
+	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toBeVisible();
 });
 
-test('an estate admin passes the door and gets the operations row as a link', async ({
+test('an estate admin passes the door and gets the Estate rows as links', async ({
 	context,
 	page,
 }) => {
@@ -62,7 +62,7 @@ test('a page has one name across its sidebar row, crumb, h1 and title; a named o
 		.getByRole('navigation', { name: 'Breadcrumb' })
 		.locator('[aria-current="page"]');
 	for (const [path, name] of [
-		['/', 'Home'],
+		['/projects', 'Projects'],
 		['/admin/events', 'Events'],
 		['/settings/access', 'Users & roles'],
 		['/workbench', 'Workbench'],
@@ -78,10 +78,10 @@ test('a page has one name across its sidebar row, crumb, h1 and title; a named o
 	await expect(page).toHaveURL(/\/admin\/events$/);
 	await expect(page).toHaveTitle('Events · rask');
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
-	await expect(crumbs.getByText('Operations', { exact: true })).toBeVisible();
-	await expect(crumbs.getByRole('link', { name: 'Operations' })).toHaveCount(0);
+	await expect(crumbs.getByText('Estate', { exact: true })).toBeVisible();
+	await expect(crumbs.getByRole('link', { name: 'Estate' })).toHaveCount(0);
 	for (const [path, title, h1] of [
-		['/catalog/tables/db1%24t', 'db1 › t · tables · rask', 'db1 › t'],
+		['/projects/acme/tables/db1%24t', 'db1 › t · tables · rask', 'db1 › t'],
 	] as const) {
 		await page.goto(path);
 		await expect(page, path).toHaveTitle(title);

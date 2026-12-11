@@ -91,6 +91,17 @@ const json = (data: unknown, status = 200): Response =>
  *  Read once at module scope: this is process configuration, not per-request state. */
 const DEV_BEARER = process.env.MOCK_DEV_BEARER ?? '';
 
+/** The warehouses of the project `acme` an unseeded read answers: `db1`, which every default table id
+ *  opens with, `bronze`, `acme`, and `(staging)`, a warehouse named like a route group. */
+const DEFAULT_WAREHOUSES = ['db1', 'bronze', 'acme', '(staging)'].map((id) => ({
+	id,
+	project: 'acme',
+	bucket: id,
+	root_uri: `s3://${id}`,
+	status: 'active',
+	created_at: '2026-07-01T00:00:00Z',
+}));
+
 Bun.serve({
 	port: MOCK_CATALOG_PORT,
 	async fetch(req: Request): Promise<Response> {
@@ -211,6 +222,26 @@ Bun.serve({
 			return json({ properties: {} });
 		}
 		if (url.pathname === '/v1/table') return json({ tables: ['db1$t'] });
+		// The project the signed-in admin holds (`./session.ts`'s `ME_ADMIN`), whose Overview carries the
+		// warehouses, namespaces and tables lists as tabs, and the warehouse `db1` every default table id
+		// opens with. A list scoped to the project tells a row's project by the warehouses' records, so
+		// without them no row would be the project's. A spec that means other warehouses seeds them.
+		if (url.pathname === '/management/v1/projects/acme' && req.method === 'GET') {
+			return json({
+				project: 'acme',
+				warehouses: DEFAULT_WAREHOUSES.map(({ id, bucket, status }) => ({ id, bucket, status })),
+				admins: [],
+			});
+		}
+		if (url.pathname === '/management/v1/warehouses' && req.method === 'GET') {
+			return json({ warehouses: DEFAULT_WAREHOUSES });
+		}
+		// The projects the signed-in admin can see: the one project the default warehouses belong to.
+		if (url.pathname === '/management/v1/projects' && req.method === 'GET') {
+			return json({
+				projects: [{ project: 'acme', warehouses: DEFAULT_WAREHOUSES.map(({ id }) => ({ id })) }],
+			});
+		}
 		// The spec's ListNamespaces: the root's children are the warehouses, a warehouse's its
 		// namespaces. The warehouses and namespaces pages list them alongside the table list, and an
 		// unserved listing would leave them in their could-not-be-listed state, which is a different

@@ -12,13 +12,35 @@
 	import { activity } from '#lib/activity.svelte.ts';
 	import { areaOf, consoleSidebar, GROUP_NAMES, PAGE_NAMES } from '#lib/nav.ts';
 	import { catalogTrail } from '#lib/catalog-trail.ts';
+	import { isEstateAdmin } from '#lib/estate-admin.ts';
+	import { fetchServedWarehouses, fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
+	import { estateWarehouseIds } from '#lib/data/project-of.ts';
+	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
+	import ProjectTree from '#lib/sidebar/ProjectTree.svelte';
 	import type { LayoutData } from './$types';
 
 	let { children, data }: { children: Snippet; data: LayoutData } = $props();
 
-	// The one navigation: the same sidebar on every page, its estate-admin rows disabled for anyone
-	// else (`#lib/nav.ts`).
-	const pageNav = $derived(consoleSidebar(data.me));
+	/** The open project: the URL's, and nothing else (ADR 0236). */
+	const project = $derived(page.params.project ?? null);
+
+	// The warehouses no project owns (the estate's own): those the root listing answers and the
+	// registry holds no record of. Read for an estate admin alone, the only reader the Estate group
+	// offers them to.
+	const estateReads = $derived(
+		isEstateAdmin(data.me)
+			? { served: fetchServedWarehouses(), registered: fetchWarehouses() }
+			: null,
+	);
+	const estateWarehouses = $derived(
+		estateWarehouseIds(estateReads?.served.current, estateReads?.registered.current) ?? [],
+	);
+
+	// The one navigation: the open project's pages, the estate's rows (disabled for anyone but an
+	// estate admin) and the workbench (`#lib/nav.ts`).
+	const pageNav = $derived(
+		consoleSidebar(data.me, project, { warehouses: warehouseTree, estateWarehouses }),
+	);
 
 	// The theme and mode: the store takes over from the boot script `app.html` loads, with the same
 	// options (`#lib/appearance-options.ts`), and the returned cleanup stops it.
@@ -74,6 +96,21 @@
 
 <Toaster />
 
+{#snippet warehouseTree()}
+	{#if project !== null}
+		<ProjectTree
+			{project}
+			active={/^\/projects\/\[project\]\/(warehouses|namespaces|tables)\//.test(
+				page.route.id ?? '',
+			)}
+		/>
+	{/if}
+{/snippet}
+
+{#snippet switcher()}
+	<ProjectSwitcher me={data.me} {project} />
+{/snippet}
+
 <AppShell
 	pathname={page.url.pathname}
 	routeId={page.route.id}
@@ -83,6 +120,7 @@
 	pages={PAGE_NAMES}
 	groups={GROUP_NAMES}
 	trail={catalogTrail(page.route.id, page.params)}
+	sidebarHeader={switcher}
 	activity={activityFeed}
 	onsignout={signOut}
 >

@@ -51,6 +51,7 @@
 		pages = null,
 		groups = null,
 		trail = null,
+		sidebarHeader,
 		onsignout,
 		children,
 	}: {
@@ -69,15 +70,17 @@
 		 *  renders no bell at all. */
 		activity?: ActivityFeed | null;
 		/** Every path that is a page of its own, with the name the sidebar gives it. A crumb on one of
-		 *  them reads that name and links there; a crumb on a path that is no page (`/catalog`, a group)
+		 *  them reads that name and links there; a crumb on a path that is no page (`/admin`, a group)
 		 *  is plain text. Null: every crumb is a link with its route word. */
 		pages?: ReadonlyMap<string, string> | null;
-		/** The paths that name a group of pages (`/catalog`), with the sidebar group's name: their
+		/** The paths that name a group of pages (`/admin`), with the sidebar group's name: their
 		 *  crumb is plain text in that name. */
 		groups?: ReadonlyMap<string, string> | null;
-		/** The page's own breadcrumb, when the app knows a truer one than the URL: a catalog object's
-		 *  path, each ancestor a link to its page. Null: the trail is the route's path. */
+		/** The page's own breadcrumb, when the app knows a truer one than the URL: a project's page or
+		 *  a catalog object's path, each ancestor a link to its page. Null: the trail is the route's path. */
 		trail?: ShellCrumb[] | null;
+		/** Drawn at the top of the sidebar, above its rows: the app's switcher of what the rail shows. */
+		sidebarHeader?: Snippet | undefined;
 		children: Snippet;
 	} = $props();
 
@@ -139,7 +142,7 @@
 >
 <Sidebar.Provider bind:open={sidebarOpen} class="h-svh overflow-hidden">
 	<!-- The one navigation, on every page. -->
-	<AppSidebar {pathname} {pageNav} />
+	<AppSidebar {pathname} {pageNav} header={sidebarHeader} />
 	<Sidebar.Inset class="flex min-w-0 flex-col overflow-hidden">
 		<!-- STATIC on purpose: a positioned header becomes the containing block of whatever chrome it
 		     opens. A page whose content paints over chrome lowers itself (the workbench's dock isolates

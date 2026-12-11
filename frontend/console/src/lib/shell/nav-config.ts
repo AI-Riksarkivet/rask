@@ -1,4 +1,5 @@
 import type { Database } from '@lucide/svelte';
+import type { Snippet } from 'svelte';
 
 /** All lucide icons share one component signature, so any icon's type fits. */
 export type IconComponent = typeof Database;
@@ -28,7 +29,7 @@ export type ActivityFeed = {
 /** A leaf route in the sidebar. */
 export type PageNavLeaf = {
 	title: string;
-	/** ABSOLUTE, domain-relative href (e.g. /catalog/tables). */
+	/** ABSOLUTE, domain-relative href (e.g. /projects/acme/access). */
 	href: string;
 	/** Active predicate vs the FULL pathname. */
 	match: (p: string) => boolean;
@@ -47,11 +48,15 @@ export type PageNavLeaf = {
 	 *  and a disabled row cannot navigate. Its `children` must be dropped by whoever disables it, so
 	 *  showing the row hands out none of its sub-routes. */
 	unavailable?: string;
+	/** A row the app draws itself, in place of the link the shell would draw: a `Sidebar.MenuItem`
+	 *  whose content is the app's (a tree the reader expands, read as it opens). The shell stays free of
+	 *  the app's data; `title` still keys the row and `href`/`match` still name the page it stands for. */
+	render?: Snippet;
 };
 
 /** One section of the sidebar: a `Sidebar.Group`, under a collapsible label when it has one. */
 export type PageNavGroup = {
-	/** The section heading (e.g. "Catalog"). Absent: the rows render with no heading, as the top
+	/** The section heading (e.g. "Estate"). Absent: the rows render with no heading, as the top
 	 *  rows and the pinned footer do. */
 	label?: string;
 	items: PageNavLeaf[];

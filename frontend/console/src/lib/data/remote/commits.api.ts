@@ -37,5 +37,5 @@ export async function readRecentCommits(
 	}
 }
 
-/** {@link readRecentCommits} as a shared read: Home's recent commits. */
+/** {@link readRecentCommits} as a shared read: a project's recent commits, on its Overview and its Activity. */
 export const fetchRecentCommits = query(v.number(), (window: number) => readRecentCommits(window));

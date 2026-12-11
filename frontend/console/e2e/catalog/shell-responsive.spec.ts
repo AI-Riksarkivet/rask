@@ -18,7 +18,7 @@ const json = (route: Route, body: unknown, status = 200) =>
 
 // An estate admin: every sidebar row is a live link, the fullest rail the shell renders.
 const ME_ADMIN = {
-	sub: 'user:alice',
+	sub: 'alice',
 	name: 'Alice',
 	email: 'alice@example.com',
 	estate_admin: true,
@@ -33,6 +33,16 @@ const TABLES = [
 	'acme-silver$another-extremely-long-table-identifier-here',
 	'acme-gold$catalog',
 ] as const;
+
+/** The project's warehouses, each naming it: the project-scoped lists tell a row's project by them. */
+const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => ({
+	id,
+	project: 'acme',
+	bucket: id,
+	root_uri: `s3://${id}`,
+	status: 'active',
+	created_at: '2026-07-01T00:00:00Z',
+}));
 
 /** A catalog object as the console names it: its path (ADR 0210). */
 const shown = (id: string): string => id.replaceAll('$', ' › ');
@@ -53,16 +63,27 @@ test.beforeEach(async ({ page }) => {
 	// so the bearer is "" — the one spec allowed to seed that shared bucket. The deliberately LONG table
 	// ids are what stress the layout.
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, {
-		data: { bearer: '', routes: { 'GET /v1/table': { tables: TABLES } } },
+		data: {
+			bearer: '',
+			routes: {
+				'GET /v1/table': { tables: TABLES },
+				'GET /management/v1/warehouses': { warehouses: WAREHOUSES },
+				'GET /management/v1/projects/acme': {
+					project: 'acme',
+					warehouses: WAREHOUSES.map(({ id, bucket, status }) => ({ id, bucket, status })),
+					admins: [],
+				},
+			},
+		},
 	});
 });
 
 /** Land on a page route with the shell fully resolved: the identity has landed (so the account
  *  control is past its skeleton state) and, on the tables list, the rows have rendered. */
-async function openShell(page: Page, path = '/catalog/tables'): Promise<void> {
+async function openShell(page: Page, path = '/projects/acme?tab=tables'): Promise<void> {
 	await page.goto(path);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
-	if (path === '/catalog/tables')
+	if (path === '/projects/acme?tab=tables')
 		await expect(page.getByRole('link', { name: shown(TABLES[2]) })).toBeVisible();
 }
 
@@ -83,7 +104,7 @@ for (const width of WIDTHS) {
 		page,
 	}) => {
 		await page.setViewportSize({ width, height: 900 });
-		await openShell(page, `/catalog/tables/${encodeURIComponent(TABLES[0])}`);
+		await openShell(page, `/projects/acme/tables/${encodeURIComponent(TABLES[0])}`);
 		const account = await page.getByRole('button', { name: 'Account' }).boundingBox();
 		const crumbs = await page.getByRole('navigation', { name: 'Breadcrumb' }).boundingBox();
 		expect(account).not.toBeNull();
@@ -99,38 +120,50 @@ for (const width of WIDTHS) {
 	});
 }
 
-/** What a sidebar offers, in order: each row's name and, for a link, where it goes. */
+/** What a sidebar offers, in order: each row's name and, for a link, where it goes. The project's
+ *  warehouse tree is left out: it opens to the page on screen, so it differs page by page by design. */
 async function sidebarRows(page: Page): Promise<string[]> {
 	const nav = page.getByRole('navigation', { name: 'Pages' });
-	await expect(nav.getByRole('link', { name: 'Tables', exact: true })).toBeVisible();
+	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toBeVisible();
 	return nav
-		.locator('a, [aria-disabled="true"]')
+		.locator(':is(a, [aria-disabled="true"]):not([data-testid="project-tree"] *)')
 		.evaluateAll((els) =>
 			els.map((el) => `${el.textContent?.trim() ?? ''} ${el.getAttribute('href') ?? '(disabled)'}`),
 		);
 }
 
-test('every area carries the same sidebar: the estate pages, the catalog, the admin pages and the workbench', async ({
+test('every page of a project carries the same sidebar, and a page outside one the estate’s', async ({
 	page,
 }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
-	await openShell(page, '/');
-	const home = await sidebarRows(page);
+	await openShell(page, '/projects/acme');
+	const inProject = await sidebarRows(page);
 	for (const row of [
-		'Home /',
+		'Overview /projects/acme',
+		'Access /projects/acme/access',
+		'Activity /projects/acme/activity',
 		'Projects /projects',
-		'Tables /catalog/tables',
+		'Users & roles /settings/access',
 		'Events /admin/events',
 		'Workbench /workbench',
-		'Settings /settings',
 	]) {
-		expect(home).toContain(row);
+		expect(inProject).toContain(row);
 	}
-	for (const path of ['/projects', '/catalog/tables', '/admin/events', '/workbench']) {
+	for (const path of [
+		'/projects/acme?tab=tables',
+		'/projects/acme/access',
+		`/projects/acme/tables/${encodeURIComponent(TABLES[2])}`,
+	]) {
 		await page.goto(path);
 		await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
-		// Settings' child rows show while you are inside Settings only; elsewhere the rail is identical.
-		expect(await sidebarRows(page), path).toEqual(home);
+		expect(await sidebarRows(page), path).toEqual(inProject);
+	}
+	// Off any project the rail holds no project's rows.
+	for (const path of ['/projects', '/admin/events', '/workbench']) {
+		await page.goto(path);
+		await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
+		const rows = await sidebarRows(page);
+		expect(rows, path).toEqual(inProject.filter((row) => !row.includes('/projects/acme')));
 	}
 	// One header row: the rail's toggle, the breadcrumb, the bell and the account menu, and no second
 	// bar of page links.
@@ -139,32 +172,11 @@ test('every area carries the same sidebar: the estate pages, the catalog, the ad
 	await expect(header.getByRole('navigation', { name: 'Breadcrumb' })).toBeVisible();
 });
 
-test('/catalog has no page of its own: it lands on the tables list, and its crumb names it unlinked', async ({
-	page,
-}) => {
-	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.goto('/catalog');
-	await expect(page).toHaveURL(/\/catalog\/tables$/);
-	await expect(page.getByRole('link', { name: shown(TABLES[2]) })).toBeVisible();
-
-	// A group's crumb places the reader without sending them to a page they did not ask for; the
-	// page crumbs link, with the sidebar's names.
-	await page.goto('/catalog/warehouses');
-	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
-	await expect(crumbs.getByText('Catalog', { exact: true })).toBeVisible();
-	await expect(crumbs.getByRole('link', { name: 'Catalog' })).toHaveCount(0);
-	await page.goto(`/catalog/tables/${encodeURIComponent(TABLES[2])}`);
-	await expect(crumbs.getByRole('link', { name: 'Warehouses', exact: true })).toHaveAttribute(
-		'href',
-		'/catalog/warehouses',
-	);
-});
-
 test('the breadcrumb truncates MIDDLE segments and always shows the current page (#105)', async ({
 	page,
 }) => {
 	await page.setViewportSize({ width: 600, height: 900 });
-	await page.goto(`/catalog/tables/${encodeURIComponent(TABLES[0])}`);
+	await page.goto(`/projects/acme/tables/${encodeURIComponent(TABLES[0])}`);
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
 	// The current page is the LAST crumb and is never the one that gets dropped (the label is the
 	// table's own name, the last segment of its path, as written).
@@ -177,9 +189,9 @@ test('the breadcrumb truncates MIDDLE segments and always shows the current page
 	// …and folding hides it from the ROW, not from the user: the skipped ancestor is still one click
 	// away, so the trail stays navigable.
 	await ellipsis.click();
-	await expect(page.getByRole('menuitem', { name: 'Warehouses' })).toHaveAttribute(
+	await expect(page.getByRole('menuitem', { name: 'acme-bronze' })).toHaveAttribute(
 		'href',
-		'/catalog/warehouses',
+		'/projects/acme/warehouses/acme-bronze',
 	);
 	await page.keyboard.press('Escape');
 	// The breadcrumb bar itself never overflows its row.
@@ -194,12 +206,11 @@ test('the breadcrumb is the path alone, and writes identifiers as they are', asy
 	// identifier re-cased by a stylesheet misreports the data the page is about.
 	const seen = { useInnerText: true } as const;
 
-	// A catalog object's page: the trail is the object's path through its warehouse (ADR 0210), with
-	// no project in front of it (a table belongs to the project its warehouse names, which its own page
-	// says), and each segment printed exactly as the catalog names it.
-	await page.goto(`/catalog/tables/${encodeURIComponent(TABLES[2])}`);
+	// A catalog object's page: the trail starts at the project, then the object's path through its
+	// warehouse (ADR 0236), each segment printed exactly as the catalog names it.
+	await page.goto(`/projects/acme/tables/${encodeURIComponent(TABLES[2])}`);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
-	await expect(crumbs).toHaveText(['Catalog', 'Warehouses', ...TABLES[2].split('$')], seen);
+	await expect(crumbs).toHaveText(['acme', ...TABLES[2].split('$')], seen);
 	// Separators go between crumbs: the trail starts with a name.
 	await expect(crumbs.first().locator('svg')).toHaveCount(0);
 	await expect(crumbs.nth(1).locator('svg')).toHaveCount(1);
@@ -242,7 +253,7 @@ async function openSheet(page: Page) {
 test('at phone width Escape on one of the sheet’s rows closes it', async ({ page }) => {
 	// Each row is a tooltip trigger on the desktop rail; in the sheet none takes the key.
 	const sheet = await openSheet(page);
-	await sheet.getByRole('link', { name: 'Namespaces' }).focus();
+	await sheet.getByRole('link', { name: 'Access' }).focus();
 	await page.keyboard.press('Escape');
 	await expect(sheet).toHaveCount(0);
 });
@@ -257,20 +268,21 @@ test('at phone width the sheet has a close button that closes it', async ({ page
 
 test('at phone width picking a page in the sheet goes there and closes it', async ({ page }) => {
 	const sheet = await openSheet(page);
-	await sheet.getByRole('link', { name: 'Warehouses' }).click();
-	await expect(page).toHaveURL(/\/catalog\/warehouses$/);
+	await sheet.getByRole('link', { name: 'Activity' }).click();
+	await expect(page).toHaveURL(/\/projects\/acme\/activity$/);
 	await expect(sheet).toHaveCount(0);
 });
 
 test('a closed group that holds the current page marks its heading', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await openShell(page);
+	await page.goto('/admin/events');
 	const nav = page.getByRole('navigation', { name: 'Pages' });
-	const catalog = nav.getByRole('button', { name: /^Catalog/ });
-	await catalog.click();
-	await expect(nav.getByRole('link', { name: 'Tables', exact: true })).toHaveCount(0);
-	await expect(catalog).toHaveAttribute('data-active', 'true');
-	await expect(catalog).toHaveAccessibleName(/holds the current page/);
+	const estate = nav.getByRole('button', { name: /^Estate/ });
+	await estate.click();
+	await expect(nav.getByRole('link', { name: 'Events', exact: true })).toHaveCount(0);
+	await expect(estate).toHaveAttribute('data-active', 'true');
+	await expect(estate).toHaveAccessibleName(/holds the current page/);
 });
 
 test('a table wider than the viewport scrolls INSIDE its card (#105)', async ({ page }) => {

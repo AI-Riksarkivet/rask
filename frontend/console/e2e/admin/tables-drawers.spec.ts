@@ -42,7 +42,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('a table row opens the record drawer with its labels, namespace and the two jump links', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	// click the row's LABELS cell (the id/namespace cells are links with their own navigation)
 	await (await cellUnder(page, 'bronze › events', 'labels')).click();
 	const drawer = page.getByRole('dialog');
@@ -52,28 +52,28 @@ test('a table row opens the record drawer with its labels, namespace and the two
 	// jump links: the detail page, and the detail page's Access tab (?tab= deep link)
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
-		'/catalog/tables/bronze%24events',
+		'/projects/acme/tables/bronze%24events',
 	);
 	await expect(drawer.getByRole('link', { name: 'Access tab' })).toHaveAttribute(
 		'href',
-		'/catalog/tables/bronze%24events?tab=access',
+		'/projects/acme/tables/bronze%24events?tab=access',
 	);
 });
 
 test('the access jump link lands on the detail page with the Access tab selected', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	await (await cellUnder(page, 'bronze › events', 'labels')).click();
 	await page.getByRole('dialog').getByRole('link', { name: 'Access tab' }).click();
-	await expect(page).toHaveURL(/\/catalog\/tables\/bronze%24events\?tab=access$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/bronze%24events\?tab=access$/);
 	await expect(page.getByRole('tab', { name: 'access' })).toHaveAttribute('aria-selected', 'true');
 });
 
 test('an in-cell table link navigates in the app, with no page load and no drawer', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables');
+	await page.goto('/projects/acme?tab=tables');
 	// The list renders once the first visit's sign-in round trip is over, so loads count from here.
 	const link = page.getByRole('link', { name: 'db1 › t', exact: true });
 	await expect(link).toBeVisible();
@@ -84,13 +84,13 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 		if (request.resourceType() === 'document') loads.push(request.url());
 	});
 	await link.click();
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 	expect(loads).toEqual([]);
 });
 
 test('a namespace row opens the record drawer with the member count', async ({ page }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	// the db1 namespace groups one table — click its COUNT cell (the name cell is a link)
 	await page.locator('tbody tr', { hasText: 'db1' }).getByText('1', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
@@ -98,14 +98,14 @@ test('a namespace row opens the record drawer with the member count', async ({ p
 	await expect(drawer).toContainText('tables');
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
-		'/catalog/namespaces/db1',
+		'/projects/acme/namespaces/db1',
 	);
 });
 
 test('the table detail opens on its overview, and the Access tab hosts the FGA view', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables/acme-wh%24gold%24catalog');
+	await page.goto('/projects/acme/tables/acme-wh%24gold%24catalog');
 	await expect(page.getByRole('tab', { name: 'overview' })).toHaveAttribute(
 		'aria-selected',
 		'true',

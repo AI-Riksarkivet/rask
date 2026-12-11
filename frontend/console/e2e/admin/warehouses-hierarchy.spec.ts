@@ -110,7 +110,7 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 			changed: true,
 		},
 	});
-	await page.goto('/catalog/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:alice',
@@ -178,7 +178,7 @@ test.describe('the warehouse trash', () => {
 				properties: {},
 			},
 		});
-		await page.goto('/catalog/warehouses/acme-wh');
+		await page.goto('/projects/acme/warehouses/acme-wh');
 		const trash = page.locator('section', { has: page.getByRole('heading', { name: 'Trash' }) });
 		const namespaceRow = trash.getByRole('row').filter({ hasText: 'acme-wh › staging' });
 		await expect(namespaceRow).toContainText('namespace');
@@ -225,7 +225,7 @@ test.describe('the warehouse trash', () => {
 				},
 			},
 		});
-		await page.goto('/catalog/warehouses/acme-wh');
+		await page.goto('/projects/acme/warehouses/acme-wh');
 		const trash = page.locator('section', { has: page.getByRole('heading', { name: 'Trash' }) });
 		const rows = trash.getByRole('row').filter({ hasText: 'acme-wh › silver › old' });
 		await expect(rows).toHaveCount(2);
@@ -245,14 +245,14 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	// STARTS AT THE WAREHOUSE: a project is the TOP of the hierarchy (project › warehouse › namespace ›
 	// table) and its page is `/projects/<p>`; the up-link back to it is pinned below and in
 	// warehouses-drawers.spec.ts.
-	await page.goto('/catalog/warehouses/acme-wh');
+	await page.goto('/projects/acme/warehouses/acme-wh');
 
 	// The warehouse rung: registry facts + the namespaces its listing names, each by its own name; a
 	// namespace in another warehouse must NOT appear.
-	await expect(page).toHaveURL(/\/catalog\/warehouses\/acme-wh$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/warehouses\/acme-wh$/);
 	await expect(page.getByText('s3://acme-bucket')).toBeVisible();
 	// The way back UP: the project's own page.
-	const up = page.getByRole('link', { name: 'acme', exact: true });
+	const up = page.locator('#main-content').getByRole('link', { name: 'acme', exact: true });
 	await expect(up).toHaveAttribute('href', '/projects/acme');
 	const silverRow = page.locator('a.row', { hasText: /^silver/ });
 	await expect(silverRow).toBeVisible();
@@ -265,24 +265,24 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	await silverRow.click();
 
 	// The namespace rung: its child namespace and its member table, each by its own name.
-	await expect(page).toHaveURL(/\/catalog\/namespaces\/acme-wh%24silver$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/namespaces\/acme-wh%24silver$/);
 	await expect(page.getByRole('link', { name: 'deep', exact: true })).toHaveAttribute(
 		'href',
-		'/catalog/namespaces/acme-wh%24silver%24deep',
+		'/projects/acme/namespaces/acme-wh%24silver%24deep',
 	);
 	await page.getByRole('link', { name: 'features', exact: true }).click();
 
 	// The table, named by its path, and its breadcrumb back through its namespace and warehouse.
-	await expect(page).toHaveURL(/\/catalog\/tables\/acme-wh%24silver%24features$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-wh%24silver%24features$/);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('acme-wh › silver › features');
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
 	await expect(crumbs.getByRole('link', { name: 'silver', exact: true })).toHaveAttribute(
 		'href',
-		'/catalog/namespaces/acme-wh%24silver',
+		'/projects/acme/namespaces/acme-wh%24silver',
 	);
 	await expect(crumbs.getByRole('link', { name: 'acme-wh', exact: true })).toHaveAttribute(
 		'href',
-		'/catalog/warehouses/acme-wh',
+		'/projects/acme/warehouses/acme-wh',
 	);
 });
 

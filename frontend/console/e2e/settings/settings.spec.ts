@@ -29,7 +29,7 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token });
 });
 
-test('an estate admin gets Settings in the sidebar, and the page carries the estate’s configuration', async ({
+test('an estate admin opens Settings, and the page carries the estate’s configuration', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -57,11 +57,10 @@ test('an estate admin gets Settings in the sidebar, and the page carries the est
 	await expect(page.getByTestId('signed-in-as')).toContainText(`Signed in as ${ME_ADMIN.name}`);
 	await expect(page.getByTestId('signed-in-as')).toContainText(ME_ADMIN.sub);
 
-	// …and the sidebar lights Settings, the page you are on.
-	await expect(nav(page).getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute(
-		'data-active',
-		'true',
-	);
+	// …and the breadcrumb names the page you are on.
+	await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li')).toHaveText([
+		'Settings',
+	]);
 });
 
 test('a non-admin is REFUSED /settings with the reason — the route itself refuses (#143)', async ({
@@ -91,7 +90,7 @@ test('a non-admin is REFUSED /settings with the reason — the route itself refu
 	// area's refusal is, with the code small beneath.
 	for (const [path, area] of [
 		['/settings', 'Settings'],
-		['/admin/events', 'Operations'],
+		['/admin/events', 'Events'],
 	] as const) {
 		await page.goto(path);
 		const heading = `You don’t have access to ${area}`;
@@ -102,8 +101,8 @@ test('a non-admin is REFUSED /settings with the reason — the route itself refu
 	// …and the sidebar SHOWS it, disabled — never omitted. A link would be reachable by keyboard and by
 	// paste however it is painted, so the disabled entry must NOT be a link.
 	await page.goto('/projects');
-	await expect(nav(page).getByRole('link', { name: 'Settings', exact: true })).toHaveCount(0);
-	const disabled = nav(page).locator('[aria-disabled="true"]', { hasText: 'Settings' });
+	await expect(nav(page).getByRole('link', { name: 'Users & roles', exact: true })).toHaveCount(0);
+	const disabled = nav(page).locator('[aria-disabled="true"]', { hasText: 'Users & roles' });
 	await expect(disabled).toBeVisible();
 	await expect(disabled).toHaveAccessibleDescription('Only estate admins can open this.');
 });

@@ -8,6 +8,7 @@ import type { CreateWarehouse, Warehouse } from '../catalog';
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import { childId, DELIMITER } from '#lib/api/identifiers.ts';
 import { TrashEntrySchema, type TrashEntry } from './catalog.api';
+import { fetchProject } from '#lib/remote/warehouses.api.ts';
 // Transport: the console's catalog door, `#lib/doors`.
 // The warehouse + project registry, declared with `query`/`command` and answering the shared
 // `ApiResult` union. The catalog's project-admin gate is enforced against a REAL user: these run in the
@@ -122,9 +123,15 @@ export const fetchWarehouseTrash = query(
 		),
 );
 
-// This module reads no project: `/projects` is the estate's project list and `/projects/<p>` one
-// project's reader, so the warehouse commands below refresh only the warehouse registry — a
-// single-flight refresh of a query no surface holds is bytes for nobody.
+/** The listings a warehouse coming, going or changing its status changes, re-read in the write's own
+ *  flight: the registry, and the project's record, which lists its warehouses for the project's
+ *  Overview and the sidebar's tree (only where something read it; a delete answers no project, so
+ *  every project read is). */
+function warehousesChanged(project: string | null): void {
+	void fetchWarehouses().refresh();
+	if (project === null) fetchProject.refreshEveryRead();
+	else fetchProject.refreshIfRead(project);
+}
 
 /** Provision a warehouse — the create that MINTS a project when its `project` is new. Project-admin
  *  gated by the catalog (can_create_warehouse); on success both registry reads refresh in the same
@@ -159,9 +166,7 @@ export const createWarehouse = command(
 			}),
 			WarehouseSchema,
 		);
-		if (result.ok) {
-			void fetchWarehouses().refresh();
-		}
+		if (result.ok) warehousesChanged(result.data.project);
 		return result;
 	},
 );
@@ -180,9 +185,7 @@ export const setWarehouseActive = command(
 			),
 			WarehouseSchema,
 		);
-		if (result.ok) {
-			void fetchWarehouses().refresh();
-		}
+		if (result.ok) warehousesChanged(result.data.project);
 		return result;
 	},
 );
@@ -233,9 +236,7 @@ export const deleteWarehouse = command(
 			}),
 			DeleteWarehouseSchema,
 		);
-		if (result.ok) {
-			void fetchWarehouses().refresh();
-		}
+		if (result.ok) warehousesChanged(null);
 		return result;
 	},
 );

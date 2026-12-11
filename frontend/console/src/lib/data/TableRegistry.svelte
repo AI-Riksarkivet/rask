@@ -1,6 +1,8 @@
 <script lang="ts">
-	// `/tables` — the catalog table registry (#52) on the design system's DataTable (goal cond 4):
-	// sortable columns, a text search, a project filter and a LABEL filter (the labels each table
+	import Link from '#lib/Link.svelte';
+	// A project's tables (the Tables tab of its Overview), or every table the reader is answered with
+	// its project beside it (the workbench's Tables panel), on the design system's DataTable:
+	// sortable columns, a text search and a LABEL filter (the labels each table
 	// carries, ADR 0211, shown as chips per row). Same stack-mode states as before: governed without a
 	// session ⇒ sign-in, unreachable ⇒ retrying, open ⇒ data or the honest empty state.
 	// The #85 declare form, and its create-with-rows second half, is `TableDeclareForm`.
@@ -25,9 +27,8 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { fetchTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
-	import ProjectFilter from './ProjectFilter.svelte';
-	import ProjectFilterNotice from './ProjectFilterNotice.svelte';
-	import { filterVerdict, projectOf } from './project-filter.ts';
+	import { projectOf } from './project-of.ts';
+	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
 	import { parentNamespace } from '#lib/api/identifiers.ts';
@@ -47,27 +48,25 @@
 	let lastStatus = $state(lastRead?.ok ? 200 : 0);
 	let settled = $state(lastRead !== undefined); // distinguishes "still loading" (0, unsettled) from a network error (0, settled)
 
-	/** The project the rows are filtered to (`''`: every project), held by whoever mounts the
-	 *  registry: the tables page keeps it in its URL, a workbench panel in its own state. */
+	/** The project whose tables the registry lists, or `null` for every table the reader is answered,
+	 *  each with its project. Narrowing to a project is a view over the rows the catalog already
+	 *  answered within the reader's grants, never a boundary. */
 	let {
-		project: projectFilter,
-		onprojectchange,
+		project: scope,
 		label: labelFilter,
 		onlabelchange,
 		frame = 'page',
 	}: {
-		project: string;
-		onprojectchange: (project: string) => void;
-		/** The label the rows are filtered to (`''`: any label), held where the project filter is. */
+		project: string | null;
+		/** The label the rows are filtered to (`''`: any label), held by whoever mounts the registry. */
 		label: string;
 		onlabelchange: (label: string) => void;
-		/** Where the registry is drawn: its own page (the page's h1, its column and padding), or a
-		 *  workbench panel (a heading under the workbench's h1, the panel's whole width). */
+		/** Where the registry is drawn: a section of its project's page, or a workbench panel (the
+		 *  panel's whole width, with a slim inset). */
 		frame?: 'page' | 'panel';
 	} = $props();
 
-	// Each row's project, its warehouse's (the first segment of its id); the filter narrows the rows
-	// this caller was given, a view and never a boundary.
+	// Each row's project, its warehouse's (the first segment of its id).
 	const projects = new ProjectIndexRead();
 
 	const unauthorized = $derived(tables === null && lastStatus === 401);
@@ -117,23 +116,19 @@
 		}));
 		return all;
 	});
-	// What the filter does, from the rows the catalog answered and the projects the caller can see.
-	const rowProjects = $derived(new Set(allRows.flatMap((r) => (r.project ? [r.project] : []))));
-	const verdict = $derived(
-		filterVerdict({
-			filter: projectFilter,
-			index: projects.state,
-			visible: projects.visible.state,
-			rowProjects,
-		}),
+	// A project's rows are known once each row's project is: while the index loads the list is
+	// loading, and when it failed the list says why rather than showing every row, or none.
+	const indexWaits = $derived(scope !== null && projects.state.kind === 'loading');
+	const indexFailure = $derived(
+		scope !== null && projects.state.kind === 'failed' ? projects.state.reason : null,
 	);
 	const rows = $derived(
 		allRows.filter(
-			(r) =>
-				(!labelFilter || labelFilter in r.labels) &&
-				(!projectFilter || r.project === projectFilter),
+			(r) => (!labelFilter || labelFilter in r.labels) && (scope === null || r.project === scope),
 		),
 	);
+	/** Where a row's page is: under the project listed, or under the row's own project. */
+	const rowScope = (row: Row): string | null => scope ?? row.project;
 
 	let sorting = $state<SortingState>([]);
 	let globalFilter = $state('');
@@ -148,7 +143,7 @@
 		drawerOpen = true;
 	}
 
-	const columns: ColumnDef<Row>[] = [
+	const allColumns: ColumnDef<Row>[] = [
 		{
 			id: 'table',
 			accessorKey: 'id',
@@ -198,11 +193,17 @@
 		},
 	];
 
+	// A project's own list names no project in each row.
+	const columns = $derived(
+		scope === null ? allColumns : allColumns.filter((c) => c.id !== 'project'),
+	);
 	const table = createSvelteTable({
 		get data() {
 			return rows;
 		},
-		columns,
+		get columns() {
+			return columns;
+		},
 		state: {
 			get sorting() {
 				return sorting;
@@ -225,11 +226,7 @@
 </script>
 
 {#snippet tableCell(row: Row)}
-	<a
-		class="rowlink mono"
-		href={resolve('/catalog/tables/[table]', { table: encodeURIComponent(row.id) })}
-		>{catalogPath(row.id)}</a
-	>
+	<Link class="rowlink mono" href={tableHref(rowScope(row), row.id)}>{catalogPath(row.id)}</Link>
 {/snippet}
 {#snippet projectCell(row: Row)}
 	<!-- A monospace em dash, as the labels column draws one: a monospace em dash reads as an en dash. -->
@@ -239,20 +236,18 @@
 	<LabelChips labels={row.labels} />
 {/snippet}
 {#snippet nsCell(row: Row)}
-	<a
-		class="nslink mono"
-		href={resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(row.namespace) })}
-		>{catalogPath(row.namespace)}</a
+	<Link class="nslink mono" href={namespaceHref(rowScope(row), row.namespace)}
+		>{catalogPath(row.namespace)}</Link
 	>
 {/snippet}
 
 <div class={['page', { panel: frame === 'panel' }]}>
 	<header>
-		<svelte:element this={frame === 'page' ? 'h1' : 'h2'} class="title">Tables</svelte:element>
+		<h2 class="title">Tables</h2>
 		<span class="sub mono"
-			>{projectFilter
-				? `the catalog registry, in project ${projectFilter} — the tables your grants allow there`
-				: 'the catalog registry, estate-wide — every table your grants allow'}</span
+			>{scope !== null
+				? 'the tables your grants allow in this project'
+				: 'every table your grants allow, with its project'}</span
 		>
 		{#if !unauthorized}
 			<Button
@@ -286,34 +281,24 @@
 	{:else}
 		<div class="toolbar">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search tables…" />
-			<ProjectFilter
-				value={projectFilter}
-				visible={projects.visible.ids}
-				ofRows={[...rowProjects]}
-				onchange={onprojectchange}
-			/>
 			<LabelFilter value={labelFilter} names={labels.names} onchange={onlabelchange} />
 		</div>
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}
-		{#if verdict.kind === 'failed' || verdict.kind === 'unseen'}
-			<ProjectFilterNotice
-				project={projectFilter}
-				reason={verdict.kind === 'failed' ? verdict.reason : null}
-				onclear={() => onprojectchange('')}
-			/>
+		{#if indexFailure !== null}
+			<p class="mut" data-testid="project-index-failed">
+				The tables could not be placed in their projects: {indexFailure}.
+			</p>
 		{:else}
 			<DataTable
 				{table}
 				loading={tables === null ||
-					verdict.kind === 'waiting' ||
+					indexWaits ||
 					(labelFilter !== '' && labels.state.kind === 'loading')}
 				emptyMessage={labelFilter
-					? `No table you can see carries the label ${labelFilter}${projectFilter ? ` in project ${projectFilter}` : ''}.`
-					: projectFilter
-						? `No tables in project ${projectFilter}.`
-						: 'No tables visible to you. The list holds only the tables your grants reach: ask a project admin for access, or declare one.'}
+					? `No table you can see carries the label ${labelFilter}.`
+					: 'No tables visible to you. The list holds only the tables your grants reach: ask a project admin for access, or declare one.'}
 				onrowclick={openDrawer}
 			/>
 		{/if}
@@ -331,21 +316,15 @@
 			<dd class="mono">{drawerRow.id}<CopyButton value={drawerRow.id} label="table id" /></dd>
 			<dt>namespace</dt>
 			<dd>
-				<a
-					class="mono jump"
-					href={resolve('/catalog/namespaces/[id]', {
-						id: encodeURIComponent(drawerRow.namespace),
-					})}>{catalogPath(drawerRow.namespace)}</a
+				<Link class="mono jump" href={namespaceHref(rowScope(drawerRow), drawerRow.namespace)}
+					>{catalogPath(drawerRow.namespace)}</Link
 				>
 			</dd>
 			<dt>labels</dt>
 			<dd><LabelChips labels={drawerRow.labels} /></dd>
 		</dl>
 		<div class="jumps">
-			<Button
-				variant="outline"
-				size="sm"
-				href={resolve('/catalog/tables/[table]', { table: encodeURIComponent(drawerRow.id) })}
+			<Button variant="outline" size="sm" href={tableHref(rowScope(drawerRow), drawerRow.id)}
 				>Open detail</Button
 			>
 			<!-- R18 table previewer: deep-link onto the detail pane's preview tab, which reads the
@@ -353,16 +332,12 @@
 			<Button
 				variant="outline"
 				size="sm"
-				href={resolve('/catalog/tables/[table]?tab=preview', {
-					table: encodeURIComponent(drawerRow.id),
-				})}>Preview</Button
+				href={tableHref(rowScope(drawerRow), drawerRow.id, 'tab=preview')}>Preview</Button
 			>
 			<Button
 				variant="outline"
 				size="sm"
-				href={resolve('/catalog/tables/[table]?tab=access', {
-					table: encodeURIComponent(drawerRow.id),
-				})}>Access tab</Button
+				href={tableHref(rowScope(drawerRow), drawerRow.id, 'tab=access')}>Access tab</Button
 			>
 		</div>
 	{/if}
@@ -370,9 +345,7 @@
 
 <style>
 	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
+		min-width: 0;
 	}
 	/* A panel is already framed by the dock: its width is the panel's, with a slim inset. */
 	.page.panel {
@@ -404,18 +377,18 @@
 		gap: 8px;
 		margin-bottom: 10px;
 	}
-	.rowlink {
+	.page :global(.rowlink) {
 		color: var(--foreground);
 		text-decoration: none;
 	}
-	.rowlink:hover {
+	.page :global(.rowlink:hover) {
 		text-decoration: underline;
 	}
-	.nslink {
+	.page :global(.nslink) {
 		color: var(--muted-foreground);
 		text-decoration: none;
 	}
-	.nslink:hover {
+	.page :global(.nslink:hover) {
 		color: var(--foreground);
 	}
 	.mut {
@@ -444,7 +417,7 @@
 		color: var(--foreground);
 		word-break: break-all;
 	}
-	.jump {
+	.rec :global(.jump) {
 		color: var(--foreground);
 	}
 	.jumps {

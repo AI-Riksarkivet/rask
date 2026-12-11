@@ -72,8 +72,8 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('Project name').fill('acme');
 	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
-	// the admin subject prefilled from /management/v1/me (user:alice) is kept
-	await expect(dialog.getByLabel('Initial admin')).toHaveValue('user:alice');
+	// the admin subject prefilled from /management/v1/me (alice, the principal key) is kept
+	await expect(dialog.getByLabel('Initial admin')).toHaveValue('alice');
 	// The estate AFTER the creates — the create makes the project visible on the next estate list,
 	// which is what the dialog's `oncreated` `refreshAll` re-reads.
 	await seed(page, {
@@ -93,7 +93,7 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	// after it is a settled fact. Queued behind the two polls' HTTP round-trips it had already
 	// dismissed by the time it was looked for: a real failure of the test, not of the product.
 	await expect(
-		page.getByText('Project acme created — warehouse acme-wh, admin user:alice.'),
+		page.getByText('Project acme created — warehouse acme-wh, admin alice.'),
 	).toBeVisible();
 	// the wire body pinned
 	await expect
@@ -103,7 +103,7 @@ test('creates the project and its warehouse and grants the initial admin, with t
 	// catalog
 	await expect
 		.poll(async () => writtenTuples(page))
-		.toEqual([{ user: 'user:alice', relation: 'admin', object: 'project:acme' }]);
+		.toEqual([{ user: 'alice', relation: 'admin', object: 'project:acme' }]);
 	// the gallery reflects the new project on the reload oncreated triggered
 	// The card links to the project's own overview, `/projects/acme`, beside the list.
 	await expect(page.locator('a[href="/projects/acme"]')).toContainText('1 warehouse');
@@ -172,9 +172,9 @@ test('a failed admin grant is a NAMED partial outcome, not a fake success', asyn
 	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	await expect(
-		page.getByText(/Project acme created with acme-wh, but admin grant for user:alice failed/),
+		page.getByText(/Project acme created with acme-wh, but admin grant for alice failed/),
 	).toBeVisible();
 	// …and the minted project is NOT reported as a success anywhere — a partial outcome that also
-	// toasted "created — warehouse acme-wh, admin user:alice." would be the exact lie this pins.
+	// toasted "created — warehouse acme-wh, admin alice." would be the exact lie this pins.
 	await expect(page.getByText(/^Project acme created — /)).toHaveCount(0);
 });

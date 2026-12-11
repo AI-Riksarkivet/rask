@@ -4,7 +4,7 @@
 	 * composes them.
 	 *
 	 * The panels are the console's own components: Events reads the workbench's one commit feed,
-	 * Tables is the very registry `/catalog/tables` renders. Nothing here is a mirror.
+	 * Tables is the very registry a project's Tables tab renders. Nothing here is a mirror.
 	 *
 	 * The arrangement is restored once, autosaved after every change, and can be saved as a named
 	 * view; where both are kept is `#lib/dock/store.ts`'s decision alone (this browser).

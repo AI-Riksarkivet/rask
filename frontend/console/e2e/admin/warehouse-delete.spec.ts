@@ -91,7 +91,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 
 /** Open the row's delete dialog. */
 async function openDialog(page: Page) {
-	await page.goto('/catalog/warehouses');
+	await page.goto('/projects/acme?tab=warehouses');
 	// `exact` matters: the DataTable's ROW is itself `role="button"` (it opens the record drawer) and its
 	// accessible name is the concatenation of its cells — which now contains this button's label too.
 	await page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }).click();
@@ -402,14 +402,14 @@ test('a warehouse git declares says so, and offers no lifecycle control its door
 	page,
 }) => {
 	// The catalog answers 403 for a deactivate, activate or delete of a warehouse git declares (XC-213),
-	// so the page keeps the controls on screen, disabled, each described by the marker that says why —
-	// and the estate's own warehouse, which the root listing names and the registry does not, is listed
-	// with no control at all.
+	// so the page keeps the controls on screen, disabled, each described by the marker that says why.
+	// The estate's own warehouse, which the root listing names and the registry does not, belongs to no
+	// project: it is not among the project's, and an estate admin finds it in the Estate group.
 	await seed(page, {
 		'GET /management/v1/warehouses': { warehouses: [{ ...WAREHOUSE, managed_by: 'git' }] },
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
 	});
-	await page.goto('/catalog/warehouses');
+	await page.goto('/projects/acme?tab=warehouses');
 
 	const marker = page.locator('#git-acme-wh');
 	await expect(marker).toContainText('Declared in git');
@@ -419,8 +419,9 @@ test('a warehouse git declares says so, and offers no lifecycle control its door
 		await expect(control).toHaveAttribute('aria-describedby', 'git-acme-wh');
 	}
 
-	const estateRow = page.locator('tbody tr', { hasText: 'lance_catalog' });
-	await expect(estateRow).toContainText('the estate’s own');
-	await expect(estateRow.getByRole('button', { name: /delete|deactivate/i })).toHaveCount(0);
+	await expect(page.locator('tbody tr', { hasText: 'lance_catalog' })).toHaveCount(0);
+	await expect(
+		page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'lance_catalog' }),
+	).toHaveAttribute('href', '/estate/warehouses/lance_catalog');
 	expect(await deletePaths(page)).toEqual([]);
 });

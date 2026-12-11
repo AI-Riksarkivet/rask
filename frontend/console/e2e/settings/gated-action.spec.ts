@@ -5,7 +5,7 @@ import { seed as seedFor } from '../mock-client';
 // #143 — "every gated action SHOWS disabled with its denial reason, never hidden."
 //
 // The estate violated the ruling in three distinct shapes, and this file exercises all three because
-// fixing one and calling it done is how the other two survive: a nav ENTRY (the sidebar's Settings),
+// fixing one and calling it done is how the other two survive: a nav ENTRY (the sidebar's Users & roles),
 // an action BUTTON (the gallery's New project), and the ROUTE behind them (which answered 404).
 //
 // It also writes the screenshots the owner reviews. Those are evidence, not assertions — every shot
@@ -29,42 +29,43 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token });
 });
 
-test('the sidebar: an admin gets a live Settings, a non-admin gets it DISABLED', async ({
+test('the sidebar: an admin gets a live Users & roles, a non-admin gets it DISABLED', async ({
 	page,
 }) => {
 	await seed(page, { 'GET /management/v1/me': ME_ADMIN });
 	await page.goto('/projects');
-	await expect(nav(page).getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute(
+	await expect(nav(page).getByRole('link', { name: 'Users & roles', exact: true })).toHaveAttribute(
 		'href',
-		'/settings',
+		'/settings/access',
 	);
-	await expect(nav(page).locator('[aria-disabled="true"]', { hasText: 'Settings' })).toHaveCount(0);
+	await expect(
+		nav(page).locator('[aria-disabled="true"]', { hasText: 'Users & roles' }),
+	).toHaveCount(0);
 	await rail(page).screenshot({ path: `${SHOTS}/143-sidebar-settings-admin.png` });
 
 	// The SAME sidebar for a non-admin: the entry does not move and does not vanish, it goes inert.
 	await seed(page, { 'GET /management/v1/me': NON_ADMIN });
 	await page.goto('/projects');
-	const denied = nav(page).locator('[aria-disabled="true"]', { hasText: 'Settings' });
+	const denied = nav(page).locator('[aria-disabled="true"]', { hasText: 'Users & roles' });
 	await expect(denied).toBeVisible();
 	// Neither a link nor a button: it must not be clickable, reachable as a control, or paste-able.
-	await expect(nav(page).getByRole('link', { name: 'Settings', exact: true })).toHaveCount(0);
-	await expect(nav(page).getByRole('button', { name: 'Settings', exact: true })).toHaveCount(0);
+	await expect(nav(page).getByRole('link', { name: 'Users & roles', exact: true })).toHaveCount(0);
+	await expect(nav(page).getByRole('button', { name: 'Users & roles', exact: true })).toHaveCount(
+		0,
+	);
 	// The reason says who may open it — the half that turns a dead end into a request someone can make.
 	await expect(denied).toHaveAccessibleDescription('Only estate admins can open this.');
 	await rail(page).screenshot({ path: `${SHOTS}/143-sidebar-settings-disabled.png` });
 });
 
-test('the disabled entry hands out NO child rows — shown, but not opened into', async ({
-	page,
-}) => {
-	// The fail-closed half, and the one a careless refactor loses. Settings carries child rows that
-	// reach /settings/access — the platform's whole tuple store. Showing the entry must not show those.
+test('the disabled entry goes nowhere — shown, but not opened into', async ({ page }) => {
+	// The fail-closed half, and the one a careless refactor loses: the entry reaches /settings/access,
+	// the platform's tuple store, and showing it must hand out no way in.
 	await seed(page, { 'GET /management/v1/me': NON_ADMIN });
 	await page.goto('/projects');
-	const denied = nav(page).locator('[aria-disabled="true"]', { hasText: 'Settings' });
+	const denied = nav(page).locator('[aria-disabled="true"]', { hasText: 'Users & roles' });
 	await denied.click({ force: true });
 	await expect(page).toHaveURL(/\/projects$/);
-	await expect(nav(page).getByText('Users & roles')).toHaveCount(0);
 	await expect(page.locator('a[href^="/settings"]')).toHaveCount(0);
 });
 

@@ -53,7 +53,7 @@ is named in the config with its reason:
 `resolve(...)` (`$app/paths`), which adds the base path and fills a route id's parameters, and is
 type-checked against the route tree. SvelteKit 3 reads a string that starts with `/` as a route id and one
 without it as a pathname (`resolve('auth/login?redirect=…')`). A path that carries a catalog name or id is
-written in the route-id form with parameters, `resolve('/catalog/tables/[table]', { table:
+written in the route-id form with parameters, `resolve('/projects/[project]/tables/[table]', { project, table:
 encodeURIComponent(id) })`: a name interpolated into a route id is split into segments and one shaped like
 a route group is dropped (`resolve_route` in kit 3.1.1), so a namespace named `(staging)` would link to the
 list page. `no-navigation-without-base` and `no-goto-without-base` are OFF: they ask for the `base` string
@@ -64,12 +64,15 @@ The rule reports every `href` and every `goto` whose argument is not a `resolve(
 (`goto('?…')`), a `URL` and a `goto(<call>)` included (measured with oxlint 1.79.0). A navigation that
 is not to a route says why in an
 `eslint-disable-next-line svelte/no-navigation-without-resolve -- <reason>` comment, which oxlint
-honours in `<script>` and in markup: a query on the current page (`Explorer.svelte`, three), the current
-page's own URL with a new tab parameter (`TableDetail.svelte`), the return path read from the OIDC state
-(`auth/callback/+page.svelte`), a `blob:` URL (`BlobPreviewSection.svelte`) and an href `resourceHref`
-already resolved (`AuditViewer.svelte`). `oxlint --report-unused-disable-directives` calls the five in
-`<script>` unused, and so does the Svelte autofixer, whose rule (eslint-plugin-svelte's) does not report
-those forms; both are wrong for this gate: rsvelte's port reports them, and removing any one of the five
+honours in `<script>` and in markup: a query on the current page (`Explorer.svelte`, four), the current
+page's own URL with a new tab parameter (`TableDetail.svelte`, the project Overview), a selection on the
+current page (`TableHistory.svelte`), the return path read from the OIDC state
+(`auth/callback/+page.svelte`), a `blob:` URL (`BlobPreviewSection.svelte`), and an href `#lib/scope.ts`
+already resolved: a catalog object's or a project's page, built there with `resolve()` in the route-id
+form, which `ScopeCheck.svelte` and `DangerZone.svelte` go to and `#lib/Link.svelte` renders as an
+anchor for every list and tree that links one. `oxlint --report-unused-disable-directives` calls those
+in `<script>` unused, and so does the Svelte autofixer, whose rule (eslint-plugin-svelte's) does not
+report those forms; both are wrong for this gate: rsvelte's port reports them, and removing any one
 fails the lint. The console's shell (`console/src/lib/shell`) is
 exempt: it renders the root paths of the nav config it is handed, which are what `resolve()` gives in a
 console with no base path.

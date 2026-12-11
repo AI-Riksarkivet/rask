@@ -95,14 +95,14 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('renders the header, table roster, and policy chips from the mocked list + policy', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
 	// The count comes from the registry list, grouped by the `<namespace>$` prefix. Scoped to the page's
 	// own header: the AppShell topbar and the access-graph card both contribute <header> elements too.
 	await expect(page.locator('.page > header')).toContainText('2 tables');
 	await expect(page.locator('a.row', { hasText: /^catalog$/ })).toHaveAttribute(
 		'href',
-		'/catalog/tables/gold%24catalog',
+		'/projects/acme/tables/gold%24catalog',
 	);
 	// bronze's table must NOT bleed into gold's roster.
 	await expect(page.locator('a.row', { hasText: /^events$/ })).toHaveCount(0);
@@ -114,7 +114,7 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 test('a grant posts the exact {user, relation} body to the NAMESPACE access route', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_delete');
 	await page.getByLabel('Grant to: principal id').fill('bob');
@@ -134,7 +134,7 @@ test('a grant posts the exact {user, relation} body to the NAMESPACE access rout
 test('editing the policy posts the drafted bounds to the namespace policy route', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	// The write refreshes the describe read in the same flight, so the card re-renders from the
 	// catalog's POST-write state, never from a local splice. Model that here: a real catalog would
@@ -161,7 +161,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 test('removing the policy deletes it and the card falls back to the global-defaults state', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.locator('.chip', { hasText: 'retention 14d' })).toBeVisible();
 	// Same single-flight refresh: after the delete the catalog answers that no policy is set
 	// (`set: false`), which is the honest "global defaults apply" state — not an error.
@@ -191,7 +191,7 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 			body: { detail: 'forbidden' },
 		},
 	});
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByText('Who can act on this namespace: not visible to you.')).toBeVisible();
 	await expect(page.locator('table.acl')).toHaveCount(0);
@@ -201,26 +201,12 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/set': { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	await page.getByRole('button', { name: 'Save policy' }).click();
 	await expect(
 		page.getByText('Denied: policy changes need the modifier rung (can_delete).'),
 	).toBeVisible();
-});
-
-test('the registry links each namespace name to its detail page', async ({ page }) => {
-	await page.goto('/catalog/namespaces');
-	await expect(page.locator('a.ns-name', { hasText: 'gold' })).toHaveAttribute(
-		'href',
-		'/catalog/namespaces/gold',
-	);
-	await page.locator('a.ns-name', { hasText: 'gold' }).click();
-	// The app is served under /lakehouse and the registry lives at /catalog/namespaces — the old copy
-	// of this assertion pinned a `/data/…` path this route has not had since the app merge, so it
-	// failed on the pre-migration suite too.
-	await expect(page).toHaveURL(/\/catalog\/namespaces\/gold$/);
-	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
 });
 
 // UPWARD VISIBILITY made this page reachable by someone who cannot act on it: a grant on ONE table
@@ -238,7 +224,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 			permissions: { can_get_metadata: true, can_delete: false, can_update_properties: false },
 		},
 	});
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 
 	// The page still RENDERS — visibility is the point of the child edge.
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
@@ -265,7 +251,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 test('the grant picker offers the grant-axis rungs, labelled for what they do', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await page.getByLabel('Grant rung').click();
 
@@ -335,7 +321,7 @@ test('a namespace with centralized granting says so, to the owner it constrains'
 			managed_access: true,
 		},
 	});
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByText(/Granting here is/)).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText(/a grant-manager on the warehouse above does that/)).toBeVisible();
@@ -348,7 +334,7 @@ test('an UNMANAGED namespace stays silent — no policy, no notice', async ({ pa
 			managed_access: false,
 		},
 	});
-	await page.goto('/catalog/namespaces/gold');
+	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByTestId('access-grants')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText(/Granting here is/)).toHaveCount(0);
@@ -383,7 +369,7 @@ test('a dropped namespace shows that it was dropped, with its deadline, and read
 	});
 	const sent: string[] = [];
 	page.on('request', (req) => sent.push(new URL(req.url()).pathname));
-	await page.goto('/catalog/namespaces/gone');
+	await page.goto('/projects/acme/namespaces/gone');
 	const dropped = page.getByTestId('namespace-dropped');
 	await expect(dropped).toContainText('This namespace was dropped');
 	await expect(dropped).toContainText('user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
@@ -419,7 +405,7 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 	});
 	const sent: string[] = [];
 	page.on('request', (req) => sent.push(new URL(req.url()).pathname));
-	await page.goto('/catalog/namespaces/gone');
+	await page.goto('/projects/acme/namespaces/gone');
 	await expect(page.getByTestId('namespace-not-visible')).toContainText(
 		'No namespace gone that you can see',
 	);
@@ -428,16 +414,16 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 	await expect(page.getByText(/^\d+ tables?$/)).toHaveCount(0);
 	expect(sent.filter((p) => /namespace\/gone\/(policy|access|managed-access)/.test(p))).toEqual([]);
 
-	await page.goto(`/catalog/tables/${encodeURIComponent('gone$t')}`);
+	await page.goto(`/projects/acme/tables/${encodeURIComponent('gone$t')}`);
 	await expect(page.getByTestId('table-not-visible')).toHaveText(
 		'No table gone$t that you can see: it does not exist, or you hold no grant on it.',
 	);
-	await page.goto('/catalog/warehouses/gone-wh');
+	await page.goto('/projects/acme/warehouses/gone-wh');
 	await expect(page.getByTestId('warehouse-not-visible')).toHaveText(
 		'No warehouse gone-wh that you can see: it does not exist, or you hold no grant on it.',
 	);
 	// A 404 reads as the 403 does, so the page never tells a missing warehouse from a hidden one.
-	await page.goto('/catalog/warehouses/never-wh');
+	await page.goto('/projects/acme/warehouses/never-wh');
 	await expect(page.getByTestId('warehouse-not-visible')).toHaveText(
 		'No warehouse never-wh that you can see: it does not exist, or you hold no grant on it.',
 	);

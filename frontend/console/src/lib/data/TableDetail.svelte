@@ -31,6 +31,8 @@
 	import TableProperties from './TableProperties.svelte';
 	import BlobPreviewSection from './table-detail/BlobPreviewSection.svelte';
 	import DangerZone from './table-detail/DangerZone.svelte';
+	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
+	import type { Scope } from '#lib/scope.ts';
 	import DeclaredTable from './table-detail/DeclaredTable.svelte';
 	import IndexesSection from './table-detail/IndexesSection.svelte';
 	import InsertRowsSection from './table-detail/InsertRowsSection.svelte';
@@ -40,7 +42,7 @@
 	import SchemaSection from './table-detail/SchemaSection.svelte';
 	import type { SchemaField } from './table-detail/type-name';
 
-	let { table }: { table: string } = $props();
+	let { table, scope }: { table: string; scope: Scope } = $props();
 
 	// The FGA view lives on an Access TAB (overview stays the default), and the overview carries the
 	// table's labels and its data contract. Preview shows rows; Versions is the commit log with its tags and
@@ -179,6 +181,7 @@
 	);
 </script>
 
+<ScopeCheck {scope} kind="table" id={table} />
 <div class="page">
 	<header>
 		<Database size={16} />
@@ -319,7 +322,7 @@
 				<BlobPreviewSection {table} fields={schemaFields} />
 				<IndexesSection {table} {indexes} onchanged={load} />
 				<MaintenanceSection {table} {policy} {policyUnavailable} onchanged={load} />
-				<DangerZone {table} />
+				<DangerZone {table} {scope} />
 			{/key}
 		</div>
 	{/if}

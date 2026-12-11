@@ -19,6 +19,8 @@ import {
 } from '#lib/http.ts';
 import type { Policy } from '#lib/policies.ts';
 import { command } from '#lib/reads.svelte.ts';
+import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
+import { namespaceTables } from '#lib/remote/warehouses.api.ts';
 import { CATALOG_API } from '#lib/upstreams.ts';
 
 /** The describe fields the table page reads (`DescribeTableResponse`), parsed at the boundary: a body
@@ -170,8 +172,13 @@ interface RowsWrite {
 export const createTableWithRows = command(
 	({ table }: RowsWrite) => `Create table ${table} with rows`,
 	'unchecked',
-	async ({ table, arrow, key }: RowsWrite) =>
-		requestBytes(`v1/table/${enc(table)}/create`, arrow as BodyInit, key),
+	async ({ table, arrow, key }: RowsWrite) => {
+		const result = await requestBytes(`v1/table/${enc(table)}/create`, arrow as BodyInit, key);
+		// The spec's ListTables on its namespace lists it now, which the sidebar's tree reads.
+		const namespace = parentNamespaceOrNull(table);
+		if (result.ok && namespace !== null) namespaceTables.refreshIfRead(namespace);
+		return result;
+	},
 );
 
 /** #64 data-plane row insert — append Arrow-IPC rows (built in the browser via apache-arrow). Writer-gated

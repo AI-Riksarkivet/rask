@@ -91,7 +91,7 @@ const nsLink = (page: Page, id: string) =>
 test('lists one sortable row per namespace with table counts and the labels each carries', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await expect(page.getByRole('heading', { name: 'Namespaces' })).toBeVisible();
 	// One DataTable row per namespace (goal cond 4), derived from the registry ids the browser
 	// read from the catalog with this test's own bearer.
@@ -108,7 +108,7 @@ test('lists one sortable row per namespace with table counts and the labels each
 	// the name links into the namespace detail view
 	await expect(nsLink(page, 'acme-wh$bronze')).toHaveAttribute(
 		'href',
-		'/catalog/namespaces/acme-wh%24bronze',
+		'/projects/acme/namespaces/acme-wh%24bronze',
 	);
 	// the text search narrows the rows
 	await page.getByPlaceholder('Search namespaces…').fill('bronze');
@@ -119,7 +119,7 @@ test('lists one sortable row per namespace with table counts and the labels each
 test('the label filter narrows the namespaces to those carrying it, in the URL', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
 	await page.getByLabel('Label filter').click();
 	await page.getByRole('option', { name: 'owner' }).click();
@@ -135,7 +135,7 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 	// The create is the spec's CreateNamespace on `<warehouse>$<name>`, mode Create, so a name already
 	// there is refused rather than kept; the warehouse's listing re-reads in the same flight.
 	await seed(page, { 'POST /v1/namespace/acme-wh%24raw/create': { properties: {} } });
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'New namespace' }).click();
 	const form = page.getByRole('form', { name: 'Create namespace' });
 	// The form says why Create waits, and a name holding the delimiter is no name of its own.
@@ -160,7 +160,7 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 test('drop confirms via the AlertDialog, posts the cascade behavior, and the row disappears', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
 	// The post-drop catalog, staged BEFORE the write: the drop refreshes the list in the same flight,
 	// so what the page re-renders from is the catalog's answer, never a local splice.
@@ -192,7 +192,7 @@ test('drop confirms via the AlertDialog, posts the cascade behavior, and the row
 test('an unticked confirm posts Restrict — the default must never silently cascade', async ({
 	page,
 }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	const dialog = page.getByRole('alertdialog');
 	await expect(dialog).toContainText('Drop namespace acme-wh$gold');
@@ -206,7 +206,7 @@ test('an unticked confirm posts Restrict — the default must never silently cas
 });
 
 test('cancelling the confirm never posts the drop', async ({ page }) => {
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
@@ -219,21 +219,13 @@ test('a 403 drop surfaces the forbidden state and keeps the namespace listed', a
 	await seed(page, {
 		'POST /v1/namespace/acme-wh%24gold/drop': { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
 	await expect(page.locator('.banner.fail')).toContainText(
 		'Denied: dropping acme-wh$gold needs the modifier rung (can_delete).',
 	);
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
-});
-
-test('the shared sidebar marks the Namespaces leaf active', async ({ page }) => {
-	await page.goto('/catalog/namespaces');
-	// The AppShell sidebar (the console's shell) reflects the current route via data-active.
-	await expect(
-		page.locator('[data-active="true"]').filter({ hasText: 'Namespaces' }),
-	).toBeVisible();
 });
 
 test('a warehouse whose listing failed says so — it never reads as "no namespaces" (#86)', async ({
@@ -246,7 +238,7 @@ test('a warehouse whose listing failed says so — it never reads as "no namespa
 	await seed(page, {
 		'GET /v1/namespace/acme-wh/list': { status: 403, body: { detail: 'warehouse deactivated' } },
 	});
-	await page.goto('/catalog/namespaces');
+	await page.goto('/projects/acme?tab=namespaces');
 	await expect(page.getByTestId('namespaces-partial')).toContainText(
 		'The namespaces of warehouse acme-wh could not be listed',
 	);

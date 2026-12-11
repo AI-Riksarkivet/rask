@@ -9,35 +9,54 @@ describe('catalogPath', () => {
 });
 
 describe('catalogTrail', () => {
-	it('leads a table back through its namespace and its warehouse', () => {
+	it('starts at the project and leads a table back through its namespace and its warehouse', () => {
 		expect(
-			catalogTrail('/catalog/tables/[table]', { table: 'acme$bronze$orders' })?.map((c) => [
-				c.label,
-				c.href,
-				c.page,
-			]),
+			catalogTrail('/projects/[project]/tables/[table]', {
+				project: 'p1',
+				table: 'acme$bronze$orders',
+			})?.map((c) => [c.label, c.href, c.page]),
 		).toEqual([
-			['Catalog', '/catalog', false],
-			['Warehouses', '/catalog/warehouses', true],
-			['acme', '/catalog/warehouses/acme', true],
-			['bronze', '/catalog/namespaces/acme%24bronze', true],
-			['orders', '/catalog/tables/acme%24bronze%24orders', true],
+			['p1', '/projects/p1', true],
+			['acme', '/projects/p1/warehouses/acme', true],
+			['bronze', '/projects/p1/namespaces/acme%24bronze', true],
+			['orders', '/projects/p1/tables/acme%24bronze%24orders', true],
 		]);
 	});
 
 	it('gives each nested namespace a crumb of its own', () => {
 		expect(
-			catalogTrail('/catalog/namespaces/[id]', { id: 'acme$raw$audio' })?.map((c) => c.href),
+			catalogTrail('/projects/[project]/namespaces/[namespace]', {
+				project: 'p1',
+				namespace: 'acme$raw$audio',
+			})?.map((c) => c.href),
 		).toEqual([
-			'/catalog',
-			'/catalog/warehouses',
-			'/catalog/warehouses/acme',
-			'/catalog/namespaces/acme%24raw',
-			'/catalog/namespaces/acme%24raw%24audio',
+			'/projects/p1',
+			'/projects/p1/warehouses/acme',
+			'/projects/p1/namespaces/acme%24raw',
+			'/projects/p1/namespaces/acme%24raw%24audio',
+		]);
+	});
+
+	it('names a project page after the project', () => {
+		expect(
+			catalogTrail('/projects/[project]/access', { project: 'p1' })?.map((c) => c.label),
+		).toEqual(['p1', 'Access']);
+	});
+
+	it('starts what lies in the estate’s own warehouse at the Estate group', () => {
+		expect(
+			catalogTrail('/estate/tables/[table]', { table: 'lance_catalog$provenance$runs' })?.map(
+				(c) => [c.label, c.page],
+			),
+		).toEqual([
+			['Estate', false],
+			['lance_catalog', true],
+			['provenance', true],
+			['runs', true],
 		]);
 	});
 
 	it('leaves every other route to the path', () => {
-		expect(catalogTrail('/catalog/tables', {})).toBeNull();
+		expect(catalogTrail('/settings/access', {})).toBeNull();
 	});
 });

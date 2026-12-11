@@ -25,25 +25,23 @@ test('/auth/login is a fail-safe no-op back to the landing when sign-in is not c
 	).toBeVisible();
 });
 
-test("the sidebar is every page's one navigation; an anonymous visitor sees the estate-admin rows disabled, with no way in", async ({
+test("the sidebar is every page's one navigation; an anonymous visitor sees the estate rows disabled, with no way in", async ({
 	page,
 }) => {
 	await page.goto('/');
 	const nav = page.getByRole('navigation', { name: 'Pages' });
 	await expect(nav).toBeVisible();
-	for (const [name, href] of [
-		['Home', '/'],
-		['Projects', '/projects'],
-		['Warehouses', '/catalog/warehouses'],
-		['Namespaces', '/catalog/namespaces'],
-		['Tables', '/catalog/tables'],
-		['Workbench', '/workbench'],
-	] as const) {
-		await expect(nav.getByRole('link', { name, exact: true })).toHaveAttribute('href', href);
-	}
-	// `me` resolves null here, so every estate-admin row is SHOWN disabled with the sign-in reason as
-	// its description: neither a link nor a button, and none of Settings' children handed out.
-	for (const name of ['Events', 'Settings']) {
+	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toHaveAttribute(
+		'href',
+		'/workbench',
+	);
+	// `me` resolves null here, so no project is open: Projects is every reader's to open, and every
+	// Estate row is SHOWN disabled with the sign-in reason as its description: neither a link nor a button.
+	await expect(nav.getByRole('link', { name: 'Projects', exact: true })).toHaveAttribute(
+		'href',
+		'/projects',
+	);
+	for (const name of ['Users & roles', 'Events']) {
 		await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(0);
 		const row = nav.locator('[aria-disabled="true"]', { hasText: name });
 		await expect(row).toBeVisible();
@@ -52,30 +50,19 @@ test("the sidebar is every page's one navigation; an anonymous visitor sees the 
 	await expect(page.locator('a[href^="/admin"], a[href^="/settings"]')).toHaveCount(0);
 });
 
-test('the landing is HOME — a summary of the estate, not the project gallery', async ({ page }) => {
+test('the landing opens no project for a reader it cannot identify, and says why', async ({
+	page,
+}) => {
 	await page.goto('/');
-	// The LAGOM wordmark: two flex spans around the peepo image, so its text computes with a
-	// separator space — match loosely, never `exact`.
 	await expect(
 		page
 			.locator('#main-content')
 			.getByText(/LA\s*GOM/)
 			.first(),
 	).toBeVisible();
-	// Every card reads a door (ADR 0210): nothing on it is a placeholder.
-	for (const card of ['home-tables', 'home-commits']) {
-		await expect(page.getByTestId(card)).toBeVisible();
-	}
-	await expect(page.getByText('Not wired')).toHaveCount(0);
-	// …and it is NOT the gallery any more. That surface, and the membership empty state that used to
-	// greet a project-less visitor as their entire product, live on /projects — asserted as an
-	// ABSENCE here so the two cannot quietly both render the list again.
-	await expect(page.getByText('You are not a member of any project yet')).toHaveCount(0);
-	await expect(page.getByText('sign-in is not configured on this stack')).toHaveCount(0);
-	// Navigation lives in the TOPNAVBAR alone (2026-08-05): the Projects/Settings cards this page
-	// used to render duplicated it — asserted as an ABSENCE so they cannot quietly return.
-	await expect(page.locator('[data-slot="home-projects-card"]')).toHaveCount(0);
-	await expect(page.locator('[data-slot="home-settings-card"]')).toHaveCount(0);
+	const card = page.getByTestId('no-project');
+	await expect(card.getByRole('heading', { name: 'No project yet', level: 1 })).toBeVisible();
+	await expect(card).toContainText('cannot tell who you are');
 	// authEnabled is false → the sign-in affordance is gated off entirely (no dead login link on an
 	// ungoverned stack) — neither a page prompt nor a navbar menu entry.
 	await expect(page.getByRole('menuitem', { name: 'Sign out' })).toHaveCount(0);

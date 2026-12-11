@@ -87,38 +87,42 @@
 	{@const notes = refusals(items)}
 	<Sidebar.Menu>
 		{#each items as leaf (leaf.title)}
-			{@const describedBy = leaf.unavailable
-				? noteId(groupIndex, notes.indexOf(leaf.unavailable))
-				: undefined}
-			<Sidebar.MenuItem>
-				<Sidebar.MenuButton
-					tooltipContent={leaf.unavailable ? `${leaf.title}: ${leaf.unavailable}` : leaf.title}
-					isActive={isActive(leaf, pathname)}
-				>
-					{#snippet child({ props })}
-						{@render leafLink(leaf, props, describedBy)}
-					{/snippet}
-				</Sidebar.MenuButton>
-				{#if leaf.children?.length && !leaf.unavailable}
-					<!-- Sub-routes stay mounted but collapse with the parent, so the rail keeps a stable
+			{#if leaf.render}
+				{@render leaf.render()}
+			{:else}
+				{@const describedBy = leaf.unavailable
+					? noteId(groupIndex, notes.indexOf(leaf.unavailable))
+					: undefined}
+				<Sidebar.MenuItem>
+					<Sidebar.MenuButton
+						tooltipContent={leaf.unavailable ? `${leaf.title}: ${leaf.unavailable}` : leaf.title}
+						isActive={isActive(leaf, pathname)}
+					>
+						{#snippet child({ props })}
+							{@render leafLink(leaf, props, describedBy)}
+						{/snippet}
+					</Sidebar.MenuButton>
+					{#if leaf.children?.length && !leaf.unavailable}
+						<!-- Sub-routes stay mounted but collapse with the parent, so the rail keeps a stable
 					     height while you move around inside a section. -->
-					<Collapsible.Root open={isActive(leaf, pathname)}>
-						<Collapsible.Content>
-							<Sidebar.MenuSub>
-								{#each leaf.children as sub (sub.title)}
-									<Sidebar.MenuSubItem>
-										<Sidebar.MenuSubButton isActive={sub.match(pathname)}>
-											{#snippet child({ props })}
-												{@render leafLink(sub, props, undefined)}
-											{/snippet}
-										</Sidebar.MenuSubButton>
-									</Sidebar.MenuSubItem>
-								{/each}
-							</Sidebar.MenuSub>
-						</Collapsible.Content>
-					</Collapsible.Root>
-				{/if}
-			</Sidebar.MenuItem>
+						<Collapsible.Root open={isActive(leaf, pathname)}>
+							<Collapsible.Content>
+								<Sidebar.MenuSub>
+									{#each leaf.children as sub (sub.title)}
+										<Sidebar.MenuSubItem>
+											<Sidebar.MenuSubButton isActive={sub.match(pathname)}>
+												{#snippet child({ props })}
+													{@render leafLink(sub, props, undefined)}
+												{/snippet}
+											</Sidebar.MenuSubButton>
+										</Sidebar.MenuSubItem>
+									{/each}
+								</Sidebar.MenuSub>
+							</Collapsible.Content>
+						</Collapsible.Root>
+					{/if}
+				</Sidebar.MenuItem>
+			{/if}
 		{/each}
 	</Sidebar.Menu>
 	{#each notes as note, index (note)}

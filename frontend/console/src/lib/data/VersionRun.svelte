@@ -1,10 +1,12 @@
 <script lang="ts">
+	import Link from '#lib/Link.svelte';
 	// The run behind one version of a table (ADR 0231): who made the commit, under which job and run,
 	// when, and the tables it declared it read, each by its path at the version and on the branch it
 	// read, linked to that commit on its own table's Versions tab while the table stands. What the
 	// catalog's `provenance` door answers the reader is all it shows: an input the reader may not see is
 	// left out by the catalog and said in one line.
-	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { scopeOf, tableHref } from '#lib/scope.ts';
 	import { formatZoned } from '@riksarkivet/ui/utils';
 	import { CopyButton } from '@riksarkivet/ui/copy-button';
 	import { Subject } from '#lib/access/identity/index.ts';
@@ -81,12 +83,13 @@
 						{#each run.inputs as input (input.uuid)}
 							<li>
 								{#if input.standing}
-									<a
+									<Link
 										class="text-primary hover:underline"
-										href={resolve(
-											`/catalog/tables/[table]?${versionSearch(input.version, input.branch)}`,
-											{ table: encodeURIComponent(input.name) },
-										)}>{catalogPath(input.name)}</a
+										href={tableHref(
+											scopeOf(page.params),
+											input.name,
+											versionSearch(input.version, input.branch),
+										)}>{catalogPath(input.name)}</Link
 									>
 								{:else}
 									<span>{catalogPath(input.name)}</span>

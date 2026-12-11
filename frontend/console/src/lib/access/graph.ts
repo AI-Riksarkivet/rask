@@ -484,9 +484,12 @@ export function layout(
 	edges: readonly GraphEdge[] = [],
 ): Positioned[] {
 	if (nodes.length === 0) return [];
-	// The placer's depths must start at 0 — it indexes `layers[d]` directly, and ours run negative.
-	const minDepth = Math.min(...nodes.map((n) => n.depth));
-	const depthOf = new Map(nodes.map((n) => [n.id, n.depth - minDepth]));
+	// The placer's depths must start at 0 — it indexes `layers[d]` directly, and ours run negative —
+	// and run without gaps: a graph drawn from one node holds a few of the rungs, and an empty column
+	// between a person and a table would widen the graph past the canvas, which `fitView` answers by
+	// zooming out until nothing is readable. Ranking the depths keeps their order and drops the gaps.
+	const ranks = [...new Set(nodes.map((n) => n.depth))].sort((a, b) => a - b);
+	const depthOf = new Map(nodes.map((n) => [n.id, ranks.indexOf(n.depth)]));
 	const placed = placeLayered(
 		nodes.map((n) => n.id),
 		edges.map((e) => ({ source: e.source, target: e.target })),

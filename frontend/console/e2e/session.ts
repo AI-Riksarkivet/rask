@@ -18,7 +18,7 @@ export const TOKEN = {
  *  `projects: []` on purpose: an estate admin's gallery comes from the estate listing, not memberships,
  *  so a spec that wants memberships states them itself (`{...ME_ADMIN, projects: [...]}`). */
 export const ME_ADMIN = {
-	sub: 'user:alice',
+	sub: 'alice',
 	name: 'Alice',
 	email: 'alice@example.com',
 	estate_admin: true,
@@ -26,10 +26,10 @@ export const ME_ADMIN = {
 	projects: [] as Array<{ project: string; role: 'admin' | 'member' }>,
 };
 
-/** A bob-shaped identity: verified, but WITHOUT the estate-admin privilege. Its gallery is exactly its
- *  memberships (the estate listing is never even attempted) and the create affordance must be absent. */
+/** A bob-shaped identity: verified, but WITHOUT the estate-admin privilege. Its gallery is the projects
+ *  it reaches (its memberships, and the projects of the warehouses it sees), and its create is disabled. */
 export const ME_MEMBER = {
-	sub: 'user:bob',
+	sub: 'bob',
 	name: 'Bob',
 	email: 'bob@example.com',
 	estate_admin: false,

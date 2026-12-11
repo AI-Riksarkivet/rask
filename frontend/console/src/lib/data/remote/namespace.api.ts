@@ -4,7 +4,7 @@ import type { ApiResult } from '#lib/api/client.ts';
 import { DropNamespaceResponseSchema, type DropNamespace } from '../catalog';
 import { fetchTables, TrashEntrySchema, type TrashEntry } from './catalog.api';
 import { fetchWarehouseNamespaces } from './warehouses.api';
-import { warehouseOf } from '#lib/api/identifiers.ts';
+import { parentNamespaceOrNull, warehouseOf } from '#lib/api/identifiers.ts';
 import {
 	PolicyDeleteSchema,
 	PolicyDescribeSchema,
@@ -14,6 +14,7 @@ import {
 } from '#lib/policies.ts';
 
 import { catalogJSON, parsed } from '#lib/doors.ts';
+import { namespaceTables } from '#lib/remote/warehouses.api.ts';
 // Transport: the console's catalog door, `#lib/doors`.
 // The NAMESPACE-scoped lifecycle + maintenance-policy surfaces, declared with `query`/`command` and
 // answering the shared `ApiResult` union. Owner-gated by the CATALOG (can_delete on namespace:<id>)
@@ -88,6 +89,18 @@ export const deleteNamespacePolicy = command(
 	},
 );
 
+/** The listings a namespace coming or going changes, re-read in the write's own flight: the table
+ *  registry, its warehouse's listing (what the namespace registry folds), and its parent's listing and
+ *  its own tables, which the sidebar's tree reads (only where something read them). */
+function namespacesChanged(namespace: string): void {
+	void fetchTables().refresh();
+	void fetchWarehouseNamespaces(warehouseOf(namespace)).refresh();
+	const parent = parentNamespaceOrNull(namespace);
+	if (parent !== null && parent !== warehouseOf(namespace))
+		fetchWarehouseNamespaces.refreshIfRead(parent);
+	namespaceTables.refreshIfRead(namespace);
+}
+
 /** #85 drop a namespace. Cascade is a BODY field (`behavior: "Cascade"` also drops the tables inside;
  *  the default `"Restrict"` errors on a non-empty namespace) — not a query param. Owner-gated by the
  *  catalog (can_delete on namespace:<id>). */
@@ -103,13 +116,10 @@ export const dropNamespace = command(
 			}),
 			DropNamespaceResponseSchema,
 		);
-		// The registry is the warehouses' listings and the table list folded by namespace — a dropped
-		// namespace (and, on Cascade, its tables) must leave both in the same flight, or the row the drop
-		// just removed re-renders intact.
-		if (result.ok) {
-			void fetchTables().refresh();
-			void fetchWarehouseNamespaces(warehouseOf(namespace)).refresh();
-		}
+		// The registry is the warehouses' listings and the table list folded by namespace, and the
+		// sidebar's tree lists the parent's children: a dropped namespace (and, on Cascade, its tables)
+		// must leave all of them in the same flight, or the row the drop just removed re-renders intact.
+		if (result.ok) namespacesChanged(namespace);
 		return result;
 	},
 );
@@ -141,10 +151,7 @@ export const undropNamespace = command(
 		const result = await catalogJSON(`/management/v1/namespace/${enc(namespace)}/undrop${query}`, {
 			method: 'POST',
 		});
-		if (result.ok) {
-			void fetchTables().refresh();
-			void fetchWarehouseNamespaces(warehouseOf(namespace)).refresh();
-		}
+		if (result.ok) namespacesChanged(namespace);
 		return result;
 	},
 );

@@ -1,6 +1,5 @@
 <script lang="ts">
-	// The warehouses page's Provision form: a warehouse under a project, its bucket defaulting to its
-	// id. Project-admin gated by the catalog (can_create_warehouse); the outcome goes up to the page's
+	// A project's Provision form: a warehouse under the project open, its bucket defaulting to its id. Project-admin gated by the catalog (can_create_warehouse); the outcome goes up to the page's
 	// banner, and one write at a time runs on the page, so it shares the lifecycle actions' busy flag.
 	import { Button } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
@@ -9,11 +8,14 @@
 	import { createWarehouse } from './remote/warehouses.api';
 
 	let {
+		project,
 		busy = $bindable(),
 		onstart,
 		onprovisioned,
 		onfailed,
 	}: {
+		/** The project the warehouse is provisioned under: the one whose page holds the form. */
+		project: string;
 		busy: boolean;
 		/** A write is going out: the last outcome no longer describes the page. */
 		onstart: () => void;
@@ -22,26 +24,21 @@
 		onfailed: (status: number, detail: string) => void;
 	} = $props();
 
-	let draft = $state({ id: '', project: '', bucket: '' });
-	const hint = $derived(
-		missingFieldsHint('Provisioning', [
-			['a warehouse id', draft.id],
-			['a project', draft.project],
-		]),
-	);
+	let draft = $state({ id: '', bucket: '' });
+	const hint = $derived(missingFieldsHint('Provisioning', [['a warehouse id', draft.id]]));
 
 	async function provision(): Promise<void> {
-		if (busy || !draft.id.trim() || !draft.project.trim()) return;
+		if (busy || !draft.id.trim()) return;
 		busy = true;
 		onstart();
 		try {
 			const res = await createWarehouse({
 				id: draft.id.trim(),
-				project: draft.project.trim(),
+				project,
 				bucket: draft.bucket.trim() || null,
 			});
 			if (res.ok) {
-				draft = { id: '', project: '', bucket: '' };
+				draft = { id: '', bucket: '' };
 				await onprovisioned(res.data);
 			} else onfailed(res.status, res.detail);
 		} finally {
@@ -68,10 +65,6 @@
 		<label class={LABEL}>
 			Warehouse id
 			<Input class={FIELD} bind:value={draft.id} placeholder="acme-wh" />
-		</label>
-		<label class={LABEL}>
-			Project
-			<Input class={FIELD} bind:value={draft.project} placeholder="acme" />
 		</label>
 		<label class={LABEL}>
 			Bucket

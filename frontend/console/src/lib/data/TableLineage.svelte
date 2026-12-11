@@ -17,7 +17,8 @@
 	 * do, beside whatever the other door answered.
 	 */
 	import { MarkerType, type Edge } from '@xyflow/svelte';
-	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { scopeOf, tableHref } from '#lib/scope.ts';
 	import { Button } from '@riksarkivet/ui/button';
 	import { Select } from '@riksarkivet/ui/select';
 	import { GraphCanvas } from '#lib/flow/index.ts';
@@ -49,13 +50,12 @@
 	const upstream = $derived(up?.ok ? up.data : null);
 	const downstream = $derived(down?.ok ? down.data : null);
 
-	const hrefFor = (name: string): string =>
-		`${resolve('/catalog/tables/[table]', { table: encodeURIComponent(name) })}?tab=lineage`;
+	// Each table is linked under this page's project; one in another project lands on its own page there.
+	const scope = $derived(scopeOf(page.params));
+	const hrefFor = (name: string): string => tableHref(scope, name, 'tab=lineage');
 	// A step's label opens the commit that declared it, on the Versions tab of the table it wrote.
 	const runHrefFor = (name: string, version: number, branch: string | null): string =>
-		resolve(`/catalog/tables/[table]?${versionSearch(version, branch)}`, {
-			table: encodeURIComponent(name),
-		});
+		tableHref(scope, name, versionSearch(version, branch));
 	const graph = $derived(lineageGraph(upstream, downstream, hrefFor, runHrefFor));
 
 	// Writable deriveds: Svelte Flow writes its measurements back through the binding, and the next

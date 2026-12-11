@@ -9,15 +9,15 @@
 	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
 	import { Button, buttonVariants } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
-	import { namespacePrefix } from '#lib/api/identifiers.ts';
+	import { namespacePrefix, warehouseOf } from '#lib/api/identifiers.ts';
+	import { projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 	import { Trash2 } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import { deregisterTable, dropTable, renameTable } from '../remote/catalog.api';
 	import { dropRecoveryText } from '../drop-recovery';
 	import { DropRecoveryRead } from '../drop-recovery-read.svelte.ts';
 
-	let { table }: { table: string } = $props();
+	let { table, scope }: { table: string; scope: Scope } = $props();
 
 	let renameTableTo = $state('');
 	let dangerBusy = $state(false);
@@ -58,7 +58,13 @@
 		try {
 			const res = action === 'drop' ? await dropTable({ table }) : await deregisterTable({ table });
 			if (res.ok) {
-				await goto(resolve('/catalog/tables')); // the id no longer names a table — back to the registry
+				// the id no longer names a table — back to the table's project, or to the estate's own warehouse
+				const back =
+					scope === null
+						? warehouseHref(null, warehouseOf(table))
+						: `${projectHref(scope)}?tab=tables`;
+				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
+				await goto(back);
 			} else {
 				dangerFail(action, res.status, res.detail);
 			}
@@ -85,7 +91,8 @@
 			if (res.ok) {
 				renameTableTo = '';
 				// the old id no longer exists — follow the table to its renamed detail page
-				await goto(resolve('/catalog/tables/[table]', { table: encodeURIComponent(newId) }));
+				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
+				await goto(tableHref(scope, newId));
 			} else if (res.status === 409) {
 				dangerError = `Denied: a table named ${newId} already exists.`;
 			} else {

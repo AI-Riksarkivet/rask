@@ -1,6 +1,7 @@
 <script lang="ts">
+	import Link from '#lib/Link.svelte';
 	import { heldChildren, refusedAsProtected, type ApiFailure } from '#lib/api/client.ts';
-	import { resolve } from '$app/paths';
+	import { warehouseHref } from '#lib/scope.ts';
 	// Retiring a tenant — the confirm side of `DELETE /management/v1/projects/{id}`.
 	//
 	// The whole reason this is a dialog and not a one-shot button is the 409: a project that still holds
@@ -134,12 +135,9 @@
 						{#each blockers as id (id)}
 							<li>
 								<!-- Each blocking warehouse links to its own page: the fix the refusal hands the user. -->
-								<a
-									class="mono"
-									href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(id) })}
-								>
+								<Link class="mono" href={warehouseHref(project, id)}>
 									{id}<ExternalLink size={12} />
-								</a>
+								</Link>
 							</li>
 						{/each}
 					</ul>
@@ -219,7 +217,7 @@
 		margin: 0;
 		padding: 0;
 	}
-	.blockers a {
+	.blockers :global(a) {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -230,7 +228,7 @@
 		padding: 1px 7px;
 		text-decoration: none;
 	}
-	.blockers a:hover {
+	.blockers :global(a:hover) {
 		text-decoration: underline;
 	}
 	.force {

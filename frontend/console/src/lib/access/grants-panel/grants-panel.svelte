@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Link from '#lib/Link.svelte';
 	// An object's Access, read as it renders. First the grants HELD at each level: the direct tuples on
 	// the object and on each container (its namespaces, its warehouse, its project), read from each
 	// level's `access/graph`, which answers the object's own tuples and no inherited holder. Then who can
@@ -6,7 +7,8 @@
 	// over every `can_*`): the effective view, which names the same people at every level it is read on,
 	// so it is read on the object alone. Then why a picked person or role may act, and grant and revoke.
 	// A level whose read the catalog refuses, or that fails, is one line naming that level and why.
-	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { objectHref, projectHref, scopeOf } from '#lib/scope.ts';
 	import { Subject } from '../identity/index.ts';
 	import { principalKey } from '../principal.ts';
 	import { GrantForm } from '../grant-form/index.ts';
@@ -119,15 +121,10 @@
 
 {#snippet levelLink(level: Level)}
 	{@const name = `${level.kind} ${levelName(level)}`}
-	{@const at = encodeURIComponent(level.id)}
 	{#if level.kind === 'project'}
-		<a href={resolve('/projects/[project]', { project: at })}>{name}</a>
-	{:else if level.kind === 'warehouse'}
-		<a href={resolve('/catalog/warehouses/[id]', { id: at })}>{name}</a>
-	{:else if level.kind === 'namespace'}
-		<a href={resolve('/catalog/namespaces/[id]', { id: at })}>{name}</a>
+		<Link href={projectHref(level.id)}>{name}</Link>
 	{:else}
-		<a href={resolve('/catalog/tables/[table]', { table: at })}>{name}</a>
+		<Link href={objectHref(scopeOf(page.params), level.kind, level.id)}>{name}</Link>
 	{/if}
 {/snippet}
 
@@ -292,7 +289,7 @@
 	.held {
 		overflow-wrap: anywhere;
 	}
-	.held a {
+	.held :global(a) {
 		color: var(--foreground);
 	}
 	.whos {

@@ -1,20 +1,26 @@
 import {
-	Boxes,
-	Database,
+	Activity,
 	FolderKanban,
 	House,
 	LayoutDashboard,
 	Radio,
-	Settings,
+	ShieldCheck,
+	Users,
 	Warehouse,
 } from '@lucide/svelte';
-import type { PageNav, PageNavLeaf } from '#lib/shell/index.ts';
+import type { Snippet } from 'svelte';
+import type { PageNav, PageNavGroup, PageNavLeaf } from '#lib/shell/index.ts';
 import type { Me } from '#lib/api/me.ts';
-import { exact, seg, under } from '#lib/nav-match.ts';
+import { exact, norm, seg, under } from '#lib/nav-match.ts';
+import { warehouseOf } from '#lib/api/identifiers.ts';
 import { isEstateAdmin } from '#lib/estate-admin.ts';
+import { projectHref, warehouseHref } from '#lib/scope.ts';
+import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
 
 /**
- * The console's one navigation: every route, in one sidebar, on every page.
+ * The console's one navigation (ADR 0236): the open project's pages, the projects every reader can
+ * open, the estate's pages for an estate admin, and the workbench at the foot. Which project is open is the URL alone; the switcher above the
+ * rows (`#lib/sidebar/ProjectSwitcher.svelte`) moves between them.
  *
  * Who may do what is the catalog's: each route's own guard and each door refuse what the caller may
  * not do. What this decides is only what the rail SHOWS, and it shows a row the caller may not open
@@ -22,41 +28,29 @@ import { isEstateAdmin } from '#lib/estate-admin.ts';
  * feature, while a disabled one says whom to ask.
  */
 
-/** The catalog, in hierarchy order below a project: warehouse, namespace, table. */
-const CATALOG: PageNavLeaf[] = [
-	{
-		title: 'Warehouses',
-		href: '/catalog/warehouses',
-		match: seg('/catalog/warehouses'),
-		icon: Warehouse,
-	},
-	{
-		title: 'Namespaces',
-		href: '/catalog/namespaces',
-		match: seg('/catalog/namespaces'),
-		icon: Boxes,
-	},
-	{ title: 'Tables', href: '/catalog/tables', match: seg('/catalog/tables'), icon: Database },
-];
+/** The heading `/` gives a reader every answered listing places in no project. `/` names no crumb: it
+ *  is no page of its own, only the way into the reader's project, and what it says depends on the
+ *  listings (pending, failed, or no project). */
+export const NO_PROJECT_PAGE = 'No project yet';
 
-/** Running the estate: its events, behind the estate-admin door. */
-const OPERATIONS: PageNavLeaf[] = [
-	{ title: 'Events', href: '/admin/events', match: seg('/admin/events'), icon: Radio },
-];
-
-/** Platform configuration, read across every project: who may do what. */
-const SETTINGS: PageNavLeaf = {
-	title: 'Settings',
-	href: '/settings',
-	match: under('/settings'),
-	icon: Settings,
-	children: [{ title: 'Users & roles', href: '/settings/access', match: seg('/settings/access') }],
+/** The projects the reader can reach, and the create for whoever may make one: every signed-in reader
+ *  opens it, and the page itself gates the create on `can_create_project`. */
+const PROJECTS: PageNavLeaf = {
+	title: 'Projects',
+	href: '/projects',
+	match: exact('/projects'),
+	icon: FolderKanban,
 };
 
-/** Above every section: the estate and its projects. */
-const TOP: PageNavLeaf[] = [
-	{ title: 'Home', href: '/', match: exact('/'), icon: House },
-	{ title: 'Projects', href: '/projects', match: under('/projects'), icon: FolderKanban },
+/** The estate's pages, behind the estate-admin door. */
+const ESTATE: PageNavLeaf[] = [
+	{
+		title: 'Users & roles',
+		href: '/settings/access',
+		match: seg('/settings/access'),
+		icon: Users,
+	},
+	{ title: 'Events', href: '/admin/events', match: seg('/admin/events'), icon: Radio },
 ];
 
 const WORKBENCH: PageNavLeaf = {
@@ -78,16 +72,62 @@ function refused(leaf: PageNavLeaf, reason: string): PageNavLeaf {
 	};
 }
 
-/** The first path segment — `admin`, `catalog`, `workbench`, … — which decides the canvas layout. */
+/** The first path segment — `admin`, `projects`, `workbench`, … — which decides the canvas layout. */
 export function areaOf(pathname: string): string {
 	return pathname.split('/').filter(Boolean)[0] ?? '';
 }
 
+/** Whether a path is a page of the estate's own warehouse `id`: the warehouse, or a namespace or table
+ *  in it (every id opens with its warehouse's). */
+function inEstateWarehouse(id: string): (p: string) => boolean {
+	const own = norm(warehouseHref(null, id));
+	return (p) => {
+		const path = norm(p);
+		if (path === own) return true;
+		const object = /^\/estate\/(?:namespaces|tables)\/([^/]+)$/.exec(path)?.[1];
+		return object !== undefined && warehouseOf(decodeURIComponent(object)) === id;
+	};
+}
+
+/** The open project's rows: its Overview, its warehouses as a tree the app draws (`warehouses`), its
+ *  Access and its Activity. */
+function projectRows(project: string, warehouses: Snippet): PageNavLeaf[] {
+	const base = projectHref(project);
+	return [
+		{ title: PROJECT_PAGE_NAMES.overview, href: base, match: exact(base), icon: House },
+		{
+			title: PROJECT_PAGE_NAMES.warehouses,
+			href: base,
+			match: under(`${base}/warehouses`, `${base}/namespaces`, `${base}/tables`),
+			icon: Warehouse,
+			render: warehouses,
+		},
+		{
+			title: PROJECT_PAGE_NAMES.access,
+			href: projectHref(project, 'access'),
+			match: seg(projectHref(project, 'access')),
+			icon: ShieldCheck,
+		},
+		{
+			title: PROJECT_PAGE_NAMES.activity,
+			href: projectHref(project, 'activity'),
+			match: seg(projectHref(project, 'activity')),
+			icon: Activity,
+		},
+	];
+}
+
 /**
- * The sidebar for `me`, the resolved `/management/v1/me` (null: signed out or unresolved). An estate
- * admin gets every row live; anyone else gets the estate-admin rows disabled with the reason.
+ * The sidebar for `me`, the resolved `/management/v1/me` (null: signed out or unresolved), with
+ * `project` open (null: no project in the URL). `estateWarehouses` are the warehouses no project owns
+ * (the estate's own), each a row of the Estate group; `warehouses` draws the project's warehouse tree.
+ * An estate admin gets the Estate rows live; anyone else gets them disabled with the reason.
  */
-export function consoleSidebar(me: Me | null): PageNav {
+export function consoleSidebar(
+	me: Me | null,
+	project: string | null,
+	parts: { warehouses: Snippet; estateWarehouses: readonly string[] },
+): PageNav {
 	const admin = isEstateAdmin(me);
 	// Plain words, printed under the rows it disables: who may open them. The route's own 403 page
 	// names the relation for whoever grants it. An unresolved identity is told to sign in instead:
@@ -95,36 +135,42 @@ export function consoleSidebar(me: Me | null): PageNav {
 	const denial = me
 		? 'Only estate admins can open this.'
 		: 'Sign in to see whether you can open this.';
+	const estateWarehouseRows: PageNavLeaf[] = parts.estateWarehouses.map((id) => ({
+		title: id,
+		href: warehouseHref(null, id),
+		match: inEstateWarehouse(id),
+		icon: Warehouse,
+	}));
+	const estate: PageNavGroup = {
+		label: 'Estate',
+		items: admin
+			? [...ESTATE, ...estateWarehouseRows]
+			: ESTATE.map((leaf) => refused(leaf, denial)),
+	};
 	return {
 		groups: [
-			{ items: TOP },
-			{ label: 'Catalog', items: CATALOG },
-			{
-				label: 'Operations',
-				items: admin ? OPERATIONS : OPERATIONS.map((leaf) => refused(leaf, denial)),
-			},
+			...(project === null ? [] : [{ items: projectRows(project, parts.warehouses) }]),
+			{ items: [PROJECTS] },
+			estate,
 		],
-		footer: {
-			items: [WORKBENCH, admin ? SETTINGS : refused(SETTINGS, denial)],
-		},
+		footer: { items: [WORKBENCH] },
 	};
 }
 
 /**
- * Every path that is a page of its own, with the name the sidebar gives it, for the breadcrumb: one
- * name per page across the sidebar, the crumb, the h1 and the title. A group (`/catalog`, `/admin`)
+ * Every path outside a project that is a page of its own, with the name the sidebar gives it, for the
+ * breadcrumb: one name per page across the sidebar, the crumb, the h1 and the title. A group (`/admin`)
  * is no page, so its crumb is plain text. The same for every reader: naming a page discloses nothing
- * the sidebar does not.
+ * the sidebar does not. A project's pages are named by `#lib/catalog-trail.ts`.
  */
-export const PAGE_NAMES: ReadonlyMap<string, string> = new Map(
-	[...TOP, ...CATALOG, ...OPERATIONS, WORKBENCH, SETTINGS, ...(SETTINGS.children ?? [])].map(
-		(leaf) => [leaf.href, leaf.title],
-	),
-);
+export const PAGE_NAMES: ReadonlyMap<string, string> = new Map([
+	...[PROJECTS, ...ESTATE, WORKBENCH].map((leaf): [string, string] => [leaf.href, leaf.title]),
+	['/settings', 'Settings'],
+]);
 
 /** The paths that name a group of pages, with the sidebar group's name, for the breadcrumb's plain
- *  crumb: `/admin` is the Operations group, as its 403 page calls it. */
+ *  crumb: `/admin` and `/estate` are of the Estate group, as the sidebar groups them. */
 export const GROUP_NAMES: ReadonlyMap<string, string> = new Map([
-	['/catalog', 'Catalog'],
-	['/admin', 'Operations'],
+	['/admin', 'Estate'],
+	['/estate', 'Estate'],
 ]);

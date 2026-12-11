@@ -1,10 +1,11 @@
 <script lang="ts">
-	// `/warehouses` — the #3-A control plane (#52 UI): provisioned warehouses (bucket-per-warehouse
+	import Link from '#lib/Link.svelte';
+	// A project's warehouses (the Warehouses tab of its Overview) — the #3-A control plane: provisioned warehouses (bucket-per-warehouse
 	// physical tenancy), the activate/deactivate lifecycle, and provisioning. Reads are
 	// session-forwarded; writes are project-admin gated by the catalog (can_create_warehouse /
 	// can_administer) — a non-admin sees the denial banner, never a silent no-op. A warehouse git
-	// declares offers no lifecycle control (its doors refuse them), and the estate's own warehouse,
-	// which has no registry record, is listed with none at all.
+	// declares offers no lifecycle control (its doors refuse them). The estate's own warehouse belongs to
+	// no project and is listed in none.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -23,30 +24,18 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from './catalog';
-	import {
-		fetchServedWarehouses,
-		fetchWarehouses,
-		setWarehouseActive,
-	} from './remote/warehouses.api';
+	import { fetchWarehouses, setWarehouseActive } from './remote/warehouses.api';
 	import DeclaredInGit, { declaredInGit, DECLARED_IN_GIT_REASON } from './DeclaredInGit.svelte';
-	import ProjectFilter from './ProjectFilter.svelte';
-	import ProjectFilterNotice from './ProjectFilterNotice.svelte';
-	import { VisibleProjects } from './project-index.svelte.ts';
-	import { filterVerdict } from './project-filter.ts';
+	import { warehouseHref } from '#lib/scope.ts';
 	import RowDrawer from './RowDrawer.svelte';
 	import WarehouseDeleteDialog from './WarehouseDeleteDialog.svelte';
 	import WarehouseProvision from './WarehouseProvision.svelte';
 	import { Button } from '@riksarkivet/ui/button';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
-	/** The estate's own warehouse, which the root listing answers and the registry does not: it lies on
-	 *  the catalog's own root, belongs to no project and has no row, so it carries its id alone. */
-	type EstateRow = { id: string; estate: true };
-	/** A registered warehouse, or the estate's own. */
-	type Row = (Warehouse & { estate?: false }) | EstateRow;
+	type Row = Warehouse;
 
 	let warehouses = $state<Warehouse[] | null>(null);
-	let estateIds = $state<string[]>([]);
 	let lastStatus = $state(0);
 	let settled = $state(false);
 	let busy = $state(false);
@@ -56,19 +45,11 @@
 	const offline = $derived(warehouses === null && settled && lastStatus !== 401);
 
 	async function load(): Promise<void> {
-		const [res, served] = await Promise.all([
-			fetchWarehouses(),
-			fetchServedWarehouses(),
-			visible.load(),
-		]);
+		const res = await fetchWarehouses();
 		settled = true;
 		if (res.ok) {
 			warehouses = res.data;
 			lastStatus = 200;
-			// Only against a registry that answered: against a failed one every served warehouse would
-			// read as the estate's own.
-			const registered = new Set(res.data.map((w) => w.id));
-			estateIds = served.ok ? served.data.namespaces.filter((id) => !registered.has(id)) : [];
 		} else {
 			lastStatus = res.status;
 		}
@@ -156,22 +137,15 @@
 			cell: ({ row }) => renderSnippet(idCell, row.original),
 		},
 		{
-			id: 'project',
-			accessorFn: (w) => (w.estate ? '' : w.project),
-			header: sortableHeader('project'),
-			cell: ({ row }) => renderSnippet(projectCell, row.original),
-			meta: { cellClass: 'font-mono' },
-		},
-		{
 			id: 'bucket',
-			accessorFn: (w) => (w.estate ? '' : w.bucket),
+			accessorFn: (w) => w.bucket,
 			header: sortableHeader('bucket'),
 			cell: ({ row }) => renderSnippet(bucketCell, row.original),
 			meta: { cellClass: 'font-mono' },
 		},
 		{
 			id: 'status',
-			accessorFn: (w) => (w.estate ? '' : w.status),
+			accessorFn: (w) => w.status,
 			header: sortableHeader('status'),
 			cell: ({ row }) => renderSnippet(statusCell, row.original),
 			meta: { headerClass: 'w-28' },
@@ -184,27 +158,10 @@
 		},
 	];
 
-	/** The project the rows are filtered to (`''`: every project); the warehouses page keeps it in its
-	 *  URL. A warehouse names its project, so the filter needs no other read. It narrows the rows this
-	 *  caller was given; it is a view, not a boundary. */
-	let {
-		project: projectFilter,
-		onprojectchange,
-	}: { project: string; onprojectchange: (project: string) => void } = $props();
-	// The projects the caller can see, so a filter naming none of them, and no warehouse's, says so
-	// rather than reading as a project with no warehouse.
-	const visible = new VisibleProjects();
-	const rowProjects = $derived(new Set((warehouses ?? []).map((w) => w.project)));
-	const verdict = $derived(
-		filterVerdict({ filter: projectFilter, index: null, visible: visible.state, rowProjects }),
-	);
-	// The estate's own warehouse is listed with every project and under none, so a project filter
-	// leaves it out.
-	const shown = $derived.by((): Row[] => {
-		const estate: Row[] = estateIds.map((id) => ({ id, estate: true }));
-		const all: Row[] = [...(warehouses ?? []), ...estate];
-		return projectFilter ? all.filter((w) => !w.estate && w.project === projectFilter) : all;
-	});
+	/** The project whose warehouses are listed. A warehouse names its project, so narrowing needs no
+	 *  other read; it is a view over the rows the catalog answered, not a boundary. */
+	let { project }: { project: string } = $props();
+	const shown = $derived((warehouses ?? []).filter((w) => w.project === project));
 
 	const whTable = createSvelteTable({
 		get data() {
@@ -234,69 +191,52 @@
 
 {#snippet idCell(w: Row)}
 	<span class="idcell">
-		<a
-			class="whlink mono"
-			href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(w.id) })}>{w.id}</a
-		>
-		{#if w.estate}
-			<span class="mut">the estate’s own</span>
-		{:else if declaredInGit(w)}
+		<Link class="whlink mono" href={warehouseHref(project, w.id)}>{w.id}</Link>
+		{#if declaredInGit(w)}
 			<DeclaredInGit id={`git-${w.id}`} />
 		{/if}
 	</span>
 {/snippet}
-{#snippet projectCell(w: Row)}
-	{#if w.estate}<span class="mut">—</span>{:else}{w.project}{/if}
-{/snippet}
 {#snippet bucketCell(w: Row)}
-	{#if w.estate}<span class="mut">—</span>{:else}{w.bucket}{/if}
+	{w.bucket}
 {/snippet}
 {#snippet statusCell(w: Row)}
-	{#if w.estate}
-		<span class="mut">—</span>
-	{:else}
-		<span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span>
-	{/if}
+	<span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span>
 {/snippet}
 {#snippet actionsCell(w: Row)}
-	<!-- The estate's own warehouse has no registry record, so no lifecycle door answers for it. A
-	     git-declared one keeps its controls on screen, disabled, with the reason as their description:
-	     its doors answer 403, and offering what will be refused is the defect. -->
-	{#if !w.estate}
-		{@const git = declaredInGit(w)}
-		<Button
-			variant="ghost"
-			size="xs"
-			disabled={busy || git}
-			title={git ? DECLARED_IN_GIT_REASON : undefined}
-			aria-describedby={git ? `git-${w.id}` : undefined}
-			onclick={() => toggleActive(w)}
-		>
-			{w.status === 'active' ? 'deactivate' : 'activate'}
-		</Button>
-		<Button
-			variant="ghost"
-			size="xs"
-			class="text-destructive"
-			disabled={busy || git}
-			title={git ? DECLARED_IN_GIT_REASON : undefined}
-			aria-describedby={git ? `git-${w.id}` : undefined}
-			aria-label={`Delete warehouse ${w.id}`}
-			onclick={() => openDelete(w)}
-		>
-			delete
-		</Button>
-	{/if}
+	<!-- A git-declared warehouse keeps its controls on screen, disabled, with the reason as their
+	     description: its doors answer 403, and offering what will be refused is the defect. -->
+	{@const git = declaredInGit(w)}
+	<Button
+		variant="ghost"
+		size="xs"
+		disabled={busy || git}
+		title={git ? DECLARED_IN_GIT_REASON : undefined}
+		aria-describedby={git ? `git-${w.id}` : undefined}
+		onclick={() => toggleActive(w)}
+	>
+		{w.status === 'active' ? 'deactivate' : 'activate'}
+	</Button>
+	<Button
+		variant="ghost"
+		size="xs"
+		class="text-destructive"
+		disabled={busy || git}
+		title={git ? DECLARED_IN_GIT_REASON : undefined}
+		aria-describedby={git ? `git-${w.id}` : undefined}
+		aria-label={`Delete warehouse ${w.id}`}
+		onclick={() => openDelete(w)}
+	>
+		delete
+	</Button>
 {/snippet}
 
 <div class="page">
 	<header>
 		<WarehouseIcon size={16} />
-		<h1>Warehouses</h1>
+		<h2>Warehouses</h2>
 		<span class="sub mono"
-			>{projectFilter
-				? `in project ${projectFilter} — the warehouses your grants allow there`
-				: 'every warehouse your grants allow, across projects'} · bucket-per-warehouse tenancy ·
+			>the warehouses your grants allow in this project · bucket-per-warehouse tenancy ·
 			project-admin gated</span
 		>
 	</header>
@@ -324,31 +264,16 @@
 	{:else}
 		<div class="toolbar">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search warehouses…" />
-			<ProjectFilter
-				value={projectFilter}
-				visible={visible.ids}
-				ofRows={[...rowProjects]}
-				onchange={onprojectchange}
-			/>
 		</div>
-		{#if verdict.kind === 'failed' || verdict.kind === 'unseen'}
-			<ProjectFilterNotice
-				project={projectFilter}
-				reason={verdict.kind === 'failed' ? verdict.reason : null}
-				onclear={() => onprojectchange('')}
-			/>
-		{:else}
-			<DataTable
-				table={whTable}
-				loading={warehouses === null || verdict.kind === 'waiting'}
-				emptyMessage={projectFilter
-					? `No warehouses in project ${projectFilter}.`
-					: 'No warehouses visible to you. The list holds only the warehouses your grants reach: ask a project admin for access, or provision one below.'}
-				onrowclick={openDrawer}
-			/>
-		{/if}
+		<DataTable
+			table={whTable}
+			loading={warehouses === null}
+			emptyMessage="No warehouses visible to you in this project. The list holds only the warehouses your grants reach: ask a project admin for access, or provision one below."
+			onrowclick={openDrawer}
+		/>
 
 		<WarehouseProvision
+			{project}
 			bind:busy
 			onstart={() => (banner = null)}
 			onprovisioned={provisioned}
@@ -360,34 +285,14 @@
 <RowDrawer
 	bind:open={drawerOpen}
 	title={drawerRow?.id ?? ''}
-	description={drawerRow?.estate
-		? 'The estate’s own warehouse: no registry record.'
-		: 'The full warehouse registry record.'}
+	description="The full warehouse registry record."
 >
-	{#if drawerRow?.estate}
-		<p class="mut">
-			The estate’s own warehouse lies on the catalog’s own root. It belongs to no project and has no
-			registry record, so it has no bucket, status or lifecycle to show here, and it cannot be
-			deactivated or deleted.
-		</p>
-		<div class="jumps">
-			<Button
-				variant="outline"
-				size="sm"
-				href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(drawerRow.id) })}
-				>Open detail</Button
-			>
-		</div>
-	{:else if drawerRow}
+	{#if drawerRow}
 		<dl class="rec">
 			<dt>warehouse id</dt>
 			<dd class="mono">{drawerRow.id}</dd>
 			<dt>project</dt>
 			<dd>
-				<!-- The project rung is the TOP of the hierarchy and lives in the console (2026-08-03
-				     ruling); the console owns warehouse and below. So the href is absolute rather than
-				     base-relative, and it MUST hard-navigate — a soft nav would land in a route the console
-				     does not own. -->
 				<a
 					class="mono jump"
 					href={resolve('/projects/[project]', { project: encodeURIComponent(drawerRow.project) })}
@@ -411,18 +316,8 @@
 			{/if}
 		</dl>
 		<div class="jumps">
-			<Button
-				variant="outline"
-				size="sm"
-				href={resolve('/catalog/warehouses/[id]', { id: encodeURIComponent(drawerRow.id) })}
+			<Button variant="outline" size="sm" href={warehouseHref(project, drawerRow.id)}
 				>Open detail</Button
-			>
-			<!-- full-page, same reason as the project cell above -->
-			<Button
-				variant="outline"
-				size="sm"
-				href={resolve('/projects/[project]', { project: encodeURIComponent(drawerRow.project) })}
-				>Open project</Button
 			>
 		</div>
 	{/if}
@@ -434,9 +329,7 @@
 
 <style>
 	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
+		min-width: 0;
 	}
 	header {
 		display: flex;
@@ -444,7 +337,7 @@
 		gap: 10px;
 		margin-bottom: 18px;
 	}
-	h1 {
+	h2 {
 		font-size: var(--text-xl);
 		line-height: var(--text-xl--line-height);
 		letter-spacing: var(--text-xl--letter-spacing);
@@ -478,10 +371,6 @@
 	.chip.off {
 		border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
 	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
 	.empty {
 		display: flex;
 		align-items: center;
@@ -500,11 +389,11 @@
 		align-items: center;
 		gap: 6px;
 	}
-	.whlink {
+	.idcell :global(.whlink) {
 		color: var(--foreground);
 		text-decoration: none;
 	}
-	.whlink:hover {
+	.idcell :global(.whlink:hover) {
 		text-decoration: underline;
 	}
 	/* drawer record + jump links */

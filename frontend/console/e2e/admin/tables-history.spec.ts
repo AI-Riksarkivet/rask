@@ -141,7 +141,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 async function openLog(page: Page): Promise<void> {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'versions' }).click();
 	await expect(page.locator('section.hist')).toBeVisible();
 }
@@ -344,7 +344,10 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	await expect(run).toContainText('pipelines / clean-orders');
 	await expect(run).toContainText('0198c3a1-run');
 	const source = run.getByRole('link', { name: 'db1 › src' });
-	await expect(source).toHaveAttribute('href', '/catalog/tables/db1%24src?tab=versions&version=7');
+	await expect(source).toHaveAttribute(
+		'href',
+		'/projects/acme/tables/db1%24src?tab=versions&version=7',
+	);
 	await expect(run).toContainText('v7');
 	// A table that no longer stands is named, not linked; its branch is said.
 	await expect(run.getByRole('link', { name: 'db1 › old' })).toHaveCount(0);
@@ -392,15 +395,15 @@ test('a lineage edge opens the run that declared it on the Versions tab', async 
 			complete: true,
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t?tab=lineage');
+	await page.goto('/projects/acme/tables/db1%24t?tab=lineage');
 	const lineage = page.getByTestId('table-lineage');
 	// The step into another table opens that table's commit.
 	await expect(lineage.getByRole('link', { name: /publish · v9/ })).toHaveAttribute(
 		'href',
-		'/catalog/tables/db1%24out?tab=versions&version=9',
+		'/projects/acme/tables/db1%24out?tab=versions&version=9',
 	);
 	await lineage.getByRole('link', { name: /clean-orders · v4/ }).click();
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t\?tab=versions&version=4$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t\?tab=versions&version=4$/);
 	await expect(page.getByTestId('commit-panel')).toContainText('v4');
 	await expect(page.getByTestId('version-run')).toContainText('pipelines / clean-orders');
 });

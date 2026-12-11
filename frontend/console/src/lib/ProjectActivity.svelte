@@ -17,7 +17,7 @@
 </script>
 
 <section>
-	<h2>Recent activity</h2>
+	<h2>Governance changes</h2>
 	{#if denied}
 		<p class="mut">
 			The event feed is estate-admin gated — ask an estate admin, or check

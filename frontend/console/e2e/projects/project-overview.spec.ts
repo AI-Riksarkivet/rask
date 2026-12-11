@@ -4,12 +4,12 @@ import { postsTo, seed as seedFor } from '../mock-client';
 import { MOCK_CATALOG } from '../ports';
 import { contrastRatios } from '../contrast';
 
-// `/projects/<p>` — ONE project's metadata and overview, a top-level page because a project is the
-// TOP of the hierarchy. Its read is a `query` running in the browser, so the catalog answer is seeded
+// `/projects/<p>` — ONE project's Overview, the place a reader is in (ADR 0236): the project is the
+// TOP of the hierarchy and every page below it is under its path. Its read is a `query` running in the browser, so the catalog answer is seeded
 // on the mock rather than `page.route`d.
 //
 // The drill-down goes DOWN a rung at the project→warehouse step: every warehouse row links to its
-// `/catalog/warehouses/<id>` page, which this file pins.
+// `/projects/acme/warehouses/<id>` page, which this file pins.
 
 const DETAIL = {
 	project: 'acme',
@@ -45,9 +45,10 @@ test('renders the project’s warehouse rows and effective admins', async ({ pag
 	await expect(gold).toContainText('gold-bucket');
 	await expect(gold).toContainText('deactivated');
 
-	// The effective admins, verbatim — a userset (`role:<id>#assignee`) is a real grant and must not be
-	// flattened into a plain user.
-	await expect(page.getByText('user:alice', { exact: true })).toBeVisible();
+	// The effective admins: a person by their principal key, what a grant names, and a userset
+	// (`role:<id>#assignee`) whole — a real grant that must not be flattened into a plain user.
+	await expect(page.getByText('alice', { exact: true })).toBeVisible();
+	await expect(page.getByText('user:alice', { exact: true })).toHaveCount(0);
 	await expect(
 		page.getByText('role:7d2c0f4e-5b1a-4c3e-9f6d-2a8b1c0e9f3a#assignee', { exact: true }),
 	).toBeVisible();
@@ -154,19 +155,12 @@ test('each warehouse row links to its catalog page', async ({ page }) => {
 	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
 	await page.goto('/projects/acme');
 	for (const id of ['acme-wh', 'acme-gold']) {
-		const link = page.getByRole('link', { name: id, exact: true });
-		await expect(link).toHaveAttribute('href', `/catalog/warehouses/${id}`);
+		const link = page.locator('#main-content').getByRole('link', { name: id, exact: true });
+		await expect(link).toHaveAttribute('href', `/projects/acme/warehouses/${id}`);
 	}
-	// The way back up is the breadcrumb's, as on every page.
-	const back = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', {
-		name: 'Projects',
-	});
-	await expect(back).toHaveAttribute('href', '/projects');
-	// …and the catalog's lists open filtered to this project, the filter in the URL.
-	const lists = page.getByRole('navigation', { name: 'This project in the catalog' });
-	for (const list of ['warehouses', 'namespaces', 'tables']) {
-		await expect(lists.locator(`a[href="/catalog/${list}?project=acme"]`)).toBeVisible();
-	}
+	// The trail starts at the project: the project IS this page.
+	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
+	await expect(crumbs).toHaveText(['acme']);
 });
 
 test('a project the reader cannot see reads as missing or not theirs, never as an empty project', async ({
@@ -201,9 +195,11 @@ test('a visit to a project reads the project once', async ({ page }) => {
 		if (new URL(req.url()).pathname.endsWith('/management/v1/projects/acme')) reads.push(req.url());
 	});
 	await page.goto('/projects/acme');
-	// The events panel is the page's last read, made after the project's.
+	// The latest commits are the page's last read, made after the project's; the sidebar's tree reads
+	// the same answer rather than asking again.
+	await expect(page.getByTestId('project-commits')).toBeVisible();
 	await expect(
-		page.getByText(/No governance changes on this project|Events unavailable right now/),
+		page.getByTestId('project-tree').getByRole('link', { name: 'acme-wh' }),
 	).toBeVisible();
 	expect(reads).toHaveLength(1);
 });
@@ -274,7 +270,9 @@ test('a define the catalog refuses for want of project-admin access says so', as
 	);
 });
 
-test('a project admin reviews, grants and revokes access on the project', async ({ page }) => {
+test('a project admin reviews, grants and revokes access on the project’s Access page', async ({
+	page,
+}) => {
 	const grant = { object: 'project:acme', user: 'dex~bob', relation: 'describer' };
 	await seed(page, {
 		'GET /management/v1/projects/acme': DETAIL,
@@ -293,8 +291,9 @@ test('a project admin reviews, grants and revokes access on the project', async 
 		'POST /management/v1/projects/acme/access/grant': { ...grant, granted: true, changed: true },
 		'POST /management/v1/projects/acme/access/revoke': { ...grant, granted: false, changed: true },
 	});
-	await page.goto('/projects/acme');
-	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
+	await page.goto('/projects/acme/access');
+	await expect(page.getByRole('heading', { name: 'Access', level: 1 })).toBeVisible();
+	const access = page.locator('#main-content');
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:e2e',
 	);

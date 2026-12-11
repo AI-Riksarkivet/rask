@@ -34,7 +34,7 @@ export const ME_ADMIN = {
 };
 
 /** A bob-shaped identity: verified, but WITHOUT the estate-admin privilege — the admin area's
- *  layout-level door must refuse and the navbar must hide Operations. */
+ *  layout-level door must refuse and the sidebar must disable the Estate's rows. */
 export const ME_MEMBER = {
 	sub: 'user:bob',
 	name: 'Bob',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { principalKey } from './principal.ts';
+import { principalKey, storeSubject } from './principal.ts';
 
 describe('principalKey', () => {
 	it.each([
@@ -18,5 +18,15 @@ describe('principalKey', () => {
 		['a key already bare is left as written', 'dex~alice', 'dex~alice'],
 	])('%s', (_, subject, key) => {
 		expect(principalKey(subject)).toBe(key);
+	});
+});
+
+describe('storeSubject', () => {
+	it('encodes a key as the catalog stores it, the inverse of principalKey', () => {
+		const key = "kubernetes~system:serviceaccount:default:it's(1)";
+		expect(storeSubject(key)).toBe(
+			'user:kubernetes~system%3Aserviceaccount%3Adefault%3Ait%27s%281%29',
+		);
+		expect(principalKey(storeSubject(key))).toBe(key);
 	});
 });

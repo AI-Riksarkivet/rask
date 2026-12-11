@@ -106,8 +106,8 @@ test('each record row links to its catalog page', async ({ page }) => {
 	// A namespace record links to the namespace rung, a table record to the table rung — the lakehouse
 	// owns both, and the console's route manifest owns neither.
 	for (const href of [
-		'/catalog/namespaces/acme-wh%24gold',
-		'/catalog/tables/acme-wh%24gold%24pages',
+		'/projects/acme/namespaces/acme-wh%24gold',
+		'/projects/acme/tables/acme-wh%24gold%24pages',
 	]) {
 		const link = page.locator(`a[href="${href}"]`);
 		await expect(link).toBeVisible();

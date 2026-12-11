@@ -83,7 +83,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 test('grant writes a base rung and shows the result', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_read_data');
 	await page.getByLabel('Grant to: principal id').fill('bob');
@@ -102,7 +102,7 @@ test('grant writes a base rung and shows the result', async ({ page }) => {
 });
 
 test('revoke hits the revoke endpoint', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await page.getByLabel('Grant to: principal id').fill('bob');
 	await page.getByLabel('Grant rung').click();
@@ -130,7 +130,7 @@ test('a principal is shown by its full id, and its copy control puts the id on t
 			grants: [{ relation: 'can_read_data', users: [BOB] }],
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	const holders = page.getByRole('row', { name: /can_read_data/ });
 	await expect(holders).toContainText(BOB);

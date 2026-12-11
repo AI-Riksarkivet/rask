@@ -40,29 +40,21 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await seed(page, { 'GET /management/v1/warehouses': { warehouses: WAREHOUSES } });
 });
 
-test('a warehouse row opens the full record with its project jump link', async ({ page }) => {
-	await page.goto('/catalog/warehouses');
-	// the second record: click its PROJECT cell (id is a link, actions is a button)
-	await page
-		.locator('tbody tr', { hasText: 'acme-gold-bucket' })
-		.getByText('acme', { exact: true })
-		.click();
+test('a warehouse row opens the full record with its project link', async ({ page }) => {
+	await page.goto('/projects/acme?tab=warehouses');
+	// the second record: click its BUCKET cell (id is a link, actions is a button)
+	await page.locator('tbody tr').getByText('acme-gold-bucket', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('acme-gold');
 	await expect(drawer).toContainText('s3://acme-gold-bucket');
-	// The project jump goes UP to the estate level: a project is the top of the hierarchy, so its page
-	// is `/projects/<p>`.
-	const jump = drawer.getByRole('link', { name: 'Open project' });
+	// The record names its project, a link to the project's own page.
+	const jump = drawer.getByRole('link', { name: 'acme', exact: true });
 	await expect(jump).toHaveAttribute('href', '/projects/acme');
 });
 
 test('a warehouse row states when it was created', async ({ page }) => {
-	await page.goto('/catalog/warehouses');
-	await page
-		.locator('tbody tr', { hasText: 'acme-bucket' })
-		.first()
-		.getByText('acme', { exact: true })
-		.click();
+	await page.goto('/projects/acme?tab=warehouses');
+	await page.locator('tbody tr').getByText('acme-bucket', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('acme-wh');
 	await expect(drawer).toContainText('2026-07-01T00:00:00Z');
@@ -71,7 +63,7 @@ test('a warehouse row states when it was created', async ({ page }) => {
 test('Enter on a row action opens only that action, and the skip link reaches the content', async ({
 	page,
 }) => {
-	await page.goto('/catalog/warehouses');
+	await page.goto('/projects/acme?tab=warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
 	// The first stop on the page skips the sidebar.
 	await page.keyboard.press('Tab');
@@ -103,14 +95,14 @@ test('a person who is not an estate admin never reads the estate-only events fee
 		const path = new URL(req.url()).pathname;
 		if (path.endsWith('/management/v1/events')) polled.push(path);
 	});
-	await page.goto('/catalog/warehouses');
+	await page.goto('/projects/acme?tab=warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
 	// Longer than one poll of the control cursor: a cursor opened for this person would have asked.
 	await page.waitForTimeout(6_000);
 	// The admin area's refusal page reads nothing either.
 	await page.goto('/admin');
 	await expect(
-		page.getByRole('heading', { name: 'You don’t have access to Operations', level: 1 }),
+		page.getByRole('heading', { name: 'You don’t have access to Events', level: 1 }),
 	).toBeVisible();
 	expect(polled).toEqual([]);
 });

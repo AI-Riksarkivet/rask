@@ -28,6 +28,8 @@ import {
 } from '../catalog';
 
 import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
+import { childId, parentNamespaceOrNull } from '#lib/api/identifiers.ts';
+import { namespaceTables } from '#lib/remote/warehouses.api.ts';
 import { PolicyDescribeSchema, PolicyResponseSchema, type Policy } from '#lib/policies.ts';
 import { ContractResponseSchema, type ContractResponse } from '../contract';
 import { LINEAGE_MAX_DEPTH, TableLineageSchema, type TableLineage } from '../lineage';
@@ -91,6 +93,15 @@ const GcBoundsSchema = v.object({
 export const fetchTables = query(async (): Promise<ApiResult<TablesList>> =>
 	typedAs<TablesList>(await catalogListing('/v1/table', 'tables')),
 );
+
+/** The listings a table coming, going or changing its name changes, re-read in the write's own flight:
+ *  the estate's table registry, and the spec's ListTables on the namespace that holds it, which the
+ *  sidebar's tree and the namespace page read (only where something read it). */
+export function tablesChanged(table: string): void {
+	void fetchTables().refresh();
+	const namespace = parentNamespaceOrNull(table);
+	if (namespace !== null) namespaceTables.refreshIfRead(namespace);
+}
 
 /** `TrashEntry` — one recoverable drop, as the table's and namespace's `tasks` doors and the warehouse's
  *  trash listing answer it. Reader-gated at the catalog, so an owner can see the clock they are
@@ -185,7 +196,7 @@ export const undropTable = command(
 			// BOTH reads, and the detail one is load-bearing: the page offering Undrop is showing a CACHED
 			// 404 for this very table, so refreshing only the list left the recovered table still rendering
 			// as not registered until a hard reload — seen in the browser, not reasoned about.
-			void fetchTables().refresh();
+			tablesChanged(table);
 			void fetchTableDetail({ table }).refresh();
 		}
 		return res;
@@ -515,7 +526,7 @@ export const dropTable = command(
 			await catalogJSON(`/v1/table/${enc(table)}/drop`, { method: 'POST' }),
 			TableLifecycleResponseSchema,
 		);
-		if (result.ok) void fetchTables().refresh();
+		if (result.ok) tablesChanged(table);
 		return result;
 	},
 );
@@ -530,7 +541,7 @@ export const deregisterTable = command(
 			await catalogJSON(`/v1/table/${enc(table)}/deregister`, { method: 'POST' }),
 			DeregisterTableResponseSchema,
 		);
-		if (result.ok) void fetchTables().refresh();
+		if (result.ok) tablesChanged(table);
 		return result;
 	},
 );
@@ -546,7 +557,7 @@ export const renameTable = command(
 			await post(`/v1/table/${enc(table)}/rename`, { new_table_name: newName }),
 			RenameTableResponseSchema,
 		);
-		if (result.ok) void fetchTables().refresh();
+		if (result.ok) tablesChanged(table);
 		return result;
 	},
 );
@@ -559,10 +570,13 @@ export const declareTable = command(
 	v.object({ namespace: v.string(), name: v.string(), location: v.optional(v.string()) }),
 	async ({ namespace, name, location }): Promise<ApiResult<DeclareTableResult>> => {
 		const result = parsed(
-			await post(`/v1/table/${enc(`${namespace}$${name}`)}/declare`, location ? { location } : {}),
+			await post(
+				`/v1/table/${enc(childId(namespace, name))}/declare`,
+				location ? { location } : {},
+			),
 			DeclareTableResponseSchema,
 		);
-		if (result.ok) void fetchTables().refresh();
+		if (result.ok) tablesChanged(childId(namespace, name));
 		return result;
 	},
 );

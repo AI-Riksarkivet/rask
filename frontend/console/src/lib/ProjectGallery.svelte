@@ -14,20 +14,20 @@
 	import ProjectCreateDialog from '#lib/ProjectCreateDialog.svelte';
 	import { Skeleton } from '@riksarkivet/ui/skeleton';
 	import { page } from '$app/state';
-	import { isEstateAdmin } from '#lib/estate-admin.ts';
 	import { galleryOf } from '#lib/gallery.ts';
-	import { fetchVisibleProjects } from '#lib/remote/warehouses.api.ts';
+	import { readReachable } from '#lib/projects.ts';
 
 	/** The h1 for the surface this is mounted on. */
 	let { heading }: { heading: string } = $props();
 
-	// The identity is the root layout's; the estate listing is a read in the browser, so the page is
-	// on screen at once and only the cards wait for a slow catalog. Read only for an estate admin:
-	// anyone else's gallery is their memberships, and the listing would only add what they hold.
+	// The identity is the root layout's; the listings are reads in the browser, so the page is on
+	// screen at once and only the cards wait for a slow catalog. The projects are the ones `/` and the
+	// sidebar's switcher read (`#lib/projects.ts`), so the three never disagree.
 	const me = $derived(page.data.me ?? null);
-	const listing = $derived(isEstateAdmin(me) ? fetchVisibleProjects() : null);
-	const gallery = $derived(galleryOf(me, page.data.hasSession ?? false, listing?.current));
-	const listingLoads = $derived(listing !== null && listing.current === undefined);
+	const reach = $derived(me === null ? null : readReachable(me));
+	const gallery = $derived(galleryOf(me, page.data.hasSession ?? false, reach?.state ?? null));
+	const listingLoads = $derived(gallery.pending);
+	const failed = $derived(gallery.failed);
 	// Whether the stack has OIDC configured at all: an ungoverned stack must not offer a dead sign-in link.
 	const authEnabled = $derived(page.data.authEnabled ?? false);
 	const signedIn = $derived(gallery.signedIn);
@@ -38,10 +38,10 @@
 	const projects = $derived(gallery.projects);
 
 	/** A new project is on this gallery's next frame: the identity re-reads with the layout, and the
-	 *  estate listing with its own read. */
+	 *  listings with their own reads. */
 	function created(): void {
 		void refreshAll();
-		void fetchVisibleProjects().refresh();
+		reach?.retry();
 	}
 
 	let creating = $state(false);
@@ -162,6 +162,24 @@
 			</p>
 		</header>
 
+		{#if failed.length > 0}
+			<!-- A listing that did not answer: the list below is what the others said, never the whole
+			     answer, and a retry reads them again. -->
+			<div
+				role="alert"
+				class="border-destructive/40 flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"
+				data-testid="projects-failed"
+			>
+				<p class="flex-1">
+					{#each failed as f (f.listing)}
+						The {f.listing} listing did not answer: {f.reason}.
+					{/each}
+					The projects shown may not be all you can reach.
+				</p>
+				<Button size="sm" variant="outline" onclick={() => reach?.retry()}>Retry</Button>
+			</div>
+		{/if}
+
 		{#if listingLoads}
 			<!-- The estate listing is still out: the page is here, and its cards are on their way. -->
 			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="gallery-loading">
@@ -246,9 +264,13 @@
 				class="border-border flex flex-col items-center gap-3 rounded-lg border border-dashed p-10 text-center"
 				{@attach emptyEnter}
 			>
-				{#if signedIn}
+				{#if signedIn && failed.length > 0}
 					<p class="text-muted-foreground">
-						You are not a member of any project yet. Ask a project admin for access.
+						Which projects you can reach is not known while a listing does not answer.
+					</p>
+				{:else if signedIn}
+					<p class="text-muted-foreground">
+						You can reach no project yet. Ask a project admin for access.
 					</p>
 				{:else if identityUnavailable}
 					<!-- Signed in, but the catalog could not confirm WHO. Offering "Sign in" here sends a

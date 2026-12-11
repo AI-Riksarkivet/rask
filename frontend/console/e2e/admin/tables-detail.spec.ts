@@ -176,7 +176,7 @@ async function openHistory(page: Page): Promise<void> {
 test('the commit log lists every version newest-first, with branches and tags (#66/#113)', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await expect(page.getByRole('heading', { name: 'db1 › t' })).toBeVisible();
 	// A tab names its panel only when that panel is on the page: no aria-controls points at nothing.
 	for (const tab of await page.getByRole('tab').all()) {
@@ -202,7 +202,7 @@ test('the commit log lists every version newest-first, with branches and tags (#
 });
 
 test('tagging is a per-row action on the selected commit (#64/#113)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	// "pin THIS version" — select the commit, then name it. No version dropdown to get wrong.
 	await page.getByRole('button', { name: 'details for v3', exact: true }).click();
@@ -215,7 +215,7 @@ test('tagging is a per-row action on the selected commit (#64/#113)', async ({ p
 });
 
 test('restore needs the version TYPED before it posts {version} (#64/#113)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	await page.getByRole('button', { name: 'details for v2', exact: true }).click();
 	const panel = page.getByTestId('commit-panel');
@@ -253,7 +253,7 @@ test('an insert the catalog answers too late is not confirmed, and its retry sen
 		}
 		await json(route, answer);
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Insert rows' });
 	await section.locator('textarea.ins').fill('[{ "id": 9, "name": "z" }]');
 	await section.getByRole('button', { name: 'Insert' }).click();
@@ -279,7 +279,7 @@ test('the catalog builds and compacts nothing: no index-build or compact control
 }) => {
 	// Index builds and compaction are bring-your-own compute: the catalog's create_index /
 	// create_scalar_index answer 406 and it has no compact door, so the page offers neither.
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const indexes = page.locator('section', { hasText: 'Indexes' });
 	await expect(indexes.getByRole('button', { name: 'drop index id_idx' })).toBeVisible();
 	await expect(indexes.getByRole('button', { name: 'Build index' })).toHaveCount(0);
@@ -290,14 +290,14 @@ test('the catalog builds and compacts nothing: no index-build or compact control
 });
 
 test('drops an index via the chip × (#73)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Indexes' });
 	await section.getByRole('button', { name: 'drop index id_idx' }).click();
 	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/index/id_idx/drop`)).toBeDefined();
 });
 
 test('GC preview lists reclaimable versions + protected tags (#75)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Maintenance policy' });
 	await section.getByRole('spinbutton', { name: 'keep last' }).fill('2');
 	await section.getByRole('button', { name: 'Preview' }).click();
@@ -310,7 +310,7 @@ test('GC preview lists reclaimable versions + protected tags (#75)', async ({ pa
 });
 
 test('GC reclaim is a two-click confirm and posts to /maintenance/run (#75)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const gc = page.locator('section', { hasText: 'Maintenance policy' }).locator('.gc');
 	await gc.getByRole('spinbutton', { name: 'keep last' }).fill('2');
 	await gc.getByRole('button', { name: 'Preview' }).click();
@@ -325,7 +325,7 @@ test('GC reclaim is a two-click confirm and posts to /maintenance/run (#75)', as
 });
 
 test('the policy surfaces the compaction target size (#76)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Maintenance policy' });
 	await expect(section).toContainText('target 1048576 rows/frag');
 });
@@ -338,7 +338,7 @@ test('a table holding no policy says the global defaults apply', async ({ page }
 			set: false,
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Maintenance policy' });
 	await expect(section).toContainText('No policy — the sweep applies the global defaults.');
 	await expect(section).not.toContainText('maintenance off');
@@ -355,14 +355,14 @@ test('a policy read that answers not found says the policy is unavailable, never
 			body: { detail: 'Table not found' },
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Maintenance policy' });
 	await expect(section).toContainText('Policy unavailable right now');
 	await expect(section).not.toContainText('No policy');
 });
 
 test('add-column posts a SQL-expression column (#74)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	await section.getByLabel('New column name').fill('doubled');
 	await section.getByLabel('Column SQL expression').fill('id * 2');
@@ -373,7 +373,7 @@ test('add-column posts a SQL-expression column (#74)', async ({ page }) => {
 });
 
 test('drop-column via the row × asks first, then posts {columns} (#74)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	await section.getByRole('button', { name: 'drop id' }).click();
 	// The × only asks: nothing is dropped until the dialog's own button says so.
@@ -388,7 +388,7 @@ test('drop-column via the row × asks first, then posts {columns} (#74)', async 
 });
 
 test('rename-column via the row ✎ posts an alter path→rename (#74)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	await section.getByRole('button', { name: 'rename id' }).click();
 	await section.getByLabel('rename id to').fill('identifier');
@@ -399,7 +399,7 @@ test('rename-column via the row ✎ posts an alter path→rename (#74)', async (
 });
 
 test('re-type-column via the row ⇄ posts an alter path→data_type (#74 tail)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	await section.getByRole('button', { name: 're-type id' }).click();
 	// the target type is the design system's Select (bits-ui) — open it, pick float32
@@ -427,7 +427,7 @@ test('every schema row action is on screen at a phone width', async ({ page }) =
 		},
 	});
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	const actions = section.getByRole('row').filter({ hasText: 'image_mime' }).getByRole('button');
 	await expect(actions).toHaveCount(4);
@@ -442,7 +442,7 @@ test('every schema row action is on screen at a phone width', async ({ page }) =
 });
 
 test('save table properties posts every live key (#74 tail)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });
 	// the seed row is describe.metadata { owner: "data-eng" }; add a second key, then save
 	await section.getByRole('button', { name: '+ add row' }).click();
@@ -458,7 +458,7 @@ test('save table properties posts every live key (#74 tail)', async ({ page }) =
 test('removing a property row posts a null-valued key (#78)', async ({ page }) => {
 	// The × used to just drop the row from the local map — and since the write MERGES, the key stayed on
 	// the table while the UI said "Saved." Removal has to be SAID, not implied by omission.
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });
 	await section.getByRole('button', { name: 'Remove property 1' }).click();
 	await section.getByRole('button', { name: 'Save properties' }).click();
@@ -470,7 +470,7 @@ test('removing a property row posts a null-valued key (#78)', async ({ page }) =
 test('the description is a first-class field and renders under the table name (#78)', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });
 	await section.getByLabel('Table description').fill('Page images, one row per scan.');
 	await section.getByRole('button', { name: 'Save properties' }).click();
@@ -506,13 +506,16 @@ test('a table visited again seeds its properties editor from the answer read on 
 		...RENAMED_ROUTES,
 		'GET /v1/table': { tables: ['db1$t', 'db1$t2'] },
 	});
-	const nav = page.getByRole('navigation', { name: 'Pages' });
 	const properties = page.locator('section', { hasText: 'Properties' });
 
 	await page.clock.install();
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await expect(properties.getByLabel('Property value 1')).toHaveValue('old');
-	await nav.getByRole('link', { name: 'Tables', exact: true }).click();
+	await page
+		.getByRole('navigation', { name: 'Breadcrumb' })
+		.getByRole('link', { name: 'acme', exact: true })
+		.click();
+	await page.getByRole('tab', { name: 'tables' }).click();
 	await page.getByRole('link', { name: 'db1 › t2', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'db1 › t2' })).toBeVisible();
 
@@ -531,7 +534,11 @@ test('a table visited again seeds its properties editor from the answer read on 
 	});
 	// Past the read layer's reuse window, so the return reads again whatever the machine's pace.
 	await page.clock.fastForward(2000);
-	await nav.getByRole('link', { name: 'Tables', exact: true }).click();
+	await page
+		.getByRole('navigation', { name: 'Breadcrumb' })
+		.getByRole('link', { name: 'acme', exact: true })
+		.click();
+	await page.getByRole('tab', { name: 'tables' }).click();
 	await page.getByRole('link', { name: 'db1 › t', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'db1 › t', exact: true })).toBeVisible();
 	await asked;
@@ -546,7 +553,7 @@ test('a table visited again seeds its properties editor from the answer read on 
 });
 
 test('set a column property merges one key (#74 tail)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });
 	await section.getByLabel('Column for properties').click();
 	await page.getByRole('option', { name: 'id', exact: true }).click();
@@ -561,7 +568,7 @@ test('set a column property merges one key (#74 tail)', async ({ page }) => {
 });
 
 test('delete a column property posts a null-valued key (#74 tail)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });
 	await section.getByLabel('Column for properties').click();
 	await page.getByRole('option', { name: 'id', exact: true }).click();
@@ -572,7 +579,7 @@ test('delete a column property posts a null-valued key (#74 tail)', async ({ pag
 });
 
 test('deleting a tag asks first, then posts (#74/#113)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const section = page.locator('section.hist');
 	await section.getByRole('button', { name: 'delete tag blessed' }).click();
@@ -585,7 +592,7 @@ test('deleting a tag asks first, then posts (#74/#113)', async ({ page }) => {
 });
 
 test('move a tag to another version (#74)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const section = page.locator('section.hist');
 	await section.getByRole('button', { name: 'move tag blessed' }).click();
@@ -598,7 +605,7 @@ test('move a tag to another version (#74)', async ({ page }) => {
 });
 
 test('create a branch from a version (#74)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const section = page.locator('section.hist');
 	await section.getByLabel('New branch name').fill('feature');
@@ -611,7 +618,7 @@ test('create a branch from a version (#74)', async ({ page }) => {
 });
 
 test('deleting a branch asks first, then posts (#74/#113)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const section = page.locator('section.hist');
 	await section.getByRole('button', { name: 'delete branch dev' }).click();
@@ -639,7 +646,7 @@ test('a deleted branch the catalog keeps is listed with its deadline and restore
 		},
 		[`POST /management/v1/table/${TABLE}/branches/restore`]: { restored: ['team/work'] },
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await openHistory(page);
 	const kept = page.getByRole('list', { name: 'Deleted branches' }).getByRole('listitem');
 	await expect(kept).toContainText('team/work');
@@ -651,7 +658,7 @@ test('a deleted branch the catalog keeps is listed with its deadline and restore
 });
 
 test('surfaces the Lance file format badge (#78)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const stats = page.locator('section', { hasText: 'Stats' }).first();
 	await expect(stats).toContainText('Lance · storage v2.2');
 });
@@ -699,7 +706,7 @@ test('an owner attaches a label its project defines on the overview, and removes
 	page,
 }) => {
 	await seedLabels(page);
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const labels = page.getByTestId('object-labels');
 	await expect(labels).toContainText('This table carries no label.');
 
@@ -740,7 +747,7 @@ test('an owner who is no member of the project is offered what its describe make
 		if (new URL(req.url()).pathname.endsWith('/projects/acme/labels'))
 			definitionReads.push(req.url());
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const labels = page.getByTestId('object-labels');
 	await labels.getByLabel('Label to add').click();
 	await page.getByRole('option', { name: 'pii' }).click();
@@ -759,7 +766,7 @@ test('a refused label write is said in plain words, and the labels stay as they 
 			body: { detail: 'user:e2e lacks can_label on table' },
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const labels = page.getByTestId('object-labels');
 	await labels.getByLabel('Label to add').click();
 	await page.getByRole('option', { name: 'pii' }).click();
@@ -781,7 +788,7 @@ test('a table the catalog says lies in no project shows no labels block', async 
 		(res) =>
 			res.url().endsWith(`/management/v1/table/${id}/labels/describe`) && res.status() === 400,
 	);
-	await page.goto(`/catalog/tables/${id}`);
+	await page.goto(`/projects/acme/tables/${id}`);
 	await labelsAnswered;
 	await expect(page.getByRole('heading', { name: 'Stats' })).toBeVisible();
 	await expect(page.getByTestId('object-labels')).toHaveCount(0);
@@ -821,7 +828,7 @@ test('a table holding a contract shows its id, version, status, who set it and i
 			},
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const contract = page.getByTestId('table-contract');
 	await expect(contract).toContainText('orders-contract');
 	await expect(contract).toContainText('1.2.0');
@@ -840,7 +847,7 @@ test('a table holding a contract shows its id, version, status, who set it and i
 test('a table holding no contract says so in one line, and names the door its owner sets one at', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const contract = page.getByTestId('table-contract');
 	await expect(contract).toContainText(
 		"This table holds no contract. Its owner sets one at the catalog's contract/set door.",
@@ -857,7 +864,7 @@ test('a refused contract read is said in one line, and the rest of the overview 
 			body: { detail: 'user:e2e lacks can_get_metadata on table' },
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await expect(page.getByTestId('table-contract')).toContainText(
 		'The contract could not be read (HTTP 403): user:e2e lacks can_get_metadata on table',
 	);
@@ -882,7 +889,7 @@ test('danger-zone drop confirms via the AlertDialog, closes it, and the registry
 			delete_profile: { mode: 'soft', grace_days: 1 / 24 },
 		},
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	// the post-drop world the registry re-lists after navigation
 	await seed(page, { 'GET /v1/table': { tables: ['db1$other'] } });
 	const danger = page.locator('section.dangerzone');
@@ -901,13 +908,48 @@ test('danger-zone drop confirms via the AlertDialog, closes it, and the registry
 	// for a second, confirm-free fire (the NamespaceRegistry audit fix, copied here).
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	// The id no longer names a table — back to the registry, where the dropped row is gone.
-	await expect(page).toHaveURL(/\/catalog\/tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 	await expect(page.getByRole('link', { name: 'db1 › other' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'db1 › t', exact: true })).toHaveCount(0);
 });
 
+test('a table dropped from its danger zone leaves the sidebar’s tree, which listed it', async ({
+	page,
+}) => {
+	// A table inside a namespace, so the tree lists it under the namespace it opened to.
+	const NESTED = 'db1%24ns%24t';
+	await seed(page, {
+		...Object.fromEntries(
+			Object.entries({ ...DETAIL_ROUTES, ...WRITE_ROUTES }).map(([key, value]) => [
+				key.replace(TABLE, NESTED),
+				value,
+			]),
+		),
+		'GET /v1/namespace/db1/list': { namespaces: ['ns'] },
+		'GET /v1/namespace/db1%24ns/table/list': { tables: ['t', 'u'] },
+	});
+	// The catalog's world after the drop, seeded while the drop is in flight.
+	await page.route(`**/api/catalog/v1/table/${NESTED}/drop`, async (route) => {
+		await seed(page, { 'GET /v1/namespace/db1%24ns/table/list': { tables: ['u'] } });
+		await route.continue();
+	});
+	await page.goto(`/projects/acme/tables/${NESTED}`);
+	const tree = page.getByTestId('project-tree');
+	await expect(tree.getByRole('link', { name: 't', exact: true })).toBeVisible();
+	// Held open by the reader, so they stay open once the page leaves the table.
+	for (const node of ['warehouse db1', 'namespace ns']) {
+		await tree.getByRole('button', { name: `Close ${node}` }).click();
+		await tree.getByRole('button', { name: `Open ${node}` }).click();
+	}
+	await page.locator('section.dangerzone').getByRole('button', { name: 'Drop table' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
+	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(tree.getByRole('link', { name: 'u', exact: true })).toBeVisible();
+	await expect(tree.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
+});
+
 test('danger-zone deregister confirms via its own AlertDialog copy (#85)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.locator('section.dangerzone').getByRole('button', { name: 'Deregister' }).click();
 	const dialog = page.getByRole('alertdialog');
 	await expect(dialog).toContainText('Deregister table db1$t');
@@ -915,17 +957,17 @@ test('danger-zone deregister confirms via its own AlertDialog copy (#85)', async
 	await dialog.getByRole('button', { name: 'Deregister', exact: true }).click();
 	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/deregister`)).toBeDefined();
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	await expect(page).toHaveURL(/\/catalog\/tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 });
 
 test('cancelling the danger-zone confirm never posts (#85)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.locator('section.dangerzone').getByRole('button', { name: 'Drop table' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	expect(await callTo(page, `/v1/table/${TABLE}/drop`)).toBeUndefined();
 	// still on the detail page — nothing was dropped
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 });
 
 test('a 403 drop surfaces the owner-denied state and stays on the page (#85)', async ({ page }) => {
@@ -933,20 +975,20 @@ test('a 403 drop surfaces the owner-denied state and stays on the page (#85)', a
 	await seed(page, {
 		[`POST /v1/table/${TABLE}/drop`]: { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = page.locator('section.dangerzone');
 	await danger.getByRole('button', { name: 'Drop table' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
 	await expect(danger).toContainText('Denied: drop needs the modifier rung (can_drop).');
 	await expect(page.getByRole('alertdialog')).toHaveCount(0); // closed even on failure (finally)
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 });
 
 test('rename posts {new_table_name} and navigates to the renamed detail (#85)', async ({
 	page,
 }) => {
 	await seed(page, RENAMED_ROUTES);
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = page.locator('section.dangerzone');
 	await danger.getByLabel('Rename table to').fill('t2');
 	await danger.getByRole('button', { name: 'Rename' }).click();
@@ -955,7 +997,7 @@ test('rename posts {new_table_name} and navigates to the renamed detail (#85)', 
 		.poll(() => bodyOf(page, `/v1/table/${TABLE}/rename`))
 		.toEqual({ new_table_name: 't2' });
 	// success navigates to the renamed table's detail (the old id no longer exists)
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t2$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t2$/);
 	await expect(page.getByRole('heading', { name: 'db1 › t2' })).toBeVisible();
 });
 
@@ -965,12 +1007,12 @@ test('a 409 rename surfaces "already exists" and stays on the page (#85)', async
 	await seed(page, {
 		[`POST /v1/table/${TABLE}/rename`]: { status: 409, body: { detail: 'conflict' } },
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const danger = page.locator('section.dangerzone');
 	await danger.getByLabel('Rename table to').fill('other');
 	await danger.getByRole('button', { name: 'Rename' }).click();
 	await expect(danger).toContainText('Denied: a table named db1$other already exists.');
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24t$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24t$/);
 	await expect(page.getByRole('heading', { name: 'db1 › t' })).toBeVisible();
 });
 
@@ -979,7 +1021,7 @@ test('a 409 rename surfaces "already exists" and stays on the page (#85)', async
 test('update rows posts the exact {predicate, updates} wire body and surfaces the count (#85)', async ({
 	page,
 }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Update / delete rows' });
 	await section.getByLabel('Row predicate').fill('id > 3');
 	await section.getByLabel('SET column 1').fill('name');
@@ -998,7 +1040,7 @@ test('a partially-filled SET pair blocks the update with an inline hint (#85)', 
 }) => {
 	// A half-filled pair must BLOCK, not be silently dropped — else the write that fires differs from
 	// the form on screen (audit 2026-07-23).
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Update / delete rows' });
 	const update = section.getByRole('button', { name: 'Update rows' });
 	await section.getByLabel('SET column 1').fill('name');
@@ -1018,7 +1060,7 @@ test('a partially-filled SET pair blocks the update with an inline hint (#85)', 
 });
 
 test('update with an empty predicate omits the key (all rows) (#85)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Update / delete rows' });
 	await section.getByLabel('SET column 1').fill('flag');
 	await section.getByLabel('SET expression 1').fill('true');
@@ -1030,7 +1072,7 @@ test('update with an empty predicate omits the key (all rows) (#85)', async ({ p
 });
 
 test('delete rows is a two-click confirm and posts {predicate} only (#85)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Update / delete rows' });
 	await section.getByLabel('Row predicate').fill('id = 9');
 	await section.getByRole('button', { name: 'Delete rows' }).click();
@@ -1049,7 +1091,7 @@ test('a 403 row update renders the writer-denied state (#85)', async ({ page }) 
 	await seed(page, {
 		[`POST /v1/table/${TABLE}/update`]: { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Update / delete rows' });
 	await section.getByLabel('SET column 1').fill('name');
 	await section.getByLabel('SET expression 1').fill("'x'");
@@ -1067,7 +1109,7 @@ test('a 403 row update renders the writer-denied state (#85)', async ({ page }) 
 // system: the affordance stays visible, carries its reason, and reaches no catalog.
 
 test('the backfill affordance is shown gated, and reaches no catalog (#85)', async ({ page }) => {
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Schema' }).first();
 	const backfill = section.getByRole('button', { name: 'backfill id' });
 
@@ -1110,7 +1152,7 @@ test('a declared table says so, reads no data door, and offers only its first wr
 		if (path.startsWith('/api/catalog/') && path.includes('db1%24fresh'))
 			sent.push(path.replace('/api/catalog', ''));
 	});
-	await page.goto('/catalog/tables/db1%24fresh');
+	await page.goto('/projects/acme/tables/db1%24fresh');
 	const state = page.getByTestId('declared-table');
 	await expect(state).toContainText('Declared, waiting for its first write');
 	// No tab, no schema write, no unreachable-catalog state: one state, and the one write that lands.
@@ -1155,7 +1197,7 @@ test('a dropped-but-recoverable table offers undrop, with the real deadline (#75
 	page,
 }) => {
 	await seed(page, droppedRoutes());
-	await page.goto(`/catalog/tables/${GONE}`);
+	await page.goto(`/projects/acme/tables/${GONE}`);
 
 	const panel = page.locator('.recover');
 	await expect(panel).toBeVisible();
@@ -1183,7 +1225,7 @@ test('an unreadable trash record is NAMED, never rendered as "your data is gone"
 			body: { detail: 'trash store unreachable' },
 		},
 	});
-	await page.goto(`/catalog/tables/${GONE}`);
+	await page.goto(`/projects/acme/tables/${GONE}`);
 
 	const panel = page.locator('.empty.stack');
 	await expect(panel).toBeVisible();
@@ -1200,7 +1242,7 @@ test('undrop posts to the catalog and re-registers the table (#75)', async ({ pa
 		...droppedRoutes(),
 		[`POST /management/v1/table/${GONE}/undrop`]: { id: ['db1', 'dropped'] },
 	});
-	await page.goto(`/catalog/tables/${GONE}`);
+	await page.goto(`/projects/acme/tables/${GONE}`);
 	await expect(page.locator('.recover')).toBeVisible();
 
 	// The write must not have fired before the click — this is a recovery, not an auto-heal.
@@ -1221,7 +1263,7 @@ test('a REFUSED undrop shows the catalog reason verbatim and keeps the panel (#7
 			body: { detail: 'can_delete required on table:db1$dropped' },
 		},
 	});
-	await page.goto(`/catalog/tables/${GONE}`);
+	await page.goto(`/projects/acme/tables/${GONE}`);
 	await page.getByRole('button', { name: 'Undrop this table' }).click();
 
 	// Verbatim: an expired grace period reads differently from a permission denial, and the user
@@ -1238,7 +1280,7 @@ test('a table with no trash record offers no recovery it cannot deliver (#75)', 
 	// problem body. That is a definite answer (never dropped, dropped destructively, or not the
 	// caller's to see), not a read failure.
 	await seed(page, notRegistered);
-	await page.goto(`/catalog/tables/${GONE}`);
+	await page.goto(`/projects/acme/tables/${GONE}`);
 
 	await expect(page.locator('.recover')).toHaveCount(0);
 	await expect(page.getByText('The catalog registers no table by this name')).toBeVisible();

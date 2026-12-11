@@ -1,64 +1,54 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { FolderX, TriangleAlert } from '@lucide/svelte';
+	import { Button } from '@riksarkivet/ui/button';
 	import { Card } from '@riksarkivet/ui/card';
-	import { formatZoned } from '@riksarkivet/ui/utils';
-	import { Activity, Database, Radio } from '@lucide/svelte';
+	import { Skeleton } from '@riksarkivet/ui/skeleton';
+	import { Subject } from '#lib/access/identity/index.ts';
 	import DotPattern from '#lib/hero/DotPattern.svelte';
 	import MediaBetweenText from '#lib/hero/MediaBetweenText.svelte';
-	import { Subject } from '#lib/access/identity/index.ts';
-	import ControlEventLine from '#lib/admin/ControlEventLine.svelte';
-	import { catalogPath } from '#lib/catalog-trail.ts';
-	import { isEstateAdmin } from '#lib/estate-admin.ts';
-	import { tablesByProject } from '#lib/home.ts';
-	import { projectOf } from '#lib/data/project-filter.ts';
-	import { ProjectIndexRead } from '#lib/data/project-index.svelte.ts';
-	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
-	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
-	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
-	import { controlFeed } from '#lib/live/feeds.api.ts';
+	import Link from '#lib/Link.svelte';
+	import { NO_PROJECT_PAGE } from '#lib/nav.ts';
+	import { readReachable } from '#lib/projects.ts';
+	import { projectHref } from '#lib/scope.ts';
 
-	// HOME — what this estate is and what is happening in it, for the person signed in. Every figure is
-	// a read the doors already serve the caller, so it is the caller's own view: the tables their grants
-	// list and the commits the catalog's commit feed shows them. An estate admin also sees the latest
-	// governance changes, which the doors refuse everyone else.
+	// `/` opens the project the reader is in (ADR 0236): the one project they can reach, the picker
+	// when they can reach several, and the picker too for a reader who may create one. It decides only
+	// once every listing it reads answered: while they are out it says so, and a listing that failed is
+	// said with its reason and a retry, never read as "no project". Anyone the answered listings place
+	// in no project is told so, with the principal key to hand to whoever administers one. Which
+	// project is open is the URL alone, so nothing here is remembered between visits.
+	const me = $derived(page.data.me ?? null);
+	const hasSession = $derived(page.data.hasSession ?? false);
+	const reach = $derived(me === null ? null : readReachable(me));
+	const state = $derived(reach?.state ?? null);
+	const failed = $derived(state?.kind === 'read' ? state.failed : []);
+	const projects = $derived(state?.kind === 'read' ? state.projects : []);
 
-	/** How many of the newest commits and governance changes the page lists. */
-	const RECENT = 8;
-
-	const me = $derived(page.data.me);
-	const admin = $derived(isEstateAdmin(me));
-
-	const projects = new ProjectIndexRead();
-	void projects.load();
-
-	const tables = fetchTables();
-	// The widest page the feed serves: the caller is served only the commits they may see among them.
-	const commitRead = fetchRecentCommits(RECENT_WINDOW);
-	// Only an estate admin may read this, and creating a read sends it, so nobody else asks.
-	const governance = $derived(admin ? controlFeed() : null);
-
-	const perProject = $derived.by(() => {
-		const listed = tables.current;
-		const index = projects.index;
-		if (!listed?.ok || index === null) return null;
-		return tablesByProject(listed.data.tables, (id) => projectOf(index, id));
+	/** Where `/` sends the reader once every listing answered, or null to stay. */
+	const destination = $derived.by((): string | null => {
+		if (me === null || state?.kind !== 'read' || failed.length > 0) return null;
+		const [only] = projects;
+		if (projects.length === 1 && only !== undefined) return projectHref(only.project);
+		if (projects.length > 1 || me.can_create_project) return resolve('/projects');
+		return null;
 	});
-	const commits = $derived(
-		commitRead.current?.ok ? commitRead.current.data.slice(0, RECENT) : null,
-	);
-	const governanceEntries = $derived(
-		(governance?.current?.entries ?? []).filter((e) => e.kind === 'event').slice(0, RECENT),
-	);
 
-	/** Why a read failed, in words: unreachable, or the door's status and its own detail. */
-	const failed = (res: { status: number; detail: string }): string =>
-		res.status === 0 ? 'the catalog could not be reached' : `HTTP ${res.status}: ${res.detail}`;
+	$effect(() => {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts or resolve() made
+		if (destination !== null) void goto(destination, { replace: true });
+	});
 </script>
 
-<svelte:head><title>Home · rask</title></svelte:head>
+<svelte:head><title
+	>{state?.kind === 'read' && failed.length === 0 && destination === null
+			? `${NO_PROJECT_PAGE} · rask`
+			: 'rask'}</title
+></svelte:head>
 
-<div class="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6">
+<div class="mx-auto flex w-full max-w-3xl flex-col gap-6 p-6">
 	<!-- `isolate` gives the dot field a stacking context of its own, so the decoration cannot paint over
 	     anything outside this panel. -->
 	<section class="border-border bg-card relative isolate overflow-hidden rounded-xl border">
@@ -70,7 +60,6 @@
 			class="text-foreground/[0.07] dark:text-foreground/[0.10] mask-[radial-gradient(420px_circle_at_center,white,transparent)]"
 		/>
 		<div class="relative flex flex-col items-center gap-4 px-6 py-10 text-center">
-			<h1 class="sr-only">Home</h1>
 			<p class="text-5xl font-semibold tracking-tight sm:text-6xl" data-slot="home-wordmark">
 				<!-- alt is EMPTY on purpose: the image is a flourish inside a wordmark, and any alt text
 				     would land in the middle of the wordmark's text. -->
@@ -86,131 +75,64 @@
 				The governed lakehouse: every table here is written and read through the catalog, on any
 				compute, with lineage and grants across all of it.
 			</p>
-			{#if me}
-				<p class="text-sm" data-testid="home-signed-in">
-					Signed in as <span class="font-medium">{me.name ?? me.email ?? me.sub}</span>
-				</p>
-			{/if}
 		</div>
 	</section>
 
-	<div class="grid gap-4 md:grid-cols-2">
-		<Card class="flex flex-col gap-3 p-5 md:col-span-2" data-testid="home-tables">
-			<div class="flex items-center gap-2">
-				<Database class="text-muted-foreground size-4" aria-hidden="true" />
-				<h2 class="font-medium">Tables</h2>
-				<a href={resolve('/catalog/tables')} class="text-muted-foreground ml-auto text-xs underline"
-					>All tables</a
-				>
-			</div>
-			{#if tables.current && !tables.current.ok}
-				<p class="text-muted-foreground text-sm">
-					The tables could not be read: {failed(tables.current)}.
-				</p>
-			{:else if projects.state.kind === 'failed'}
-				<p class="text-muted-foreground text-sm">
-					The tables could not be grouped by project: {projects.state.reason}.
-				</p>
-			{:else if perProject === null}
-				<p class="text-muted-foreground text-sm">Loading…</p>
-			{:else if perProject.length === 0}
-				<p class="text-muted-foreground text-sm">No table your grants list yet.</p>
-			{:else}
-				<table class="w-full text-sm">
-					<thead class="text-muted-foreground text-left text-xs">
-						<tr>
-							<th class="py-1 font-normal">project</th>
-							<th class="py-1 text-right font-normal">tables</th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each perProject as row (row.project ?? '')}
-							<tr class="border-border border-t">
-								<td class="py-1.5">
-									{#if row.project}
-										<a
-											class="underline-offset-2 hover:underline"
-											href={resolve(`catalog/tables?project=${encodeURIComponent(row.project)}`)}
-											>{row.project}</a
-										>
-									{:else}
-										<span class="text-muted-foreground">the estate’s own</span>
-									{/if}
-								</td>
-								<td class="py-1.5 text-right font-medium tabular-nums">{row.total}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			{/if}
+	{#if me !== null && (state?.kind === 'pending' || destination !== null)}
+		<!-- The listings are out, or the answer is in and the page is on its way to the project. -->
+		<Card class="flex flex-col gap-3 p-5" data-testid="landing-pending" aria-busy="true">
+			<p class="text-sm">Finding the projects you can reach…</p>
+			<Skeleton class="h-5 w-48" />
 		</Card>
-
-		<Card class="flex flex-col gap-3 p-5 md:col-span-2" data-testid="home-commits">
+	{:else if me !== null && failed.length > 0}
+		<Card class="flex flex-col gap-3 p-5" data-testid="landing-failed" role="alert">
 			<div class="flex items-center gap-2">
-				<Activity class="text-muted-foreground size-4" aria-hidden="true" />
-				<h2 class="font-medium">Recent commits</h2>
+				<TriangleAlert class="text-destructive size-5" aria-hidden="true" />
+				<h1 class="text-lg font-semibold">Your projects could not be read</h1>
 			</div>
-			{#if commitRead.current && !commitRead.current.ok}
-				<p class="text-muted-foreground text-sm">
-					The commit feed could not be read: {failed(commitRead.current)}.
-				</p>
-			{:else if commits === null}
-				<p class="text-muted-foreground text-sm">Loading…</p>
-			{:else if commits.length === 0}
-				<p class="text-muted-foreground text-sm">
-					None of the newest {RECENT_WINDOW} events is one you may see.
-				</p>
-			{:else}
-				<ul class="flex flex-col gap-2 text-sm">
-					{#each commits as commit (commit.seq)}
-						<li class="flex flex-col gap-0.5">
-							<span class="flex flex-wrap items-baseline gap-x-2">
-								<span class="font-medium">{commit.operation.replaceAll('_', ' ')}</span>
-								{#each commit.tables as table (table)}
-									<a
-										class="underline-offset-2 hover:underline"
-										href={resolve('/catalog/tables/[table]', { table: encodeURIComponent(table) })}
-										>{catalogPath(table)}</a
-									>
-								{/each}
-							</span>
-							<span class="text-muted-foreground flex flex-wrap items-center gap-x-2 text-xs">
-								{#if commit.at}<span>{formatZoned(commit.at)}</span>{/if}
-								<Subject value={commit.author} />
-							</span>
+			<ul class="flex flex-col gap-1 text-sm">
+				{#each failed as f (f.listing)}
+					<li>The {f.listing} listing did not answer: {f.reason}.</li>
+				{/each}
+			</ul>
+			{#if projects.length > 0}
+				<p class="text-sm">The listings that answered name these, which may not be all of them:</p>
+				<ul class="flex flex-wrap gap-2 text-sm">
+					{#each projects as p (p.project)}
+						<li>
+							<Link href={projectHref(p.project)} class="font-mono underline">{p.project}</Link>
 						</li>
 					{/each}
 				</ul>
 			{/if}
+			<div><Button size="sm" onclick={() => reach?.retry()}>Retry</Button></div>
 		</Card>
-
-		{#if admin}
-			<Card class="flex flex-col gap-3 p-5 md:col-span-2" data-testid="home-governance">
-				<div class="flex items-center gap-2">
-					<Radio class="text-muted-foreground size-4" aria-hidden="true" />
-					<h2 class="font-medium">Governance changes</h2>
-					<a href={resolve('/admin/events')} class="text-muted-foreground ml-auto text-xs underline"
-						>All events</a
-					>
+	{:else}
+		<Card class="flex flex-col gap-3 p-5" data-testid="no-project">
+			<div class="flex items-center gap-2">
+				<FolderX class="text-muted-foreground size-5" aria-hidden="true" />
+				<h1 class="text-lg font-semibold">{NO_PROJECT_PAGE}</h1>
+			</div>
+			{#if me}
+				<p class="text-sm">
+					You are signed in{me.name ? ` as ${me.name}` : ''}, and no project lists you as a member
+					or holds a grant of yours yet. Send your principal key to whoever administers the project
+					you work in, and they can add you.
+				</p>
+				<div class="flex flex-col gap-1">
+					<span class="text-muted-foreground text-xs">Your principal key</span>
+					<Subject value={me.sub} class="bg-muted w-fit rounded-md px-2 py-1" />
 				</div>
-				{#if governance?.current?.failure}
-					<p class="text-muted-foreground text-sm">
-						The governance feed could not be read: {failed(governance.current.failure)}.
-					</p>
-				{:else if governance?.current === undefined}
-					<p class="text-muted-foreground text-sm">Loading…</p>
-				{:else if governanceEntries.length === 0}
-					<p class="text-muted-foreground text-sm">
-						No governance change since the catalog started.
-					</p>
-				{:else}
-					<ul class="flex flex-col gap-1 text-sm">
-						{#each governanceEntries as entry (entry.key)}
-							{#if entry.kind === 'event'}<ControlEventLine event={entry.event} />{/if}
-						{/each}
-					</ul>
-				{/if}
-			</Card>
-		{/if}
-	</div>
+			{:else if hasSession}
+				<p class="text-sm">
+					The catalog could not confirm who you are, so which projects you can reach is not known.
+					Reload the page; if it persists, the catalog may be unreachable.
+				</p>
+			{:else}
+				<p class="text-sm">
+					This console cannot tell who you are, so it can open no project for you.
+				</p>
+			{/if}
+		</Card>
+	{/if}
 </div>

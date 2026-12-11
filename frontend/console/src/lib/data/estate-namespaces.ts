@@ -9,7 +9,7 @@
  * says so.
  */
 import type { ApiResult } from '#lib/api/client.ts';
-import { readFailure } from './project-filter.ts';
+import { readFailure } from './project-of.ts';
 import { fetchServedWarehouses, fetchWarehouseNamespaces } from './remote/warehouses.api.ts';
 
 export type UnreadWarehouse = { warehouse: string; reason: string };

@@ -86,7 +86,7 @@ test('draws what the table was written from, links each table, marks a hidden pa
 		[`GET /management/v1/table/${TABLE}/upstream`]: UPSTREAM,
 		[`GET /management/v1/table/${TABLE}/downstream`]: DOWNSTREAM_EMPTY,
 	});
-	await page.goto('/catalog/tables/db1%24t');
+	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'lineage' }).click();
 	await expect(page).toHaveURL(/\?tab=lineage$/);
 
@@ -108,12 +108,12 @@ test('draws what the table was written from, links each table, marks a hidden pa
 	await expect(lineage.locator('[data-slot="lineage-node"][data-focus]')).toContainText('db1 › t');
 
 	const source = lineage.getByRole('link', { name: /db1 › src/ });
-	await expect(source).toHaveAttribute('href', '/catalog/tables/db1%24src?tab=lineage');
+	await expect(source).toHaveAttribute('href', '/projects/acme/tables/db1%24src?tab=lineage');
 	await expect(lineage.getByRole('link', { name: /db1 › far/ })).toContainText(
 		'through a table you cannot see',
 	);
 	await source.click();
-	await expect(page).toHaveURL(/\/catalog\/tables\/db1%24src\?tab=lineage$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24src\?tab=lineage$/);
 });
 
 test('a refused door is stated beside what the other door answered, and a new depth is asked of the door', async ({
@@ -132,7 +132,7 @@ test('a refused door is stated beside what the other door answered, and a new de
 		},
 		[`GET /management/v1/table/${TABLE}/downstream?depth=3`]: { ...DOWNSTREAM_EMPTY, depth: 3 },
 	});
-	await page.goto('/catalog/tables/db1%24t?tab=lineage');
+	await page.goto('/projects/acme/tables/db1%24t?tab=lineage');
 
 	const lineage = page.getByTestId('table-lineage');
 	await expect(lineage.getByTestId('lineage-upstream')).toContainText(
@@ -152,7 +152,7 @@ test('a table with no lineage says so in words', async ({ page }) => {
 		[`GET /management/v1/table/${TABLE}/upstream`]: { ...DOWNSTREAM_EMPTY, direction: 'upstream' },
 		[`GET /management/v1/table/${TABLE}/downstream`]: DOWNSTREAM_EMPTY,
 	});
-	await page.goto('/catalog/tables/db1%24t?tab=lineage');
+	await page.goto('/projects/acme/tables/db1%24t?tab=lineage');
 	await expect(page.getByTestId('lineage-empty')).toHaveText(
 		'The catalog records no table this one was written from and none written from it.',
 	);

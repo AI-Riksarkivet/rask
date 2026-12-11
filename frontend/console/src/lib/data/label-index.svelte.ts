@@ -7,7 +7,7 @@
  */
 import { fetchLabelledObjects } from './remote/labels.api.ts';
 import { objectKey, type LabelScope, type Labels } from './labels.ts';
-import { readFailure, type VisibleProjectsState } from './project-filter.ts';
+import { readFailure, type VisibleProjectsState } from './project-of.ts';
 
 /** A project whose labelled objects could not be read, and why; `project` is null when the projects
  *  to ask could not be read themselves. */

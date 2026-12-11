@@ -92,7 +92,7 @@ test('a 409 names the blocking warehouses and renders each as a link to its cata
 	// Every warehouse the refusal NAMED, as a link into the lakehouse — one click from "you can't
 	// delete this" to the door that unblocks it.
 	for (const id of ['acme-gold', 'acme-wh']) {
-		const link = dialog.locator(`a[href="/catalog/warehouses/${id}"]`);
+		const link = dialog.locator(`a[href="/projects/acme/warehouses/${id}"]`);
 		await expect(link).toBeVisible();
 		// Without this a soft nav resolves against home's manifest, which owns no /lakehouse route → 404.
 	}
@@ -178,7 +178,7 @@ test('a refusal does not outlive the dialog it was made in', async ({ page }) =>
 	});
 	const dialog = await openDeleteDialog(page, 'acme');
 	await dialog.getByRole('button', { name: 'Delete acme' }).click();
-	await expect(dialog.locator('a[href="/catalog/warehouses/acme-wh"]')).toBeVisible();
+	await expect(dialog.locator('a[href="/projects/acme/warehouses/acme-wh"]')).toBeVisible();
 
 	await dialog.getByRole('button', { name: 'Close' }).click();
 	await expect(dialog).toBeHidden();
@@ -186,7 +186,7 @@ test('a refusal does not outlive the dialog it was made in', async ({ page }) =>
 	await page.getByRole('button', { name: 'Delete project' }).click();
 	const reopened = page.getByRole('alertdialog');
 	await expect(reopened).toBeVisible();
-	await expect(reopened.locator('a[href^="/catalog/warehouses/"]')).toHaveCount(0);
+	await expect(reopened.locator('a[href^="/projects/acme/warehouses/"]')).toHaveCount(0);
 	await expect(reopened.getByRole('button', { name: 'Delete acme' })).toBeEnabled();
 });
 

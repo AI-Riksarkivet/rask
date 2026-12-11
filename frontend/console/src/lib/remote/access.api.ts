@@ -41,9 +41,8 @@ import { timeBoxLabel } from '../access/time-box.ts';
 //
 // The wire contracts live in `../access`, beside the other access types the components import.
 
-/** Whole-store page ceiling, moved here from the Explorer with the loop itself: 40 × 100 = 4000 tuples
- *  on the canvas — past that the graph is unreadable and the honest answer is `truncated: true`, never
- *  silent clipping. The loop pages in this module, so the Explorer awaits one call for the whole store. */
+/** Page ceiling of one read: 40 × 100 = 4000 tuples — past that the graph is unreadable and the honest
+ *  answer is `truncated: true`, never silent clipping. */
 const MAX_GRAPH_PAGES = 40;
 
 /** What a CALLER supplies to write/delete/simulate.
@@ -71,12 +70,16 @@ const wire = ({ name: _name, ...tuple }: TupleInput) => tuple;
  *  grants as all of them. */
 export async function everyTuple(filter: {
 	object?: string;
+	user?: string;
+	objectType?: string;
 }): Promise<ApiResult<{ tuples: Tuple[]; truncated: boolean }>> {
 	const tuples: Tuple[] = [];
 	let continuation: string | null = null;
 	for (let page = 0; page < MAX_GRAPH_PAGES; page++) {
 		const q = new URLSearchParams({ page_size: '100' });
 		if (filter.object) q.set('object', filter.object);
+		if (filter.user) q.set('user', filter.user);
+		if (filter.objectType) q.set('object_type', filter.objectType);
 		if (continuation) q.set('continuation', continuation);
 		const result = parsed(await catalogJSON(`/management/v1/access/tuples?${q}`), TuplesPageSchema);
 		if (!result.ok) return result;
@@ -87,17 +90,55 @@ export async function everyTuple(filter: {
 	return { ok: true, data: { tuples, truncated: true } };
 }
 
-/** The WHOLE tuple store — the canvas's resting graph. */
-export const fetchStore = query(async () => everyTuple({}));
+/**
+ * One node's first hop: every tuple stored ON it (`object`), and every tuple naming it as the subject, in
+ * each form the model lets a tuple name it (`user`, `role:x#assignee`) on each object type that admits
+ * that form (`user` with `object_type`, as OpenFGA's Read takes it). The Users & roles graph starts from
+ * one node and expands each on demand through this, so it never reads the whole store.
+ */
+export const fetchHop = query(
+	v.object({
+		node: v.string(),
+		forms: v.array(
+			v.object({ relation: v.nullable(v.string()), objectTypes: v.array(v.string()) }),
+		),
+	}),
+	async ({ node, forms }): Promise<ApiResult<{ tuples: Tuple[]; truncated: boolean }>> => {
+		const reads = [
+			everyTuple({ object: node }),
+			...forms.flatMap(({ relation, objectTypes }) =>
+				objectTypes.map((objectType) =>
+					everyTuple({ user: relation ? `${node}#${relation}` : node, objectType }),
+				),
+			),
+		];
+		const answers = await Promise.all(reads);
+		const failed = answers.find((a) => !a.ok);
+		if (failed && !failed.ok) return failed;
+		const seen = new Set<string>();
+		const tuples: Tuple[] = [];
+		let truncated = false;
+		for (const answer of answers) {
+			if (!answer.ok) continue;
+			truncated ||= answer.data.truncated;
+			for (const t of answer.data.tuples) {
+				const key = `${t.user}|${t.relation}|${t.object}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				tuples.push(t);
+			}
+		}
+		return { ok: true, data: { tuples, truncated } };
+	},
+);
 
 /** Every tuple stored on one object — the Inspector's per-node read. */
 export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
 
-/** Grant: write one raw tuple. Estate-admin gated by the catalog; on success the active `fetchStore`
- *  instances are refreshed in the SAME flight (single-flight mutation), so the canvas that issued the
- *  grant never renders a store it just changed. The project-creation flow writes through this same
- *  command; there the refresh is a no-op (no store is mounted) and the gallery is invalidated at the
- *  call site instead. */
+/** Grant: write one raw tuple. Estate-admin gated by the catalog; on success the object's own tuples
+ *  are read again in the SAME flight (single-flight mutation), so the inspector that issued the grant
+ *  never renders tuples it just changed; the graph re-reads its hops on the control cursor the grant
+ *  moves. The project-creation flow writes through this same command. */
 export const writeTuple = command(
 	(tuple) => {
 		// The model the grant dialog was built from is read already; its parameter types say which
@@ -115,7 +156,7 @@ export const writeTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (result.ok) void fetchStore().refresh();
+		if (result.ok) void fetchObjectTuples(tuple.object).refresh();
 		return result;
 	},
 );
@@ -133,7 +174,7 @@ export const deleteTuple = command(
 			}),
 			AccessTupleSchema,
 		);
-		if (result.ok) void fetchStore().refresh();
+		if (result.ok) void fetchObjectTuples(tuple.object).refresh();
 		return result;
 	},
 );
