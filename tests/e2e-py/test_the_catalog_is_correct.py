@@ -29,7 +29,8 @@ governance. This module holds both halves on the deployed catalog, through the c
    what it acts on as it was.
 
 A door's rung is what `catalog.api.authz` asks for there, reduced to the ladder by model.fga: the reads ask
-`can_get_metadata` or `can_read_data` (reader), the writes `can_write_data` or a create on the parent (writer), and the
+`can_get_metadata` or `can_read_data` (reader), the writes `can_write_data` or a create on the parent (writer), a
+register `can_register_table` on the parent (modifier, which the owner holds and the writer does not), and the
 lifecycle, ref-plane and grant doors `can_drop`, `can_deregister`, `can_restore`, `can_create_branch`, a tag rung or a
 grant rung, each of which ownership carries (owner). The label's revoke door asks `can_revoke_grant`, which only the
 label's curator holds (owner): a delegate may hand a label on and may not take one back. The warehouse's and the
@@ -113,14 +114,17 @@ pytestmark = [
 
 
 class Rung(IntEnum):
-    """The rungs of model.fga's ladder a principal can hold on the matrix namespace, lowest first. ABOVE is any rung no
-    matrix principal holds: the warehouse's, the project's, and a view's, which no view exists to grant."""
+    """The rungs of model.fga's ladder a principal can hold on the matrix namespace, lowest first. MODIFIER is held by
+    the owner through the ladder and by no other matrix principal, so a door asking it splits the cells as OWNER does
+    and is named for the rung its gate asks. ABOVE is any rung no matrix principal holds: the warehouse's, the
+    project's, and a view's, which no view exists to grant."""
 
     NONE = 0
     READER = 1
     WRITER = 2
-    OWNER = 3
-    ABOVE = 4
+    MODIFIER = 3
+    OWNER = 4
+    ABOVE = 5
 
 
 class Role(StrEnum):
@@ -766,9 +770,11 @@ SPEC_DOORS: tuple[Door, ...] = (
         send=lambda s, role, t: _all_tables(s.clients[role]),
         shows=lambda s, role, t, value, before: ("$".join(t.table) in value, HOLDS[role] >= Rung.READER),
     ),
+    # Registering attaches bytes already in the store, which the caller may have no right to, so the gate asks
+    # `can_register_table` on the parent, the modifier's, where a create asks the writer's.
     Door(
         operation="RegisterTable",
-        rung=Rung.WRITER,
+        rung=Rung.MODIFIER,
         aim=_fresh_registration,
         send=lambda s, role, t: s.clients[role].register_table(ln.RegisterTableRequest(id=t.table, location=t.location)),
         watch=lambda s, t: s.exists(t.table),

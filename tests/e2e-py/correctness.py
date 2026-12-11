@@ -26,6 +26,7 @@ owes is measured by its relay (`catalog.events_owed.owed`) and paged on by `Cata
 
 import json
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -39,6 +40,8 @@ from byo_scenario import Commit, Identity, ScenarioRun
 from commit_feed import lance_facet, lineage_event, read_forward, written
 from pydantic import BaseModel, ConfigDict
 
+from catalog.core.lineage_emit import CREATE_TABLE
+from catalog.core.run_context import CREATE_ATTEMPT_PROPERTY
 from lakehouse.events.lineage_events import event_identity
 from lakehouse.naming import uuid_of
 from lakehouse.process.correlation import is_traceparent
@@ -88,25 +91,41 @@ class Announcement(BaseModel):
 #: door made the commit (ADR 0209), which no scenario knows before it runs. A malformed one stays as it is, and differs.
 DOOR_TRACE: Final = "<the trace of the door's request>"
 
+#: What a commit's `rask.create_attempt` reads as when it is a 32-hex id: the attempt the catalog's create door mints for
+#: the version it writes and judges its `table_created` by, fresh per attempt, so no scenario knows it before it runs. A
+#: malformed one stays as it is, and differs.
+CREATE_ATTEMPT: Final = "<the create door's attempt>"
+
+_ATTEMPT_ID: Final = re.compile(r"[0-9a-f]{32}")
+
 
 def rask_properties(properties: Mapping[str, str]) -> dict[str, Any]:
-    """The `rask.*` entries of a commit's transaction properties, `rask.inputs` decoded and a well-formed
-    `rask.traceparent` read as :data:`DOOR_TRACE`."""
+    """The `rask.*` entries of a commit's transaction properties, `rask.inputs` decoded, a well-formed
+    `rask.traceparent` read as :data:`DOOR_TRACE` and a well-formed `rask.create_attempt` as :data:`CREATE_ATTEMPT`."""
     rask: dict[str, Any] = {key: value for key, value in properties.items() if key.startswith("rask.")}
     if "rask.inputs" in rask:
         rask["rask.inputs"] = json.loads(rask["rask.inputs"])
     if is_traceparent(rask.get("rask.traceparent")):
         rask["rask.traceparent"] = DOOR_TRACE
+    if _ATTEMPT_ID.fullmatch(str(rask.get(CREATE_ATTEMPT_PROPERTY, ""))):
+        rask[CREATE_ATTEMPT_PROPERTY] = CREATE_ATTEMPT
     return rask
+
+
+def _door_properties(operation: str | None) -> dict[str, str]:
+    """What the catalog door that made a commit stamps beside its run: the operation and the trace of its request, and,
+    for a create, the attempt it wrote the version under; a stock client's commit (``None``) carries none of them."""
+    if operation is None:
+        return {}
+    stamped = {"rask.operation": operation, "rask.traceparent": DOOR_TRACE}
+    return stamped | {CREATE_ATTEMPT_PROPERTY: CREATE_ATTEMPT} if operation == CREATE_TABLE else stamped
 
 
 def as_named(commits: Iterable[Commit], *, author: str) -> History:
     """What Lance holds for ``commits`` once ``author`` has committed them: each at its table, ref and version, carrying
-    the `rask.*` properties its run names and, for a commit a catalog door made, the operation the door stamps and the
-    trace of the request it was made in; a stock client's commit carries none."""
+    the `rask.*` properties its run names and what the catalog door that made it stamps (:func:`_door_properties`)."""
     return {
-        (commit.table, commit.branch, commit.version): rask_properties(commit.run.transaction_properties(author=author))
-        | ({"rask.operation": commit.operation, "rask.traceparent": DOOR_TRACE} if commit.operation is not None else {})
+        (commit.table, commit.branch, commit.version): rask_properties(commit.run.transaction_properties(author=author)) | _door_properties(commit.operation)
         for commit in commits
     }
 
