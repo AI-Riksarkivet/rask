@@ -2,8 +2,8 @@
 	// Rendered INSIDE <SvelteFlow> so it can use the flow context (svelte-flow rule 5).
 	// Re-frames the viewport whenever the node-set signature (`trigger`) changes — i.e. when nodes are
 	// added/removed or the view switches — but NOT on every data poll, so it never fights a user pan/zoom.
-	import { useSvelteFlow, type FitViewOptions } from '@xyflow/svelte';
-	import { tick } from 'svelte';
+	import { useNodesInitialized, useSvelteFlow, type FitViewOptions } from '@xyflow/svelte';
+	import { tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 
 	// `padding` is the caller's screen-space gutter (px per side) so the re-fit reserves the same
@@ -12,16 +12,58 @@
 	// to be blown up to fill the canvas, which read as "the graph is enormous". A caller whose canvas
 	// is the page's main surface (the access explorer) may raise it a notch so a small graph does not
 	// float in a sea of empty canvas.
+	//
+	// `floor` frames for READING rather than for the whole picture: the graph always fits the pane's
+	// width, but a graph taller than the pane is not shrunk below `floor` to fit its height; it is
+	// drawn from its top and the reader pans down. A tall tree fitted whole is a picture of boxes
+	// whose labels nobody can read.
 	let {
 		trigger,
 		padding = 0.22,
 		maxZoom = 1,
-	}: { trigger: string; padding?: FitViewOptions['padding']; maxZoom?: number } = $props();
-	const { fitView } = useSvelteFlow();
+		floor = undefined,
+	}: {
+		trigger: string;
+		padding?: FitViewOptions['padding'];
+		maxZoom?: number;
+		floor?: number | undefined;
+	} = $props();
+	const { fitView, getNodes, getNodesBounds, setViewport } = useSvelteFlow();
+	const initialized = useNodesInitialized();
+
+	/** The gutter, in screen pixels, `floor` framing keeps on each side. */
+	const GUTTER = 16;
+
+	/** Frame the graph in `pane`: the whole of it, or with a `floor`, its width and its top. */
+	function framePane(pane: HTMLElement | null, duration: number): void {
+		if (floor === undefined || pane === null) {
+			void fitView({ padding, duration, maxZoom });
+			return;
+		}
+		const bounds = getNodesBounds(getNodes());
+		if (bounds.width === 0 || bounds.height === 0) return;
+		const width = pane.clientWidth - 2 * GUTTER;
+		const height = pane.clientHeight - 2 * GUTTER;
+		const byWidth = width / bounds.width;
+		const byHeight = height / bounds.height;
+		const zoom = Math.min(maxZoom, byWidth, Math.max(byHeight, floor));
+		const x = (pane.clientWidth - bounds.width * zoom) / 2 - bounds.x * zoom;
+		const tall = bounds.height * zoom > height;
+		const y = tall
+			? GUTTER - bounds.y * zoom
+			: (pane.clientHeight - bounds.height * zoom) / 2 - bounds.y * zoom;
+		void setViewport({ x, y, zoom }, { duration });
+	}
+
+	/** The flow's pane, once the anchor below has found it. */
+	let paneEl = $state<HTMLElement | null>(null);
 
 	$effect(() => {
 		void trigger; // track the signature
-		tick().then(() => fitView({ padding, duration: 400, maxZoom }));
+		// Framing by the nodes' measured sizes needs them measured, and the pane found, first.
+		if (floor !== undefined && (!initialized.current || paneEl === null)) return;
+		const at = paneEl;
+		tick().then(() => framePane(at, 400));
 	});
 
 	/**
@@ -41,8 +83,10 @@
 	 * viewport is still the framing this component chose, so re-deriving it costs the user nothing.
 	 */
 	function refitOnResize(anchor: HTMLElement) {
-		const pane = anchor.closest('.svelte-flow');
-		if (!(pane instanceof HTMLElement)) return;
+		const found = anchor.closest('.svelte-flow');
+		if (!(found instanceof HTMLElement)) return;
+		const pane: HTMLElement = found;
+		untrack(() => (paneEl = pane));
 
 		let userDrives = false;
 		let frame = 0;
@@ -57,7 +101,7 @@
 			cancelAnimationFrame(frame);
 			frame = requestAnimationFrame(() => {
 				if (userDrives || pane.clientWidth === 0 || pane.clientHeight === 0) return;
-				void tick().then(() => fitView({ padding, duration: 0, maxZoom }));
+				void tick().then(() => framePane(pane, 0));
 			});
 		});
 		observer.observe(pane);

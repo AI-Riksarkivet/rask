@@ -122,8 +122,9 @@
 </section>
 
 <style>
+	/* Wide enough that an object id and two principal keys each read whole on a desktop. */
 	.page {
-		max-width: 980px;
+		max-width: 1180px;
 		margin: 0 auto;
 		padding: 56px 20px 40px;
 	}

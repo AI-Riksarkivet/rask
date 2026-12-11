@@ -54,7 +54,7 @@
 	data-slot="hierarchy-node"
 	role={data.href ? 'link' : undefined}
 	class={cn(
-		'flex min-w-32 items-center gap-2 rounded-lg border px-3 py-2 text-left shadow-sm',
+		'flex w-44 items-center gap-2 rounded-lg border px-3 py-2 text-left shadow-sm',
 		LEVEL_CLASS[data.level],
 		data.more && 'border-dashed opacity-70',
 		data.err && 'border-destructive text-destructive',
@@ -69,6 +69,7 @@
 		<div data-slot="hierarchy-node-name" class="truncate text-sm font-medium">{data.label}</div>
 		{#if data.detail}<div class="text-muted-foreground truncate text-xs">{data.detail}</div>{/if}
 	</div>
-	<Handle type="target" position={Position.Top} class="!opacity-0" />
-	<Handle type="source" position={Position.Bottom} class="!opacity-0" />
+	<!-- The tree reads left to right: a rung's parent is on its left, its children on its right. -->
+	<Handle type="target" position={Position.Left} class="!opacity-0" />
+	<Handle type="source" position={Position.Right} class="!opacity-0" />
 </svelte:element>

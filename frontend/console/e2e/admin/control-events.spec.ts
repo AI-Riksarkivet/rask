@@ -35,27 +35,70 @@ test('renders recent control-plane events on load', async ({ page }) => {
 	});
 	// A grant names its object by name, with the rung and the subject it went to.
 	await control('add', {
-		action: 'grant_added',
+		action: 'grant_revoked',
 		object_type: 'grant',
 		object_id: 'table:8078bcbc-3d91-4c5e-9d0a-7f1e2b3c4d5e',
-		object_name: 'db1$orders',
+		object_name: 'annotations$acme$wb97-readback_261dba063a58',
+		actor: 'user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466',
 		// A service account's key as the store holds it: its `:` percent-encoded.
-		actor: 'user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-maintenance',
-		extra: { relation: 'reader', subject: 'user:dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f' },
+		extra: {
+			relation: 'reader',
+			subject: 'user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-maintenance',
+		},
 	});
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto('/admin/events');
 	await expect(page.getByText('warehouse deactivated')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText('warehouse:acme')).toBeVisible();
-	const grant = page.locator('li', { hasText: 'grant added' });
-	await expect(grant).toContainText('db1$orders');
+	const grant = page.locator('li', { hasText: 'grant revoked' });
 	await expect(grant).not.toContainText('8078bcbc');
-	// Each principal by the key the access doors take back, on one line with its copy control.
-	await expect(grant).toContainText('reader to dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f');
+	// Each principal by the key the access doors take back, with its copy control.
+	await expect(grant).toContainText(
+		'reader from kubernetes~system:serviceaccount:default:rask-sa-maintenance',
+	);
 	await expect(grant).not.toContainText('user:');
 	const actor = grant.locator('.by [data-slot="subject"]');
-	await expect(actor).toContainText('kubernetes~system:serviceaccount:default:rask-sa-maintenance');
+	await expect(actor).toContainText('dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
 	await expect(actor.getByRole('button')).toBeVisible();
-	expect(await actor.locator('.id').evaluate((el) => el.getClientRects().length)).toBe(1);
+	// How each piece is drawn: the lines its text takes, and whether it is cut short. The joining
+	// words keep their width, and the object and a typical key are whole at this width.
+	const drawn = await grant.evaluate((li) => {
+		const textOf = (wanted: string): Text | null => {
+			const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+			for (let n = walker.nextNode(); n !== null; n = walker.nextNode())
+				if (n.textContent?.trim() === wanted) return n as Text;
+			return null;
+		};
+		const measure = (text: Text | null) => {
+			if (text === null || text.parentElement === null) return null;
+			const range = document.createRange();
+			range.selectNodeContents(text);
+			const canvas = document.createElement('canvas').getContext('2d')!;
+			canvas.font = getComputedStyle(text.parentElement).font;
+			const rects = range.getClientRects();
+			return {
+				lines: rects.length,
+				fullWidth:
+					rects.length === 1 &&
+					rects[0]!.width >= canvas.measureText(text.textContent!.trim()).width - 1,
+			};
+		};
+		const id = li.querySelector<HTMLElement>('.by [data-slot="subject"] .id')!;
+		return {
+			from: measure(textOf('from')),
+			by: measure(textOf('by')),
+			object: measure(textOf('annotations$acme$wb97-readback_261dba063a58')),
+			actorCut: id.scrollWidth > id.clientWidth,
+			actorLines: id.getClientRects().length,
+		};
+	});
+	expect(drawn).toEqual({
+		from: { lines: 1, fullWidth: true },
+		by: { lines: 1, fullWidth: true },
+		object: { lines: 1, fullWidth: true },
+		actorCut: false,
+		actorLines: 1,
+	});
 	// The full local date and time, with the zone it is read in (this spec's browser runs in UTC).
 	await expect(grant.locator('time')).toHaveText('2026-07-23 10:30:00 UTC');
 	// A hard load of this page renders the rail's groups open WITH their rows, as every other page does.

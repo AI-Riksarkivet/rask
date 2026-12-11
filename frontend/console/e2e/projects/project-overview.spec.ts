@@ -85,7 +85,7 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 	expect(new Set(modes).size).toBe(2);
 });
 
-test('the hierarchy graph is drawn whole inside its box, under the warehouses and admins, at a desktop and a phone width', async ({
+test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the warehouses and admins, at a desktop and a phone width', async ({
 	page,
 }) => {
 	const namespaces = ['bronze', 'cleaned', 'gold', 'raw', 'served', 'silver', 'demo', 'notes'];
@@ -140,6 +140,13 @@ test('the hierarchy graph is drawn whole inside its box, under the warehouses an
 				{ message: `drawn outside the box at ${viewport.width}px` },
 			)
 			.toEqual([]);
+		// …at a zoom a label reads at: near its natural size at a desktop width, never fitted by
+		// shrinking the whole fan-out. A phone draws it smaller; the zoom it gets is recorded.
+		const zoom = await page
+			.locator('[data-slot="project-hierarchy"] .svelte-flow__viewport')
+			.evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
+		test.info().annotations.push({ type: 'zoom', description: `${viewport.width}px: ${zoom}` });
+		if (viewport.width === 1440) expect(zoom, 'zoom at 1440px').toBeGreaterThanOrEqual(0.8);
 	}
 });
 

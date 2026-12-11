@@ -55,11 +55,12 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
-	// The VERTICAL hierarchy view (#104, the 2026-08-05 ruling): the relationship the estate is BUILT
+	// The hierarchy view (#104, the 2026-08-05 ruling): the relationship the estate is BUILT
 	// on — project › warehouse › namespace › table — drawn as a graph, immediately, not behind a tab.
-	// Mechanism from `#lib/flow` (GraphCanvas, the read-only viewer): the view is framed to its box when
-	// it is drawn and whenever the box changes size, so a wide estate is drawn whole and small, and the
-	// reader zooms in with the canvas's own controls.
+	// Mechanism from `#lib/flow` (GraphCanvas, the read-only viewer), framed for reading when it is
+	// drawn and whenever its box changes size: the tree fits the box's width, the box grows with the
+	// tree up to `MAX_BOX_H`, and a tree taller than that is drawn from its top at a zoom no smaller
+	// than `READABLE`, for the reader to pan.
 	//
 	// TWO pages render it — `/projects/<id>` and the catalog Overview (#109). Transport-agnostic: the
 	// two rung reads arrive as async props and each page supplies its own data functions.
@@ -85,8 +86,32 @@
 		hrefFor,
 	}: ProjectHierarchyProps = $props();
 
-	const LEVEL_H = 130;
-	const SLOT_W = 210;
+	// The tree reads LEFT TO RIGHT: one column per rung, each leaf a row of its own. A wide estate then
+	// grows downwards, where the page scrolls and the canvas pans, instead of sideways, where the only
+	// way to show it whole was to shrink every label past reading.
+	/** A rung's column width: a node (`w-44`, 176 px) and the room its edges cross. */
+	const COL_W = 220;
+	/** A leaf's row height: a node and a gap. */
+	const ROW_H = 56;
+	/** The tallest node (a warehouse, with its bucket line). */
+	const NODE_H = 64;
+	/** The content's width at natural size: three columns, then the last rung's nodes. */
+	const CONTENT_W = 3 * COL_W + 176;
+	/** The gutter the framing keeps on each side (FlowAutoFit's). */
+	const GUTTER = 16;
+	/** Below this zoom a label stops reading, so the canvas pans rather than shrink further. */
+	const READABLE = 0.8;
+	/** The tallest the box grows; past it the reader pans. */
+	const MAX_BOX_H = 840;
+
+	/** The box's width, as laid out, which sets the zoom the graph is drawn at. */
+	let boxWidth = $state(0);
+
+	/** The box follows the content at the zoom its width allows, up to `MAX_BOX_H`. */
+	function boxHeight(contentHeight: number): number {
+		const zoom = boxWidth > 0 ? Math.min(1, (boxWidth - 2 * GUTTER) / CONTENT_W) : 1;
+		return Math.round(Math.min(MAX_BOX_H, Math.max(160, contentHeight * zoom + 2 * GUTTER)));
+	}
 
 	// Registered ONCE at module-ish scope (the five rules): keys match node.type exactly.
 	const nodeTypes: NodeTypes = { rung: HierarchyNode };
@@ -142,8 +167,8 @@
 		return { namespaces, tables };
 	}
 
-	/** A tidy vertical tree: leaves take sequential slots, every parent centres over its children. */
-	function build(t: Tree): { nodes: Node[]; edges: Edge[] } {
+	/** A tidy left-to-right tree: leaves take sequential rows, every parent centres beside its children. */
+	function build(t: Tree): { nodes: Node[]; edges: Edge[]; height: number } {
 		const nodes: Node[] = [];
 		const edges: Edge[] = [];
 		let slot = 0;
@@ -158,69 +183,72 @@
 			id: string,
 			label: string,
 			level: 0 | 1 | 2 | 3,
-			x: number,
+			y: number,
 			extra: Partial<HierarchyData> = {},
 		): number => {
 			nodes.push({
 				id,
 				type: 'rung',
-				position: { x, y: level * LEVEL_H },
+				position: { x: level * COL_W, y },
 				data: { label, level: LEVELS[level], ...extra } satisfies HierarchyData,
 				// A VIEWER: connections and dragging are off, these just silence handles.
 				draggable: false,
 				connectable: false,
 			});
-			return x;
+			return y;
 		};
-		const centre = (xs: number[]): number =>
-			xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : slot++ * SLOT_W;
+		const centre = (ys: number[]): number =>
+			ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : slot++ * ROW_H;
 
-		const warehouseXs: number[] = [];
+		const warehouseYs: number[] = [];
 		for (const w of warehouses) {
 			const wid = `w:${w.id}`;
 			const namespaces = t.namespaces.get(w.id);
-			const nsXs: number[] = [];
+			const nsYs: number[] = [];
 			for (const ns of namespaces ?? []) {
 				const nid = `n:${ns}`;
 				const entry = t.tables.get(ns);
-				const tableXs: number[] = [];
+				const tableYs: number[] = [];
 				if (entry === null) {
-					tableXs.push(node(`${nid}:err`, 'tables unreadable', 3, slot++ * SLOT_W, { err: true }));
+					tableYs.push(node(`${nid}:err`, 'tables unreadable', 3, slot++ * ROW_H, { err: true }));
 					edges.push({ id: `${nid}-err`, source: nid, target: `${nid}:err` });
 				} else if (entry) {
 					for (const tb of entry.tables) {
 						// The table's OBJECT id is qualified (`<ns>$<table>`); its label is the bare name.
-						tableXs.push(
-							node(`t:${ns}$${tb}`, tb, 3, slot++ * SLOT_W, link('table', `${ns}$${tb}`, tb)),
+						tableYs.push(
+							node(`t:${ns}$${tb}`, tb, 3, slot++ * ROW_H, link('table', `${ns}$${tb}`, tb)),
 						);
 						edges.push({ id: `${nid}-${tb}`, source: nid, target: `t:${ns}$${tb}` });
 					}
 					if (entry.more > 0) {
-						tableXs.push(
-							node(`${nid}:more`, `+${entry.more} more`, 3, slot++ * SLOT_W, { more: true }),
+						tableYs.push(
+							node(`${nid}:more`, `+${entry.more} more`, 3, slot++ * ROW_H, { more: true }),
 						);
 						edges.push({ id: `${nid}-more`, source: nid, target: `${nid}:more` });
 					}
 				}
-				// Drawn under its warehouse, so the label is its own name; the link keeps the whole id.
-				nsXs.push(node(nid, leafSegment(ns), 2, centre(tableXs), link('namespace', ns, ns)));
+				// Drawn beside its warehouse, so the label is its own name; the link keeps the whole id.
+				nsYs.push(node(nid, leafSegment(ns), 2, centre(tableYs), link('namespace', ns, ns)));
 				edges.push({ id: `${wid}-${ns}`, source: wid, target: nid });
 			}
 			if (namespaces === null) {
 				const eid = `${wid}:err`;
-				nsXs.push(node(eid, 'namespaces unreadable', 2, slot++ * SLOT_W, { err: true }));
+				nsYs.push(node(eid, 'namespaces unreadable', 2, slot++ * ROW_H, { err: true }));
 				edges.push({ id: `${wid}-err`, source: wid, target: eid });
 			}
-			warehouseXs.push(
-				node(wid, w.id, 1, centre(nsXs), {
+			warehouseYs.push(
+				node(wid, w.id, 1, centre(nsYs), {
 					detail: `s3://${w.bucket}`,
 					...link('warehouse', w.id, w.id),
 				}),
 			);
 			edges.push({ id: `p-${w.id}`, source: 'p', target: wid });
+			// Half a row between warehouses, so two holding one row each keep apart.
+			slot += 0.5;
 		}
-		node('p', project, 0, centre(warehouseXs), link('project', project, project));
-		return { nodes, edges };
+		node('p', project, 0, centre(warehouseYs), link('project', project, project));
+		const bottom = Math.max(...nodes.map((n) => n.position.y));
+		return { nodes, edges, height: bottom + NODE_H };
 	}
 </script>
 
@@ -233,16 +261,18 @@
 		<p class="text-muted-foreground text-sm">Loading the hierarchy…</p>
 	{:then tree}
 		{@const graph = build(tree)}
-		<!-- A bounded height: the graph is an overview the page scrolls past, never its whole first screen. -->
 		<div
 			data-slot="project-hierarchy"
-			class="h-64 w-full min-w-0 overflow-hidden rounded-lg border sm:h-80"
+			class="w-full min-w-0 overflow-hidden rounded-lg border"
+			style:height="{boxHeight(graph.height)}px"
+			bind:clientWidth={boxWidth}
 		>
 			<GraphCanvas
 				nodes={graph.nodes}
 				edges={graph.edges}
 				{nodeTypes}
 				fitTrigger={key}
+				fitFloor={READABLE}
 				minZoom={0.05}
 				nodesDraggable={false}
 				nodesConnectable={false}

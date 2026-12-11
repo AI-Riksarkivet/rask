@@ -46,6 +46,9 @@
 		fitPadding?: FitViewOptions['padding'];
 		/** Auto-fit zoom ceiling (default 1 — natural size; see FlowAutoFit). */
 		fitMaxZoom?: number;
+		/** Frame for reading (see FlowAutoFit's `floor`): fit the width, never shrink below this to fit
+		 *  the height, and draw a taller graph from its top. Needs `fitTrigger`. */
+		fitFloor?: number | undefined;
 		/** Glide the viewport to ONE node. An object so the same id can be re-focused (see FlowFocus). */
 		focus?: { id: string } | null;
 		minimap?: boolean;
@@ -64,6 +67,7 @@
 		fitTrigger,
 		fitPadding = 0.22,
 		fitMaxZoom = 1,
+		fitFloor = undefined,
 		focus = null,
 		minimap = false,
 		backgroundGap = 16,
@@ -79,12 +83,27 @@
 </script>
 
 <div class="relative h-full w-full" data-slot="graph-canvas">
-	<SvelteFlow bind:nodes bind:edges {nodeTypes} {edgeTypes} {colorMode} fitView {...rest}>
+	<!-- A floor-framed canvas frames itself once its nodes are measured; the stock fit would frame the
+	     whole graph first and then be undone. -->
+	<SvelteFlow
+		bind:nodes
+		bind:edges
+		{nodeTypes}
+		{edgeTypes}
+		{colorMode}
+		fitView={fitFloor === undefined}
+		{...rest}
+	>
 		<Background variant={BackgroundVariant.Dots} gap={backgroundGap} />
 		<Controls />
 		{#if minimap}<MiniMap />{/if}
 		{#if fitTrigger !== undefined}
-			<FlowAutoFit trigger={fitTrigger} padding={fitPadding} maxZoom={fitMaxZoom} />
+			<FlowAutoFit
+				trigger={fitTrigger}
+				padding={fitPadding}
+				maxZoom={fitMaxZoom}
+				floor={fitFloor}
+			/>
 		{/if}
 		<FlowFocus target={focus} padding={fitPadding} />
 	</SvelteFlow>
