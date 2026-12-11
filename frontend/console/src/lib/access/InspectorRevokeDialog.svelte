@@ -37,10 +37,12 @@
 		busy = true;
 		try {
 			const res = await deleteTuple(t);
+			// A refusal says why in its problem detail (a caller who is not the estate's admin, a relation no door
+			// changes), so the dialog shows the catalog's words rather than guessing one reason.
 			await ondone(
 				res.ok
 					? { ok: true, text: `Revoked (${t.user}, ${t.relation}, ${t.object}).` }
-					: { ok: false, text: res.status === 403 ? 'Denied: estate-admin only.' : res.detail },
+					: { ok: false, text: res.detail },
 			);
 		} finally {
 			busy = false;

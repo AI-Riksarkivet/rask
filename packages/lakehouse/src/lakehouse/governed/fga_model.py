@@ -1,13 +1,13 @@
 """The authorization model as data: the model this image carries, the type restrictions a tuple must meet, and the
 hierarchy's two-way edge.
 
-The authorization model (``lakehouse/governed/auth/model.fga`` / ``model.json``) defines TEN types —
+The authorization model (``lakehouse/governed/auth/model.fga`` / ``model.json``) defines ELEVEN types —
 ``user``, ``role`` (``role#assignee``, the one group subject), ``revision`` (bookkeeping of a project's admins),
-``project``, ``estate`` (the estate root), ``warehouse`` (the S3-bucket root), a self-nesting ``namespace``,
-``table``, ``classification`` and ``materialized_view`` (hanging off namespace/warehouse and inheriting the same
-rungs via ``parent``). Every one is a lakehouse object or a subject of one: a tool that works on the lakehouse
-authorizes its own objects itself (ADR 0171). The count is worth keeping honest because it is the first thing
-a reader checks this docstring against.
+``tuple_migration`` (bookkeeping of the tuple migrations a store has run), ``project``, ``estate`` (the estate root),
+``warehouse`` (the S3-bucket root), a self-nesting ``namespace``, ``table``, ``classification`` and
+``materialized_view`` (hanging off namespace/warehouse and inheriting the same rungs via ``parent``). Every one is a
+lakehouse object or a subject of one: a tool that works on the lakehouse authorizes its own objects itself (ADR 0171). The count is
+worth keeping honest because it is the first thing a reader checks this docstring against.
 Privileges are concentric (``owner`` ⊇ ``writer`` ⊇ ``reader``) and cascade DOWN the hierarchy via ``parent`` (project → warehouse → namespace →
 nested namespace → table / materialized_view). Every API operation is checked against a
 ``can_*`` ACTION relation — the model owns the op→privilege map, the app just names the action (see

@@ -456,19 +456,35 @@ async def _change_tuple(
 
 
 #: The estate role git alone names: the declaring identity's, which passes the lock on what git declares (ADR 0235).
-_NAMED_BY_GIT: Final = "operator"
+_NAMED_BY_GIT: Final = declaration.DECLARING_ROLE
 
 
 def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings) -> None:
     """Refuse a write of the declaring identity's role: its holder passes the lock on everything git declares, so the
-    estate's declaration names it and the catalog's converge writes it, and a holder made here would be one git never
-    named and no reconcile takes back.
+    estate's declaration names it and the catalog's converge writes it, and takes back each holder git does not name.
 
     Raises:
         PermissionDeniedError: The tuple names that role on the estate root.
     """
     if (body.relation, body.object) == (_NAMED_BY_GIT, settings.fga_root_object):
         raise PermissionDeniedError(f"{_NAMED_BY_GIT!r} on {settings.fga_root_object} is named by the estate's declaration in git, not written at a door")
+
+
+#: The store's bookkeeping, written and read by the catalog alone: the record of each tuple migration the store has run,
+#: and a project's admin revision, which every change of its administration moves (`project_admins`).
+_BOOKKEEPING: Final = fga_reads.BOOKKEEPING_RELATIONS
+
+
+def _refuse_bookkeeping(body: AccessTuple) -> None:
+    """Refuse a write or a delete of the store's bookkeeping: a record written here would skip a tuple migration on this
+    store, one deleted would run it again, and an admin revision moved here would refuse the next change of the project's
+    administration.
+
+    Raises:
+        PermissionDeniedError: The tuple names a bookkeeping relation.
+    """
+    if body.relation in _BOOKKEEPING:
+        raise PermissionDeniedError(f"{body.relation!r} is the catalog's bookkeeping, not written or deleted at a door")
 
 
 @management_router.post("/tuples")
@@ -481,9 +497,11 @@ async def write_access_tuple(
     derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
     per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
     named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
-    declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).
+    declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the
+    catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).
     """
     _refuse_the_role_git_names(body, settings)
+    _refuse_bookkeeping(body)
     held = body.model_copy(update={"object": await _held_object(resolver, body.object)})
     return await _change_tuple(client, announcer, token, body=held, change=_WRITE, store=fga_writes.write_tuples)  # noqa: TID251
 
@@ -497,8 +515,10 @@ async def delete_access_tuple(
     A table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a
     revoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the
     tuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object
-    decides what is revoked.
+    decides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused
+    (403, :func:`_refuse_bookkeeping`).
     """
+    _refuse_bookkeeping(body)
     held = AccessTuple(user=body.user, relation=body.relation, object=await _held_object(resolver, body.object), condition=body.condition)
     return await _change_tuple(client, announcer, token, body=held, change=_DELETE, store=fga_writes.delete_tuples)  # noqa: TID251
 

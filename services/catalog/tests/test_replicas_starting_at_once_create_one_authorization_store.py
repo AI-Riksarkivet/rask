@@ -5,7 +5,7 @@ afterwards and every replica answers its id, also when a gateway loses the answe
 OpenFGA keeps no store name unique, and every service reads the newest store of the name, so a second store would leave
 the grants written to the first read by no one after a restart. Each replica here is the catalog's boot seam,
 `fga_provision.provision`, on a pool of its own on the catalog's database, ordered by the catalog's own lock
-(`catalog.services.row_locks.store_creation`), against the pinned OpenFGA. The race is staged on lock state read from
+(`catalog.services.row_locks.store_work`), against the pinned OpenFGA. The race is staged on lock state read from
 `pg_stat_activity`, which the test polls: a replica that has listed the stores goes on to create only once every other
 replica has listed too or waits on the lock, which is the interleaving two boots without an order meet. A lost answer is
 a gateway in front of OpenFGA that forwards the first create and answers it 502, as a proxy whose upstream timed out
@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request, Response
 from openfga_sdk.models.store import Store
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
-from catalog.services.row_locks import store_creation
+from catalog.services.row_locks import store_work
 from lakehouse.governed import fga_provision
 from lakehouse.process.own_threads import ThreadSet
 from tests.catalog_sessions import until_waiting_on_a_lock
@@ -116,7 +116,7 @@ def test_replicas_booting_at_once_against_no_store_create_one_and_all_answer_it(
         def booted(pool: OpenedPool) -> tuple[str, str]:
             async def provisioned() -> tuple[str, str]:
                 return await fga_provision.provision(  # noqa: TID251 — the catalog's boot, which the test stands in for
-                    api_url, token_file=None, threads=own_threads, store_name=name, store_creation=store_creation(pool.database)
+                    api_url, token_file=None, threads=own_threads, store_name=name, store_work=store_work(pool.database)
                 )
 
             return pool.loop.call(provisioned)

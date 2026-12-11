@@ -1412,10 +1412,15 @@ governing their data. The project-scoped surface is the console's project page, 
   (`catalog_request_deadline_s`), every other door ten seconds.
   **The catalog is the one creator of the authorization store**, and every replica boots as it: the listing of the
   stores named `lance-catalog` and the create run under the advisory lock of that name on the catalog's database
-  (`row_locks.store_creation`, carried by `auth_lifespan.Publisher`, which cannot be built without an order), since
+  (`row_locks.store_work`, carried by `auth_lifespan.Publisher`, which cannot be built without an order), since
   OpenFGA keeps no store name unique. The create is sent once, on a client that retries nothing, and a create that fails
   is followed by one more listing, so a create OpenFGA committed whose answer a gateway lost is found, not repeated. A
-  replica that waits out the lock ends its boot with `StoreCreationWaitedOutError`, and its restart finds the store.
+  replica that waits out the lock ends its boot with `StoreWorkWaitedOutError`, and its restart finds the store.
+  The same order, keyed by the store's id, holds the store's **tuple migrations** to one replica at a time
+  (`lakehouse.governed.auth.tuple_migrations`, [[LH-635]]): after the model is published and before the pod serves, the
+  boot runs each migration the store does not record and records it as `tuple_migration:<id>#tuple_migration` on the
+  estate root, so a restored or replaced store is judged by its own record. A migration that fails records nothing and
+  ends the boot.
 - **A classified column is never vended raw** ([[LH-058]], [[LH-207]]). A label is field metadata `rask.classification`,
   set and cleared only through `update_field_metadata` under `can_classify` (plus `can_apply` on each value). Classifying
   is not writing (ADR 0225): a body that changes `rask.*` keys and nothing else asks `can_classify` in `can_write_data`'s

@@ -47,10 +47,11 @@ from catalog.services import owed_publisher, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
-from catalog.services.row_locks import store_creation
+from catalog.services.row_locks import store_work
 from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
 from lakehouse.events.signing import SigningKey, parse_published_keys
+from lakehouse.governed import fga_ids
 from lakehouse.governed.admission import judge_before_the_body
 from lakehouse.governed.auth_lifespan import BootFailure, Publisher, attach_auth, openfga_dependency
 from lakehouse.governed.fga_provision import dispose as fga_dispose
@@ -98,6 +99,22 @@ _failed_tries = metrics.get_meter("lance.catalog").create_counter(
 )
 #: The kind of a failed try, each a series of `catalog.estate_warehouse.failed`.
 type _TryFailure = Literal["outage", "fault"]
+
+#: The chart names each of the release's own ServiceAccounts `<release>-sa-<component>` in the release's namespace
+#: (`lance.saName`): the catalog's ends in the first, and the lineage service the lakehouse does not run ran as the
+#: second.
+_CATALOG_ACCOUNT: Final = "-sa-catalog"
+_LINEAGE_ACCOUNT: Final = "-sa-lineage"
+
+
+def _former_lineage_user(settings: Settings) -> str | None:
+    """The OpenFGA user the release's former lineage service ran as, named beside the catalog's own account in
+    `LANCE_OWN_ACCOUNTS`, or `None` where that list names no catalog account: what the tuple migrations take its
+    `decider` from (`tuple_migrations.MigrationInputs`)."""
+    for account in settings.own_accounts:
+        if account.endswith(_CATALOG_ACCOUNT):
+            return fga_ids.user_object(account.removesuffix(_CATALOG_ACCOUNT) + _LINEAGE_ACCOUNT)
+    return None
 
 
 def _failure_kind(exc: Exception) -> _TryFailure:
@@ -359,7 +376,7 @@ async def _attach_authorization_and_vending(app: FastAPI, settings: Settings, *,
         # EVERY REPLICA BOOTS AS THE PUBLISHER, and OpenFGA keeps no store name unique, so replicas starting together
         # against an OpenFGA with no store would each create one, and the grants written to all but the newest would be
         # read by no one after a restart. The database opened above orders the creation across them.
-        model_role=Publisher(store_creation=store_creation(app.state.database)),
+        model_role=Publisher(store_work=store_work(app.state.database), lineage_account=_former_lineage_user(settings)),
     )
     # Credential vending (data plane): turn an authorized (table location, tier) into the scoped
     # storage_options a client uses to reach object storage DIRECTLY. mode_b (default) vends nothing —

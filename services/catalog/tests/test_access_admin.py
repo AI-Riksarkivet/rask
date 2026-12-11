@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from lance_namespace import (
     InvalidInputError,
+    PermissionDeniedError,
     ServiceUnavailableError,
 )
 from unfiled_announcer import unfiled
@@ -192,16 +193,39 @@ def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, o
     assert rec.calls == []
 
 
-def test_write_rejects_a_derived_can_relation(rec: _AuditRecorder) -> None:
-    # can_read_data is DEFINED on table but not directly assignable — OpenFGA would 400 it with the same
-    # error class the idempotent-duplicate handling swallows, so it must never leave this process.
-    body = AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE)
-    with pytest.raises(InvalidInputError, match="can_read_data"):
-        asyncio.run(
-            ep.write_access_tuple(
-                resolver=_RESOLVER, settings=_settings(), client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body
-            )
-        )
+_WRITE_DOOR = partial(ep.write_access_tuple, settings=_settings())
+
+
+@pytest.mark.parametrize(
+    ("door", "body", "refusal"),
+    [
+        # can_read_data is DEFINED on table but not directly assignable — OpenFGA would 400 it with the same
+        # error class the idempotent-duplicate handling swallows, so it must never leave this process.
+        pytest.param(_WRITE_DOOR, AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE), InvalidInputError, id="a-derived-can-relation"),
+        # The record of a tuple migration is the catalog boot's: one written here would skip the migration on this store.
+        pytest.param(
+            _WRITE_DOOR,
+            AccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
+            PermissionDeniedError,
+            id="a-record-of-a-tuple-migration-written",
+        ),
+        pytest.param(
+            ep.delete_access_tuple,
+            NamedAccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
+            PermissionDeniedError,
+            id="a-record-of-a-tuple-migration-deleted",
+        ),
+        # A project's admin revision moved here would refuse the next change of its administration.
+        pytest.param(
+            _WRITE_DOOR, AccessTuple(user="revision:7", relation="admin_revision", object="project:acme"), PermissionDeniedError, id="an-admin-revision"
+        ),
+    ],
+)
+def test_the_raw_tuple_doors_refuse_what_no_caller_may_name(
+    rec: _AuditRecorder, door: Callable[..., Awaitable[AccessTuple]], body: AccessTuple, refusal: type[Exception]
+) -> None:
+    with pytest.raises(refusal, match=body.relation):
+        asyncio.run(door(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body))
 
 
 def test_write_rejects_unknown_type_and_bare_object(rec: _AuditRecorder) -> None:

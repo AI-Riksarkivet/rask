@@ -2417,6 +2417,21 @@ tests:
         object: project:solo
         assertions: { admin_revision: false, can_administer: true, can_grant_admin: true }
 
+  - name: a tuple migration's record on the estate root is bookkeeping and grants nothing
+    # The catalog's boot records each tuple migration the store has run as `estate#tuple_migration`
+    # (`lakehouse.governed.auth.tuple_migrations`). No permission reads it: the migration is no subject of any estate
+    # rung, and the root's owner holds every verb beside it.
+    tuples:
+      - { user: tuple_migration:lineage-account-leaves, relation: tuple_migration, object: estate:rask }
+    check:
+      - user: tuple_migration:lineage-account-leaves
+        object: estate:rask
+        assertions:
+          { tuple_migration: true, admin: false, owner: false, operator: false, can_administer_authz: false, can_declare_grants: false, can_read_event_feed: false }
+      - user: user:root_admin
+        object: estate:rask
+        assertions: { tuple_migration: false, can_administer_authz: true }
+
   - name: a describer sees a table it cannot read, and a modifier runs its lifecycle and hands out nothing
     # [[LH-570]] The ladder is owner > modifier > writer > reader > describer, each rung holding the ones below it.
     # `describer` is the rung for seeing (metadata, listings), `modifier` the rung for the lifecycle; neither grants,

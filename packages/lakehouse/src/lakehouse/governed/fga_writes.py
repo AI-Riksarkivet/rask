@@ -95,6 +95,10 @@ TupleOrigin = Literal[
     # before its transaction ended and the object it held no longer stands as it did. Its own value because nobody
     # revoked a decision: the grant failed, and what it had written goes with it.
     "grant_taken_back",
+    # A tuple a model change left in a shape the new model no longer reads, written or deleted by the tuple migration
+    # that belongs to the change (`lakehouse.governed.auth.tuple_migrations`). Its own value because nobody decided the
+    # grant: the model changed, and the store was brought to it.
+    "tuple_migration",
     "lifecycle_delete",
 ]
 

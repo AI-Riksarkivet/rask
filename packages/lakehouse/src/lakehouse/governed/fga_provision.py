@@ -36,12 +36,13 @@ log = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS: Final = 5.0
 
-#: What orders the creation of the store named its argument across every process that may create it: an async context
-#: manager, entered with the store's name around the listing of the stores of that name and the create, and nothing else.
+#: What runs the store's one-at-a-time work, one process at a time, across every process that may do it: an async context
+#: manager, entered with the store's name around the listing of the stores of that name and the create, and with the
+#: store's id around its tuple migrations (`lakehouse.governed.auth_lifespan`), and nothing else.
 #: OpenFGA's CreateStore holds no name unique (two creates of one name at once mint two stores: measured 2026-12-11 on
 #: the pinned v1.18.3, 2 and 3 provisions at once left 2 and 3 stores), so only an order outside OpenFGA keeps the
-#: estate to one store. ``contextlib.nullcontext`` orders nothing, which is right only for a process that creates alone.
-type StoreCreationOrder = Callable[[str], AbstractAsyncContextManager[object]]
+#: estate to one store. ``contextlib.nullcontext`` orders nothing, which is right only for a process that works alone.
+type StoreWorkOrder = Callable[[str], AbstractAsyncContextManager[object]]
 
 
 # --------------------------------------------------------------------------- #
@@ -393,7 +394,7 @@ async def provision(
     *,
     token_file: str | None,
     threads: ThreadSet,
-    store_creation: StoreCreationOrder,
+    store_work: StoreWorkOrder,
     store_name: str = "lance-catalog",
     store_id: str | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
@@ -402,8 +403,8 @@ async def provision(
 
     REUSES an existing store of the same name instead of minting a fresh one on every
     unpinned boot — otherwise a restart strands every tuple written against the previous
-    store (creators silently lose access). The listing and the create run inside ``store_creation``, so processes that
-    share one order (every replica of the catalog: :data:`StoreCreationOrder`) create one store between them, and each
+    store (creators silently lose access). The listing and the create run inside ``store_work``, so processes that
+    share one order (every replica of the catalog: :data:`StoreWorkOrder`) create one store between them, and each
     of the others finds it. It has no default: a caller that may create the store names the order it creates in, and
     one that runs alone passes ``contextlib.nullcontext`` on purpose. The create is sent once (:func:`_created_once`).
     This image's model is written when the store has never held
@@ -416,7 +417,7 @@ async def provision(
     model = await threads.run(fga_model.load_model)
     store_is_new = False
     if store_id is None:
-        async with store_creation(store_name):
+        async with store_work(store_name):
             store_id, store_is_new = await _created_once(api_url, token_file=token_file, store_name=store_name)
     async with OpenFgaClient(client_configuration(api_url, token_file=token_file, store_id=store_id)) as client:
         # A store minted moments ago holds no model, so it never pays the read, which is also what keeps
@@ -610,7 +611,7 @@ __all__ = [
     "ModelHistoryTooLongError",
     "OpenFgaCredentialRefusedError",
     "OpenFgaModelAbsentError",
-    "StoreCreationOrder",
+    "StoreWorkOrder",
     "canonical_model",
     "client_configuration",
     "credential_refused",

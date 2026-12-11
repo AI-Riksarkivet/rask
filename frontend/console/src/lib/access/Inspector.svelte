@@ -10,7 +10,7 @@
 	import { Plus, ShieldAlert, Trash2 } from '@lucide/svelte';
 	import { Subject } from './identity/index.ts';
 	import { timeBoxLabel } from './time-box.ts';
-	import type { Tuple } from '../access';
+	import { BOOKKEEPING_RELATIONS, type Tuple } from '../access';
 	import { fetchObjectTuples } from '../remote/access.api';
 	import GrantDialog from './InspectorGrantDialog.svelte';
 	import RevokeDialog from './InspectorRevokeDialog.svelte';
@@ -126,14 +126,16 @@
 									<p class="mt-0.5 text-[11px] text-muted-foreground">Time-boxed {grantWindow}</p>
 								{/if}
 							</div>
-							<Button
-								size="sm"
-								variant="ghost"
-								aria-label="Revoke {t.user} {t.relation} {t.object}"
-								onclick={() => (revokeTarget = t)}
-							>
-								<Trash2 size={12} />
-							</Button>
+							{#if !BOOKKEEPING_RELATIONS.has(t.relation)}
+								<Button
+									size="sm"
+									variant="ghost"
+									aria-label="Revoke {t.user} {t.relation} {t.object}"
+									onclick={() => (revokeTarget = t)}
+								>
+									<Trash2 size={12} />
+								</Button>
+							{/if}
 						</li>
 					{/each}
 				</ul>

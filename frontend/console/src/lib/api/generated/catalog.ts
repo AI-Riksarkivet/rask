@@ -262,7 +262,8 @@ export interface paths {
          *     derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
          *     per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
          *     named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
-         *     declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).
+         *     declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the
+         *     catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).
          */
         post: operations["write_access_tuple_management_v1_access_tuples_post"];
         /**
@@ -272,7 +273,8 @@ export interface paths {
          *     A table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a
          *     revoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the
          *     tuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object
-         *     decides what is revoked.
+         *     decides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused
+         *     (403, :func:`_refuse_bookkeeping`).
          */
         delete: operations["delete_access_tuple_management_v1_access_tuples_delete"];
         options?: never;

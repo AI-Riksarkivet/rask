@@ -137,7 +137,12 @@ means "sees" reads `describer_effective` and one that means "lifecycle" reads `m
 through `child` only: never define it over a twin, which sends every descendant back up to the project on each refusal
 (measured 2026-11-13 on a local OpenFGA, 234 descendants: 167 ms refused before the split, 17 ms after). A project
 `member` holds no data rung. A change to `model.fga` adds an entry to `auth/CHANGELOG.md` saying whether a store's
-tuples are rewritten or added to. **Each estate-admin door asks a verb of its own on the estate root** ([[LH-076]]):
+tuples are rewritten or added to; a change that rewrites, removes or adds tuples also adds a `TupleMigration` to
+`auth/tuple_migrations.py` (idempotent, safe stopped half-way and beside the release before, and taking a grant only
+from a principal the publisher names in `MigrationInputs`, never one inferred from another tuple), which the catalog's
+boot runs once per store and records there, and the old relations to that module's test ([[LH-635]]). A role git owns
+outright, as `operator` on the root, is not a migration's: the declaration converge takes it from every holder git
+does not name. **Each estate-admin door asks a verb of its own on the estate root** ([[LH-076]]):
 a new estate-wide door adds a computed `can_<purpose>: owner` and its `model.fga.yaml` rows, never a second use of an
 existing verb.
 

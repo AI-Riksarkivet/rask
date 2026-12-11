@@ -56,6 +56,10 @@ type role
 # A revision of a project's admin set ([[LH-434]]). It confers nothing: it is the subject of `project#admin_revision`.
 type revision
 
+# A tuple migration a store has run (`lakehouse.governed.auth.tuple_migrations`). It confers nothing: it is the subject of
+# `estate#tuple_migration`.
+type tuple_migration
+
 # A project = a tenant. Holds its warehouses and its roles.
 type project
   relations
@@ -146,6 +150,12 @@ type estate
         # no lifecycle answering for it. `test_a_dropped_object_is_named_by_no_tuple.py` refuses an
         # object-as-user shape over a type it neither builds and drops nor names as never dropped. Add
         # the edge when a rule needs to traverse it, with the cleanup decided in the same change.
+        #
+        # BOOKKEEPING, NOT A RUNG: no permission reads it. Each tuple names a tuple migration this store has run to its
+        # end (`lakehouse.governed.auth.tuple_migrations`), written by the catalog's boot after the migration's last
+        # change, so the record travels with the store: a store restored from a backup or put in place of another is
+        # judged by what it holds, and runs what it lacks.
+        define tuple_migration: [tuple_migration]
         define admin: [user, role#assignee]
         # THE DECLARING IDENTITY (ADR 0235): the one account that reconciles the projects, warehouses, roles and grants
         # git declares, through the catalog's own doors. A machine identity is a RELATION on the top type, never a

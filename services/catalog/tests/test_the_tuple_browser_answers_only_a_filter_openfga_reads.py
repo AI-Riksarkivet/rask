@@ -25,6 +25,7 @@ import pyarrow as pa
 import pytest
 
 from lakehouse.governed import fga_ids
+from lakehouse.governed.auth import tuple_migrations
 
 
 TUPLES = "/management/v1/access/tuples"
@@ -37,6 +38,8 @@ ALICE_CURATES_PII = (fga_ids.user_object("dex~alice"), "curator", "classificatio
 BOB_APPLIES_PII = (fga_ids.user_object("dex~bob"), "apply", "classification:pii")
 ALICE_APPLIES_RESTRICTED = (fga_ids.user_object("dex~alice"), "apply", "classification:restricted")
 STEWARDS_APPLY_RESTRICTED = ("role:stewards#assignee", "apply", "classification:restricted")
+#: The record of each tuple migration the catalog's boot ran on the store it found new.
+MIGRATIONS_RUN = {(f"tuple_migration:{m.id}", "tuple_migration", "estate:rask") for m in tuple_migrations.MIGRATIONS}
 
 TYPE_ALONE = (
     "a type-only filter is not supported: OpenFGA's Read API needs an object id or a user beside an object type — "
@@ -68,7 +71,7 @@ def labelled(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's G
         pytest.param({"user": "role:stewards#assignee", "object_type": "classification"}, {STEWARDS_APPLY_RESTRICTED}, id="a-userset-on-one-type"),
         pytest.param(
             {},
-            {ROOT_OWNS_THE_ESTATE, ALICE_CURATES_PII, BOB_APPLIES_PII, ALICE_APPLIES_RESTRICTED, STEWARDS_APPLY_RESTRICTED},
+            {ROOT_OWNS_THE_ESTATE, ALICE_CURATES_PII, BOB_APPLIES_PII, ALICE_APPLIES_RESTRICTED, STEWARDS_APPLY_RESTRICTED, *MIGRATIONS_RUN},
             id="the-whole-store",
         ),
     ],
@@ -153,6 +156,7 @@ def test_the_browser_names_each_table_and_namespace_as_it_is_named_now_filters_b
         (alice, "owner", registered, "lance_catalog$db$reg"),
         (namespace, "parent", registered, "lance_catalog$db$reg"),
         (registered, "child", namespace, "lance_catalog$db"),
+        *((user, relation, obj, None) for user, relation, obj in MIGRATIONS_RUN),
     }
     by_name = named.client.get(TUPLES, params={"object": "table:lance_catalog$db$u"}, headers=named.bearer("root")).json()
     assert by_name == named.client.get(TUPLES, params={"object": table}, headers=named.bearer("root")).json()

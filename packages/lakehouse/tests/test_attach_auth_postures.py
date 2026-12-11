@@ -148,7 +148,7 @@ async def test_a_reader_with_no_store_leaves_the_door_shut(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("model_role", "lookup"), [(READER, "resolve"), (Publisher(store_creation=nullcontext), "provision")], ids=["resolve", "provision"])
+@pytest.mark.parametrize(("model_role", "lookup"), [(READER, "resolve"), (Publisher(store_work=nullcontext), "provision")], ids=["resolve", "provision"])
 async def test_a_pinned_store_reaches_the_lookup(fga_calls: _Recorder, model_role: ModelRole, lookup: str, own_threads: ThreadSet) -> None:
     """The model hook writes into a pinned store; a service that looked its store up by
     name instead would check against a different one ([[LH-201]])."""
@@ -242,7 +242,7 @@ async def test_provisioning_emits_the_structured_audit_event(caplog: pytest.LogC
     import logging
 
     with caplog.at_level(logging.INFO):
-        await build_fga_client(_settings(), threads=own_threads, service="catalog", model_role=Publisher(store_creation=nullcontext))
+        await build_fga_client(_settings(), threads=own_threads, service="catalog", model_role=Publisher(store_work=nullcontext))
     rec = next((r for r in caplog.records if r.getMessage() == "openfga_provisioned"), None)
     assert rec is not None, "openfga_provisioned is no longer emitted — obs.py raises it to OTLP as a severity-9 audit event"
     assert getattr(rec, "store_id", None) and getattr(rec, "model_id", None), "the event lost its store_id/model_id extra — a printf string would"

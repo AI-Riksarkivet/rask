@@ -35,6 +35,9 @@ type Source = Literal["converge", "identity"]
 CONVERGE: Final = "converge"
 IDENTITY: Final = "identity"
 
+#: The declaring identity's role on the estate root (ADR 0235): the estate's declaration in git is its only writer.
+DECLARING_ROLE: Final = "operator"
+
 
 class _Declared(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -89,7 +92,7 @@ class Declaration(_Declared):
     @property
     def names_declaring_identity(self) -> bool:
         """Whether an account holds ``operator`` on the estate root: the identity that declares the estate's tenants."""
-        return any(role.relation == "operator" for role in self.roles)
+        return any(role.relation == DECLARING_ROLE for role in self.roles)
 
     def tuples(self, *, root: str, estate_warehouse: str) -> set[GrantTuple]:
         """Every tuple the declaration asks for: each administrator's two and each role on the root.

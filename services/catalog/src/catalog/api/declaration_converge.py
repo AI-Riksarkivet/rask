@@ -3,7 +3,8 @@
 The chart renders the estate declaration into a file the catalog mounts (``catalog.services.declaration``): the estate's
 administrators and the roles the release's services hold on its root. Each tick writes the tuples it asks for and
 revokes those git stopped declaring, and, while it names no declaring identity, hands back to their doors whatever an
-identity that held the role marked as git's. Every grant goes through the writes a door makes, so it is audited and
+identity that held the role marked as git's. The declaring identity's own role, ``operator`` on the root, is git's
+alone, so each tick takes it from every holder git does not name. Every grant goes through the writes a door makes, so it is audited and
 announced as a door's is, authored by the declaration. The catalog is the reconciler because it is already the
 authorization store's only client: converging adds no workload and no identity, and the identity that declares the
 estate's tenants (the rask operator) cannot grant itself the role it does so under.
@@ -132,6 +133,9 @@ class _Converger:
             await self._attempt(f"revoke:{grant.object}#{grant.relation}", partial(self._revoke, self._client, grant))
         for obj in self._estate_objects:
             await self._attempt(f"own:{obj}", partial(self._revoke_undeclared_own_roles, self._client, obj, wanted))
+        root = self._settings.fga_root_object
+        if root not in ungranted:
+            await self._attempt(f"declaring:{root}", partial(self._revoke_undeclared_declaring_role, self._client, wanted))
 
     @property
     def _estate_objects(self) -> tuple[str, str]:
@@ -168,6 +172,21 @@ class _Converger:
             for gone in revoked:
                 await self._forget(GrantTuple(user=gone.user, relation=gone.relation, object=gone.object))
             self.tick.grants_revoked += len(revoked)
+
+    async def _revoke_undeclared_declaring_role(self, client: OpenFgaClient, wanted: set[GrantTuple]) -> None:
+        """Take ``operator`` on the estate root from every holder the declaration does not name, whatever its shape.
+
+        The declaration is the role's only writer: the raw tuple door refuses a write of it on the root
+        (``access_admin._refuse_the_role_git_names``) and no other door writes it, so a holder git does not name was
+        made by none of the doors, and none of them would take it back. Every such holder goes, a user or a userset
+        alike, as a revoke git made is announced. Nothing is taken while this tick could not grant the root, so moving
+        the role never leaves the estate with no declaring identity between ticks.
+        """
+        root = self._settings.fga_root_object
+        kept = {grant.user for grant in wanted if (grant.relation, grant.object) == (declaration.DECLARING_ROLE, root)}
+        held = await fga_reads.read_all_tuples(client, obj=root, relation=declaration.DECLARING_ROLE)
+        for stray in sorted({found.user for found in held} - kept):
+            await self._revoke(client, GrantTuple(user=stray, relation=declaration.DECLARING_ROLE, object=root))
 
     async def _grant(self, client: OpenFgaClient, grant: GrantTuple) -> None:
         # Read again right before the record: a tuple somebody made at a door since the tick's first read is theirs,

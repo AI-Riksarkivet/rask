@@ -38,7 +38,7 @@ def _environment(monkeypatch: pytest.MonkeyPatch, url: str, token: Path) -> _Ser
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_role", [pytest.param(READER, id="resolve"), pytest.param(Publisher(store_creation=nullcontext), id="provision")])
+@pytest.mark.parametrize("model_role", [pytest.param(READER, id="resolve"), pytest.param(Publisher(store_work=nullcontext), id="provision")])
 async def test_the_service_client_presents_the_token_the_file_holds_at_each_request(
     model_role: ModelRole, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet
 ) -> None:

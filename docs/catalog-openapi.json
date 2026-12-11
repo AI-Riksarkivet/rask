@@ -14436,7 +14436,7 @@
     },
     "/management/v1/access/tuples": {
       "delete": {
-        "description": "Delete ONE raw tuple (idempotent \u2014 an already-absent tuple is success), echoing the tuple removed.\n\nA table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a\nrevoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the\ntuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object\ndecides what is revoked.",
+        "description": "Delete ONE raw tuple (idempotent \u2014 an already-absent tuple is success), echoing the tuple removed.\n\nA table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a\nrevoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the\ntuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object\ndecides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused\n(403, :func:`_refuse_bookkeeping`).",
         "operationId": "delete_access_tuple_management_v1_access_tuples_delete",
         "parameters": [
           {
@@ -14702,7 +14702,7 @@
         ]
       },
       "post": {
-        "description": "Write ONE raw tuple (idempotent \u2014 a duplicate write is success), echoing the tuple as stored.\n\nOnly a directly-assignable relation the compiled model defines on the object's type is accepted (a\nderived ``can_*`` action or an unknown type/relation is a 400) \u2014 the raw-tuple analog of the\nper-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace\nnamed by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The\ndeclaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`).",
+        "description": "Write ONE raw tuple (idempotent \u2014 a duplicate write is success), echoing the tuple as stored.\n\nOnly a directly-assignable relation the compiled model defines on the object's type is accepted (a\nderived ``can_*`` action or an unknown type/relation is a 400) \u2014 the raw-tuple analog of the\nper-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace\nnamed by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The\ndeclaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the\ncatalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).",
         "operationId": "write_access_tuple_management_v1_access_tuples_post",
         "parameters": [
           {

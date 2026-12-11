@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from lakehouse.governed.audit import AUDIT_LOGGER
+from lakehouse.governed.auth import tuple_migrations
 from lakehouse.naming import UUID_PROPERTY
 
 
@@ -81,6 +82,8 @@ def test_every_tuple_a_create_writes_names_the_objects_uuid(estate: Any) -> None
         (alice, "owner", f"table:{declared}"),
         (f"namespace:{inner}", "parent", f"table:{declared}"),
         (f"table:{declared}", "child", f"namespace:{inner}"),
+        # The catalog's boot records each tuple migration it ran on the store it found new.
+        *((f"tuple_migration:{m.id}", "tuple_migration", "estate:rask") for m in tuple_migrations.MIGRATIONS),
     }
 
 

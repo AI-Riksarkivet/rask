@@ -262,7 +262,7 @@ async def test_a_pinned_store_is_used_without_a_name_lookup(monkeypatch: pytest.
         "store-PINNED",
         "model-OLDER",
     )
-    assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext, store_id="store-PINNED") == (
+    assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext, store_id="store-PINNED") == (
         "store-PINNED",
         "model-OLDER",
     )
@@ -280,7 +280,7 @@ async def test_a_body_the_store_holds_below_its_newest_is_not_written_again(
     _install(monkeypatch, fake, OLDER)
 
     with caplog.at_level(logging.INFO, logger=fga_provision.log.name):
-        assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext) == (
+        assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext) == (
             "store-ESTATE",
             "model-OLDER",
         )
@@ -298,7 +298,7 @@ async def test_a_body_that_removes_what_the_newest_defines_is_still_written_and_
     fake = _OpenFga([[_ESTATE]], [[_stored("model-WIDE", wide), _stored("model-OLDER", OLDER)]])
     _install(monkeypatch, fake, NEWER)
 
-    assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext) == (
+    assert await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext) == (
         "store-ESTATE",
         "model-WRITTEN",
     )
@@ -312,7 +312,7 @@ async def test_a_store_whose_history_cannot_be_read_is_not_written(monkeypatch: 
     _install(monkeypatch, fake, OLDER)
 
     with pytest.raises(ServiceUnavailableError):
-        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext, retry=fga_resilience.ONE_ATTEMPT)
+        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext, retry=fga_resilience.ONE_ATTEMPT)
     assert fake.written == []
 
 
@@ -324,7 +324,7 @@ async def test_a_history_past_the_page_bound_is_refused_not_read_as_absent(monke
     _install(monkeypatch, fake, OLDER)
 
     with pytest.raises(ModelHistoryTooLongError):
-        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext, retry=fga_resilience.ONE_ATTEMPT)
+        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext, retry=fga_resilience.ONE_ATTEMPT)
     assert fake.written == []
 
 

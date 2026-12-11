@@ -246,30 +246,62 @@ test('query, seed and facets live in the URL, so the view is a link', async ({ p
 	await expect(page.getByRole('heading', { name: 'Derivation' })).toBeVisible();
 });
 
-test('revoke states the blast radius BEFORE the write', async ({ page }) => {
-	await open(page);
-	await ask(page, 'Why…', {
-		Subject: 'user:alice',
-		Relation: 'can_read_data',
-		Object: 'table:db1$t',
-	});
-	await expect(page.getByText('ALLOWED')).toBeVisible();
+for (const refused of [false, true]) {
+	test(
+		refused
+			? 'a refused revoke says the catalog’s reason, and a bookkeeping tuple offers no revoke'
+			: 'revoke states the blast radius BEFORE the write',
+		async ({ page }) => {
+			// The catalog's own bookkeeping, which its doors refuse to delete: listed, never offered for revoke.
+			await page.request.post(`${MOCK_CATALOG}/__mock/access/tuple`, {
+				data: {
+					bearer: token,
+					tuple: { user: 'tuple_migration:m1', relation: 'tuple_migration', object: 'table:db1$t' },
+				},
+			});
+			if (refused) {
+				await page.request.post(`${MOCK_CATALOG}/__mock/access/config`, {
+					data: { bearer: token, failWrites: true },
+				});
+			}
+			await open(page);
+			await ask(page, 'Why…', {
+				Subject: 'user:alice',
+				Relation: 'can_read_data',
+				Object: 'table:db1$t',
+			});
+			await expect(page.getByText('ALLOWED')).toBeVisible();
 
-	await page.getByRole('button', { name: /^Revoke user:alice owner/ }).click();
+			// Listed in the inspector beside alice's grant, which offers its revoke, and offering none itself.
+			const bookkeeping = page
+				.locator('aside li')
+				.filter({ has: page.getByText('tuple_migration', { exact: true }) });
+			await expect(bookkeeping).toHaveCount(1);
+			await expect(bookkeeping.getByRole('button', { name: /^Revoke / })).toHaveCount(0);
 
-	// "Are you sure?" is not an answer to "how many". The dialog measures with ListUsers first.
-	await expect(page.getByText(/principals? currently hold/)).toBeVisible();
-	const measured = await accessState(page);
-	expect(measured.listUsersBodies.at(-1)).toMatchObject({
-		object: TABLE,
-		relation: 'owner',
-	});
-	// Measured, not yet written.
-	expect(measured.deleted).toHaveLength(0);
+			await page.getByRole('button', { name: /^Revoke user:alice owner/ }).click();
 
-	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
-	await expect.poll(async () => (await accessState(page)).deleted.length).toBeGreaterThan(0);
-});
+			// "Are you sure?" is not an answer to "how many". The dialog measures with ListUsers first.
+			await expect(page.getByText(/principals? currently hold/)).toBeVisible();
+			const measured = await accessState(page);
+			expect(measured.listUsersBodies.at(-1)).toMatchObject({
+				object: TABLE,
+				relation: 'owner',
+			});
+			// Measured, not yet written.
+			expect(measured.deleted).toHaveLength(0);
+
+			await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+			if (refused) {
+				// The mock answers the refused write with the detail `forbidden`, which the dialog says as given.
+				await expect(page.getByText('forbidden', { exact: true })).toBeVisible();
+				expect((await accessState(page)).deleted).toHaveLength(0);
+			} else {
+				await expect.poll(async () => (await accessState(page)).deleted.length).toBeGreaterThan(0);
+			}
+		},
+	);
+}
 
 test('the model stays read-only beside the graph', async ({ page }) => {
 	await open(page);

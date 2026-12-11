@@ -772,7 +772,7 @@ class OpenFgaStore:
         threads = ThreadSet("own")
         try:
             provisioned = fga_provision.provision(  # noqa: TID251
-                url, token_file=None, threads=threads, store_creation=nullcontext, store_name=f"test-{uuid.uuid4().hex}"
+                url, token_file=None, threads=threads, store_work=nullcontext, store_name=f"test-{uuid.uuid4().hex}"
             )
             self.store_id, self.model_id = asyncio.run(provisioned)
         finally:

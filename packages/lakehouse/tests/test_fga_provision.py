@@ -137,7 +137,7 @@ async def test_a_wildcard_only_write_names_the_relation_it_changed(
     _install(monkeypatch, desired=_with_wildcard_assignee(MODEL), stored=MODEL)
 
     with caplog.at_level(logging.INFO, logger=fga_provision.__name__):
-        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext)
+        await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext)
 
     [written] = [record for record in caplog.records if record.getMessage() == "openfga_model_written"]
     assert written.__dict__["changed"] == ["role#assignee"], "the write was logged without the relation whose restriction it changed"
@@ -170,7 +170,7 @@ async def test_an_unchanged_model_is_not_rewritten(monkeypatch: pytest.MonkeyPat
     """THE GATE. 1,316 versions on the live store came from this write firing on every boot."""
     _install(monkeypatch, desired=MODEL, stored=MODEL)
 
-    store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext)
+    store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext)
 
     assert _ModelStoreClient.requests == [], "an unchanged model must not mint a new version on every pod start"
     assert (store_id, model_id) == ("store-1", "model-EXISTING"), "the estate keeps answering with the model it already has"
@@ -182,7 +182,7 @@ async def test_a_brand_new_store_is_modelled_without_a_read(monkeypatch: pytest.
     same reason the narrowing guard skips it."""
     _install(monkeypatch, desired=MODEL, stored=None, empty_store=True)
 
-    store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_creation=nullcontext)
+    store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext)
 
     assert _ModelStoreClient.reads == 0, "a first boot must not depend on a model that cannot exist yet"
     assert len(_ModelStoreClient.requests) == 1
@@ -337,9 +337,9 @@ async def test_the_estates_store_is_found_behind_more_stores_than_one_listing_pa
         for index in range(60):
             await client.create_store(CreateStoreRequest(name=f"other-{uuid.uuid4().hex}-{index}"))
     name = f"estate-{uuid.uuid4().hex}"
-    first, _ = await fga_provision.provision(openfga.url, threads=own_threads, token_file=None, store_creation=nullcontext, store_name=name)
+    first, _ = await fga_provision.provision(openfga.url, threads=own_threads, token_file=None, store_work=nullcontext, store_name=name)
 
-    again, _ = await fga_provision.provision(openfga.url, threads=own_threads, token_file=None, store_creation=nullcontext, store_name=name)
+    again, _ = await fga_provision.provision(openfga.url, threads=own_threads, token_file=None, store_work=nullcontext, store_name=name)
     resolved, _ = await fga_provision.resolve(openfga.url, threads=own_threads, token_file=None, store_name=name, deadline_seconds=5, poll_seconds=0.1)
 
     assert (again, resolved) == (first, first)

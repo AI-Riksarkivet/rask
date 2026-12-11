@@ -18,6 +18,8 @@ from lakehouse.naming import CATALOG_DELIMITER
 
 #: The model's typed wildcard: `managed_access` is typed `[user:*, role:*]`, and a grant API may name it as written.
 USER_WILDCARD: Final = "user:*"
+#: The type a tuple migration's record names (``lakehouse.governed.auth.tuple_migrations``).
+_TUPLE_MIGRATION: Final = "tuple_migration"
 
 
 def user_object(subject: str) -> str:
@@ -145,6 +147,23 @@ def warehouse_object(warehouse_id: str) -> str:
     return f"warehouse:{warehouse_id}"
 
 
+def tuple_migration_object(migration_id: str) -> str:
+    """The FGA object a tuple migration's record names: ``tuple_migration:<id>`` (:func:`tuple_migration_id` reads it)."""
+    return f"{_TUPLE_MIGRATION}:{migration_id}"
+
+
+def tuple_migration_id(obj: str) -> str:
+    """The id of the tuple migration a record's ``tuple_migration:<id>`` names: the inverse of :func:`tuple_migration_object`.
+
+    Raises:
+        ValueError: ``obj`` is not a tuple migration's object.
+    """
+    kind, typed, migration_id = obj.partition(":")
+    if kind != _TUPLE_MIGRATION or not typed or not migration_id:
+        raise ValueError(f"{obj!r} is not a tuple migration's object")
+    return migration_id
+
+
 def addressed_object(fga_type: str, id_segments: list[str] | str) -> str:
     """``<type>:<canonical-id>`` for an object addressed by its id.
 
@@ -179,6 +198,8 @@ __all__ = [
     "project_object",
     "subject_of",
     "table_object",
+    "tuple_migration_id",
+    "tuple_migration_object",
     "user_object",
     "warehouse_object",
 ]

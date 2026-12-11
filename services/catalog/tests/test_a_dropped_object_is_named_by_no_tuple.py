@@ -35,6 +35,7 @@ LOOSE = "loose"
 NOT_DROPPED: dict[str, str] = {
     "estate": "the one estate object, declared by the release; no door makes or drops it",
     "revision": "a project's admin revision is bookkeeping with no relations; a project's delete takes its tuple with the project's",
+    "tuple_migration": "a record of a tuple migration the store has run, on the estate root alone; no door makes or drops one",
     "classification": "a label is a name a tuple carries, curated at the estate's tuple door; no door makes or drops one",
     "materialized_view": "the dir backend answers every create 406 Unsupported, so no door makes one",
 }

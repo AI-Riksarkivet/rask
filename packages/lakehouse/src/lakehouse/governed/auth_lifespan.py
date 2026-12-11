@@ -12,15 +12,17 @@ were not stylistic variants; they encoded three decisions, and a single-posture 
 them survived the first extraction:
 
   * **`model_role`** (`ModelRole`) — whether this service may CREATE the store and PUBLISH the authorization model.
-    **`READER` by default, and the default is the control.** A `Publisher` carries the order its processes create the
-    store in (`store_creation`, `fga_provision.StoreCreationOrder`) and cannot be built without one: OpenFGA keeps no
-    store name unique, so publishers booting at once with no order between them mint a store each (measured
-    2026-12-11 on the pinned v1.18.3, 2 and 3 provisions at once left 2 and 3 stores) and every grant written to all but
-    the newest is read by no one. The catalog passes the advisory lock on its own database
-    (`catalog.services.row_locks.store_creation`); `contextlib.nullcontext` is the order of a publisher that runs alone,
-    named on purpose. A `READER` creates nothing and carries no order. `fga_provision.provision` writes a model the store
-    does not hold and OpenFGA mints a new immutable id per write, so every publisher grows the history
-    and an older image that publishes adds its older body; one publisher keeps that to the catalog.
+    **`READER` by default, and the default is the control.** A `Publisher` carries the order its processes do the
+    store's one-at-a-time work in (`store_work`, `fga_provision.StoreWorkOrder`) and cannot be built without one:
+    OpenFGA keeps no store name unique, so publishers booting at once with no order between them mint a store each
+    (measured 2026-12-11 on the pinned v1.18.3, 2 and 3 provisions at once left 2 and 3 stores) and every grant written
+    to all but the newest is read by no one. The catalog passes the advisory lock on its own database
+    (`catalog.services.row_locks.store_work`); `contextlib.nullcontext` is the order of a publisher that runs alone,
+    named on purpose. The same order, keyed by the store's id, holds the store's tuple migrations to one publisher at a
+    time (`lakehouse.governed.auth.tuple_migrations`). A `READER` creates nothing, migrates nothing and carries no
+    order. `fga_provision.provision` writes a model the store does not hold and OpenFGA mints a new immutable id per
+    write, so every publisher grows the history and an older image that publishes adds its older body; one publisher
+    keeps that to the catalog.
     Every service checks against the model its own image carries (`fga_provision.resolve`, [[LH-201]]).
     Measured live 2026-09-09: 1,256 models in the store, the oldest carrying no `pass_grants`,
     `managed_access` or `maintainer`, and three services running images whose vendored `model.fga` had
@@ -57,7 +59,9 @@ from typing import TYPE_CHECKING, Final
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.governed import fga_provision
+from lakehouse.governed.auth import tuple_migrations
 from lakehouse.process.health import Dependency
+from lakehouse.process.lifecycle import closed_quietly
 
 
 if TYPE_CHECKING:
@@ -80,12 +84,19 @@ class Reader(BaseModel):
 
 
 class Publisher(BaseModel):
-    """Create the store when none exists and write the model this image carries: the catalog, and nothing else."""
+    """Publish this image's model to the store, the catalog alone.
+
+    It creates the store when none exists, writes the model this image carries, and brings the store's tuples to it.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    #: The order every process of this publisher creates the store in, so they create one between them.
-    store_creation: fga_provision.StoreCreationOrder
+    #: The order every process of this publisher does the store's one-at-a-time work in: they create one store between
+    #: them, and one of them runs each tuple migration.
+    store_work: fga_provision.StoreWorkOrder
+    #: The OpenFGA user the release's former lineage service ran as (`tuple_migrations.MigrationInputs`), or `None`
+    #: where the publisher cannot name it.
+    lineage_account: str | None = None
 
 
 #: What a service does with the authorization model: publish the one its image carries, or resolve it.
@@ -101,6 +112,42 @@ class BootFailure(StrEnum):
     CRASH = "crash"
     #: The failure is logged, the attribute is left unset, and the governed doors answer 503.
     SERVE_UNAVAILABLE = "serve_unavailable"
+
+
+def _pinned_client(settings: FgaSettings, store_id: str, model_id: str) -> OpenFgaClient:
+    """The client every check of this service goes through, pinned to ``store_id`` and the model ``model_id``."""
+    return fga_provision.make_client(settings.fga_api_url, store_id, model_id, token_file=settings.fga_token_file, timeout_seconds=settings.fga_timeout_seconds)
+
+
+async def _published(settings: FgaSettings, *, service: str, threads: ThreadSet, publisher: Publisher) -> OpenFgaClient:
+    """The store found or created, this image's model in it, and the store's tuples brought to that model, as a client.
+
+    The tuple migrations run on the client the service then checks with, pinned to the model just published, under the
+    publisher's order keyed by the store's id, so the processes that publish to one store run each migration once
+    between them (`tuple_migrations.migrate`). They run before the client is returned, so the pod serves only once its
+    store's tuples have the shape its model reads, and a migration that fails ends the build with the client closed.
+    """
+    store_id, model_id = await fga_provision.provision(  # noqa: TID251 — the estate's one publisher of the model
+        settings.fga_api_url,
+        token_file=settings.fga_token_file,
+        threads=threads,
+        store_id=settings.fga_store_id,
+        store_work=publisher.store_work,
+    )
+    # Structured, not a printf: `openfga_provisioned` is a documented INFO audit-tier event
+    # (`lakehouse.process.log_handler`), and its fields are what the audit reads.
+    log.info("openfga_provisioned", extra={"service": service, "store_id": store_id, "model_id": model_id})
+    client = _pinned_client(settings, store_id, model_id)
+    inputs = tuple_migrations.MigrationInputs(root=settings.fga_root_object, lineage_account=publisher.lineage_account)
+    try:
+        # The order's lock is held on a transaction left idle across the OpenFGA calls; a replica that waits it out
+        # ends its boot and restarts, and the migrations are right without it (`row_locks.alone`).
+        async with publisher.store_work(store_id):
+            await tuple_migrations.migrate(client, inputs, service=service, store_id=store_id)
+    except BaseException:
+        await closed_quietly(client.close)
+        raise
+    return client
 
 
 async def build_fga_client(
@@ -123,7 +170,8 @@ async def build_fga_client(
     "authorization off".
 
     A `Publisher` creates the store when none of its name exists, inside the order it carries, so the processes that share
-    it create one store between them (`fga_provision.StoreCreationOrder`). Disposal belongs to the caller's lifespan:
+    it create one store between them (`fga_provision.StoreWorkOrder`), and runs the store's tuple migrations before it
+    returns the client (`lakehouse.governed.auth.tuple_migrations`). Disposal belongs to the caller's lifespan:
     `lakehouse.governed.fga_provision.dispose`.
     ``threads`` are the process's own, which the image's model is read on.
     """
@@ -134,24 +182,13 @@ async def build_fga_client(
         # by its body ([[LH-201]]), so a `model.fga` edit takes effect with the image that ships it. A store id may be
         # named (a per-cluster id, never a committed default); the model's id is read from that store.
         if isinstance(model_role, Publisher):
-            store_id, model_id = await fga_provision.provision(  # noqa: TID251 — the estate's one publisher of the model
-                settings.fga_api_url,
-                token_file=settings.fga_token_file,
-                threads=threads,
-                store_id=settings.fga_store_id,
-                store_creation=model_role.store_creation,
-            )
-            # Structured, not a printf: `openfga_provisioned` is a documented INFO audit-tier event
-            # (`lakehouse.process.log_handler`), and its fields are what the audit reads.
-            log.info("openfga_provisioned", extra={"service": service, "store_id": store_id, "model_id": model_id})
+            client = await _published(settings, service=service, threads=threads, publisher=model_role)
         else:
             store_id, model_id = await fga_provision.resolve(
                 settings.fga_api_url, token_file=settings.fga_token_file, threads=threads, store_id=settings.fga_store_id
             )
             log.info("openfga_resolved_by_name", extra={"service": service, "store_id": store_id, "model_id": model_id})
-        client = fga_provision.make_client(
-            settings.fga_api_url, store_id, model_id, token_file=settings.fga_token_file, timeout_seconds=settings.fga_timeout_seconds
-        )
+            client = _pinned_client(settings, store_id, model_id)
         log.info("openfga_client_ready", extra={"service": service, "api_url": settings.fga_api_url})
     except fga_provision.OpenFgaModelAbsentError as exc:
         # Fails CLOSED, and never by provisioning: the service that noticed must not be the one that decides

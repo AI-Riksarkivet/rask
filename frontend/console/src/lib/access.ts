@@ -50,6 +50,13 @@ export const TupleSchema = mirrors<Wire['NamedAccessTuple']>()(
 );
 export type Tuple = v.InferOutput<typeof TupleSchema>;
 
+/** The catalog's own bookkeeping relations: no permission reads them, and the raw tuple doors refuse to write or delete
+ *  one (403 code 15), so the console offers no revoke of a tuple that holds one. */
+export const BOOKKEEPING_RELATIONS: ReadonlySet<string> = new Set([
+	'admin_revision',
+	'tuple_migration',
+]);
+
 /** An object as a person reads it: a table or namespace the catalog named as `<type>:<name>`, anything else as written.
  *  The uuid stays the object's id everywhere it is used. */
 export const namedObject = (object: string, name: string | null | undefined): string =>

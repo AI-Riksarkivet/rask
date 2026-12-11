@@ -163,33 +163,28 @@ that shape granted at a door in between is taken back by the identity's revoke.
 
 The role itself is git's alone: the raw tuple door refuses a write of `operator` on the estate root (403 code 15), so
 no estate admin can make a declaring identity git does not name, and the offboarding door refuses an account the
-mounted declaration names (400 code 13), whose role the converge would write back.
+mounted declaration names (400 code 13), whose role the converge would write back. Every tick takes `operator` on the
+root from each holder the declaration does not name, a user or a role's assignees alike, and announces each revoke as
+any of its revokes; no holder is reviewed or removed by hand.
 
-**Upgrading to a release that runs no lineage service.** The release's former ServiceAccount `<release>-sa-lineage`
-held `decider` and `governance_prober` on the estate root (`estate:rask`) from the declaration.
-The converge revokes them only where `rask.declared_grants` holds a row for them, and the account is no longer among the
-release's own, so a tuple the ledger does not name stays and lets whoever creates a ServiceAccount of that name in the
-release's namespace ask the decision door about every object. Before the upgrade, as an estate administrator
-(`can_administer_authz` on the root), list what the account holds:
+**Tuples a model change leaves behind are the catalog's to remove.** A model change that rewrites or removes tuples
+ships a tuple migration (`lakehouse/governed/auth/tuple_migrations.py`; the model's `CHANGELOG.md` names each under
+`Tuples:`). The catalog's boot runs every migration the store does not record, after it publishes its image's model and
+before it serves, one replica at a time, and records each on the estate root once it has run; there is no step to take
+at a door. Migration `2026-12-03-lineage-account-leaves` deletes `governance_prober` on the root from every holder and
+`decider` from the release's former ServiceAccount `<release>-sa-lineage`, which the catalog names from its own account
+in `LANCE_OWN_ACCOUNTS`. To read it back, the catalog logs `openfga_tuple_migration_ran` (`service`, `store_id`,
+`migration`, `model_change`, `changed`) for each migration it ran and `openfga_tuple_migrations_current` (`service`,
+`store_id`, `ran`, `already_recorded`) at every boot, and the root's records are read at the tuple door, which refuses
+to write or delete one:
 
 ```sh
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$EDGE/api/catalog/management/v1/access/tuples?object_type=estate&user=kubernetes~system:serviceaccount:<namespace>:<release>-sa-lineage"
+  "$EDGE/api/catalog/management/v1/access/tuples?object=estate:rask"
 ```
 
-and revoke each tuple the answer names (`decider`, then `governance_prober` with the same call), with the `user`
-exactly as the answer gives it:
-
-```sh
-curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  "$EDGE/api/catalog/management/v1/access/tuples" \
-  -d '{"user": "<user as listed>", "relation": "decider", "object": "estate:rask"}'
-```
-
-The door answers the tuple it removed, and the audit trail records `access_tuple_delete`. Revoke before the upgrade:
-the door refuses a relation the authorization model does not define (400, code 13), and the upgraded model defines no
-`governance_prober`, so a `governance_prober` tuple left until after it stays in the store, where it confers nothing
-(nothing reads the relation) and no door removes it.
+where each migration the store has run is a `tuple_migration:<id>` user on the relation `tuple_migration`. A migration
+that fails leaves no record and ends the boot, which the next start runs again.
 
 **Reading whether it converged.** Until the operator exists there is no per-object status in Kubernetes; read the
 catalog:

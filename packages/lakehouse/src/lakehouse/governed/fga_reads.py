@@ -907,7 +907,9 @@ async def read_subject_tuples(client: OpenFgaClient, user: str, fga_type: str) -
 #: Relations that hold bookkeeping rather than a grant: no permission reads them, and a scan counting an object's grants
 #: leaves them out.
 ADMIN_REVISION: Final = "admin_revision"
-BOOKKEEPING_RELATIONS: Final = frozenset({ADMIN_REVISION})
+#: The record of a tuple migration the store has run (`lakehouse.governed.auth.tuple_migrations`), on the estate's root.
+TUPLE_MIGRATION: Final = "tuple_migration"
+BOOKKEEPING_RELATIONS: Final = frozenset({ADMIN_REVISION, TUPLE_MIGRATION})
 
 
 class GrantCensus(BaseModel):
@@ -1005,6 +1007,7 @@ __all__ = [
     "MAX_EXPAND_TREE_DEPTH",
     "READ_MAX_PAGES",
     "READ_PAGE_SIZE",
+    "TUPLE_MIGRATION",
     "CheckQuestion",
     "GrantCensus",
     "ObjectListing",
