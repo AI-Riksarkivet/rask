@@ -15,13 +15,14 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.decisions import record_undeclared, refused_read_as_absent, require_audited, require_rung, require_trashed, require_wired
-from catalog.api.authz.grant_authority import authorize_grant, authorize_revoke
+from catalog.api.authz.grant_authority import admit_the_declaring_identity, authorize_grant, authorize_revoke
 from catalog.api.authz.objects import resolve_rung, rung_label, rung_on
 from catalog.api.authz.request_reads import batch_ids, json_body_or_400
 from catalog.api.authz.rungs import (
     BATCH_OWNER_OPS,
     BATCH_PATHS,
     CREATE_ON_PARENT_SUFFIXES,
+    DECLARED_GRANTS_SUFFIX,
     FGA_TYPE,
     GRANT_SUFFIXES,
     ROOT_READ_SUFFIXES,
@@ -282,6 +283,10 @@ async def _decide_on_object(request: Request, context: AuthzContext, resolver: R
             record_undeclared(path, fga_type, suffix, user=token.subject, obj=obj)
             raise undeclared_door(fga_type, suffix)
         await require_audited(client, user=token.subject, relation="can_get_metadata", obj=obj)
+        return
+    # The declaring identity reads what it granted here in place of the rung that reads assignments, which it holds on
+    # no tenant's object (ADR 0235 §8); anyone else is asked that rung below.
+    if suffix == DECLARED_GRANTS_SUFFIX and await admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
         return
     try:
         relation = action_relation(fga_type, suffix, method=request.method)

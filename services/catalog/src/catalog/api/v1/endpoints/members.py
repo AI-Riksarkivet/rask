@@ -215,19 +215,6 @@ async def grant_member(
     return await _members(database, existing, obj)
 
 
-async def _forgotten(database: Database, granted: GrantedTuple, *, declaring: bool) -> None:
-    """Settle the declaring identity's record of a rung a revoke at this door ended: its own revoke's, or one
-    anybody else took away.
-
-    Raises:
-        ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple.
-    """
-    if declaring:
-        await declared_grants.revoked(database, granted)
-    else:
-        await declared_grants.taken_away(database, granted)
-
-
 @management_router.delete("/{project_id}/members", status_code=status.HTTP_200_OK)
 async def revoke_member(
     *,
@@ -266,12 +253,14 @@ async def revoke_member(
 
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
     granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
+    # The record of a rung this revoke ends is settled as the identity's own revoke, or as one anybody else took away.
+    forget = declared_grants.revoked if declaring else declared_grants.taken_away
     if declaring and not await declared_grants.is_recorded(database, tup):
         return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
     if payload.relation not in ADMINISTRATIVE:
         existing = await fga_reads.read_object_tuples(wired, obj)
         if not any(t.object == obj and t.relation == payload.relation and t.user == user for t in existing):
-            await _forgotten(database, granted, declaring=declaring)
+            await forget(database, granted)
             return await _members(database, existing, obj)
     # THE SHARPER HALF. After this the subject can no longer see the project, so no visibility-gated
     # feed could ever tell them — which is precisely why the control lane runs no visibility check and
@@ -286,7 +275,7 @@ async def revoke_member(
         else:
             await fga_writes.delete_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
         # Whether this call removed the tuple or found it gone, the record follows what the store holds.
-        await _forgotten(database, granted, declaring=declaring)
+        await forget(database, granted)
         if not removed:
             return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
         audit(AuditAction.PROJECT_MEMBER_REVOKE, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)

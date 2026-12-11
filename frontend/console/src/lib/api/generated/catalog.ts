@@ -183,7 +183,8 @@ export interface paths {
          *     is revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the
          *     store-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;
          *     what was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with
-         *     them, and a principal whose grants git declares is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
+         *     them, and a principal whose grants git declares, in the estate's declaration or in a resource the rask operator
+         *     reconciles, is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
          *     revokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed
          *     before the revoke and sent once the deletion is recorded, so a door failing after the record still announces it
          *     ([[LH-576]]). ``revoked`` counts the tuples this call removed.
@@ -715,6 +716,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/namespace/{id}/access/declared": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Namespace Declared Grants
+         * @description The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+         *     that identity, and anyone else holding ``can_read_assignments`` there.
+         */
+        get: operations["namespace_declared_grants_management_v1_namespace__id__access_declared_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/namespace/{id}/access/grant": {
         parameters: {
             query?: never;
@@ -1197,6 +1219,27 @@ export interface paths {
          * @description Whether ``user`` holds ``relation`` on the project, to its security admins.
          */
         post: operations["check_project_access_management_v1_projects__id__access_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/projects/{id}/access/declared": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Declared Grants
+         * @description The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+         *     holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+         */
+        get: operations["project_declared_grants_management_v1_projects__id__access_declared_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2739,6 +2782,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/warehouse/{id}/access/declared": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Warehouse Declared Grants
+         * @description The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+         *     identity and by whoever may manage the warehouse's grants.
+         */
+        get: operations["warehouse_declared_grants_management_v1_warehouse__id__access_declared_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/warehouse/{id}/access/grant": {
         parameters: {
             query?: never;
@@ -3111,7 +3175,8 @@ export interface paths {
         /**
          * Release Warehouse
          * @description Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-         *     its data, its grants, its status and its deletion protection.
+         *     its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+         *     doors' from then on: its record of them is forgotten with the mark.
          *
          *     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
          *     naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -6854,6 +6919,26 @@ export interface components {
              * @description Optional transaction identifier
              */
             transaction_id?: string | null;
+        };
+        /**
+         * DeclaredGrant
+         * @description One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8).
+         */
+        DeclaredGrant: {
+            /** Grantee */
+            grantee: string;
+            /** Held */
+            held: boolean;
+            /** Relation */
+            relation: string;
+        };
+        /**
+         * DeclaredGrantList
+         * @description The rungs the declaring identity granted on one object, ordered by grantee and relation.
+         */
+        DeclaredGrantList: {
+            /** Grants */
+            grants: components["schemas"]["DeclaredGrant"][];
         };
         /**
          * DeleteFromTableRequest
@@ -12322,6 +12407,60 @@ export interface operations {
             };
         };
     };
+    namespace_declared_grants_management_v1_namespace__id__access_declared_get: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeclaredGrantList"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     grant_namespace_access_management_v1_namespace__id__access_grant_post: {
         parameters: {
             query?: {
@@ -13577,6 +13716,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    project_declared_grants_management_v1_projects__id__access_declared_get: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeclaredGrantList"];
                 };
             };
             /** @description Validation Error */
@@ -17171,6 +17364,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    warehouse_declared_grants_management_v1_warehouse__id__access_declared_get: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeclaredGrantList"];
                 };
             };
             /** @description Validation Error */

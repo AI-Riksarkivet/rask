@@ -92,7 +92,9 @@ class _Converger:
         Only the declaring identity marks an object git's (ADR 0235), and it releases each at its own release door when
         its resource goes. With the role declared to no account any more, nothing would ever release what it marked, so
         each goes back to its doors here, its data and grants kept, the roles in the transaction that releases the
-        projects: no declared role is left in a project its doors may delete, or with nobody who may fill it.
+        projects: no declared role is left in a project its doors may delete, or with nobody who may fill it. Its record
+        of the rungs it granted goes with the marks, on every object, so each rung is the doors' to revoke and no
+        principal is held as git's by a record nobody would act on.
         """
         if declared.names_declaring_identity:
             return
@@ -100,6 +102,7 @@ class _Converger:
             projects = await project_registry.release_marked(session)
             released = await warehouses.release_marked(session)
             ended = await roles.release_declared(session)
+            await declaration.forget_identity_grants(session)
         self.tick.released.extend([*map(fga_ids.project_object, projects), *map(fga_ids.warehouse_object, released), *map(roles.role_object, ended)])
 
     async def _grants(self, declared: Declaration) -> None:

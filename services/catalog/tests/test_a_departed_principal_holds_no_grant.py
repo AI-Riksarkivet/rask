@@ -9,7 +9,8 @@ never strands a project: a principal holding the only direct ``admin`` of any pr
 nothing is revoked, not even an admin it holds on another project beside a second admin, and
 an estate admin cannot delete themselves, since the rung the door asks would go with them. A principal whose grants git
 declares is refused too, since the next upgrade or boot would grant it again: one holding a person's rung on the estate,
-which only the catalog's declaration grants, and an account the catalog's settings name. A machine role on the estate is
+which only the catalog's declaration grants, an account the catalog's settings name, and a principal a resource the rask
+operator reconciles grants a rung to or puts in a role git declares. A machine role on the estate is
 a door's grant ([[LH-563]]), and goes with the rest.
 
 Every decision is the real model's, on a store of this test's own. The estate admin's ``owner`` tuple on the estate is
@@ -21,6 +22,7 @@ import importlib
 import json
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import blake2s
@@ -102,10 +104,13 @@ def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_delete
         pytest.param("root", ALICE, "an-estate-authority", (400, INVALID_INPUT), id="a-principal-the-bootstrap-hook-grants"),
         pytest.param("root", ALICE, "named-in-the-catalogs-settings", (400, INVALID_INPUT), id="an-account-the-catalog-seeds-from-its-settings"),
         pytest.param("root", OPERATOR, "named-in-the-declaration", (400, INVALID_INPUT), id="the-operator-the-declaration-names"),
+        pytest.param("root", ALICE, "granted-by-a-resource", (400, INVALID_INPUT), id="a-grantee-a-resource-the-operator-reconciles-names"),
+        pytest.param("root", ALICE, "in-a-role-git-declares", (400, INVALID_INPUT), id="an-assignee-of-a-role-git-declares"),
     ],
 )
 def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_whole(  # noqa: PLR0913 - parametrized
     estate: tuple[Any, ControlEmitterDouble],
+    catalog_database: PostgresDatabase,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caller: str,
@@ -137,6 +142,22 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
         catalog.store.write((fga_ids.user_object(OPERATOR), "operator", "estate:rask"))
         monkeypatch.setenv("LANCE_DECLARATION_FILE", str(declared))
         get_settings.cache_clear()
+    if arrange == "granted-by-a-resource":
+        # As the declaring identity records alice's admin on acme at the members door, before it writes the tuple.
+        with psycopg.connect(catalog_database.url) as connection:
+            connection.execute(
+                "INSERT INTO rask.declared_grants (object, relation, grantee, source) VALUES ('project:acme', 'admin', %s, 'identity')",
+                (fga_ids.user_object(ALICE),),
+            )
+    if arrange == "in-a-role-git-declares":
+        # As the declaring identity makes a role of acme's and puts alice in it.
+        role_id = uuid.uuid4()
+        with psycopg.connect(catalog_database.url) as connection:
+            connection.execute(
+                "INSERT INTO rask.roles (id, project, name, created_by, managed_by) VALUES (%s, 'acme', 'readers', 'operator', 'git')",
+                (role_id,),
+            )
+        catalog.store.write((fga_ids.user_object(ALICE), "assignee", f"role:{role_id}"), ("project:acme", "project", f"role:{role_id}"))
     before = catalog.store.tuples()
 
     refused = catalog.client.delete(f"{PRINCIPALS}/{principal}", headers=catalog.bearer(caller))

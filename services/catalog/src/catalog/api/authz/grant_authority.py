@@ -21,6 +21,7 @@ from lakehouse.governed.door_caller import caller_subject
 
 __all__ = [
     "DECLARE_GRANTS",
+    "admit_the_declaring_identity",
     "admitted_as_declaring",
     "authorize_grant",
     "authorize_revoke",
@@ -112,9 +113,14 @@ async def admitted_as_declaring(request: Request) -> bool:
     return getattr(request.state, _ADMITTED_AS_DECLARING, False)
 
 
-async def _admit_the_declaring_identity(request: Request, context: AuthzContext, *, fga_type: str, segments: list[str]) -> bool:
+async def admit_the_declaring_identity(request: Request, context: AuthzContext, *, fga_type: str, segments: list[str]) -> bool:
     """Whether the gate admits the caller as the declaring identity, audited when it does and kept on the request
-    either way. A caller who is not is judged, and audited, by the object's own rung."""
+    either way. A caller who is not is judged, and audited, by the object's own rung.
+
+    Raises:
+        ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
+        UnauthenticatedError: FGA is on and nobody is signed in.
+    """
     admitted = await declares_grants(context, fga_type, segments)
     setattr(request.state, _ADMITTED_AS_DECLARING, admitted)
     if not admitted:
@@ -184,7 +190,7 @@ async def authorize_grant(
     """
     body, relation = await _grantable_rung(request, fga_type)
     rung = rung_on(f"can_grant_{relation}", fga_type, segments)
-    if await _admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
+    if await admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
         # A name that holds no object is the door's to answer: the identity is told the namespace is absent, which it
         # reports as a grant waiting for its object.
         if (obj := await resolve_rung(resolver, rung)) is None:
@@ -212,7 +218,7 @@ async def authorize_revoke(
         PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not revoke it.
     """
     await _grantable_rung(request, fga_type)
-    if await _admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
+    if await admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
         return
     await require_rung(client, resolver, user=user, rung=rung_on("can_revoke_grant", fga_type, segments))
 

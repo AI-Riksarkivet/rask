@@ -38,6 +38,7 @@ from catalog.api import announcing, declared_grants
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
+from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import actor_of
 from catalog.core.identifiers import parse_identifier
@@ -48,6 +49,8 @@ from catalog.schemas import (
     AccessGrantResponse,
     AccessGraphResponse,
     AccessListResponse,
+    DeclaredGrant,
+    DeclaredGrantList,
     GraphEdge,
     GraphNode,
     ManagedAccessRequest,
@@ -269,6 +272,87 @@ async def list_project_access(
         ServiceUnavailableError: OpenFGA did not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="project", id=id)
+
+
+def _grantee_key(user: str) -> str:
+    """A stored tuple user as a grant door takes it: a principal's key, or a userset as written."""
+    kind, _, rest = user.partition(":")
+    return fga_ids.subject_of(rest) if kind == "user" and "#" not in rest else user
+
+
+async def _declared_grants(context: AuthzContext, *, database: Database, obj: str) -> DeclaredGrantList:
+    """Each rung the declaring identity recorded on ``obj``, and whether the store holds its tuple; one read of the
+    object's tuples, and nothing written.
+
+    Raises:
+        UnsupportedOperationError: Authorization is off, so no rung was granted.
+        ServiceUnavailableError: OpenFGA did not answer, or the catalog's database did not.
+    """
+    client = decisions.require_fga(context.settings, context.client, feature="declared grants")
+    recorded = await declared_grants.granted_on(database, obj)
+    stored = {(t.user, t.relation) for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj}
+    return DeclaredGrantList(
+        grants=[DeclaredGrant(grantee=_grantee_key(user), relation=relation, held=(user, relation) in stored) for user, relation in sorted(recorded)]
+    )
+
+
+async def _require_declared_read(request: Request, context: AuthzContext, *, fga_type: str, id: str) -> None:
+    """Admit the declaring identity, or a caller holding ``can_read_assignments`` on the project or warehouse ``id``,
+    who reads every grant on it already. A route dependency, since the router leaves both kinds to their handlers."""
+    if await grant_authority.admit_the_declaring_identity(request, context, fga_type=fga_type, segments=parse_identifier(id)):
+        return
+    await door_gates.require_relation(context, relation="can_read_assignments", obj=fga_ids.addressed_object(fga_type, parse_identifier(id)))
+
+
+async def require_project_declared_read(id: str, *, request: Request, context: AuthzContextDep) -> None:
+    """Gate a project's declared-grants read (:func:`_require_declared_read`)."""
+    await _require_declared_read(request, context, fga_type="project", id=id)
+
+
+async def require_warehouse_declared_read(id: str, *, request: Request, context: AuthzContextDep) -> None:
+    """Gate a warehouse's declared-grants read (:func:`_require_declared_read`)."""
+    await _require_declared_read(request, context, fga_type="warehouse", id=id)
+
+
+@project_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}", dependencies=[Depends(require_project_declared_read)])
+async def project_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
+    """The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+    holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+    \f
+
+    Raises:
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA or the catalog's database did not answer.
+    """
+    return await _declared_grants(context, database=database, obj=fga_ids.project_object(id))
+
+
+@warehouse_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}", dependencies=[Depends(require_warehouse_declared_read)])
+async def warehouse_declared_grants(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> DeclaredGrantList:
+    """The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+    identity and by whoever may manage the warehouse's grants.
+    \f
+
+    Raises:
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA or the catalog's database did not answer.
+    """
+    return await _declared_grants(context, database=database, obj=fga_ids.warehouse_object(id))
+
+
+@namespace_router.get(f"/{{id}}/{DECLARED_GRANTS_SUFFIX}")
+async def namespace_declared_grants(*, id: str, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> DeclaredGrantList:
+    """The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+    that identity, and anyone else holding ``can_read_assignments`` there.
+    \f
+
+    Raises:
+        NamespaceNotFoundError: No namespace has the name.
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA or the catalog's database did not answer.
+    """
+    obj, _ = await _target(resolver, "namespace", parse_identifier(id))
+    return await _declared_grants(context, database=database, obj=obj)
 
 
 async def _access_check(

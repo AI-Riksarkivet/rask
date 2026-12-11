@@ -193,6 +193,7 @@ _DOORS: list[_Door] = [
     ),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/my-permissions", params={"id": PROJECT}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/list", params={"id": PROJECT}, body={}),
+    _Refusing(method="GET", route="/management/v1/projects/{id}/access/declared", params={"id": PROJECT}),
     _Refusing(
         method="POST", route="/management/v1/projects/{id}/access/check", params={"id": PROJECT}, body={"user": "dex~erin", "relation": "can_create_warehouse"}
     ),
@@ -244,6 +245,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/grants/tenancy/rebuild", body={"warehouses": [WAREHOUSE]}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/my-permissions", params={"id": WAREHOUSE}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/list", params={"id": WAREHOUSE}, body={}),
+    _Refusing(method="GET", route="/management/v1/warehouse/{id}/access/declared", params={"id": WAREHOUSE}),
     _Refusing(
         method="POST", route="/management/v1/warehouse/{id}/access/check", params={"id": WAREHOUSE}, body={"user": "dex~erin", "relation": "can_get_metadata"}
     ),

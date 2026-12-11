@@ -1065,6 +1065,23 @@ class MemberList(BaseModel):
     grantable: list[Rung] = Field(default_factory=lambda: list(GRANTABLE))
 
 
+class DeclaredGrant(BaseModel):
+    """One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8)."""
+
+    #: A principal key (``dex~carol``) or a userset (``role:<id>#assignee``), as a grant or revoke door takes it.
+    grantee: str
+    relation: str
+    #: Whether the store holds the tuple: ``false`` where the tuple went and the record stayed, as a delete at the raw
+    #: tuple door leaves it.
+    held: bool
+
+
+class DeclaredGrantList(BaseModel):
+    """The rungs the declaring identity granted on one object, ordered by grantee and relation."""
+
+    grants: list[DeclaredGrant]
+
+
 class GrantRequest(RequestBody):
     #: A bare subject (``gina``) or a full FGA user string. Normalised by the endpoint — asking a UI to
     #: know the prefix is asking it to know the authorization model.

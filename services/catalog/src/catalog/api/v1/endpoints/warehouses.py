@@ -741,7 +741,8 @@ async def release_warehouse(
     record: Annotated[WarehouseRecord, Depends(changeable_warehouse)], context: AuthzContextDep, database: DatabaseDep
 ) -> WarehouseResponse:
     """Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-    its data, its grants, its status and its deletion protection.
+    its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+    doors' from then on: its record of them is forgotten with the mark.
 
     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
     naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -765,6 +766,7 @@ async def release_warehouse(
         return WarehouseResponse.of(record)
     async with database.writing() as session:
         released = await warehouses.release(session, record.id)
+        await declaration.forget_grants_on(session, fga_ids.warehouse_object(record.id))
     if released is None:
         raise TableNotFoundError(f"warehouse not found: {record.id}")
     log.info("warehouse_released", extra={"warehouse": record.id, "by": caller_subject(context.token)})

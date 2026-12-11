@@ -174,7 +174,8 @@ def test_the_operator_makes_a_warehouse_git_declares_and_is_granted_nothing_on_i
 
 def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_release(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
     """A warehouse made at its doors is not the operator's to change by a create or to read: a declared create answers
-    that git does not declare it and leaves it as it stood."""
+    that git does not declare it and leaves it as it stood. Its release hands the rungs the operator granted on it to
+    the doors, so the estate's admin offboards their grantee."""
     stood = estate.ok("/management/v1/warehouses", ROOT, json=tenant)
 
     declared = estate.client.post("/management/v1/warehouses", json=tenant | {"managed_by": "git"}, headers=estate.bearer(OPERATOR))
@@ -182,7 +183,9 @@ def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_rele
     after_create = _warehouse(estate)
     adopted = estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git", "adopt": True})
     plain = estate.client.post("/management/v1/warehouses", json=tenant, headers=estate.bearer(ROOT))
+    estate.ok(f"/management/v1/warehouse/{WAREHOUSE}/access/grant", OPERATOR, json={"user": "dex~carol", "relation": "reader"})
     released = estate.ok(f"/management/v1/warehouses/{WAREHOUSE}/release", OPERATOR, json={})
+    offboarded = estate.client.delete("/management/v1/access/principals/dex~carol", headers=estate.bearer(ROOT))
 
     assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
     assert (read.status_code, read.json()["code"]) == (403, 15), "the operator reads only what git declares"
@@ -190,6 +193,7 @@ def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_rele
     assert adopted == stood | {"managed_by": "git"}
     assert _refusal(plain) == _warehouse_is_gits()
     assert released == stood
+    assert offboarded.status_code == 200, offboarded.text
 
 
 def test_a_warehouse_git_declares_refuses_every_caller_but_the_operator(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
@@ -557,6 +561,31 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
     refused = [(answer.status_code, answer.json()["code"]) for answer in (*itself, on_a_table, the_estates, absent)]
     assert refused == [(403, 15)] * 4 + [(404, 1)]
     assert (_held_by(lake, "carol"), _held_by(lake, OPERATOR)) == (set(), {("operator", "estate:rask")})
+
+
+def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any) -> None:  # noqa: ANN401
+    """The operator reads back, on a project, a warehouse and a namespace, each rung it granted there and whether the
+    store still holds it: one alice deleted at the raw tuple door is listed as not held. A plain member of the project
+    is refused the read."""
+    operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
+    rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
+    for door, rung in rungs:
+        lake.ok(f"{door}/grant", OPERATOR, json=carol | {"relation": rung})
+    lake.client.put(MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=lake.bearer(ROOT)).raise_for_status()
+    namespace = f"namespace:{lake.uuid('namespace', NAMESPACE, 'bob')}"
+    taken = {"user": "user:dex~carol", "relation": "writer", "object": namespace}
+    lake.client.request("DELETE", "/management/v1/access/tuples", json=taken, headers=lake.bearer(ROOT)).raise_for_status()
+
+    declared = [lake.client.get(f"{door}/declared", headers=operator) for door, _ in rungs]
+    refused = lake.client.get(f"{ON_PROJECT}/declared", headers=lake.bearer("dave"))
+
+    assert [answer.status_code for answer in declared] == [200] * 3, [answer.text for answer in declared]
+    assert [answer.json() for answer in declared] == [
+        {"grants": [{"grantee": "dex~carol", "relation": "decider", "held": True}]},
+        {"grants": [{"grantee": "dex~carol", "relation": "reader", "held": True}]},
+        {"grants": [{"grantee": "dex~carol", "relation": "writer", "held": False}]},
+    ]
+    assert (refused.status_code, refused.json()["code"]) == (403, 15), refused.text
 
 
 @pytest.mark.parametrize(

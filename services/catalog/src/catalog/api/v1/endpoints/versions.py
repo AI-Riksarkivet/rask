@@ -1,7 +1,8 @@
 """Table version endpoints.
 
 ``list`` and ``describe`` delegate to the native backend, ``delete`` is served in-process through
-``cleanup_old_versions``, and the three version-TRACKING ops answer 406 — see :func:`_versions_are_unmanaged`.
+``cleanup_old_versions``, ``create`` judges and finalizes a stock client's staged version (ADR 0157), and the two batch
+ops answer 406, since the catalog judges one table version at a time (:func:`_batches_are_not_judged`).
 """
 
 import logging

@@ -331,11 +331,16 @@ def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Es
 
 def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_names_no_declaring_identity(estate: Estate) -> None:
     """A project, warehouse and role marked git's are the declaring identity's alone, so once git names none the tick
-    hands each to its doors, where the project's admin changes them again."""
+    hands each to its doors, where the project's admin changes them again. The rungs it granted go to the doors with
+    them: listed as the doors', and no longer holding their grantee as git's when the estate's admin offboards it."""
     estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
     alice, operator = _adopted_acme(estate)
     roles = "/management/v1/projects/acme/roles"
     made = estate.client.post(roles, json={"name": "analysts", "managed_by": "git"}, headers=operator)
+    granted = [
+        estate.client.put("/management/v1/projects/acme/members", json={"user": f"{IDP}~carol", "relation": "member"}, headers=operator),
+        estate.client.post("/management/v1/warehouse/acme/access/grant", json={"user": PIPELINE, "relation": "reader"}, headers=operator),
+    ]
     estate.declare()
 
     answer = estate.tick()
@@ -343,7 +348,12 @@ def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_na
     role = made.json()["id"]
     filled = estate.client.put(f"{roles}/{role}/assignees", json={"user": f"{IDP}~bob"}, headers=alice)
     deactivated = estate.client.post("/management/v1/warehouses/acme/deactivate", headers=alice)
+    members = estate.client.get("/management/v1/projects/acme/members", headers=alice).json()["members"]
+    offboarded = estate.client.delete(f"/management/v1/access/principals/{PIPELINE}", headers=alice)
+    assert [answer.status_code for answer in granted] == [200, 200], [answer.text for answer in granted]
     assert (made.status_code, sorted(answer.released), answer.failed) == (201, sorted(["project:acme", "warehouse:acme", f"role:{role}"]), [])
+    assert [(m["user"], m["managed_by"]) for m in members if m["relation"] == "member"] == [(fga_ids.user_object(f"{IDP}~carol"), "self")]
+    assert offboarded.status_code == 200, offboarded.text
     assert (filled.status_code, filled.json()["managed_by"]) == (200, "self")
     assert (deactivated.status_code, deactivated.json().get("status")) == (200, "deactivated"), deactivated.text
 

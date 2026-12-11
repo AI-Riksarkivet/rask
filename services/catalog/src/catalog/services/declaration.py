@@ -148,6 +148,17 @@ async def identity_grants_on(session: AsyncSession, obj: str) -> set[tuple[str, 
     return {(row.grantee, row.relation) for row in rows}
 
 
+async def identity_grants_to(session: AsyncSession, grantee: str) -> list[GrantTuple]:
+    """Each tuple naming ``grantee`` the declaring identity granted and has not taken back, ordered by object and
+    relation."""
+    rows = await session.exec(
+        select(DeclaredGrantRow)
+        .where(col(DeclaredGrantRow.grantee) == grantee, col(DeclaredGrantRow.source) == IDENTITY)
+        .order_by(col(DeclaredGrantRow.object), col(DeclaredGrantRow.relation))
+    )
+    return [GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows]
+
+
 async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> None:
     """Remove ``source``'s record of ``grant``, once its tuple is revoked; another writer's record of it stays."""
     await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)))
@@ -157,6 +168,12 @@ async def forget_grants_on(session: AsyncSession, obj: str) -> None:
     """Remove every record of a grant the declaring identity made on ``obj``, as ``obj`` ends: an object made again
     under its id is another one, and a rung handed out on it at a door is nobody's to take back by an old record."""
     await session.exec(delete(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
+
+
+async def forget_identity_grants(session: AsyncSession) -> None:
+    """Remove every record of a grant the declaring identity made, once git names no declaring identity: nothing would
+    take one back, so each rung it handed out is the doors' from then on, as a released object's are."""
+    await session.exec(delete(DeclaredGrantRow).where(col(DeclaredGrantRow.source) == IDENTITY))
 
 
 def _row_of(grant: GrantTuple, source: Source) -> tuple[ColumnElement[bool], ...]:

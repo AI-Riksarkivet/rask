@@ -17,6 +17,7 @@ Tuple writes/deletes are additionally audited (``access_tuple_write`` / ``access
 """
 
 import logging
+import uuid
 from functools import lru_cache, partial
 from typing import Annotated, Final, Literal
 
@@ -60,7 +61,7 @@ from catalog.schemas import (
     PrincipalRecord,
     TupleCondition,
 )
-from catalog.services import declaration, object_names, principals, subject_tuples
+from catalog.services import declaration, object_names, principals, roles, subject_tuples
 from catalog.services.announcement_intents import Announcement, ControlMessage, PrincipalRecorded
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
@@ -757,6 +758,23 @@ async def _declared_naming(user: str, settings: Settings) -> list[str]:
     return sorted(f"{t.relation} on {t.object}" for t in tuples if t.user == user)
 
 
+def _role_uuid(obj: str) -> uuid.UUID | None:
+    """The uuid of a role the role doors made, from its object; ``None`` for any other object, a role the raw tuple
+    door named by another id among them."""
+    kind, _, role_id = obj.partition(":")
+    return uuid.UUID(role_id) if kind == "role" and is_spelled_as_a_uuid(role_id) else None
+
+
+async def _declared_by_resources(user: str, naming: list[fga_writes.ClientTuple], database: Database) -> list[str]:
+    """The grants the declaring identity recorded for ``user`` and the roles git declares that hold it, each as
+    ``<relation> on <object>``: the rask operator writes each back at its next recheck of the resource declaring it."""
+    held_in = [role_id for t in naming if t.relation == roles.ASSIGNEE and (role_id := _role_uuid(t.object)) is not None]
+    async with database.reading() as session:
+        granted = await declaration.identity_grants_to(session, user)
+        declared_roles = await roles.declared_roles(session, among=held_in) if held_in else []
+    return [f"{g.relation} on {g.object}" for g in granted] + [f"{roles.ASSIGNEE} on {roles.role_object(role.id)}" for role in declared_roles]
+
+
 def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTuple], settings: Settings, *, in_git: list[str]) -> None:
     """Refuse (400, code 13) a principal the next upgrade or boot would grant again, naming where it is declared.
 
@@ -765,11 +783,12 @@ def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTup
     seed and that declaration write a warehouse ``maintenance`` tuple; the catalog grants the accounts its settings name
     at boot. A machine role on the estate root
     naming anyone else was made at a door ([[LH-563]]), so it is revoked like any grant. Judging the tuples rather than a
-    list the chart renders keeps the catalog naming no client. A principal the mounted declaration names (``in_git``,
-    the declaring identity's ``operator`` among them) is refused for the same reason: the converge writes it back.
+    list the chart renders keeps the catalog naming no client. A principal git names (``in_git``) is refused for the same
+    reason: one the mounted declaration names (the declaring identity's ``operator`` among them) the converge writes back,
+    and one a resource grants or puts in a role the rask operator writes back at its next recheck.
     """
     if in_git:
-        raise InvalidInputError(f"{key} is named by the estate's declaration in git ({', '.join(in_git)}): remove it from the values that declare it")
+        raise InvalidInputError(f"{key} is named by what git declares ({', '.join(in_git)}): remove it from the values or the resources that declare it")
     if key in settings.fga_maintainers:
         raise InvalidInputError(f"{key} is an account the catalog grants from its settings at boot: remove it from the values that name it")
     machine = fga_model.machine_relations(settings.fga_root_object.partition(":")[0])
@@ -793,7 +812,8 @@ async def delete_principal(
     is revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the
     store-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;
     what was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with
-    them, and a principal whose grants git declares is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
+    them, and a principal whose grants git declares, in the estate's declaration or in a resource the rask operator
+    reconciles, is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
     revokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed
     before the revoke and sent once the deletion is recorded, so a door failing after the record still announces it
     ([[LH-576]]). ``revoked`` counts the tuples this call removed.
@@ -804,7 +824,8 @@ async def delete_principal(
         raise InvalidInputError("an estate admin cannot offboard themselves: the rung this door asks would go with them")
     user = fga_ids.user_object(key)
     naming = await subject_tuples.tuples_naming(client, user)
-    _refuse_a_principal_git_declares(key, naming, settings, in_git=await _declared_naming(user, settings))
+    in_git = await _declared_naming(user, settings) + await _declared_by_resources(user, naming, database)
+    _refuse_a_principal_git_declares(key, naming, settings, in_git=in_git)
     await subject_tuples.refuse_stranding(client, user, naming, who=key)
     deleted = CatalogControlEvent(
         action="principal_deleted",

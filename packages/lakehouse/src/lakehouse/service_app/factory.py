@@ -1,10 +1,10 @@
-"""THE lakehouse's app factory — one assembly for catalog, lineage and maintenance.
+"""THE lakehouse's app factory — one assembly for the catalog and maintenance.
 
 Routers mount at the root under each service's own paths (``/v1/...``, ``/events``),
 config is each service's own ``*Settings``, and every layer a request passes through is installed here, in one order.
 
-It serves catalog, lineage and maintenance (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md, DUP-12),
-and what it owns is the part of the boot that is identical in all three:
+It serves the catalog and maintenance (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md, DUP-12),
+and what it owns is the part of the boot that is identical in both:
 
 1. ``setup_logging()`` BEFORE the app exists. Every module in these services uses
    ``getLogger(__name__)``, and without this they propagate to a root logger with no handlers and are
@@ -240,7 +240,7 @@ def build_service_app(
     checker, so a new lakehouse service has to ANSWER rather than inherit. `governed/audit.py` gates
     the stream by the dedicated logger's LEVEL, so a service that never calls `configure_audit` leaves
     it at NOTSET and follows whatever `RASK_LOG_LEVEL` set, so the volume lever would double as a
-    compliance lever. Arming it here, for all three callers (catalog, lineage, maintenance), holds it on
+    compliance lever. Arming it here, for both callers (the catalog and maintenance), holds it on
     `services/maintenance` too, the component that rewrites bytes.
     """
     setup_logging()

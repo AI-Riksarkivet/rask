@@ -5070,6 +5070,47 @@
         "title": "DeclareTableResponse",
         "type": "object"
       },
+      "DeclaredGrant": {
+        "description": "One rung the declaring identity granted on an object and has not taken back (ADR 0235 \u00a78).",
+        "properties": {
+          "grantee": {
+            "title": "Grantee",
+            "type": "string"
+          },
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
+          "relation": {
+            "title": "Relation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grantee",
+          "relation",
+          "held"
+        ],
+        "title": "DeclaredGrant",
+        "type": "object"
+      },
+      "DeclaredGrantList": {
+        "description": "The rungs the declaring identity granted on one object, ordered by grantee and relation.",
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/DeclaredGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "grants"
+        ],
+        "title": "DeclaredGrantList",
+        "type": "object"
+      },
       "DeleteFromTableRequest": {
         "description": "Delete data from table based on a SQL predicate. Returns the number of rows that were deleted. ",
         "properties": {
@@ -14086,7 +14127,7 @@
     },
     "/management/v1/access/principals/{principal}": {
       "delete": {
-        "description": "Offboard one principal: revoke every tuple naming it, record it deleted, announce ``principal_deleted`` ([[LH-233]]).\n\nA grant is a tuple naming the principal on an object of any type, written by whichever door made it, so the door\nreads them type by type rather than trusting any one door's list. It never strands an administration: a principal\nwho is the last person a project's ``admin`` reaches, directly or through its roles, is refused before anything\nis revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the\nstore-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;\nwhat was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with\nthem, and a principal whose grants git declares is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door\nrevokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed\nbefore the revoke and sent once the deletion is recorded, so a door failing after the record still announces it\n([[LH-576]]). ``revoked`` counts the tuples this call removed.",
+        "description": "Offboard one principal: revoke every tuple naming it, record it deleted, announce ``principal_deleted`` ([[LH-233]]).\n\nA grant is a tuple naming the principal on an object of any type, written by whichever door made it, so the door\nreads them type by type rather than trusting any one door's list. It never strands an administration: a principal\nwho is the last person a project's ``admin`` reaches, directly or through its roles, is refused before anything\nis revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the\nstore-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;\nwhat was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with\nthem, and a principal whose grants git declares, in the estate's declaration or in a resource the rask operator\nreconciles, is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door\nrevokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed\nbefore the revoke and sent once the deletion is recorded, so a door failing after the record still announces it\n([[LH-576]]). ``revoked`` counts the tuples this call removed.",
         "operationId": "delete_principal_management_v1_access_principals__principal__delete",
         "parameters": [
           {
@@ -16662,6 +16703,100 @@
         ]
       }
     },
+    "/management/v1/namespace/{id}/access/declared": {
+      "get": {
+        "description": "The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits\nthat identity, and anyone else holding ``can_read_assignments`` there.",
+        "operationId": "namespace_declared_grants_management_v1_namespace__id__access_declared_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeclaredGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Namespace Declared Grants",
+        "tags": [
+          "access"
+        ]
+      }
+    },
     "/management/v1/namespace/{id}/access/grant": {
       "post": {
         "description": "Grant a base rung on the namespace to a subject \u2014 gated per rung (``can_grant_<relation>``).",
@@ -19007,6 +19142,100 @@
           }
         ],
         "summary": "Check Project Access",
+        "tags": [
+          "access"
+        ]
+      }
+    },
+    "/management/v1/projects/{id}/access/declared": {
+      "get": {
+        "description": "The rungs the declaring identity granted on the project and has not taken back, each with whether the store\nholds it (ADR 0235 \u00a78): read by that identity, which holds no rung here, and by the project's security admin.",
+        "operationId": "project_declared_grants_management_v1_projects__id__access_declared_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeclaredGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Project Declared Grants",
         "tags": [
           "access"
         ]
@@ -25749,6 +25978,100 @@
         ]
       }
     },
+    "/management/v1/warehouse/{id}/access/declared": {
+      "get": {
+        "description": "The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that\nidentity and by whoever may manage the warehouse's grants.",
+        "operationId": "warehouse_declared_grants_management_v1_warehouse__id__access_declared_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeclaredGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Warehouse Declared Grants",
+        "tags": [
+          "access"
+        ]
+      }
+    },
     "/management/v1/warehouse/{id}/access/grant": {
       "post": {
         "description": "Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while\nthe grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).",
@@ -27179,7 +27502,7 @@
     },
     "/management/v1/warehouses/{warehouse_id}/release": {
       "post": {
-        "description": "Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,\nits data, its grants, its status and its deletion protection.\n\nThe one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops\nnaming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose\ndelete started and stopped is released too, and its project's admin finishes that delete.",
+        "description": "Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,\nits data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the\ndoors' from then on: its record of them is forgotten with the mark.\n\nThe one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops\nnaming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose\ndelete started and stopped is released too, and its project's admin finishes that delete.",
         "operationId": "release_warehouse_management_v1_warehouses__warehouse_id__release_post",
         "parameters": [
           {
