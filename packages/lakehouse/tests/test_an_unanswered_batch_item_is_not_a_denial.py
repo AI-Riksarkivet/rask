@@ -31,6 +31,8 @@ from lakehouse.governed import fga_provision, fga_reads, fga_resilience
 #: Two per-item faults, each as OpenFGA reports it.
 _MISSING_RELATION = CheckError(input_error="validation_error", message="relation 'table#can_nope' not found")
 _TIMED_OUT = CheckError(internal_error="deadline_exceeded", message="context deadline exceeded")
+#: An item the answer leaves out altogether, which the SDK then hands back nothing for.
+_LEFT_OUT = CheckError(internal_error="internal_error", message="left out of the answer")
 
 
 class _BatchOpenFga:
@@ -50,12 +52,17 @@ class _BatchOpenFga:
         answers = self._rounds[min(self.calls, len(self._rounds) - 1)]
         self.calls += 1
         result = []
-        for index, item in enumerate(body.checks):
+        for item in body.checks:
             self.asked.append(item.object)
             answer = answers[item.object]
+            if answer is _LEFT_OUT:
+                continue
             error = answer if isinstance(answer, CheckError) else None
-            # The SDK hands the batch ITEM back as `request` (client.py `map_response`); its annotation says ClientTuple.
-            result.append(ClientBatchCheckSingleResponse(allowed=answer is True, request=cast("ClientTuple", item), correlation_id=f"c{index}", error=error))
+            # The SDK hands the batch ITEM back as `request`, under the correlation id it was sent with (client.py
+            # `map_response`); its annotation says ClientTuple.
+            result.append(
+                ClientBatchCheckSingleResponse(allowed=answer is True, request=cast("ClientTuple", item), correlation_id=item.correlation_id or "", error=error)
+            )
         return ClientBatchCheckResponse(result)
 
 
@@ -71,7 +78,7 @@ def _ask(client: _BatchOpenFga, objects: list[str], *, attempts: int = 1) -> dic
     )
 
 
-@pytest.mark.parametrize("fault", [_MISSING_RELATION, _TIMED_OUT], ids=["missing-relation", "timed-out"])
+@pytest.mark.parametrize("fault", [_MISSING_RELATION, _TIMED_OUT, _LEFT_OUT], ids=["missing-relation", "timed-out", "left-out"])
 def test_an_item_openfga_could_not_answer_is_a_503_not_a_deny(fault: CheckError, caplog: pytest.LogCaptureFixture) -> None:
     """One errored item fails the call closed even when its sibling was answered cleanly, and the log
     line names the item and the code, since the 503's body is constant by design."""

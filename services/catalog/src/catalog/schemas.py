@@ -105,7 +105,7 @@ class MyPermissionsResponse(BaseModel):
     Deliberately not a projection of :class:`AccessListResponse`. That one enumerates *who holds
     what*, which discloses principals and therefore clears the owner bar; this one answers "what may
     **I** do here", which discloses nothing about anyone else and must stay reachable by the reader
-    it is describing. Same relation set, a `check` per relation instead of a `list_users`, and no
+    it is describing. Same relation set, answered by Check (one BatchCheck) instead of ListUsers, and no
     ``user`` parameter — a self-view that accepts a subject IS the enumeration question wearing a
     different name.
     """
@@ -118,9 +118,11 @@ class MyPermissionsResponse(BaseModel):
 
 
 class AccessCheckRequest(RequestBody):
-    """A simulated authorization question — does ``user`` hold ``relation`` on this object? The
-    ``user`` may be a bare subject (``alice``, taken as ``user:alice``) or a fully-qualified userset
-    (``role:<id>#assignee``)."""
+    """A simulated authorization question — does ``user`` hold ``relation`` on this object?
+
+    ``user`` is a principal (``<idp-id>~<subject>``, asked as its ``user:``), the wildcard ``user:*``, or a userset whose
+    relation a user can hold (``role:<id>#assignee``), asked as one member of it holding nothing else: what the role's
+    assignees hold by being assignees. A userset whose relation takes no user is refused 400."""
 
     user: str
     relation: str
@@ -233,7 +235,8 @@ class AccessModelResponse(BaseModel):
 
 class AccessCheckBody(AccessTuple):
     """A check, plus the runtime ``context`` any CONDITION on the path needs (``current_time`` for
-    ``non_expired_grant``).
+    ``non_expired_grant``). A userset ``user`` (``role:<id>#assignee``) is asked as one member of it holding nothing
+    else, the subject every door checks; a userset whose relation takes no user is refused 400.
 
     Separate from :class:`AccessTuple` because context is a property of the QUESTION, not of the stored
     fact — the tuple carries the window, the caller carries the clock."""
@@ -252,7 +255,8 @@ class AccessCheckResult(BaseModel):
 
 class AccessListObjectsRequest(RequestBody):
     """ "What can this subject reach?" — every object of ``type`` on which ``user`` holds ``relation``.
-    ``user`` may be a bare id (``alice`` → ``user:alice``) or a full subject/userset, as everywhere else."""
+    ``user`` is a principal (``<idp-id>~<subject>``), a full subject, or a userset whose relation a user can hold,
+    asked as one member of it holding nothing else; a userset whose relation takes no user is refused 400."""
 
     user: str
     relation: str
@@ -280,7 +284,9 @@ class AccessListUsersRequest(RequestBody):
     :class:`AccessListObjectsRequest`, and the blast-radius primitive before a revoke.
 
     ``user_type`` (+ ``user_relation``) picks WHICH subject kind to enumerate; OpenFGA takes exactly one
-    filter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset.
+    filter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset. A userset is
+    listed only where one member of it, holding nothing else, holds ``relation``; a ``user_relation`` that takes no
+    user is refused 400.
     """
 
     object: str
@@ -359,7 +365,8 @@ class AccessSimulateRequest(RequestBody):
 
     Nothing is written. The model is concentric, so a grant three levels up cascades to every child;
     predicting that by reading the DSL is exactly the reasoning people get wrong, and today the only
-    way to find out is to write the tuple and look.
+    way to find out is to write the tuple and look. A userset ``user`` is asked as one member of it holding nothing
+    else, as the check is.
     """
 
     user: str

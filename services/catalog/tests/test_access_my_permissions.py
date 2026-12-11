@@ -2,7 +2,7 @@
 
 Three properties, and each exists because its opposite was the reason no such surface shipped before:
 
-1. It answers with a ``check`` PER RELATION for the caller — never ``list_users``. The sibling
+1. It answers with a Check of each relation for the caller, all in one BatchCheck — never ``list_users``. The sibling
    ``access/list`` enumerates who holds what, which discloses principals and is why that route clears
    the owner bar. "What may I do here" describes only the person asking.
 2. It takes NO subject. A self-view that accepts a ``user`` is the enumeration question renamed, and
@@ -15,57 +15,87 @@ Sync via ``asyncio.run`` — no async-plugin dependency (this repo does not set 
 """
 
 import asyncio
+from collections.abc import Sequence
 from typing import Any, cast
 
 import pytest
-from lance_namespace import ServiceUnavailableError, UnauthenticatedError, UnsupportedOperationError
+from lance_namespace import UnauthenticatedError, UnsupportedOperationError
+from openfga_sdk.api.open_fga_api import OpenFgaApi
 from openfga_sdk.client import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.v1.endpoints import access
+from lakehouse.governed import fga_provision, fga_reads
 from tests.callers import person
 from tests.catalog_settings import catalog_settings, governed_settings
-from tests.unit.named_resolver import NamedResolver, uuid_of
+from tests.unit.named_resolver import NamedResolver
 
 
-def _run(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    sub: str = "alice",
-    allow: set[str] | None = None,
-    fga_type: str = "namespace",
-    ident: str = "gold",
-    fga_enabled: bool = True,
-    token_present: bool = True,
-    outage: bool = False,
-) -> tuple[access.MyPermissionsResponse, list[tuple[str, str, str]]]:
-    """Drive `_my_permissions` against a fake Check. Returns the response + every (user, relation, obj)
-    the endpoint asked about, so a test can assert on the QUESTIONS as well as the answers."""
-    asked: list[tuple[str, str, str]] = []
-
-    async def fake_check(_client: object, *, fga_user: str, relation: str, obj: str, **_kw: Any) -> bool:
-        if outage:
-            raise ServiceUnavailableError("fga down")
-        asked.append((fga_user, relation, obj))
-        return relation in (allow or set())
-
-    monkeypatch.setattr(access.fga_reads, "check_fga_user", fake_check)
-    client = cast("OpenFgaClient", object())  # injected now (catalog-api-09); the fga.* module functions are faked below
+def _run(*, fga_enabled: bool = True, token_present: bool = True) -> access.MyPermissionsResponse:
+    """Drive `_my_permissions` on a namespace up to its refusal: neither case reaches OpenFGA."""
+    client = cast("OpenFgaClient", object())
     settings = governed_settings() if fga_enabled else catalog_settings()
-    token = person(sub) if token_present else None
-    resp = asyncio.run(
-        access._my_permissions(AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type=fga_type, id=ident)
+    token = person("alice") if token_present else None
+    return asyncio.run(
+        access._my_permissions(AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type="namespace", id="gold")
     )
-    return resp, asked
 
 
-def test_answers_every_can_relation_the_model_defines_on_the_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The relation set is the model's, read from model.json — never a hand-kept list, which would
-    drift into a phantom relation (an OpenFGA 400 that fails closed to a 503 for every caller)."""
-    resp, asked = _run(monkeypatch, allow={"can_get_metadata"})
-    assert set(resp.permissions) == set(access._can_relations("namespace"))
-    assert {r for _u, r, _o in asked} == set(access._can_relations("namespace"))
-    assert {o for _u, _r, o in asked} == {f"namespace:{uuid_of('namespace', ['gold'])}"}
+@pytest.fixture
+def batches_to_openfga(monkeypatch: pytest.MonkeyPatch) -> list[list[tuple[str, str, str]]]:
+    """Every BatchCheck request the catalog sends OpenFGA, each as the ``(user, relation, object)`` items it asks."""
+    sent: list[list[tuple[str, str, str]]] = []
+    batch_check = OpenFgaApi.batch_check
+
+    async def counted_batch_check(api: OpenFgaApi, body: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the SDK's untyped request and answer
+        sent.append([(item.tuple_key.user, item.tuple_key.relation, item.tuple_key.object) for item in body.checks])
+        return await batch_check(api, body, **kwargs)
+
+    monkeypatch.setattr(OpenFgaApi, "batch_check", counted_batch_check)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("kind", "door"),
+    [
+        pytest.param("table", "/management/v1/table/lance_catalog$db$t", id="table"),
+        pytest.param("namespace", "/management/v1/namespace/lance_catalog$db", id="namespace"),
+        pytest.param("warehouse", "/management/v1/warehouse/lance_catalog", id="warehouse"),
+        pytest.param("project", "/management/v1/projects/p1", id="project"),
+        pytest.param("classification", "/management/v1/classification/pii", id="classification"),
+    ],
+)
+def test_every_action_is_answered_in_one_batch_as_a_check_of_each_answers_it(
+    governed_catalog: Any,  # noqa: ANN401 — the catalog conftest's GovernedCatalog
+    batches_to_openfga: list[list[tuple[str, str, str]]],
+    kind: str,
+    door: str,
+) -> None:
+    """Each ``can_*`` the model defines on the kind is answered for the caller as one Check of it answers, every one in a
+    single BatchCheck request."""
+    catalog = governed_catalog
+    assert catalog.create_in_the_estate("alice", "db").status_code == 200
+    catalog.create_table("alice", "lance_catalog$db$t")
+    alice = catalog.person("alice")
+    catalog.store.write((alice, "admin", "project:p1"), (alice, "reader", catalog.ESTATE), (alice, "curator", "classification:pii"))
+    batches_to_openfga.clear()
+
+    answer = catalog.ok(f"{door}/access/my-permissions", "alice", json={})
+
+    obj, relations = answer["object"], access._can_relations(kind)
+    assert batches_to_openfga == [[(alice, relation, obj) for relation in relations]]
+    assert list(answer["permissions"]) == list(relations)
+    assert answer["permissions"] == _one_check_each(catalog.store, alice, relations, obj)
+
+
+def _one_check_each(store: Any, user: str, relations: Sequence[str], obj: str) -> dict[str, bool]:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    """``user``'s verdict on each of ``relations`` on ``obj``, one Check apiece."""
+
+    async def ask() -> dict[str, bool]:
+        async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
+            return {relation: await fga_reads.check_fga_user(client, fga_user=user, relation=relation, obj=obj) for relation in relations}
+
+    return asyncio.run(ask())
 
 
 @pytest.mark.parametrize(
@@ -95,20 +125,15 @@ def test_reports_the_callers_own_verdicts(
     assert {relation: answered.json()["permissions"][relation] for relation in allowed} == allowed
 
 
-def test_no_token_is_refused_rather_than_answered_for_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_token_is_refused_rather_than_answered_for_anonymous() -> None:
     """The siblings fall back to "anonymous" for their AUDIT row; here the subject IS the subject of
     every Check, so an anonymous fallback would silently answer a different question."""
     with pytest.raises(UnauthenticatedError):
-        _run(monkeypatch, token_present=False)
+        _run(token_present=False)
 
 
-def test_auth_off_stack_is_unsupported_not_all_true(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_auth_off_stack_is_unsupported_not_all_true() -> None:
     """With FGA off there are no verdicts to report. Answering all-true would make a dev stack teach
     the UI the wrong shape; answering all-false would hide every control from everyone."""
     with pytest.raises(UnsupportedOperationError):
-        _run(monkeypatch, fga_enabled=False)
-
-
-def test_fga_outage_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ServiceUnavailableError):
-        _run(monkeypatch, outage=True)
+        _run(fga_enabled=False)

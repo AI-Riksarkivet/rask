@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.api import announcing
 from catalog.api.announcing import Announcer, AnnouncerDep
-from catalog.api.authz import decisions, door_gates
+from catalog.api.authz import decisions, door_gates, userset_members
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
@@ -529,7 +529,8 @@ async def check_access(
     Any relation the compiled model defines on the type may be probed (base rungs included — an admin
     debugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.
     ``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or
-    its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]).
+    its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]). A userset subject is
+    asked as one member of it holding nothing else (``userset_members``), the subject every door checks.
 
     ``context`` supplies the runtime values a CONDITION needs — ``current_time`` for the model's
     ``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one
@@ -540,9 +541,12 @@ async def check_access(
         raise InvalidInputError(f"{body.relation!r} is not a relation the model defines on {fga_type}")
     obj, name = await _named(resolver, settings, body.object, database=database)
     user = _qualified_subject(body.user)
+    asked, membership = userset_members.as_a_member(user)
     subject = caller_subject(token)
     try:
-        allowed = await fga_reads.check_fga_user(client, fga_user=user, relation=body.relation, obj=obj, context=body.context or None)
+        allowed = await fga_reads.check_fga_user(
+            client, fga_user=asked, relation=body.relation, obj=obj, contextual_tuples=membership, context=body.context or None
+        )
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_SIMULATE, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise
@@ -572,16 +576,18 @@ async def list_access_objects(
     reached through role → project → warehouse → namespace shows up here and nowhere else.
 
     The subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches
-    data through the role, and only the userset question shows that. ``names`` gives each table's and namespace's name
+    data through the role. It is asked as one member of it holding nothing else (``userset_members``), the subject
+    every door checks. ``names`` gives each table's and namespace's name
     now beside its uuid object ([[LH-591]]).
     """
     if body.type not in _model_types():
         raise InvalidInputError(f"{body.type!r} is not a type the authorization model defines")
     relation = _validated_relation(body.type, body.relation)
     user = _qualified_subject(body.user)
+    asked, membership = userset_members.as_a_member(user)
     subject = caller_subject(token)
     try:
-        listing = await fga_reads.list_fga_user_objects(client, fga_user=user, relation=relation, object_type=body.type)
+        listing = await fga_reads.list_fga_user_objects(client, fga_user=asked, relation=relation, object_type=body.type, contextual_tuples=membership)
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_LIST_OBJECTS, AuditOutcome.FAILURE, subject=subject, resource=f"{body.type}:", reason="authz_unavailable")
         raise
@@ -618,15 +624,19 @@ async def list_access_users(
         raise InvalidInputError(f"{body.user_type!r} is not a type the authorization model defines")
     if body.user_relation is not None and body.user_relation not in _defined_relations(body.user_type):
         raise InvalidInputError(f"{body.user_relation!r} is not a relation the model defines on {body.user_type}")
+    if body.user_relation is not None:
+        userset_members.require_a_member(body.user_type, body.user_relation)
     subject = caller_subject(token)
     try:
-        users = await fga_reads.list_fga_users(
+        listed = await fga_reads.list_fga_users(
             client,
             relation=relation,
             obj=obj,
             user_type=body.user_type,
             user_relation=body.user_relation,
         )
+        # A userset is listed only where its members hold the relation (`userset_members`).
+        users = await userset_members.held_by_members(client, listed, relation=relation, obj=obj)
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_LIST_USERS, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise
@@ -640,7 +650,7 @@ async def list_access_users(
         relation=relation,
         user_type=body.user_type,
         user_relation=body.user_relation,
-        truncated=len(users) >= fga_reads.LIST_USERS_SERVER_CAP,
+        truncated=len(listed) >= fga_reads.LIST_USERS_SERVER_CAP,
     )
 
 
@@ -708,6 +718,7 @@ async def simulate_access(
     relation = _validated_relation(_validated_object(body.object), body.relation)
     obj, name = await _named(resolver, settings, body.object, database=database)
     user = _qualified_subject(body.user)
+    asked, membership = userset_members.as_a_member(user)
     # Validated, not merely parsed — same gate a real write clears.
     hypothetical = [_validated_write_tuple(t.model_copy(update={"object": await _held_object(resolver, t.object)}), evaluated=True) for t in body.hypothetical]
     subject = caller_subject(token)
@@ -715,9 +726,11 @@ async def simulate_access(
         # Two checks, one round trip each. The baseline cannot be skipped when `hypothetical` is empty
         # either: the caller still asked for a delta, and answering with allowed == baseline is the
         # honest shape rather than a special case that returns a different meaning.
-        baseline = await fga_reads.check_fga_user(client, fga_user=user, relation=relation, obj=obj)
+        baseline = await fga_reads.check_fga_user(client, fga_user=asked, relation=relation, obj=obj, contextual_tuples=membership)
         allowed = (
-            baseline if not hypothetical else await fga_reads.check_fga_user(client, fga_user=user, relation=relation, obj=obj, contextual_tuples=hypothetical)
+            baseline
+            if not hypothetical
+            else await fga_reads.check_fga_user(client, fga_user=asked, relation=relation, obj=obj, contextual_tuples=[*membership, *hypothetical])
         )
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_SIMULATE_HYPOTHETICAL, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")

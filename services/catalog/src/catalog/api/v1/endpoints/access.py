@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.api import announcing, declared_grants
 from catalog.api.announcing import Announcer, AnnouncerDep
-from catalog.api.authz import decisions, door_gates, grant_authority
+from catalog.api.authz import decisions, door_gates, grant_authority, userset_members
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
@@ -370,7 +370,8 @@ async def _access_check(
     gated identically to ``access/list`` (probing the graph is the same disclosure as enumerating
     it). Only relations the compiled model defines on ``fga_type`` may be probed, so an unknown relation
     is a clean 400 here — the caller's error, the same code the estate-admin door gives the identical
-    mistake — rather than an OpenFGA 400 that fails closed to a 503 for the caller."""
+    mistake — rather than an OpenFGA 400 that fails closed to a 503 for the caller. A userset is answered for one
+    member of it holding nothing else (:func:`~catalog.api.authz.userset_members.as_a_member`), the subject every door checks."""
     client = decisions.require_fga(context.settings, context.client, feature="access simulation")
     if body.relation not in _can_relations(fga_type):
         # The CLIENT's error (400), never UnsupportedOperation (406): the deployment supports the check
@@ -380,12 +381,13 @@ async def _access_check(
     obj, name = await _target(resolver, fga_type, segments)
     subject = caller_subject(context.token)
     # Resolve to a FULL subject (`fga_ids.grantee_object`): a subject is the user it is; a qualified userset
-    # (``role:…#assignee``) is passed through as-is. Then `fga_reads.check_fga_user` sends it verbatim —
-    # `fga_reads.check` would qualify it again, to ``user:user:…``
-    # and every simulated Check would falsely deny (audit 2026-07-20 caught exactly this).
+    # (``role:…#assignee``) passes as written and is asked about as one of its members (`userset_members.as_a_member`).
+    # `fga_reads.check_fga_user` sends the user verbatim: `fga_reads.check` would qualify it again, to
+    # ``user:user:…``, and every simulated Check would falsely deny (audit 2026-07-20 caught exactly this).
     user = fga_ids.grantee_object(body.user)
+    asked, membership = userset_members.as_a_member(user)
     try:
-        allowed = await fga_reads.check_fga_user(client, fga_user=user, relation=body.relation, obj=obj)
+        allowed = await fga_reads.check_fga_user(client, fga_user=asked, relation=body.relation, obj=obj, contextual_tuples=membership)
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_SIMULATE, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise
@@ -438,17 +440,10 @@ async def _my_permissions(context: AuthzContext, *, resolver: Resolver, fga_type
     # The caller's subject is the user it is (`fga_ids.user_object`), a service account's included.
     subject = fga_ids.user_object(context.token.subject)
     relations = _can_relations(fga_type)
-    # TaskGroup, not gather — same reason as the review path: one failure cancels its siblings rather
-    # than leaving orphaned retry loops hammering a degraded OpenFGA after the request has 503'd.
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(fga_reads.check_fga_user(client, fga_user=subject, relation=r, obj=obj)) for r in relations]
-    except* ServiceUnavailableError as outage:
-        # A TaskGroup raises an ExceptionGroup, which no handler in the problem-body map recognises —
-        # it would surface as a 500 and the caller would read "the catalog is broken" instead of
-        # "authorization is unavailable, fail closed". Unwrapped exactly as `_access_list` does.
-        raise outage.exceptions[0] from None
-    return MyPermissionsResponse(object=obj, name=name, subject=subject, permissions={r: t.result() for r, t in zip(relations, tasks, strict=True)})
+    # Every action in one BatchCheck request while the type's actions fit one batch (`fga_reads.CHECKS_PER_BATCH`); an item
+    # OpenFGA does not answer fails the whole answer closed, a 503, never a false.
+    answered = await fga_reads.check_each(client, {r: fga_reads.CheckQuestion(fga_user=subject, relation=r, obj=obj) for r in relations})
+    return MyPermissionsResponse(object=obj, name=name, subject=subject, permissions={r: answered[r] for r in relations})
 
 
 @table_router.post("/{id}/access/my-permissions")

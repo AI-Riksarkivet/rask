@@ -104,6 +104,13 @@ def type_restrictions(fga_type: str, relation: str) -> frozenset[str]:
     return _type_restrictions(fga_type).get(relation, frozenset())
 
 
+@functools.cache
+def defines(fga_type: str, relation: str) -> bool:
+    """Whether the bundled model defines ``relation`` on ``fga_type``, a computed relation included."""
+    definition = next((d for d in load_model()["type_definitions"] if d["type"] == fga_type), {})
+    return relation in (definition.get("relations") or {})
+
+
 def admits(fga_type: str, relation: str, user: str) -> bool:
     """Whether a tuple of ``relation`` on ``fga_type`` carrying no condition may name ``user``, as the store judges it:
     ``user:<id>`` meets ``user``, ``user:*`` meets ``user:*`` and ``role:<id>#assignee`` meets ``role#assignee``."""

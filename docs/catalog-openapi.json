@@ -3,7 +3,7 @@
     "schemas": {
       "AccessCheckBody": {
         "additionalProperties": false,
-        "description": "A check, plus the runtime ``context`` any CONDITION on the path needs (``current_time`` for\n``non_expired_grant``).\n\nSeparate from :class:`AccessTuple` because context is a property of the QUESTION, not of the stored\nfact \u2014 the tuple carries the window, the caller carries the clock.",
+        "description": "A check, plus the runtime ``context`` any CONDITION on the path needs (``current_time`` for\n``non_expired_grant``). A userset ``user`` (``role:<id>#assignee``) is asked as one member of it holding nothing\nelse, the subject every door checks; a userset whose relation takes no user is refused 400.\n\nSeparate from :class:`AccessTuple` because context is a property of the QUESTION, not of the stored\nfact \u2014 the tuple carries the window, the caller carries the clock.",
         "properties": {
           "condition": {
             "anyOf": [
@@ -43,7 +43,7 @@
       },
       "AccessCheckRequest": {
         "additionalProperties": false,
-        "description": "A simulated authorization question \u2014 does ``user`` hold ``relation`` on this object? The\n``user`` may be a bare subject (``alice``, taken as ``user:alice``) or a fully-qualified userset\n(``role:<id>#assignee``).",
+        "description": "A simulated authorization question \u2014 does ``user`` hold ``relation`` on this object?\n\n``user`` is a principal (``<idp-id>~<subject>``, asked as its ``user:``), the wildcard ``user:*``, or a userset whose\nrelation a user can hold (``role:<id>#assignee``), asked as one member of it holding nothing else: what the role's\nassignees hold by being assignees. A userset whose relation takes no user is refused 400.",
         "properties": {
           "relation": {
             "title": "Relation",
@@ -503,7 +503,7 @@
       },
       "AccessListObjectsRequest": {
         "additionalProperties": false,
-        "description": "\"What can this subject reach?\" \u2014 every object of ``type`` on which ``user`` holds ``relation``.\n``user`` may be a bare id (``alice`` \u2192 ``user:alice``) or a full subject/userset, as everywhere else.",
+        "description": "\"What can this subject reach?\" \u2014 every object of ``type`` on which ``user`` holds ``relation``.\n``user`` is a principal (``<idp-id>~<subject>``), a full subject, or a userset whose relation a user can hold,\nasked as one member of it holding nothing else; a userset whose relation takes no user is refused 400.",
         "properties": {
           "relation": {
             "title": "Relation",
@@ -609,7 +609,7 @@
       },
       "AccessListUsersRequest": {
         "additionalProperties": false,
-        "description": "\"Who can do this?\" \u2014 every subject holding ``relation`` on ``object``. The inverse of\n:class:`AccessListObjectsRequest`, and the blast-radius primitive before a revoke.\n\n``user_type`` (+ ``user_relation``) picks WHICH subject kind to enumerate; OpenFGA takes exactly one\nfilter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset.",
+        "description": "\"Who can do this?\" \u2014 every subject holding ``relation`` on ``object``. The inverse of\n:class:`AccessListObjectsRequest`, and the blast-radius primitive before a revoke.\n\n``user_type`` (+ ``user_relation``) picks WHICH subject kind to enumerate; OpenFGA takes exactly one\nfilter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset. A userset is\nlisted only where one member of it, holding nothing else, holds ``relation``; a ``user_relation`` that takes no\nuser is refused 400.",
         "properties": {
           "object": {
             "title": "Object",
@@ -733,7 +733,7 @@
       },
       "AccessSimulateRequest": {
         "additionalProperties": false,
-        "description": "\"Would this grant do what I think?\" \u2014 a Check evaluated AS IF ``hypothetical`` existed.\n\nNothing is written. The model is concentric, so a grant three levels up cascades to every child;\npredicting that by reading the DSL is exactly the reasoning people get wrong, and today the only\nway to find out is to write the tuple and look.",
+        "description": "\"Would this grant do what I think?\" \u2014 a Check evaluated AS IF ``hypothetical`` existed.\n\nNothing is written. The model is concentric, so a grant three levels up cascades to every child;\npredicting that by reading the DSL is exactly the reasoning people get wrong, and today the only\nway to find out is to write the tuple and look. A userset ``user`` is asked as one member of it holding nothing\nelse, as the check is.",
         "properties": {
           "hypothetical": {
             "description": "Tuples to pretend exist. Capped \u2014 a Check is not a bulk what-if engine.",
@@ -9723,7 +9723,7 @@
         "type": "object"
       },
       "MyPermissionsResponse": {
-        "description": "What the CALLING subject may do on one object \u2014 every ``can_*`` the model defines, answered\nfor them alone.\n\nDeliberately not a projection of :class:`AccessListResponse`. That one enumerates *who holds\nwhat*, which discloses principals and therefore clears the owner bar; this one answers \"what may\n**I** do here\", which discloses nothing about anyone else and must stay reachable by the reader\nit is describing. Same relation set, a `check` per relation instead of a `list_users`, and no\n``user`` parameter \u2014 a self-view that accepts a subject IS the enumeration question wearing a\ndifferent name.",
+        "description": "What the CALLING subject may do on one object \u2014 every ``can_*`` the model defines, answered\nfor them alone.\n\nDeliberately not a projection of :class:`AccessListResponse`. That one enumerates *who holds\nwhat*, which discloses principals and therefore clears the owner bar; this one answers \"what may\n**I** do here\", which discloses nothing about anyone else and must stay reachable by the reader\nit is describing. Same relation set, answered by Check (one BatchCheck) instead of ListUsers, and no\n``user`` parameter \u2014 a self-view that accepts a subject IS the enumeration question wearing a\ndifferent name.",
         "properties": {
           "name": {
             "anyOf": [
@@ -13672,7 +13672,7 @@
     },
     "/management/v1/access/check": {
       "post": {
-        "description": "One ``(user, relation, object)`` OpenFGA Check over ANY model type \u2014 the estate-wide extension of\nthe per-object ``\u2026/access/check`` playground (#68), which stays as-is for table/namespace owners.\n\nAny relation the compiled model defines on the type may be probed (base rungs included \u2014 an admin\ndebugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.\n``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or\nits uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]).\n\n``context`` supplies the runtime values a CONDITION needs \u2014 ``current_time`` for the model's\n``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one\nwins, which is how a caller asks \"was this true at 14:00?\".",
+        "description": "One ``(user, relation, object)`` OpenFGA Check over ANY model type \u2014 the estate-wide extension of\nthe per-object ``\u2026/access/check`` playground (#68), which stays as-is for table/namespace owners.\n\nAny relation the compiled model defines on the type may be probed (base rungs included \u2014 an admin\ndebugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.\n``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or\nits uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]). A userset subject is\nasked as one member of it holding nothing else (``userset_members``), the subject every door checks.\n\n``context`` supplies the runtime values a CONDITION needs \u2014 ``current_time`` for the model's\n``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one\nwins, which is how a caller asks \"was this true at 14:00?\".",
         "operationId": "check_access_management_v1_access_check_post",
         "parameters": [
           {
@@ -13862,7 +13862,7 @@
     },
     "/management/v1/access/list-objects": {
       "post": {
-        "description": "\"What can this subject reach?\" \u2014 every ``type`` object on which ``user`` holds ``relation``.\n\nThe forward half of a who-reaches-what view, and the answer ``GET /tuples`` structurally cannot give: Read needs\nan object type per call and returns only STORED tuples, so enumerating a subject meant one audited\nread per model type and still missed everything derived. ListObjects expands the model, so a table\nreached through role \u2192 project \u2192 warehouse \u2192 namespace shows up here and nowhere else.\n\nThe subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches\ndata through the role, and only the userset question shows that. ``names`` gives each table's and namespace's name\nnow beside its uuid object ([[LH-591]]).",
+        "description": "\"What can this subject reach?\" \u2014 every ``type`` object on which ``user`` holds ``relation``.\n\nThe forward half of a who-reaches-what view, and the answer ``GET /tuples`` structurally cannot give: Read needs\nan object type per call and returns only STORED tuples, so enumerating a subject meant one audited\nread per model type and still missed everything derived. ListObjects expands the model, so a table\nreached through role \u2192 project \u2192 warehouse \u2192 namespace shows up here and nowhere else.\n\nThe subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches\ndata through the role. It is asked as one member of it holding nothing else (``userset_members``), the subject\nevery door checks. ``names`` gives each table's and namespace's name\nnow beside its uuid object ([[LH-591]]).",
         "operationId": "list_access_objects_management_v1_access_list_objects_post",
         "parameters": [
           {

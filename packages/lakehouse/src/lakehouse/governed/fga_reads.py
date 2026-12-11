@@ -8,7 +8,7 @@ too.
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
 
@@ -24,6 +24,7 @@ from openfga_sdk.client.models import (
 )
 from openfga_sdk.client.models.list_users_request import ClientListUsersRequest
 from openfga_sdk.constants import CLIENT_MAX_BATCH_SIZE
+from openfga_sdk.models.check_error import CheckError
 from openfga_sdk.models.consistency_preference import ConsistencyPreference
 from openfga_sdk.models.fga_object import FgaObject
 from openfga_sdk.models.read_request_tuple_key import ReadRequestTupleKey
@@ -231,27 +232,79 @@ async def batch_check(
     beside it.
     """
     unaskable = {o: False for o in objects if not is_object_id(o)}
-    items = [
-        ClientBatchCheckItem(user=user_object(user), relation=relation, object=o, context=condition_context(context)) for o in objects if o not in unaskable
-    ]
-    if not items:
+    asked = {o: CheckQuestion(fga_user=user_object(user), relation=relation, obj=o) for o in objects if o not in unaskable}
+    if not asked:
         return unaskable
+    return unaskable | await check_each(client, asked, context=context, retry=retry)
+
+
+class CheckQuestion(BaseModel):
+    """One question of a :func:`check_each` batch: does ``fga_user``, sent verbatim, hold ``relation`` on ``obj``, with
+    ``contextual_tuples`` evaluated as if stored."""
+
+    # `arbitrary_types_allowed` for `contextual_tuples`: the SDK's own tuple class, no pydantic type.
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    fga_user: str
+    relation: str
+    obj: str
+    contextual_tuples: tuple[ClientTuple, ...] = ()
+
+
+async def check_each(
+    client: OpenFgaClient,
+    questions: Mapping[str, CheckQuestion],
+    *,
+    context: dict[str, Any] | None = None,
+    retry: RetryPolicy = DEFAULT_RETRY,
+) -> dict[str, bool]:
+    """Answer each of ``questions`` under its key, in one BatchCheck request while they fit one batch
+    (:data:`CHECKS_PER_BATCH`).
+
+    Every item carries the clock (:func:`condition_context`, ``context`` winning), and no contextual tuple may carry it
+    (:func:`reject_stored_clock`). An item OpenFGA answers with an error, or answers not at all, fails the whole call
+    closed (:class:`UnansweredBatchItemsError`, then ``ServiceUnavailableError``): a server-side fault, or a missing
+    answer, is retried like a 5xx, and an input fault is not, like a 400.
+    """
+    if not questions:
+        return {}
+    for question in questions.values():
+        reject_stored_clock(question.contextual_tuples)
+    # Each item's correlation id names its question, so an answer finds its question whatever order it comes back in.
+    keys = {str(index): key for index, key in enumerate(questions)}
+    items = [
+        ClientBatchCheckItem(
+            user=q.fga_user,
+            relation=q.relation,
+            object=q.obj,
+            correlation_id=correlation_id,
+            contextual_tuples=list(q.contextual_tuples) or None,
+            context=condition_context(context),
+        )
+        for correlation_id, q in zip(keys, questions.values(), strict=True)
+    ]
 
     async def _do_batch_check() -> dict[str, bool]:
         options = _fresh_read_options(max_parallel_requests=_parallel_batches(len(items)))
         response = await client.batch_check(ClientBatchCheckRequest(checks=items), options=options)
-        unanswered = {r.request.object: r.error for r in response.result if r.error is not None}
+        answers = {keys[r.correlation_id]: r for r in response.result if r.correlation_id in keys}
+        unanswered: dict[str, CheckError] = {}
+        for key in keys.values():
+            answer = answers.get(key)
+            if answer is None:
+                unanswered[key] = _NO_ANSWER
+            elif answer.error is not None:
+                unanswered[key] = answer.error
         if unanswered:
             raise UnansweredBatchItemsError(unanswered)
-        return unaskable | {r.request.object: bool(r.allowed) for r in response.result}
+        return {key: bool(answer.allowed) for key, answer in answers.items()}
 
-    return await guarded(
-        client,
-        _do_batch_check,
-        event="openfga_batch_check_unavailable",
-        extra={"relation": relation},
-        retry=retry,
-    )
+    relations = sorted({q.relation for q in questions.values()})
+    return await guarded(client, _do_batch_check, event="openfga_batch_check_unavailable", extra={"relations": relations}, retry=retry)
+
+
+#: What an item the BatchCheck answer leaves out is reported as: an outage, never a denial.
+_NO_ANSWER: Final = CheckError(internal_error="internal_error", message="the BatchCheck answer holds no result for this item")
 
 
 class ObjectListing(BaseModel):
@@ -300,6 +353,7 @@ async def list_fga_user_objects(
     fga_user: str,
     relation: str,
     object_type: str,
+    contextual_tuples: list[ClientTuple] | None = None,
     context: dict[str, Any] | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
 ) -> ObjectListing:
@@ -308,7 +362,8 @@ async def list_fga_user_objects(
     ``fga_user`` is a FULL subject as the store names it — a ``type:id`` user or a ``type:id#rel`` userset — exactly as
     :func:`check_fga_user` takes it. Without it an estate admin's access review could only ask "what can this *user*
     reach", never "what can ``role:<id>#assignee`` reach", and a grant to a role is the userset question that explains a
-    real grant.
+    real grant. ``contextual_tuples`` are evaluated as if stored, as :func:`check_fga_user` evaluates them, and none may
+    carry the clock (:func:`reject_stored_clock`).
 
     ``context`` is defaulted through :func:`condition_context`. It matters MORE here than on a single
     check: a listing that omits the clock silently drops every object reachable only through a
@@ -317,10 +372,14 @@ async def list_fga_user_objects(
     Read-only/idempotent, so it gets the same bounded retry + fail-closed treatment as
     :func:`check_fga_user`.
     """
+    reject_stored_clock(contextual_tuples or ())
 
     async def _do_list_objects() -> ObjectListing:
         response = await client.list_objects(
-            ClientListObjectsRequest(user=fga_user, relation=relation, type=object_type, context=condition_context(context)), options=_fresh_read_options()
+            ClientListObjectsRequest(
+                user=fga_user, relation=relation, type=object_type, contextual_tuples=contextual_tuples, context=condition_context(context)
+            ),
+            options=_fresh_read_options(),
         )
         objects = list(response.objects)
         # THE SAME GUARD `list_users` HAS CARRIED SINCE IT WAS WRITTEN, and the asymmetry is how this
@@ -946,11 +1005,13 @@ __all__ = [
     "MAX_EXPAND_TREE_DEPTH",
     "READ_MAX_PAGES",
     "READ_PAGE_SIZE",
+    "CheckQuestion",
     "GrantCensus",
     "ObjectListing",
     "batch_check",
     "census",
     "check",
+    "check_each",
     "check_fga_user",
     "condition_context",
     "expand",

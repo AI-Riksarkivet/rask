@@ -165,11 +165,14 @@ class _BatchOpenFga:
     async def batch_check(self, body: ClientBatchCheckRequest, options: dict | None = None) -> ClientBatchCheckResponse:
         del options
         result = []
-        for index, item in enumerate(body.checks):
+        for item in body.checks:
             self.asked.append(item.object)
             error = CheckError(input_error="validation_error", message="relation not found in the pinned model") if item.object in self._unanswered else None
-            # The SDK hands the batch ITEM back as `request` (client.py `map_response`); its annotation says ClientTuple.
-            result.append(ClientBatchCheckSingleResponse(allowed=error is None, request=cast("ClientTuple", item), correlation_id=f"c{index}", error=error))
+            # The SDK hands the batch ITEM back as `request`, under the correlation id it was sent with (client.py
+            # `map_response`); its annotation says ClientTuple.
+            result.append(
+                ClientBatchCheckSingleResponse(allowed=error is None, request=cast("ClientTuple", item), correlation_id=item.correlation_id or "", error=error)
+            )
         return ClientBatchCheckResponse(result)
 
     async def close(self) -> None:

@@ -38,7 +38,8 @@ export interface paths {
          *     Any relation the compiled model defines on the type may be probed (base rungs included — an admin
          *     debugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.
          *     ``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or
-         *     its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]).
+         *     its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]). A userset subject is
+         *     asked as one member of it holding nothing else (``userset_members``), the subject every door checks.
          *
          *     ``context`` supplies the runtime values a CONDITION needs — ``current_time`` for the model's
          *     ``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one
@@ -101,7 +102,8 @@ export interface paths {
          *     reached through role → project → warehouse → namespace shows up here and nowhere else.
          *
          *     The subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches
-         *     data through the role, and only the userset question shows that. ``names`` gives each table's and namespace's name
+         *     data through the role. It is asked as one member of it holding nothing else (``userset_members``), the subject
+         *     every door checks. ``names`` gives each table's and namespace's name
          *     now beside its uuid object ([[LH-591]]).
          */
         post: operations["list_access_objects_management_v1_access_list_objects_post"];
@@ -4767,7 +4769,8 @@ export interface components {
         /**
          * AccessCheckBody
          * @description A check, plus the runtime ``context`` any CONDITION on the path needs (``current_time`` for
-         *     ``non_expired_grant``).
+         *     ``non_expired_grant``). A userset ``user`` (``role:<id>#assignee``) is asked as one member of it holding nothing
+         *     else, the subject every door checks; a userset whose relation takes no user is refused 400.
          *
          *     Separate from :class:`AccessTuple` because context is a property of the QUESTION, not of the stored
          *     fact — the tuple carries the window, the caller carries the clock.
@@ -4787,9 +4790,11 @@ export interface components {
         };
         /**
          * AccessCheckRequest
-         * @description A simulated authorization question — does ``user`` hold ``relation`` on this object? The
-         *     ``user`` may be a bare subject (``alice``, taken as ``user:alice``) or a fully-qualified userset
-         *     (``role:<id>#assignee``).
+         * @description A simulated authorization question — does ``user`` hold ``relation`` on this object?
+         *
+         *     ``user`` is a principal (``<idp-id>~<subject>``, asked as its ``user:``), the wildcard ``user:*``, or a userset whose
+         *     relation a user can hold (``role:<id>#assignee``), asked as one member of it holding nothing else: what the role's
+         *     assignees hold by being assignees. A userset whose relation takes no user is refused 400.
          */
         AccessCheckRequest: {
             /** Relation */
@@ -4955,7 +4960,8 @@ export interface components {
         /**
          * AccessListObjectsRequest
          * @description "What can this subject reach?" — every object of ``type`` on which ``user`` holds ``relation``.
-         *     ``user`` may be a bare id (``alice`` → ``user:alice``) or a full subject/userset, as everywhere else.
+         *     ``user`` is a principal (``<idp-id>~<subject>``), a full subject, or a userset whose relation a user can hold,
+         *     asked as one member of it holding nothing else; a userset whose relation takes no user is refused 400.
          */
         AccessListObjectsRequest: {
             /** Relation */
@@ -5010,7 +5016,9 @@ export interface components {
          *     :class:`AccessListObjectsRequest`, and the blast-radius primitive before a revoke.
          *
          *     ``user_type`` (+ ``user_relation``) picks WHICH subject kind to enumerate; OpenFGA takes exactly one
-         *     filter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset.
+         *     filter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset. A userset is
+         *     listed only where one member of it, holding nothing else, holds ``relation``; a ``user_relation`` that takes no
+         *     user is refused 400.
          */
         AccessListUsersRequest: {
             /** Object */
@@ -5071,7 +5079,8 @@ export interface components {
          *
          *     Nothing is written. The model is concentric, so a grant three levels up cascades to every child;
          *     predicting that by reading the DSL is exactly the reasoning people get wrong, and today the only
-         *     way to find out is to write the tuple and look.
+         *     way to find out is to write the tuple and look. A userset ``user`` is asked as one member of it holding nothing
+         *     else, as the check is.
          */
         AccessSimulateRequest: {
             /**
@@ -9017,7 +9026,7 @@ export interface components {
          *     Deliberately not a projection of :class:`AccessListResponse`. That one enumerates *who holds
          *     what*, which discloses principals and therefore clears the owner bar; this one answers "what may
          *     **I** do here", which discloses nothing about anyone else and must stay reachable by the reader
-         *     it is describing. Same relation set, a `check` per relation instead of a `list_users`, and no
+         *     it is describing. Same relation set, answered by Check (one BatchCheck) instead of ListUsers, and no
          *     ``user`` parameter — a self-view that accepts a subject IS the enumeration question wearing a
          *     different name.
          */

@@ -48,9 +48,9 @@ class Grants:
                 ClientBatchCheckSingleResponse(
                     allowed=(item.user, item.relation, item.object) in self.allowed,
                     request=ClientTuple(user=item.user, relation=item.relation, object=item.object),
-                    correlation_id=str(index),
+                    correlation_id=item.correlation_id or "",
                 )
-                for index, item in enumerate(body.checks)
+                for item in body.checks
             ]
         )
 
@@ -84,9 +84,9 @@ class TupleStore:
         return ClientBatchCheckResponse(
             result=[
                 ClientBatchCheckSingleResponse(
-                    allowed=True, request=ClientTuple(user=item.user, relation=item.relation, object=item.object), correlation_id=str(index)
+                    allowed=True, request=ClientTuple(user=item.user, relation=item.relation, object=item.object), correlation_id=item.correlation_id or ""
                 )
-                for index, item in enumerate(body.checks)
+                for item in body.checks
             ]
         )
 
