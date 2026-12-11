@@ -47,11 +47,12 @@ from catalog.services import owed_publisher, warehouses
 from catalog.services.owed_control import make_catalog_control
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import OwedPublisher
+from catalog.services.row_locks import store_creation
 from lakehouse.database import Database, database_dependency, open_database
 from lakehouse.events.bus import Bus, bus_dependency, bus_session
 from lakehouse.events.signing import SigningKey, parse_published_keys
 from lakehouse.governed.admission import judge_before_the_body
-from lakehouse.governed.auth_lifespan import BootFailure, ModelRole, attach_auth, openfga_dependency
+from lakehouse.governed.auth_lifespan import BootFailure, Publisher, attach_auth, openfga_dependency
 from lakehouse.governed.fga_provision import dispose as fga_dispose
 from lakehouse.governed.secrets import SecretStore, secret_store_session
 from lakehouse.governed.settings import assert_authentication_configured
@@ -355,7 +356,10 @@ async def _attach_authorization_and_vending(app: FastAPI, settings: Settings, *,
         # The catalog is the publisher because it owns the governed plane the model describes, it
         # is `BootFailure.CRASH` so a failure to build is a refusal to serve rather than an open door,
         # and its declaration converge writes the estate's first tuples against its objects.
-        model_role=ModelRole.PUBLISHER,
+        # EVERY REPLICA BOOTS AS THE PUBLISHER, and OpenFGA keeps no store name unique, so replicas starting together
+        # against an OpenFGA with no store would each create one, and the grants written to all but the newest would be
+        # read by no one after a restart. The database opened above orders the creation across them.
+        model_role=Publisher(store_creation=store_creation(app.state.database)),
     )
     # Credential vending (data plane): turn an authorized (table location, tier) into the scoped
     # storage_options a client uses to reach object storage DIRECTLY. mode_b (default) vends nothing —

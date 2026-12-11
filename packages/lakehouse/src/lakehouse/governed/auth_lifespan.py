@@ -12,7 +12,13 @@ were not stylistic variants; they encoded three decisions, and a single-posture 
 them survived the first extraction:
 
   * **`model_role`** (`ModelRole`) — whether this service may CREATE the store and PUBLISH the authorization model.
-    **`READER` by default, and the default is the control.** `fga_provision.provision` writes a model the store
+    **`READER` by default, and the default is the control.** A `Publisher` carries the order its processes create the
+    store in (`store_creation`, `fga_provision.StoreCreationOrder`) and cannot be built without one: OpenFGA keeps no
+    store name unique, so publishers booting at once with no order between them mint a store each (measured
+    2026-12-11 on the pinned v1.18.3, 2 and 3 provisions at once left 2 and 3 stores) and every grant written to all but
+    the newest is read by no one. The catalog passes the advisory lock on its own database
+    (`catalog.services.row_locks.store_creation`); `contextlib.nullcontext` is the order of a publisher that runs alone,
+    named on purpose. A `READER` creates nothing and carries no order. `fga_provision.provision` writes a model the store
     does not hold and OpenFGA mints a new immutable id per write, so every publisher grows the history
     and an older image that publishes adds its older body; one publisher keeps that to the catalog.
     Every service checks against the model its own image carries (`fga_provision.resolve`, [[LH-201]]).
@@ -38,7 +44,7 @@ WHAT IT GUARANTEES otherwise, and both halves are load-bearing:
   * **Nothing is built at import.** `OIDCVerifier` fetches discovery, so constructing one at module
     scope would put a network round-trip on the import path of every service and every test.
 
-Both postures default to the cautious value (`ModelRole.READER`, `BootFailure.SERVE_UNAVAILABLE`): a caller that names
+Both postures default to the cautious value (`READER`, `BootFailure.SERVE_UNAVAILABLE`): a caller that names
 neither publishes no model, and a build of its that fails leaves the governed doors answering 503 rather than open.
 """
 
@@ -46,8 +52,11 @@ import logging
 from collections.abc import Sequence
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
+from pydantic import BaseModel, ConfigDict
+
+from lakehouse.governed import fga_provision
 from lakehouse.process.health import Dependency
 
 
@@ -64,13 +73,25 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class ModelRole(StrEnum):
-    """What a service does with the authorization model: publish the one its image carries, or resolve it."""
+class Reader(BaseModel):
+    """Find the store the estate uses and the model this image carries, creating neither."""
 
-    #: Create the store when none exists and write the model this image carries: the catalog, and nothing else.
-    PUBLISHER = "publisher"
-    #: Find the store the estate uses and the model this image carries, creating neither.
-    READER = "reader"
+    model_config = ConfigDict(frozen=True)
+
+
+class Publisher(BaseModel):
+    """Create the store when none exists and write the model this image carries: the catalog, and nothing else."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The order every process of this publisher creates the store in, so they create one between them.
+    store_creation: fga_provision.StoreCreationOrder
+
+
+#: What a service does with the authorization model: publish the one its image carries, or resolve it.
+type ModelRole = Reader | Publisher
+
+READER: Final = Reader()
 
 
 class BootFailure(StrEnum):
@@ -87,7 +108,7 @@ async def build_fga_client(
     *,
     service: str,
     threads: ThreadSet,
-    model_role: ModelRole = ModelRole.READER,
+    model_role: ModelRole = READER,
     on_failure: BootFailure = BootFailure.SERVE_UNAVAILABLE,
 ) -> OpenFgaClient | None:
     """The FGA client for this service, or `None` when it is off or could not be built.
@@ -95,26 +116,30 @@ async def build_fga_client(
     It returns the client rather than assigning it, because one caller builds its client outside a FastAPI
     lifespan: the catalog's warehouse-grant backfill holds the client for its own run and closes it.
 
-    `ModelRole.READER` takes the read-only half: `fga_provision.resolve` finds the store the estate already uses and the model
+    `READER` takes the read-only half: `fga_provision.resolve` finds the store the estate already uses and the model
     this image carries, and can never create either. When either is still absent at its deadline it raises
     `fga_provision.OpenFgaModelAbsentError`: a `SERVE_UNAVAILABLE` caller logs `openfga_unpinned` with the cause, builds no
     client and its gate answers 503; a `CRASH` caller lets the error end its boot, because it reads a missing client as
     "authorization off".
 
-    Disposal belongs to the caller's lifespan: `lakehouse.governed.fga_provision.dispose`. ``threads`` are the process's
-    own, which the image's model is read on.
+    A `Publisher` creates the store when none of its name exists, inside the order it carries, so the processes that share
+    it create one store between them (`fga_provision.StoreCreationOrder`). Disposal belongs to the caller's lifespan:
+    `lakehouse.governed.fga_provision.dispose`.
+    ``threads`` are the process's own, which the image's model is read on.
     """
     if not settings.fga_enabled:
         return None
-    from lakehouse.governed import fga_provision
-
     try:
         # THE MODEL IS NEVER A SETTING: every service checks against the model its own image carries, found in the store
         # by its body ([[LH-201]]), so a `model.fga` edit takes effect with the image that ships it. A store id may be
         # named (a per-cluster id, never a committed default); the model's id is read from that store.
-        if model_role is ModelRole.PUBLISHER:
+        if isinstance(model_role, Publisher):
             store_id, model_id = await fga_provision.provision(  # noqa: TID251 — the estate's one publisher of the model
-                settings.fga_api_url, token_file=settings.fga_token_file, threads=threads, store_id=settings.fga_store_id
+                settings.fga_api_url,
+                token_file=settings.fga_token_file,
+                threads=threads,
+                store_id=settings.fga_store_id,
+                store_creation=model_role.store_creation,
             )
             # Structured, not a printf: `openfga_provisioned` is a documented INFO audit-tier event
             # (`lakehouse.process.log_handler`), and its fields are what the audit reads.
@@ -154,7 +179,7 @@ async def attach_auth(
     *,
     service: str,
     loops: Supervisor,
-    model_role: ModelRole = ModelRole.READER,
+    model_role: ModelRole = READER,
     on_failure: BootFailure = BootFailure.SERVE_UNAVAILABLE,
 ) -> None:
     """Put `app.state.oidc`, `app.state.sa_oidc` and `app.state.fga` in place when configured, and None otherwise.
@@ -277,8 +302,11 @@ def openfga_dependency(app: FastAPI, *, required: bool) -> list[Dependency]:
 
 
 __all__ = [
+    "READER",
     "BootFailure",
     "ModelRole",
+    "Publisher",
+    "Reader",
     "attach_auth",
     "build_fga_client",
     "openfga_dependency",

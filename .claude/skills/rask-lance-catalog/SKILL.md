@@ -1359,7 +1359,17 @@ governing their data. The project-scoped surface is the console's project page, 
   repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`;
   `api/v1/endpoints/grant_reconcile.py`, judgement `services/grant_reconcile.py`), each asking `can_reconcile_grants`,
   which only the `reconciler` estate role opens. The census leaves out the deployment's own objects, and the catalog
-  judges each candidate again on its own reads.
+  judges each candidate again on its own reads. It reads the whole store page by page with no page ceiling, keeping one
+  count per object, and ends as a 503 on a page OpenFGA does not answer, on a continuation token it hands out twice, or
+  when the catalog's request deadline passes before the last page (`fga_reads.census`, [[LH-635]]); `READ_MAX_PAGES`
+  bounds one object's or one subject's read alone. Maintenance waits for the census up to the same deadline
+  (`catalog_request_deadline_s`), every other door ten seconds.
+  **The catalog is the one creator of the authorization store**, and every replica boots as it: the listing of the
+  stores named `lance-catalog` and the create run under the advisory lock of that name on the catalog's database
+  (`row_locks.store_creation`, carried by `auth_lifespan.Publisher`, which cannot be built without an order), since
+  OpenFGA keeps no store name unique. The create is sent once, on a client that retries nothing, and a create that fails
+  is followed by one more listing, so a create OpenFGA committed whose answer a gateway lost is found, not repeated. A
+  replica that waits out the lock ends its boot with `StoreCreationWaitedOutError`, and its restart finds the store.
 - **A classified column is never vended raw** ([[LH-058]], [[LH-207]]). A label is field metadata `rask.classification`,
   set and cleared only through `update_field_metadata` under `can_classify` (plus `can_apply` on each value). Classifying
   is not writing (ADR 0225): a body that changes `rask.*` keys and nothing else asks `can_classify` in `can_write_data`'s

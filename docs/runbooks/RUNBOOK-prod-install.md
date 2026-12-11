@@ -199,7 +199,7 @@ Registering the OCI registry and the git repository with Argo CD is the platform
 
 | Job | Argo CD | Helm | What it does |
 |---|---|---|---|
-| `rask-openfga-model` | `Sync` | `post-install,pre-upgrade` | Writes the image's authorization model into the newest store named `lance-catalog` (or `auth.fgaStoreId`); with no store yet it exits 0 and the catalog creates the store and writes the model at boot; a 401/403 exits 1 |
+| `rask-openfga-model` | `Sync` | `post-install,pre-upgrade` | Writes the image's authorization model into the newest store named `lance-catalog` (or `auth.fgaStoreId`); with no store yet it exits 0 and the catalog creates the store and writes the model at boot, one store however many replicas boot at once (the create is ordered by a lock on the catalog's database); the hook itself never creates a store; a 401/403 exits 1 |
 | `rask-nats-stream-r<rev>` | `Sync` | none (ordinary) | As bus user `admin`, declares the streams (`LINEAGE`, `DLQ`, `CATALOG_CONTROL`, `MAINTENANCE_TASKS`, `MAINTENANCE_SCHEDULES`, `STORE_EVENTS`, `KV_MAINTENANCE_CLAIMS`) and durable consumers, converging each to its declared config |
 | `rask-nats-stream-retire-r<rev>` | `PostSync` | `post-install,post-upgrade` | Removes the consumers of this release git no longer declares |
 

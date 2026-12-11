@@ -10,6 +10,7 @@ client, the file rotated between them. A refused credential is not an outage, so
 service's `on_failure` posture: a pod that kept serving with no client would stay Ready with every door failing closed.
 """
 
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from openfga_sdk.client.models import ClientCheckRequest
 from openfga_sdk.exceptions import UnauthorizedException
 from pydantic_settings import BaseSettings
 
-from lakehouse.governed.auth_lifespan import BootFailure, ModelRole, build_fga_client
+from lakehouse.governed.auth_lifespan import READER, BootFailure, ModelRole, Publisher, build_fga_client
 from lakehouse.governed.fga_provision import OpenFgaCredentialRefusedError
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.process.own_threads import ThreadSet
@@ -37,7 +38,7 @@ def _environment(monkeypatch: pytest.MonkeyPatch, url: str, token: Path) -> _Ser
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_role", [pytest.param(ModelRole.READER, id="resolve"), pytest.param(ModelRole.PUBLISHER, id="provision")])
+@pytest.mark.parametrize("model_role", [pytest.param(READER, id="resolve"), pytest.param(Publisher(store_creation=nullcontext), id="provision")])
 async def test_the_service_client_presents_the_token_the_file_holds_at_each_request(
     model_role: ModelRole, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet
 ) -> None:
@@ -75,4 +76,4 @@ async def test_a_refused_credential_fails_the_boot_of_a_non_fatal_service(tmp_pa
     with openfga(BY_NAME, Recorded(), token_file=admitted) as url:
         settings = _environment(monkeypatch, url, presented)
         with pytest.raises(OpenFgaCredentialRefusedError, match="refused this pod's credential"):
-            await build_fga_client(settings, threads=own_threads, service="probe", model_role=ModelRole.READER, on_failure=BootFailure.SERVE_UNAVAILABLE)
+            await build_fga_client(settings, threads=own_threads, service="probe", model_role=READER, on_failure=BootFailure.SERVE_UNAVAILABLE)

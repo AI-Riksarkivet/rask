@@ -764,12 +764,17 @@ class OpenFgaStore:
     def __init__(self, url: str) -> None:
         import asyncio
         import uuid
+        from contextlib import nullcontext
 
         self.url = url
-        # The bootstrap seam on a throwaway store, so the model a test is judged by is the one the catalog writes.
+        # The bootstrap seam on a throwaway store, so the model a test is judged by is the one the catalog writes. The
+        # store is the test's own and this process its only creator, so the creation needs no order.
         threads = ThreadSet("own")
         try:
-            self.store_id, self.model_id = asyncio.run(fga_provision.provision(url, token_file=None, threads=threads, store_name=f"test-{uuid.uuid4().hex}"))  # noqa: TID251
+            provisioned = fga_provision.provision(  # noqa: TID251
+                url, token_file=None, threads=threads, store_creation=nullcontext, store_name=f"test-{uuid.uuid4().hex}"
+            )
+            self.store_id, self.model_id = asyncio.run(provisioned)
         finally:
             threads.close()
 

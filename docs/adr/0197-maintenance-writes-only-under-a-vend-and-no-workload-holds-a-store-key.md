@@ -5,6 +5,11 @@ maintenance pod must not be able to defeat an erasure or a hold"), [[LH-219]] (#
 [ADR 0170](0170-the-catalogs-store-identity-is-its-serviceaccount.md) from the catalog to every
 lakehouse workload.
 
+**Amended 2026-12-11** ([[LH-635]], #906): the residual "the grant census reads at most 20,000 tuples" below is
+withdrawn. The census counts the whole store page by page with no page ceiling, and ends as an outage only on a page OpenFGA
+does not answer, a continuation token handed out twice, or the catalog's request deadline; maintenance waits for it up to
+that deadline (`fga_reads.census`, `maintenance.services.credentials.grant_census`).
+
 ## Context
 
 At main `0ce2ce97f`: the provisioning hook made three static RustFS users, `rask-maintenance`, `rask-lineage` and

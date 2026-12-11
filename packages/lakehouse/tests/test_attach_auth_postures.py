@@ -18,6 +18,7 @@ is the finding and "the helper cannot express the difference" is the reason the 
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from typing import Any, Final
 
 import pytest
@@ -26,7 +27,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lakehouse.governed import fga_provision
 from lakehouse.governed import oidc as oidc_mod
-from lakehouse.governed.auth_lifespan import BootFailure, ModelRole, attach_auth, build_fga_client
+from lakehouse.governed.auth_lifespan import READER, BootFailure, ModelRole, Publisher, attach_auth, build_fga_client
 from lakehouse.governed.settings import GovernedAuthSettings
 from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import Supervisor
@@ -137,7 +138,7 @@ async def test_a_reader_with_no_store_leaves_the_door_shut(monkeypatch: pytest.M
     app = FastAPI()
     with caplog.at_level(logging.WARNING):
         async with Supervisor() as loops:
-            await attach_auth(app, _settings(), service="t", loops=loops, model_role=ModelRole.READER)
+            await attach_auth(app, _settings(), service="t", loops=loops, model_role=READER)
 
     assert getattr(app.state, "fga", None) is None
     assert not any(c.startswith("make_client") for c in fga_calls.calls)
@@ -147,7 +148,7 @@ async def test_a_reader_with_no_store_leaves_the_door_shut(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("model_role", "lookup"), [(ModelRole.READER, "resolve"), (ModelRole.PUBLISHER, "provision")], ids=["resolve", "provision"])
+@pytest.mark.parametrize(("model_role", "lookup"), [(READER, "resolve"), (Publisher(store_creation=nullcontext), "provision")], ids=["resolve", "provision"])
 async def test_a_pinned_store_reaches_the_lookup(fga_calls: _Recorder, model_role: ModelRole, lookup: str, own_threads: ThreadSet) -> None:
     """The model hook writes into a pinned store; a service that looked its store up by
     name instead would check against a different one ([[LH-201]])."""
@@ -241,7 +242,7 @@ async def test_provisioning_emits_the_structured_audit_event(caplog: pytest.LogC
     import logging
 
     with caplog.at_level(logging.INFO):
-        await build_fga_client(_settings(), threads=own_threads, service="catalog", model_role=ModelRole.PUBLISHER)
+        await build_fga_client(_settings(), threads=own_threads, service="catalog", model_role=Publisher(store_creation=nullcontext))
     rec = next((r for r in caplog.records if r.getMessage() == "openfga_provisioned"), None)
     assert rec is not None, "openfga_provisioned is no longer emitted — obs.py raises it to OTLP as a severity-9 audit event"
     assert getattr(rec, "store_id", None) and getattr(rec, "model_id", None), "the event lost its store_id/model_id extra — a printf string would"
@@ -251,7 +252,7 @@ async def test_provisioning_emits_the_structured_audit_event(caplog: pytest.LogC
 @pytest.mark.asyncio
 async def test_resolve_by_name_emits_the_structured_diagnostic(caplog: pytest.LogCaptureFixture, fga_calls: _Recorder, own_threads: ThreadSet) -> None:
     with caplog.at_level(logging.INFO):
-        await build_fga_client(_settings(), threads=own_threads, service="maintenance", model_role=ModelRole.READER)
+        await build_fga_client(_settings(), threads=own_threads, service="maintenance", model_role=READER)
     rec = next((r for r in caplog.records if r.getMessage() == "openfga_resolved_by_name"), None)
     assert rec is not None, "the unpinned resolve-by-name diagnostic (was maintenance's reconcile_fga_resolved_by_name) is gone"
     assert getattr(rec, "store_id", None) and getattr(rec, "model_id", None), "the diagnostic lost its store_id/model_id extra"

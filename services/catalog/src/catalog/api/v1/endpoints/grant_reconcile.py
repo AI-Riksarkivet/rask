@@ -40,7 +40,7 @@ async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCens
     """
     if (client := decisions.wired(settings, client)) is None:
         return GrantCensusResponse(enabled=False)
-    counted = await fga_reads.census(client, exclude=grant_reconcile.platform_objects(settings))
+    counted = await fga_reads.census(client, deadline_seconds=settings.request_deadline_seconds, exclude=grant_reconcile.platform_objects(settings))
     return GrantCensusResponse(enabled=True, counts_by_type=counted.counts_by_type)
 
 

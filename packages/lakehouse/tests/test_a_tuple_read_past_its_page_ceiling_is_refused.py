@@ -1,9 +1,11 @@
-"""A read of the store's tuples that reaches its page ceiling with a cursor outstanding is refused, never answered short.
+"""A read of one object's or one subject's tuples that reaches its page ceiling with a cursor outstanding is refused, never
+answered short.
 
-Every reader that pages to the end hands its caller "all of them": a revoke deletes exactly what it was handed, a
-converge takes back what it read as undeclared, and a census decides which objects hold no grant. A short answer is
-indistinguishable from a whole one, so the ceiling (which exists so a cursor that never ends cannot spin a request) ends
-the read as an outage. Driven on a real OpenFGA with the page and the ceiling set small.
+Every reader that pages to the end hands its caller "all of them": a revoke deletes exactly what it was handed, and a
+converge takes back what it read as undeclared. A short answer is indistinguishable from a whole one, so the ceiling
+(which exists so a cursor that never ends cannot spin a request) ends the read as an outage. The store's census has no
+ceiling (`test_the_census_counts_a_store_of_any_size.py`). Driven on a real OpenFGA with the page and the ceiling set
+small.
 """
 
 import asyncio
@@ -35,16 +37,11 @@ async def _the_undeclared_grants_revoked(client: Any) -> object:
     return await fga_writes.revoke_undeclared(client, declared=[], obj=TABLE, relation="reader", own=READERS, actor="dex~alice", origin="grant_api")
 
 
-async def _the_census(client: Any) -> object:
-    return await fga_reads.census(client)
-
-
 @pytest.mark.parametrize(
     "read",
     [
         pytest.param(_the_objects_tuples, id="an-objects-tuples"),
         pytest.param(_the_undeclared_grants_revoked, id="a-converge-of-undeclared-grants"),
-        pytest.param(_the_census, id="the-census"),
         pytest.param(_a_subjects_tuples, id="a-subjects-tuples"),
     ],
 )

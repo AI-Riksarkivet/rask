@@ -428,6 +428,9 @@ class Door(BaseModel):
     answer: str
     #: What it is asked about: a table id, or a trash record's ``<kind>:<uuid>``.
     asked_for: str
+    #: How long the door's answer is waited for, in seconds: :data:`_TIMEOUT_SECONDS` unless the door reads in
+    #: proportion to the estate (the grant census).
+    wait_s: float = Field(default=_TIMEOUT_SECONDS, gt=0)
     #: The sentence a 403 there ends with.
     denial: str
 
@@ -577,12 +580,16 @@ def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | No
     """The store's grants counted by object, as the catalog reads them for the drift report; ``None`` when the catalog
     answers that authorization is off.
 
+    The catalog reads the whole store to count it, so its answer is waited for as long as the catalog's own request
+    deadline (``catalog_request_deadline_s``) rather than a door's ten seconds: the census of a large store is not a
+    failed one.
+
     Raises:
         VendingNotDirect: No catalog door is configured.
         MaintenanceDenied: The door refused: this identity holds no reconciler rung (403).
         VendUndecided: The door could not be asked or decided nothing.
     """
-    door = _grants_door(settings, act="/census", answer="a grant census", method="GET")
+    door = _grants_door(settings, act="/census", answer="a grant census", method="GET", wait_s=settings.catalog_request_deadline_s)
     answer = _parsed(_answered(settings, door), GrantCensusResponse, asked_for=door.asked_for)
     return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type) if answer.enabled else None
 
@@ -711,14 +718,16 @@ def _grants_door(
     answer: str,
     method: Literal["GET", "POST"] = "POST",
     body: GhostRevokeRequest | TenancyRebuildRequest | None = None,
+    wait_s: float = _TIMEOUT_SECONDS,
 ) -> Door:
-    """The grant door ``act`` names."""
+    """The grant door ``act`` names, its answer waited for ``wait_s`` seconds."""
     return Door(
         method=method,
         path=f"/management/v1/grants{act}",
         body=body,
         answer=answer,
         asked_for=_ESTATE_GRANTS,
+        wait_s=wait_s,
         denial=reconcile_denial_remedy(identity=settings.catalog_service_identity),
     )
 
@@ -755,7 +764,7 @@ def _answered(settings: MaintenanceCatalogDoor, door: Door) -> httpx.Response:
     headers = service_headers(settings)
     try:
         response = door_client().request(
-            door.method, f"{settings.catalog_url.rstrip('/')}{door.path}", params=door.params, json=_sent(door.body), headers=headers
+            door.method, f"{settings.catalog_url.rstrip('/')}{door.path}", params=door.params, json=_sent(door.body), headers=headers, timeout=door.wait_s
         )
     except httpx.HTTPError as exc:
         raise VendUndecided(f"the catalog's door could not be asked for {door.answer} for {door.asked_for}: {exc}") from exc

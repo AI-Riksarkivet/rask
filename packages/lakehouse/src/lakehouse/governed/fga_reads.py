@@ -6,6 +6,7 @@ Every read sends the condition clock (:func:`condition_context`) and asks past O
 too.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
@@ -348,13 +349,14 @@ async def list_fga_user_objects(
     )
 
 
-#: Tuples per page of every whole read (:func:`read_all_tuples`): one object's, one subject's, or the store's. The
-#: server caps a Read page at 100, so a larger number would buy nothing.
+#: Tuples per page of every whole read (:func:`read_all_tuples`, :func:`census`): one object's, one subject's, or the
+#: store's. The server caps a Read page at 100, so a larger number would buy nothing.
 READ_PAGE_SIZE = 100
 
-#: Ceiling on the pages of one whole read, so a server that returns a non-advancing cursor cannot spin forever. 500
-#: pages is 50,000 tuples: measured 2026-09-11, the whole estate is 5,027 across 51 pages, so the widest read (the
-#: census, which reads the store) has an order of magnitude of headroom, and one object's grants are far fewer.
+#: Ceiling on the pages of one object's or one subject's read (:func:`read_all_tuples`), whose answer is held whole in
+#: memory and handed to a caller that revokes or judges each tuple: 50,000 tuples on one object or naming one subject is
+#: a pathological store or a cursor that never ends, and is answered as an outage. The census reads the whole store and
+#: grows with the estate, so it has no ceiling and ends instead on a cursor it has been handed before.
 READ_MAX_PAGES = 500
 
 
@@ -814,11 +816,13 @@ async def read_tuples(
 async def read_all_tuples(
     client: OpenFgaClient, *, user: str | None = None, obj: str | None = None, relation: str | None = None, retry: RetryPolicy = DEFAULT_RETRY
 ) -> list[ClientTuple]:
-    """Every direct tuple the filter matches (:func:`read_tuples`), paged to the end: the one loop every whole read runs.
+    """Every direct tuple the filter matches (:func:`read_tuples`), paged to the end and held: the read of
+    one object's or one subject's tuples, whose caller acts on each. The store's census counts as it reads instead
+    (:func:`census`).
 
     The answer means "all of them" and nothing else. A caller that mutates deletes exactly what it is handed, and one
-    that counts decides which objects hold no grant, so a short list would be a revoke that leaves live grants behind
-    or a census that invents ghosts, each reporting success. ``READ_MAX_PAGES`` exists so a cursor that never ends
+    that judges decides on what it was handed, so a short list would be a revoke that leaves live grants behind or a
+    judgement on part of the grants, each reporting success. ``READ_MAX_PAGES`` exists so a cursor that never ends
     cannot spin a request; reaching it with a cursor outstanding is a pathological store or a continuation-token bug,
     and leaves as the outage every other unanswerable read is.
 
@@ -855,7 +859,7 @@ class GrantCensus(BaseModel):
     counts_by_type: dict[str, dict[str, int]] = Field(default_factory=dict)
 
 
-async def census(client: OpenFgaClient, *, exclude: Collection[str] = ()) -> GrantCensus:
+async def census(client: OpenFgaClient, *, deadline_seconds: float, exclude: Collection[str] = ()) -> GrantCensus:
     """Read the WHOLE store once, paged to the end, and count every object's tuples by its type, but those ``exclude``
     names (the objects a deployment keeps for itself, which no registry names).
 
@@ -865,15 +869,71 @@ async def census(client: OpenFgaClient, *, exclude: Collection[str] = ()) -> Gra
     400). A bare-type filter (``obj="project:"``) is exactly that shape, so every reader built on one failed against a
     real server while passing against a double that accepted the filter (measured live 2026-08-04), and the wrapper
     reported that 400 as ``ServiceUnavailableError``, a permanent outage on a healthy server.
+
+    **Counted page by page, with no ceiling on the pages.** Each page is folded into the counts and dropped, so what is
+    held is one count per object and the continuation tokens already handed out, never the store's tuples, and a store of
+    any size is counted whole. A token the server hands out twice is a cursor that does not advance, and ends the read as
+    the outage an unanswered page is: a census read in part is no census, since the drift report would take every object
+    it missed for one holding no grant. A server handing out a new token on every page without end is bounded by
+    ``deadline_seconds``, the caller's own request deadline: the catalog's deadline answers the caller and lets the door
+    run on uncancelled (`lakehouse.service_app.deadline`), so without its own bound such a read would run for ever.
+    Ending it is safe at any page, since it reads and holds nothing past its counts.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer a page, handed out a continuation token it had handed out
+            before, or had not handed out the last page when ``deadline_seconds`` passed.
     """
-    counted = GrantCensus()
-    for item in await read_all_tuples(client):
-        obj_type, _, obj_id = str(item.object).partition(":")
-        if not obj_id or item.relation in BOOKKEEPING_RELATIONS or str(item.object) in exclude:
-            continue
-        bucket = counted.counts_by_type.setdefault(obj_type, {})
-        bucket[obj_id] = bucket.get(obj_id, 0) + 1
-    return counted
+    read = _CensusRead()
+    try:
+        async with asyncio.timeout(deadline_seconds) as deadline:
+            return await read.to_the_end(client, exclude=exclude)
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        log.error("openfga_census_deadline_passed", extra={"pages": read.pages, "tuples": read.tuples, "seconds": deadline_seconds})
+        raise ServiceUnavailableError(
+            f"the store's census had not read its last page after {deadline_seconds} s and {read.tuples} tuples — refusing to answer with a partial set"
+        ) from exc
+
+
+class _CensusRead(BaseModel):
+    """A census as far as it has read: the counts, the continuation tokens handed out, and the tuples seen."""
+
+    counted: GrantCensus = Field(default_factory=GrantCensus)
+    handed: set[str] = Field(default_factory=set)
+    tuples: int = 0
+
+    @property
+    def pages(self) -> int:
+        """The pages read: one more than the tokens handed out."""
+        return len(self.handed) + 1
+
+    async def to_the_end(self, client: OpenFgaClient, *, exclude: Collection[str]) -> GrantCensus:
+        """Page the store to its last page, folding each into the counts.
+
+        Raises:
+            ServiceUnavailableError: OpenFGA did not answer a page, or handed out a continuation token it had handed out
+                before.
+        """
+        token: str | None = None
+        while True:
+            page, token = await read_tuples(client, page_size=READ_PAGE_SIZE, continuation_token=token)
+            self.tuples += len(page)
+            for item in page:
+                obj_type, _, obj_id = str(item.object).partition(":")
+                if not obj_id or item.relation in BOOKKEEPING_RELATIONS or str(item.object) in exclude:
+                    continue
+                bucket = self.counted.counts_by_type.setdefault(obj_type, {})
+                bucket[obj_id] = bucket.get(obj_id, 0) + 1
+            if not token:
+                log.info("openfga_census_read", extra={"pages": self.pages, "tuples": self.tuples})
+                return self.counted
+            if token in self.handed:
+                log.error("openfga_census_cursor_repeated", extra={"pages": self.pages, "tuples": self.tuples})
+                raise ServiceUnavailableError(
+                    f"the store's census was handed a continuation token twice after {self.tuples} tuples — refusing to answer with a partial set"
+                )
+            self.handed.add(token)
 
 
 __all__ = [
