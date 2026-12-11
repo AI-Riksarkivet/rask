@@ -109,9 +109,15 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
     (``idempotency.captured_object``), so the replay of a drop, a deregister or a rename reaches its door, and a caller
     the rung refuses there meets the same refusal. A claim that captured the name itself (the deregister of a table no
     uuid identified) is raised as that table's, so its resend is asked the estate admin's verb its first attempt was.
+    A claim that answered a success, on an object that holds no tuple any more (a deregister took its grants), is
+    answered that success here, since no rung can be asked of it: its first attempt was admitted on the object, and the
+    answer changes nothing and names nothing the caller was not told; only the same caller, key, door, name and request
+    reach it, while the key's row stands. An object that still holds tuples is asked the rung, so a caller whose grants
+    were revoked since is refused.
 
     Raises:
         UnidentifiedObjectError: A keyed resend's claim captured the name of a table no uuid identified.
+        AnsweredUnderTheKeyError: A keyed resend's claim answered a success, which the request is answered.
     """
     label = rung_label(rung)
     if not isinstance(rung.on, str) and rung.on.in_trash:
@@ -123,11 +129,16 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
     obj = await resolve_rung(resolver, rung)
     if obj is None and not isinstance(rung.on, str):
         segments = list(rung.on.segments)
-        obj = await idempotency.captured_object(resolver.request, subject=user, name=fga_ids.canonical_object_id(segments))
+        claim = await idempotency.captured_object(resolver.request, subject=user, name=fga_ids.canonical_object_id(segments))
+        obj = None if claim is None else claim.object
         if obj is not None and obj == fga_ids.addressed_object(rung.on.kind, segments):
             # The claim captured the name itself: the first attempt acted on a table no uuid identified, whose door asks
             # the estate admin's verb for it, so the resend is asked that verb too.
             raise object_uuids.UnidentifiedObjectError("table", segments)
+        if claim is not None and claim.answer is not None and not (await fga_reads.read_tuples(client, obj=claim.object, page_size=1))[0]:
+            # The object holds no tuple, so no rung can be asked of it: its grants went with it.
+            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=rung.relation, subject=user, resource=claim.object, reason="answered_under_key")
+            raise idempotency.AnsweredUnderTheKeyError(claim.answer)
     if obj is None:
         raise refusal_of_absent(user=user, relation=rung.relation, label=label)
     await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label)

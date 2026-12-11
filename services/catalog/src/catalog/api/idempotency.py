@@ -28,8 +28,9 @@ instead where the name now names another object than the one the key was first c
 again, and no evidence tells whether the first landed, so its takeover, and an evidence read that fails, is refused
 ``ConcurrentModification`` (409, code 14), the outcome unknown, the claim kept: the caller reads the object and sends a
 new key. A resend whose name holds nothing any more is authorized against the object the key was first claimed on
-(:func:`captured_object`), so the replay of a drop or a rename reaches its door; after a drop that destroyed the table,
-and after a deregister, its grants are gone, and that resend is refused as any request on a missing name is.
+(:func:`captured_object`), so the replay of a drop or a rename reaches its door; where that object holds no tuple any
+more (a deregister took its grants) and the key answered a success, the resend is answered that success by the
+authorization itself (:class:`AnsweredUnderTheKeyError`), since no rung can be asked of it.
 
 WHAT IS THE SAME REQUEST. The door, its object and what the door binds besides (an insert's mode, a row write's ref) are
 the key's binding; the request itself is judged by its digest: SHA-256 over the body's bytes exactly as received (an
@@ -74,6 +75,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Header, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from lance_namespace import ConcurrentModificationError, InvalidInputError, LanceNamespaceError, ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, JsonValue, PrivateAttr
@@ -106,9 +108,9 @@ IdempotencyKeyHeader = Annotated[
             "create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now "
             "names another object: read the object, then send a new key; and otherwise runs again against the state it "
             "finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and "
-            "applies again where another request undid it in between. A resend after a drop that destroyed "
-            "the table, or after a deregister, is refused 403 like any request on a missing name, since the table's "
-            "grants went with it."
+            "applies again where another request undid it in between. A resend after a deregister, whose "
+            "table's grants went with it, is answered the first request's response, as long as the key's record "
+            "stands."
         ),
         pattern=_KEY_PATTERN,
     ),
@@ -186,14 +188,36 @@ def capture(name: str, obj: str | None) -> idempotency_records.Captured | None:
     return None if obj is None else idempotency_records.Captured(name=name, object=obj)
 
 
-async def captured_object(request: Request, *, subject: str, name: str) -> str | None:
-    """The object ``subject``'s ``Idempotency-Key`` on ``request`` was first claimed on for ``name``, for a request whose
-    name holds nothing any more; ``None`` without a key, or for a row of another door, name or request.
+class AnsweredUnderTheKeyError(Exception):
+    """A keyed resend whose key already answered a success, for a name that holds nothing any more: the request is
+    answered that success where its authorization reads it (:func:`answer_from_the_key`), and changes nothing."""
 
-    Read only by the router's authorization, and only when the name holds no object: the caller is then asked the same
-    rung on that object, which the catalog captured at the claim after the first attempt's authorization admitted it, so
-    a caller holds no more than it held. Every failure reads as ``None``, so the refusal stays the one any missing name
-    gets.
+    def __init__(self, answer: idempotency_records.Replay) -> None:
+        super().__init__("answered under the caller's idempotency key")
+        self.answer = answer
+
+
+async def answer_from_the_key(_request: Request, exc: Exception) -> Response:
+    """The success :class:`AnsweredUnderTheKeyError` carries, as the first attempt answered it.
+
+    Raises:
+        TypeError: ``exc`` is not an :class:`AnsweredUnderTheKeyError`, which no route registers this for.
+    """
+    if not isinstance(exc, AnsweredUnderTheKeyError):
+        raise TypeError(f"answer_from_the_key answers AnsweredUnderTheKeyError, not {type(exc).__name__}")
+    return JSONResponse(status_code=exc.answer.status, content=exc.answer.body)
+
+
+async def captured_object(request: Request, *, subject: str, name: str) -> idempotency_records.KeyCapture | None:
+    """The object ``subject``'s ``Idempotency-Key`` on ``request`` was first claimed on for ``name``, with the success it
+    answered, for a request whose name holds nothing any more; ``None`` without a key, or for a row of another door, name
+    or request.
+
+    Read only by the router's authorization, and only when the name holds no object: where the key answered a success,
+    the request is answered it (the first attempt was authorized, and the object's grants may have gone with it);
+    otherwise the caller is asked the same rung on that object, which the catalog captured at the claim after the first
+    attempt's authorization admitted it, so a caller holds no more than it held. Every failure reads as ``None``, so the
+    refusal stays the one any missing name gets.
     """
     key = request.headers.get("Idempotency-Key")
     endpoint = door_endpoint(request)
@@ -211,7 +235,7 @@ async def captured_object(request: Request, *, subject: str, name: str) -> str |
     except Exception as exc:  # noqa: BLE001 — a lookup that fails admits nothing, and the caller meets the refusal
         log.warning("idempotency_capture_unread", extra={"error": str(exc)[:300]})
         return None
-    return None if captured is None else captured.object
+    return captured
 
 
 class Converge(BaseModel):
@@ -502,11 +526,13 @@ KeyedDoorDep = Annotated[KeyedDoor, Depends(keyed_door)]
 
 
 __all__ = [
+    "AnsweredUnderTheKeyError",
     "Converge",
     "IdempotencyKeyHeader",
     "Judge",
     "KeyedDoor",
     "KeyedDoorDep",
+    "answer_from_the_key",
     "capture",
     "captured_object",
     "door_endpoint",

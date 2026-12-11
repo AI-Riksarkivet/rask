@@ -344,9 +344,21 @@ async def record_outcome(database: Database, held: KeyAttempt, *, status: int, b
     return True
 
 
-async def captured_for(database: Database, *, scope: str, key: uuid.UUID, endpoint: str, name: str, digest: str) -> Captured | None:
+class KeyCapture(BaseModel):
+    """What a keyed resend's authorization reads of its key's row: the object the first attempt was claimed on, and the
+    success it answered once it did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The object's authorization object, ``table:<uuid>`` or ``namespace:<uuid>``, or the name's own address.
+    object: str
+    #: The success the key answered; ``None`` while an attempt holds it.
+    answer: Replay | None = None
+
+
+async def captured_for(database: Database, *, scope: str, key: uuid.UUID, endpoint: str, name: str, digest: str) -> KeyCapture | None:
     """The object ``scope``'s ``key`` was first claimed on, when its row is ``endpoint``'s for ``name`` and this request,
-    held by an attempt or answered with a success.
+    held by an attempt or answered with a success, with that success where it answered one.
 
     ``None`` for anything else: no row, another door, another name, another request, a claim given back, a refusal
     answered, or a capture that cannot be read.
@@ -362,7 +374,10 @@ async def captured_for(database: Database, *, scope: str, key: uuid.UUID, endpoi
         captured = _loaded(Captured, row.captured, key)
     except KeyRecordUnreadableError:
         return None
-    return captured if captured is not None and captured.name == name else None
+    if captured is None or captured.name != name:
+        return None
+    answer = Replay(status=row.status, body=row.body) if row.state == "done" and row.status is not None else None
+    return KeyCapture(object=captured.object, answer=answer)
 
 
 async def expire(database: Database, *, limit: int) -> int:
@@ -391,6 +406,7 @@ __all__ = [
     "Intent",
     "KeyAttempt",
     "KeyBinding",
+    "KeyCapture",
     "KeyRecordUnreadableError",
     "KeyReusedError",
     "Replay",

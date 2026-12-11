@@ -20,6 +20,7 @@ from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
 from starlette.middleware import Middleware
 
+from catalog.api import idempotency
 from catalog.api.commit_feed_verdicts import Verdicts
 from catalog.api.control_lane import STREAM as CONTROL_STREAM
 from catalog.api.control_lane import TOPIC as CONTROL_TOPIC
@@ -505,6 +506,8 @@ app = build_service_app(
     inner_middleware=[Middleware(RefusalGate, refuser=maintenance_refusal), Middleware(RefusalGate, refuser=unsigned_refusal)],
     outer_middleware=[Middleware(WriteConcurrencyLimitMiddleware, max_concurrent=_settings.max_concurrent_writes), Middleware(PathReadingMiddleware)],
 )
+# A keyed resend whose key answered a success is answered it by the router's authorization, before its door runs.
+app.add_exception_handler(idempotency.AnsweredUnderTheKeyError, idempotency.answer_from_the_key)
 # Every door that authenticates its caller does so from the request's headers before its body is read
 # (`lakehouse.governed.admission`): a caller with no token is refused before a byte is buffered, and never takes a write seat.
 judge_before_the_body(app, gate=authenticate, judge=judge)

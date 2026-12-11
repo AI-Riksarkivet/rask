@@ -217,7 +217,7 @@ def _seen(answer: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401 — an htt
     [
         pytest.param("answered", "drop", {}, None, id="1-a-recoverable-drop-answered"),
         pytest.param("lost", "drop", {}, None, id="2-a-recoverable-drop-whose-answer-was-lost"),
-        pytest.param("grants-gone", "deregister", {}, {}, id="3-a-deregister-which-takes-the-grants"),
+        pytest.param("answered", "deregister", {}, {}, id="3-a-deregister-which-takes-the-grants"),
         pytest.param("answered", "rename", {}, _RENAME, id="4-a-rename-answered"),
         pytest.param("no-record", "drop", {}, None, id="5-a-caller-holding-no-record"),
         pytest.param("another-caller", "drop", {}, None, id="6-another-caller-presenting-the-key"),
@@ -253,7 +253,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     object the key was first claimed on: answered with the first answer, or, for a recoverable drop whose answer was lost,
     with the answer the mark on its table's row proves. Anyone else, or the caller once the rung no longer admits
     them, is refused exactly as on any missing name, and so is the key on another door, name or request, or one whose
-    first request was refused; a destroying drop and a deregister took the grants, so their resend is refused too. A
+    first request was refused. A deregister took the table's grants, so no rung can be asked of it: its resend under the
+    key is answered the first answer, which the key's row holds. A
     takeover the evidence does not prove runs again against the state it finds (a drop another request landed first
     refuses 404; a create lost before it changed anything creates), and is refused as of unknown outcome where a second run would
     apply again (a restore). A drop lost after its mark and before its detach is answered as done: the mark is the drop,
