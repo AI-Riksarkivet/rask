@@ -8,6 +8,7 @@
 	// A level whose read the catalog refuses, or that fails, is one line naming that level and why.
 	import { resolve } from '$app/paths';
 	import { Subject } from '../identity/index.ts';
+	import { principalKey } from '../principal.ts';
 	import { GrantForm } from '../grant-form/index.ts';
 	import {
 		fetchAccess,
@@ -58,18 +59,6 @@
 	function isGrantee(source: string): boolean {
 		return source.startsWith('user:') || source.includes('#');
 	}
-	/** The principal key a stored `user:` id names (the catalog's `subject_of`: the id percent-decoded), the
-	 *  form the listing shows and every access door takes back; a userset passes as written. */
-	function grantee(source: string): string {
-		if (!source.startsWith('user:')) return source;
-		const id = source.slice('user:'.length);
-		try {
-			return decodeURIComponent(id);
-		} catch {
-			return id;
-		}
-	}
-
 	type Row = { level: Level; own: boolean; subject: string; rung: string };
 	const rows = $derived(
 		graphs.flatMap(({ level, read }, i): Row[] => {
@@ -84,7 +73,7 @@
 						!CONTAINER.includes(e.relation) &&
 						isGrantee(e.source),
 				)
-				.map((e) => ({ level, own: i === 0, subject: grantee(e.source), rung: e.relation }));
+				.map((e) => ({ level, own: i === 0, subject: principalKey(e.source), rung: e.relation }));
 		}),
 	);
 	/** One line per level that did not answer its grants, naming the level and why. */
@@ -164,7 +153,7 @@
 				<tbody>
 					{#each rows as row (`${row.level.kind}:${row.level.id}:${row.subject}:${row.rung}`)}
 						<tr>
-							<td class="whos">{@render who(row.subject)}</td>
+							<td><div class="whos">{@render who(row.subject)}</div></td>
 							<td class="mono rel">{row.rung}</td>
 							<td class="held">
 								{#if row.own}
@@ -207,9 +196,11 @@
 						{#each held as grant (grant.relation)}
 							<tr>
 								<td class="mono rel">{grant.relation}</td>
-								<td class="whos">
-									{#each grant.users as user (user)}{@render who(user)}{/each}
-								</td>
+								<td
+									><div class="whos">
+										{#each grant.users as user (user)}{@render who(user)}{/each}
+									</div></td
+								>
 							</tr>
 						{/each}
 					</tbody>
@@ -279,6 +270,7 @@
 	.acl {
 		border-collapse: collapse;
 		font-size: 12px;
+		max-width: 100%;
 	}
 	.acl th {
 		text-align: left;
@@ -286,16 +278,19 @@
 		font-weight: 500;
 		padding: 2px 14px 2px 0;
 	}
+	/* Every cell of a row starts on its first line's baseline, so a grant reads across as one line
+	   however far its who wraps. Each cell stays a table cell, never a flex box: a flex box is no
+	   cell, and its row's other cells then line up against an anonymous one. */
 	.acl td {
 		padding: 2px 14px 2px 0;
-		vertical-align: top;
+		vertical-align: baseline;
 	}
 	.rel {
 		color: var(--muted-foreground);
 		white-space: nowrap;
 	}
 	.held {
-		white-space: nowrap;
+		overflow-wrap: anywhere;
 	}
 	.held a {
 		color: var(--foreground);
@@ -304,7 +299,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px;
-		align-items: center;
+		align-items: baseline;
 	}
 	.who {
 		display: inline-block;

@@ -6,6 +6,7 @@
 		type ControlEvent,
 		type FeedEntry,
 	} from '#lib/admin/control.ts';
+	import { principalKey } from '#lib/access/principal.ts';
 	import { Activity, ShieldAlert } from '@lucide/svelte';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
@@ -33,7 +34,9 @@
 		const needle = q.trim().toLowerCase();
 		if (!needle) return true;
 		const grant = grantDetail(e);
-		return [e.action, objectLabel(e), e.object_id, e.actor ?? 'system', grant?.subject ?? '']
+		const shownActor = e.actor === null ? 'system' : principalKey(e.actor);
+		const shownSubject = grant === null ? '' : principalKey(grant.subject);
+		return [e.action, objectLabel(e), e.object_id, shownActor, shownSubject]
 			.filter((f) => f !== '')
 			.some((f) => f.toLowerCase().includes(needle));
 	}

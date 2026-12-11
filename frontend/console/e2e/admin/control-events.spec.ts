@@ -39,7 +39,8 @@ test('renders recent control-plane events on load', async ({ page }) => {
 		object_type: 'grant',
 		object_id: 'table:8078bcbc-3d91-4c5e-9d0a-7f1e2b3c4d5e',
 		object_name: 'db1$orders',
-		actor: 'user:alice',
+		// A service account's key as the store holds it: its `:` percent-encoded.
+		actor: 'user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-maintenance',
 		extra: { relation: 'reader', subject: 'user:dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f' },
 	});
 	await page.goto('/admin/events');
@@ -48,7 +49,13 @@ test('renders recent control-plane events on load', async ({ page }) => {
 	const grant = page.locator('li', { hasText: 'grant added' });
 	await expect(grant).toContainText('db1$orders');
 	await expect(grant).not.toContainText('8078bcbc');
-	await expect(grant).toContainText('reader to user:dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f');
+	// Each principal by the key the access doors take back, on one line with its copy control.
+	await expect(grant).toContainText('reader to dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f');
+	await expect(grant).not.toContainText('user:');
+	const actor = grant.locator('.by [data-slot="subject"]');
+	await expect(actor).toContainText('kubernetes~system:serviceaccount:default:rask-sa-maintenance');
+	await expect(actor.getByRole('button')).toBeVisible();
+	expect(await actor.locator('.id').evaluate((el) => el.getClientRects().length)).toBe(1);
 	// The full local date and time, with the zone it is read in (this spec's browser runs in UTC).
 	await expect(grant.locator('time')).toHaveText('2026-07-23 10:30:00 UTC');
 	// A hard load of this page renders the rail's groups open WITH their rows, as every other page does.

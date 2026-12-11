@@ -1,9 +1,10 @@
 <script lang="ts">
 	// One control event, as every list of them prints it: the action, the object by its name, for a
 	// grant the relation and the subject it names, the actor, and the full local date and time with
-	// its zone.
+	// its zone. Each principal is its key, the form the access doors take back, on one line.
 	import { formatZoned } from '@riksarkivet/ui/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
+	import { principalKey } from '#lib/access/principal.ts';
 	import { grantDetail, objectLabel, type ControlEvent } from './control.ts';
 
 	let { event }: { event: ControlEvent } = $props();
@@ -18,11 +19,13 @@
 		{#if grant}
 			<span class="mono">{grant.relation}</span>
 			{event.action === 'grant_revoked' ? 'from' : 'to'}
-			<Subject value={grant.subject} />
+			<Subject value={principalKey(grant.subject)} truncate />
 			{#if grant.condition}<span class="cond">(time-boxed: {grant.condition})</span>{/if}
 		{/if}
 	</span>
-	<span class="by">by <Subject value={event.actor} /></span>
+	<span class="by"
+		>by <Subject value={event.actor === null ? null : principalKey(event.actor)} truncate /></span
+	>
 	<time class="ts mono" datetime={event.occurred_at}>{formatZoned(event.occurred_at)}</time>
 </li>
 
@@ -53,6 +56,16 @@
 		color: var(--muted-foreground);
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+	/* The words before a principal stay beside it, and the principal takes the room left, cut short. */
+	.grant,
+	.by {
+		display: flex;
+		align-items: baseline;
+		gap: 4px;
+	}
+	.grant > :not([data-slot='subject']) {
+		flex: none;
 	}
 	.ts {
 		color: var(--muted-foreground);

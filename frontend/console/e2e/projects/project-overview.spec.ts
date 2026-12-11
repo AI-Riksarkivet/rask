@@ -85,6 +85,64 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 	expect(new Set(modes).size).toBe(2);
 });
 
+test('the hierarchy graph is drawn whole inside its box, under the warehouses and admins, at a desktop and a phone width', async ({
+	page,
+}) => {
+	const namespaces = ['bronze', 'cleaned', 'gold', 'raw', 'served', 'silver', 'demo', 'notes'];
+	await seed(page, {
+		'GET /management/v1/projects/acme': DETAIL,
+		'GET /v1/namespace/acme-wh/list': { namespaces },
+		...Object.fromEntries(
+			namespaces.map((ns) => [
+				`GET /v1/namespace/acme-wh%24${ns}/table/list`,
+				{ tables: [`${ns}_a`, `${ns}_b`] },
+			]),
+		),
+	});
+	for (const viewport of [
+		{ width: 1440, height: 900 },
+		{ width: 390, height: 844 },
+	]) {
+		await page.setViewportSize(viewport);
+		await page.goto('/projects/acme');
+		await expect(page.locator('[data-slot="hierarchy-node"]', { hasText: 'notes_b' })).toHaveCount(
+			1,
+		);
+		// The project's summary is on the first screen.
+		for (const heading of ['Warehouses', 'Admins']) {
+			const box = await page.getByRole('heading', { name: heading, exact: true }).boundingBox();
+			expect(box, `${heading} at ${viewport.width}px`).not.toBeNull();
+			expect(box!.y + box!.height, `${heading} at ${viewport.width}px`).toBeLessThanOrEqual(
+				viewport.height,
+			);
+		}
+		// Every node and every edge lies inside the graph's box once the view has framed it.
+		await expect
+			.poll(
+				() =>
+					page.evaluate(() => {
+						const frame = document.querySelector('[data-slot="project-hierarchy"]');
+						if (frame === null) return ['no graph'];
+						const outer = frame.getBoundingClientRect();
+						const drawn = frame.querySelectorAll(
+							'[data-slot="hierarchy-node"], .svelte-flow__edge-path',
+						);
+						return [...drawn].flatMap((el) => {
+							const r = el.getBoundingClientRect();
+							const inside =
+								r.left >= outer.left - 1 &&
+								r.right <= outer.right + 1 &&
+								r.top >= outer.top - 1 &&
+								r.bottom <= outer.bottom + 1;
+							return inside ? [] : [el.textContent || el.getAttribute('d') || el.tagName];
+						});
+					}),
+				{ message: `drawn outside the box at ${viewport.width}px` },
+			)
+			.toEqual([]);
+	}
+});
+
 test('each warehouse row links to its catalog page', async ({ page }) => {
 	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
 	await page.goto('/projects/acme');

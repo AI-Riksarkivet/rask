@@ -38,7 +38,13 @@ const WAREHOUSE = {
 	status: 'active',
 };
 
-const TABLES = ['acme-wh$silver$features', 'acme-wh$gold$catalog', 'other-wh$bronze$events'];
+// `silver` holds one table of its own and one in the namespace beneath it.
+const TABLES = [
+	'acme-wh$silver$features',
+	'acme-wh$silver$deep$vectors',
+	'acme-wh$gold$catalog',
+	'other-wh$bronze$events',
+];
 
 let token: string;
 
@@ -251,6 +257,8 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	const silverRow = page.locator('a.row', { hasText: /^silver/ });
 	await expect(silverRow).toBeVisible();
 	await expect(page.locator('a.row', { hasText: /^gold/ })).toBeVisible();
+	// A namespace's count holds the tables beneath it too, and says so.
+	await expect(silverRow).toContainText('2 tables, nested namespaces included');
 	// An empty namespace is listed with no tables, not left out.
 	await expect(page.locator('a.row', { hasText: /^raw/ })).toContainText('0 tables');
 	await expect(page.locator('a.row', { hasText: 'bronze' })).toHaveCount(0);

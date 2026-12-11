@@ -10,12 +10,16 @@
 	let {
 		value,
 		fallback = 'system',
+		truncate = false,
 		class: className = undefined,
 	}: {
 		/** The raw subject — an FGA subject, an OIDC sub, or `null` for a system/unattributed action. */
 		value: string | null | undefined;
 		/** What to render when there is no subject at all. `system` reads correctly for control events. */
 		fallback?: string;
+		/** One line, cut with an ellipsis where the room ends, for a list that scans by row; the whole id
+		 *  is still its title and what the copy control writes. */
+		truncate?: boolean;
 		/** Classes for the root, in clsx form. A parent's scoped class never reaches a child's element,
 		 *  so a caller styles a subject with utilities. */
 		class?: ClassValue;
@@ -24,8 +28,8 @@
 	const shown = $derived(value ?? fallback);
 </script>
 
-<span data-slot="subject" class={['subject', className]}>
-	<span class="id">{shown}</span>
+<span data-slot="subject" class={['subject', { truncate }, className]}>
+	<span class="id" title={truncate ? shown : undefined}>{shown}</span>
 	{#if value}
 		<CopyButton {value} label={value} class="nodrag" />
 	{/if}
@@ -44,5 +48,11 @@
 		font-family: ui-monospace, monospace;
 		overflow-wrap: anywhere;
 		user-select: all;
+	}
+	.truncate .id {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

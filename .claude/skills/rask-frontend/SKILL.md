@@ -327,7 +327,10 @@ callbacks (the shell imports none of the console's data): the badge counts entri
 the panel lists newest first, grouped by day, and can clear the log.
 
 **A principal is shown by its full id, with a copy control** (`#lib/access/identity`'s `Subject`): the console has no
-directory to resolve an id against, so the id is what a person reads and pastes into a grant. **A moment prints as
+directory to resolve an id against, so the id is what a person reads and pastes into a grant. A stored subject is
+shown as its principal key (`#lib/access/principal.ts`'s `principalKey`: `user:` dropped and the id percent-decoded, a
+userset as written), the form every access door takes back; a list that scans by row (the events feed) passes
+`truncate`, one line cut with an ellipsis, the whole key its title and what the copy control writes. **A moment prints as
 `YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@riksarkivet/ui/utils`' `formatZoned`) on every list of them, the bell and the events feed
 included.
 

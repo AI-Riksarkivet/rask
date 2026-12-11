@@ -137,82 +137,90 @@
 			<tbody>
 				{#each fields as f (f.name)}
 					<tr>
-						<td class="mono">{f.name}</td>
-						<td class="mono">{typeName(f.type)}</td>
+						<td class="mono name">{f.name}</td>
+						<td class="mono name">{typeName(f.type)}</td>
 						<td class="mono">{f.nullable ? 'yes' : 'no'}</td>
-						<td class="actions">
-							{#if renaming === f.name}
-								<Input
-									class="inline-flex h-7 w-28 font-mono text-xs"
-									bind:value={renameTo}
-									placeholder="new name"
-									aria-label="rename {f.name} to"
-									onkeydown={(e) => e.key === 'Enter' && runRenameColumn()}
-								/>
-								<Button
-									variant="ghost"
-									size="xs"
-									disabled={colBusy || !renameTo.trim()}
-									onclick={runRenameColumn}>save</Button
-								>
-								<Button variant="ghost" size="icon-xs" onclick={() => (renaming = null)}>×</Button>
-							{:else if retyping === f.name}
-								<!-- #74 tail — re-type via alter_columns; the target is a scalar type spelled as
-							     DescribeTable spells it. An impossible cast 400s and surfaces. -->
-								<div class="retype">
-									<Select
-										bind:value={retypeTo}
-										ariaLabel="re-type {f.name} to"
-										placeholder="new type"
-										options={RETYPE_TYPES.map((t) => ({ value: t, label: t }))}
+						<td>
+							<div class="actions">
+								{#if renaming === f.name}
+									<Input
+										class="inline-flex h-7 w-28 font-mono text-xs"
+										bind:value={renameTo}
+										placeholder="new name"
+										aria-label="rename {f.name} to"
+										onkeydown={(e) => e.key === 'Enter' && runRenameColumn()}
 									/>
 									<Button
 										variant="ghost"
 										size="xs"
-										disabled={colBusy || !retypeTo}
-										onclick={runRetypeColumn}>save</Button
+										disabled={colBusy || !renameTo.trim()}
+										onclick={runRenameColumn}>save</Button
 									>
-									<Button variant="ghost" size="icon-xs" onclick={() => (retyping = null)}>×</Button
+									<Button variant="ghost" size="icon-xs" onclick={() => (renaming = null)}>×</Button
 									>
-								</div>
-							{:else}
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									title="rename column"
-									aria-label="rename {f.name}"
-									disabled={colBusy}
-									onclick={() => {
-										renaming = f.name;
-										renameTo = '';
-									}}>✎</Button
-								>
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									title="re-type column"
-									aria-label="re-type {f.name}"
-									disabled={colBusy}
-									onclick={() => {
-										retyping = f.name;
-										retypeTo = '';
-									}}>⇄</Button
-								>
-								<!-- Never `allowed`, and never natively `disabled`: GatedAction needs the control to
+								{:else if retyping === f.name}
+									<!-- #74 tail — re-type via alter_columns; the target is a scalar type spelled as
+							     DescribeTable spells it. An impossible cast 400s and surfaces. -->
+									<div class="retype">
+										<Select
+											bind:value={retypeTo}
+											ariaLabel="re-type {f.name} to"
+											placeholder="new type"
+											options={RETYPE_TYPES.map((t) => ({ value: t, label: t }))}
+										/>
+										<Button
+											variant="ghost"
+											size="xs"
+											disabled={colBusy || !retypeTo}
+											onclick={runRetypeColumn}>save</Button
+										>
+										<Button variant="ghost" size="icon-xs" onclick={() => (retyping = null)}
+											>×</Button
+										>
+									</div>
+								{:else}
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										title="rename column"
+										aria-label="rename {f.name}"
+										disabled={colBusy}
+										onclick={() => {
+											renaming = f.name;
+											renameTo = '';
+										}}>✎</Button
+									>
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										title="re-type column"
+										aria-label="re-type {f.name}"
+										disabled={colBusy}
+										onclick={() => {
+											retyping = f.name;
+											retypeTo = '';
+										}}>⇄</Button
+									>
+									<!-- Never `allowed`, and never natively `disabled`: GatedAction needs the control to
 								     keep receiving hover and focus, or the reason it carries can never be read
 								     (see gated-action.svelte). It dims and blocks the click itself. -->
-								<GatedAction allowed={false} action="Backfill column" reason={BACKFILL_UNAVAILABLE}>
-									<Button variant="ghost" size="icon-xs" aria-label="backfill {f.name}">⤵</Button>
-								</GatedAction>
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									title="drop column"
-									aria-label="drop {f.name}"
-									disabled={colBusy}
-									onclick={() => askDropColumn(f.name)}>×</Button
-								>
-							{/if}
+									<GatedAction
+										allowed={false}
+										action="Backfill column"
+										reason={BACKFILL_UNAVAILABLE}
+									>
+										<Button variant="ghost" size="icon-xs" aria-label="backfill {f.name}">⤵</Button>
+									</GatedAction>
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										title="drop column"
+										aria-label="drop {f.name}"
+										disabled={colBusy}
+										onclick={() => askDropColumn(f.name)}>×</Button
+									>
+								{/if}
+							</div>
 						</td>
 					</tr>
 				{/each}
@@ -294,9 +302,16 @@
 		padding: 3px 14px 3px 0;
 		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
 	}
-	td.actions {
-		text-align: right;
-		white-space: nowrap;
+	/* A name or a type is one unbroken word and the actions are a row of buttons: both may break, so
+	   the table is never wider than its section and every action stays reachable on a phone. */
+	.name {
+		overflow-wrap: anywhere;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		align-items: center;
 	}
 	.addcol {
 		margin-top: 10px;

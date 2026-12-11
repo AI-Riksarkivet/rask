@@ -57,7 +57,9 @@
 	import { untrack } from 'svelte';
 	// The VERTICAL hierarchy view (#104, the 2026-08-05 ruling): the relationship the estate is BUILT
 	// on — project › warehouse › namespace › table — drawn as a graph, immediately, not behind a tab.
-	// Mechanism from `#lib/flow` (StaticFlow: a non-interactive viewer).
+	// Mechanism from `#lib/flow` (GraphCanvas, the read-only viewer): the view is framed to its box when
+	// it is drawn and whenever the box changes size, so a wide estate is drawn whole and small, and the
+	// reader zooms in with the canvas's own controls.
 	//
 	// TWO pages render it — `/projects/<id>` and the catalog Overview (#109). Transport-agnostic: the
 	// two rung reads arrive as async props and each page supplies its own data functions.
@@ -70,7 +72,7 @@
 	// hierarchy lies. A rung whose read failed renders an "unreadable" node rather than disappearing
 	// (a listing you cannot read hides namespaces you cannot see — the estate's own listing rule).
 	import type { Edge, Node, NodeTypes } from '@xyflow/svelte';
-	import { StaticFlow } from '#lib/flow/index.ts';
+	import { GraphCanvas } from '#lib/flow/index.ts';
 	import HierarchyNode, { type HierarchyData } from './hierarchy-node.svelte';
 	import { leafSegment } from '#lib/api/identifiers.ts';
 
@@ -141,7 +143,7 @@
 	}
 
 	/** A tidy vertical tree: leaves take sequential slots, every parent centres over its children. */
-	function build(t: Tree): { nodes: Node[]; edges: Edge[]; width: number } {
+	function build(t: Tree): { nodes: Node[]; edges: Edge[] } {
 		const nodes: Node[] = [];
 		const edges: Edge[] = [];
 		let slot = 0;
@@ -164,7 +166,7 @@
 				type: 'rung',
 				position: { x, y: level * LEVEL_H },
 				data: { label, level: LEVELS[level], ...extra } satisfies HierarchyData,
-				// StaticFlow is a VIEWER: connections/dragging are off, these just silence handles.
+				// A VIEWER: connections and dragging are off, these just silence handles.
 				draggable: false,
 				connectable: false,
 			});
@@ -218,7 +220,7 @@
 			edges.push({ id: `p-${w.id}`, source: 'p', target: wid });
 		}
 		node('p', project, 0, centre(warehouseXs), link('project', project, project));
-		return { nodes, edges, width: Math.max(slot, 1) * SLOT_W };
+		return { nodes, edges };
 	}
 </script>
 
@@ -231,11 +233,20 @@
 		<p class="text-muted-foreground text-sm">Loading the hierarchy…</p>
 	{:then tree}
 		{@const graph = build(tree)}
+		<!-- A bounded height: the graph is an overview the page scrolls past, never its whole first screen. -->
 		<div
 			data-slot="project-hierarchy"
-			class="h-105 w-full min-w-0 overflow-hidden rounded-lg border"
+			class="h-64 w-full min-w-0 overflow-hidden rounded-lg border sm:h-80"
 		>
-			<StaticFlow nodes={graph.nodes} edges={graph.edges} {nodeTypes} />
+			<GraphCanvas
+				nodes={graph.nodes}
+				edges={graph.edges}
+				{nodeTypes}
+				fitTrigger={key}
+				minZoom={0.05}
+				nodesDraggable={false}
+				nodesConnectable={false}
+			/>
 		</div>
 	{/await}
 {/if}

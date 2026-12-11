@@ -225,6 +225,58 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	expect(await calls(page, `/management/v1/namespace/${SUB}/access/list`)).toHaveLength(0);
 });
 
+test('each grant held is one row whose who, rung and place line up, at a desktop and a phone width', async ({
+	page,
+}) => {
+	for (const viewport of [
+		{ width: 1440, height: 900 },
+		{ width: 390, height: 844 },
+	]) {
+		await page.setViewportSize(viewport);
+		await page.goto(`/catalog/tables/${TABLE}?tab=access`);
+		const held = page.getByTestId('grants-held');
+		await expect(held.getByRole('row').filter({ hasText: 'rask-sa-maintenance' })).toHaveCount(1);
+		// Per row: the first line of each cell's text sits on one line with the others, every cell lies
+		// inside its row, and the row inside the panel.
+		const misaligned = await held.evaluate((panel) => {
+			const edge = panel.getBoundingClientRect();
+			// Where a cell's first word is drawn: its first text, not the box around it.
+			const firstLineTop = (el: Element): number => {
+				const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+				for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+					if (!text.textContent?.trim()) continue;
+					const range = document.createRange();
+					range.selectNodeContents(text);
+					return range.getClientRects()[0]?.top ?? Number.NaN;
+				}
+				return Number.NaN;
+			};
+			return [...panel.querySelectorAll('tbody tr')].flatMap((row) => {
+				const box = row.getBoundingClientRect();
+				const texts = [
+					row.children[0] ?? null,
+					row.querySelector('.rel'),
+					row.querySelector('.held'),
+				];
+				if (texts.some((t) => t === null)) return [`${row.textContent}: a cell is missing`];
+				const tops = texts.map((t) => firstLineTop(t!));
+				const cells = [...row.children].map((c) => c.getBoundingClientRect());
+				const out = cells.some(
+					(c) =>
+						c.top < box.top - 1 ||
+						c.bottom > box.bottom + 1 ||
+						c.left < edge.left - 1 ||
+						c.right > edge.right + 1,
+				);
+				return Math.max(...tops) - Math.min(...tops) > 2 || out
+					? [`${row.textContent}: tops ${tops.join(', ')}${out ? ', outside its row' : ''}`]
+					: [];
+			});
+		});
+		expect(misaligned, `at ${viewport.width}px`).toEqual([]);
+	}
+});
+
 test('why: a role picked from the project is checked, and the graph opens one hop at a time', async ({
 	page,
 }) => {

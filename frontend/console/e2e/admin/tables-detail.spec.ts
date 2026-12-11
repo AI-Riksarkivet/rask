@@ -411,6 +411,36 @@ test('re-type-column via the row ⇄ posts an alter path→data_type (#74 tail)'
 		.toEqual({ alterations: [{ path: 'id', data_type: { type: 'float32' } }] });
 });
 
+test('every schema row action is on screen at a phone width', async ({ page }) => {
+	// A table as one is written: a location under a uuid, and a column with a long name.
+	await seed(page, {
+		[`POST /v1/table/${TABLE}/describe`]: {
+			...DESCRIBE,
+			location: 's3://acme-bucket/c00ec2df-a95d-4f7b-b6ed-18eb3a20034c',
+			schema: {
+				fields: [
+					{ name: 'id', type: 'int64', nullable: false },
+					{ name: 'image_mime', type: 'utf8', nullable: true },
+					{ name: 'transcription_confidence_score', type: 'float32', nullable: true },
+				],
+			},
+		},
+	});
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/catalog/tables/db1%24t');
+	const section = page.locator('section', { hasText: 'Schema' }).first();
+	const actions = section.getByRole('row').filter({ hasText: 'image_mime' }).getByRole('button');
+	await expect(actions).toHaveCount(4);
+	const width = await page.evaluate(() => document.documentElement.clientWidth);
+	for (const action of await actions.all()) {
+		const box = await action.boundingBox();
+		const name = await action.getAttribute('aria-label');
+		expect(box, `${name}`).not.toBeNull();
+		expect(box!.x, `${name}`).toBeGreaterThanOrEqual(0);
+		expect(box!.x + box!.width, `${name}`).toBeLessThanOrEqual(width);
+	}
+});
+
 test('save table properties posts every live key (#74 tail)', async ({ page }) => {
 	await page.goto('/catalog/tables/db1%24t');
 	const section = page.locator('section', { hasText: 'Properties' });

@@ -122,20 +122,6 @@
 			<a href={resolve(`catalog/tables?project=${encodeURIComponent(project)}`)}>Tables</a>
 		</nav>
 
-		<!-- The hierarchy first: the relationship the estate is built on — project › warehouse ›
-		     namespace › table — shown the moment the page opens. The view (`#lib/flow/hierarchy`) takes
-		     the two rung reads as async props, so the catalog's gate is enforced against this user's
-		     bearer. -->
-		<section>
-			<h2>Hierarchy</h2>
-			<ProjectHierarchy
-				{project}
-				warehouses={detail.warehouses}
-				fetchNamespaces={fetchWarehouseNamespaces}
-				fetchTables={namespaceTables}
-				hrefFor={rungHref}
-			/>
-		</section>
 		<section>
 			<h2>Warehouses</h2>
 			{#if detail.warehouses.length === 0}
@@ -177,6 +163,21 @@
 						/>{/each}
 				</div>
 			{/if}
+		</section>
+
+		<!-- The relationship the estate is built on — project › warehouse › namespace › table — drawn
+		     under the project's own summary, which stays on the first screen. The view
+		     (`#lib/flow/hierarchy`) takes the two rung reads as async props, so the catalog's gate is
+		     enforced against this user's bearer. -->
+		<section>
+			<h2>Hierarchy</h2>
+			<ProjectHierarchy
+				{project}
+				warehouses={detail.warehouses}
+				fetchNamespaces={fetchWarehouseNamespaces}
+				fetchTables={namespaceTables}
+				hrefFor={rungHref}
+			/>
 		</section>
 
 		<!-- Who holds the project's own rungs: `describer` and `modifier` reach every warehouse of the

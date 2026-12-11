@@ -3,7 +3,7 @@
 	// (project, bucket, status, root) + the namespaces directly under it, from the spec's
 	// ListNamespaces on the warehouse's own name — the same listing the delete door reads for what the
 	// warehouse still holds, so an empty namespace is listed here as it is refused there (#66). The
-	// table registry only ENRICHES each namespace with its table count.
+	// table registry only ENRICHES each namespace with the count of tables in it and beneath it.
 	//
 	// The estate's own warehouse has no registry record: its record read is a 404 while the root
 	// listing names it, and the page says what it is rather than that it is missing.
@@ -19,7 +19,7 @@
 	} from '#lib/data/remote/warehouses.api.ts';
 	import DeclaredInGit, { declaredInGit } from '#lib/data/DeclaredInGit.svelte';
 	import WarehouseTrash from '#lib/data/WarehouseTrash.svelte';
-	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
+	import { childId, leafSegment } from '#lib/api/identifiers.ts';
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 
 	const id = $derived(page.params.id ?? '');
@@ -72,16 +72,15 @@
 
 	// The warehouse's namespaces: the LIST is the warehouse's own listing, verbatim — including a
 	// namespace with zero tables, which is exactly what the delete door will refuse on. The table
-	// registry only decorates each namespace with its table count (0 when the table read failed or
-	// genuinely holds none — the count is enrichment, so its absence never hides a row).
+	// registry only decorates each namespace with the tables it holds, its nested namespaces' included,
+	// since a namespace that only groups others holds every one of its tables beneath it (0 when the
+	// table read failed or none is visible: the count is enrichment, so its absence never hides a row).
 	const namespaces = $derived.by(() => {
 		if (bound === null) return [];
-		const counts: Record<string, number> = {};
-		for (const t of tables ?? []) {
-			const ns = parentNamespace(t);
-			counts[ns] = (counts[ns] ?? 0) + 1;
-		}
-		return bound.map((ns) => ({ ns, count: counts[ns] ?? 0 }));
+		return bound.map((ns) => {
+			const prefix = childId(ns, '');
+			return { ns, count: (tables ?? []).filter((t) => t.startsWith(prefix)).length };
+		});
 	});
 
 	function statusOf(w: Warehouse): string {
@@ -94,7 +93,7 @@
 		<h2>Namespaces</h2>
 		<p class="mut">
 			Directly under this warehouse, as the catalog lists them — the same listing the delete door
-			reads.
+			reads. Each counts the tables you can see in it and in the namespaces beneath it.
 		</p>
 		{#if bound === null}
 			<p class="mut">
@@ -111,7 +110,9 @@
 							href={resolve('/catalog/namespaces/[id]', { id: encodeURIComponent(ns) })}
 						>
 							<span class="mono">{leafSegment(ns)}</span>
-							<span class="count">{count} table{count === 1 ? '' : 's'}</span>
+							<span class="count"
+								>{count} table{count === 1 ? '' : 's'}, nested namespaces included</span
+							>
 						</a>
 					</li>
 				{/each}
