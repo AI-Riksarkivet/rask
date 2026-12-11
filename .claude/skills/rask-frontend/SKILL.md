@@ -51,7 +51,7 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 | path | what it is |
 |---|---|
 | `/` | no page of its own for most readers (`+page.svelte`, ADR 0236): once every listing answered, the reader's one project, the picker (`/projects`) when they reach several or may create one, and otherwise "No project yet" with their principal key to copy; a pending state while the listings are out, and which listing failed and why, with a retry, when one did not |
-| `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the sidebar's Projects row |
+| `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
 | `/projects/[project]` | the project's Overview: its search, warehouses, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`) |
@@ -171,8 +171,7 @@ cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds th
 Warehouses (a tree the app draws through a row's `render` snippet, `#lib/sidebar/ProjectTree.svelte`: the project's
 warehouses from its record, each opening into its namespaces and a namespace into its own namespaces and tables, one
 listing read per expand and none before, a level holding the page on screen opened by itself), Access and Activity;
-then a Projects row (`/projects`) every reader opens, outside any group (the page gates the create on
-`can_create_project`); then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
+then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
 and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. Each tree
 level is one row of the shell's list (`Sidebar.MenuItem` holds the `Collapsible`), so every child of a `ul` is an
 `li`. A write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and

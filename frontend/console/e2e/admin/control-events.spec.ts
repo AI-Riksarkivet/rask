@@ -103,7 +103,7 @@ test('renders recent control-plane events on load', async ({ page }) => {
 	await expect(grant.locator('time')).toHaveText('2026-07-23 10:30:00 UTC');
 	// A hard load of this page renders the rail's groups open WITH their rows, as every other page does.
 	const rail = page.locator('[data-slot="sidebar"]');
-	for (const row of ['Projects', 'Events', 'Workbench']) {
+	for (const row of ['Users & roles', 'Events', 'Workbench']) {
 		await expect(rail.getByRole('link', { name: row, exact: true })).toBeVisible();
 	}
 });

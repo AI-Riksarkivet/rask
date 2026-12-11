@@ -69,7 +69,8 @@ test('a page has one name across its sidebar row, crumb, h1 and title; a named o
 	] as const) {
 		await page.goto(path);
 		await expect(page, path).toHaveTitle(`${name} · rask`);
-		await expect(nav.locator(`a[href="${path}"]`), path).toHaveText(name);
+		// The picker is opened from the switcher and has no sidebar row.
+		if (path !== '/projects') await expect(nav.locator(`a[href="${path}"]`), path).toHaveText(name);
 		await expect(current, path).toHaveText(name);
 		await expect(page.getByRole('heading', { level: 1 }), path).toHaveText(name);
 	}

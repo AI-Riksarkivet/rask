@@ -35,12 +35,10 @@ test("the sidebar is every page's one navigation; an anonymous visitor sees the 
 		'href',
 		'/workbench',
 	);
-	// `me` resolves null here, so no project is open: Projects is every reader's to open, and every
-	// Estate row is SHOWN disabled with the sign-in reason as its description: neither a link nor a button.
-	await expect(nav.getByRole('link', { name: 'Projects', exact: true })).toHaveAttribute(
-		'href',
-		'/projects',
-	);
+	// `me` resolves null here, so no project is open: the picker is the switcher's to open and has no
+	// row, and every Estate row is SHOWN disabled with the sign-in reason as its description: neither a
+	// link nor a button.
+	await expect(nav.getByRole('link', { name: 'Projects', exact: true })).toHaveCount(0);
 	for (const name of ['Users & roles', 'Events']) {
 		await expect(nav.getByRole('link', { name, exact: true })).toHaveCount(0);
 		const row = nav.locator('[aria-disabled="true"]', { hasText: name });

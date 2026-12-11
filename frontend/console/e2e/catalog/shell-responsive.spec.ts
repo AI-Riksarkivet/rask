@@ -142,7 +142,6 @@ test('every page of a project carries the same sidebar, and a page outside one t
 		'Overview /projects/acme',
 		'Access /projects/acme/access',
 		'Activity /projects/acme/activity',
-		'Projects /projects',
 		'Users & roles /settings/access',
 		'Events /admin/events',
 		'Workbench /workbench',

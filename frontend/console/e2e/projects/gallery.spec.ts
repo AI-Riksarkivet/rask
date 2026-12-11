@@ -170,15 +170,13 @@ test('a slow estate listing does not hold the navigation: the page shows, its ca
 	});
 	await page.goto('/settings');
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-	await page
-		.getByRole('navigation', { name: 'Pages' })
-		.getByRole('link', { name: 'Projects', exact: true })
-		.click();
+	await page.getByTestId('project-switcher').click();
+	await page.getByRole('menuitem', { name: 'All projects' }).click();
 	// On the page at once, its cards loading, while the listing is still out.
 	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 	await expect(page).toHaveURL(/\/projects$/);
 	await expect(page.getByTestId('gallery-loading')).toBeVisible();
 	answer();
-	await expect(page.locator('a[href="/projects/acme"]')).toContainText('1 warehouse');
+	await expect(page.locator('main a[href="/projects/acme"]')).toContainText('1 warehouse');
 	await expect(page.getByTestId('gallery-loading')).toHaveCount(0);
 });

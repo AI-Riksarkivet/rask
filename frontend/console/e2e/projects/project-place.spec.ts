@@ -67,11 +67,17 @@ test('a reader with no project is told so and shown the principal key to hand an
 	await expect(card.getByRole('heading', { name: 'No project yet', level: 1 })).toBeVisible();
 	await expect(card.getByText(ME_MEMBER.sub, { exact: true })).toBeVisible();
 	await expect(card.getByRole('button', { name: /copy/i })).toBeVisible();
-	// The Estate's rows are there for them too, disabled with the reason; Projects is theirs to open.
+	// The Estate's rows are there for them too, disabled with the reason; the picker is the switcher's
+	// "All projects", with no row of its own.
 	const estate = page.getByRole('navigation', { name: 'Pages' });
 	await expect(estate.getByText('Only estate admins can open this.').first()).toBeVisible();
 	await expect(estate.getByRole('link', { name: 'Events' })).toHaveCount(0);
-	await expect(estate.getByRole('link', { name: 'Projects' })).toHaveAttribute('href', '/projects');
+	await expect(estate.getByRole('link', { name: 'Projects' })).toHaveCount(0);
+	await page.getByTestId('project-switcher').click();
+	await expect(page.getByRole('menuitem', { name: 'All projects' })).toHaveAttribute(
+		'href',
+		'/projects',
+	);
 });
 
 test('`/`, the picker and the switcher read one answer: a project reached by a grant is in all three', async ({

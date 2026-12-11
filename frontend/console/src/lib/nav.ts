@@ -18,9 +18,10 @@ import { projectHref, warehouseHref } from '#lib/scope.ts';
 import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
 
 /**
- * The console's one navigation (ADR 0236): the open project's pages, the projects every reader can
- * open, the estate's pages for an estate admin, and the workbench at the foot. Which project is open is the URL alone; the switcher above the
- * rows (`#lib/sidebar/ProjectSwitcher.svelte`) moves between them.
+ * The console's one navigation (ADR 0236): the open project's pages, the estate's pages for an estate
+ * admin, and the workbench at the foot. Which project is open is the URL alone; the switcher above the
+ * rows (`#lib/sidebar/ProjectSwitcher.svelte`) moves between them and opens the picker (`/projects`),
+ * so the picker has no row of its own.
  *
  * Who may do what is the catalog's: each route's own guard and each door refuse what the caller may
  * not do. What this decides is only what the rail SHOWS, and it shows a row the caller may not open
@@ -33,8 +34,7 @@ import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
  *  listings (pending, failed, or no project). */
 export const NO_PROJECT_PAGE = 'No project yet';
 
-/** The projects the reader can reach, and the create for whoever may make one: every signed-in reader
- *  opens it, and the page itself gates the create on `can_create_project`. */
+/** The picker's name for its crumb. The switcher's "All projects" opens it, so it is no sidebar row. */
 const PROJECTS: PageNavLeaf = {
 	title: 'Projects',
 	href: '/projects',
@@ -150,7 +150,6 @@ export function consoleSidebar(
 	return {
 		groups: [
 			...(project === null ? [] : [{ items: projectRows(project, parts.warehouses) }]),
-			{ items: [PROJECTS] },
 			estate,
 		],
 		footer: { items: [WORKBENCH] },

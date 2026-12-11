@@ -54,7 +54,7 @@ Measured 2026-12-10 on the deployed console (`web-console:e844db23e`), signed in
 - **The project picker** (`/projects`) lists those projects. A reader `can_create_project` admits creates one there.
 - **The sidebar is the open project's.** At its top a project switcher (the picker as a menu); under it the project's
   Overview, Warehouses (each warehouse a row, opening into its namespaces and tables as a tree the reader expands),
-  Access and Activity. Under them a **Projects** row every reader opens, outside any group. Workbench stays at the
+  Access and Activity. The picker has no row: the switcher's "All projects" opens it for every reader. Workbench stays at the
   foot. An estate admin sees a separate **Estate** group: Users & roles, Events, and the estate's own warehouse
   (`lance_catalog`, which no project owns); anyone else sees its rows disabled with the reason. A write that changes
   what the tree or the Overview lists re-reads that listing in its own flight.
