@@ -3,5 +3,5 @@
 image:
   tags:
     lance-rest-catalog: "1207d3fd6"
-    web-console: "0a16722b0"
+    web-console: "09a399d8c"
   digests: {}
