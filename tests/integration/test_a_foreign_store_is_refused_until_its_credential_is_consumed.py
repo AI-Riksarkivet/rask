@@ -8,7 +8,7 @@ ran against the estate's STS. Two claims, one test each, both through the real a
 - the create door refuses any endpoint that is not the estate's (a respelling of the estate's endpoint
   is still the estate's, and a spelling that only looks like it is not);
 - a record that already names another store, seeded straight into the control root because the create
-  door now refuses it, is refused at every door that would reach a store for it.
+  door now refuses it, is refused at every door that would reach a store for it, and a plain delete still retires it.
 
 The foreign host is a real HTTP listener that records every request it receives, so "nothing signed
 toward it" is observed at the host rather than inferred. The estate is a moto S3 server, so a
@@ -184,4 +184,7 @@ def test_a_record_naming_another_store_is_refused_at_every_door(  # noqa: PLR091
     )
 
     changed = _estate_buckets(moto_url) ^ before
-    assert (response.status_code, response.json().get("code"), changed, foreign_store.seen) == (406, 0, set(), []), response.text
+    # The refusal leaves the row as it was, held by no create, so the plain delete that retires such a record proceeds.
+    retired = catalog.delete(f"/management/v1/warehouses/{warehouse}")
+    outcome = (response.status_code, response.json().get("code"), changed, foreign_store.seen, retired.status_code)
+    assert outcome == (406, 0, set(), [], 200), (response.text, retired.text)

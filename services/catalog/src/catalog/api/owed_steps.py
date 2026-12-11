@@ -16,7 +16,7 @@ object. Past the lease a request can run for, this tick settles it on what the s
 - a **release** is withdrawn: the grants it revoked stay revoked, and the next release revokes the rest and stamps it.
 
 A create, a register, a rename or a deregister a request left owed on a table's row is settled in the same tick
-(:mod:`catalog.api.name_steps`), and a warehouse create's claim its create left is withdrawn. It runs on the catalog's
+(:mod:`catalog.api.name_steps`), and a warehouse create's hold its create left is withdrawn. It runs on the catalog's
 own timer (`catalog.api.timers`), once a window whatever the replica count.
 """
 
@@ -68,19 +68,19 @@ _meter = metrics.get_meter("lance.catalog")
 _settled = _meter.create_counter(
     "catalog.owed_steps.settled",
     unit="{step}",
-    description="Steps a request claimed on a trashed object or a table's name and never finished, and warehouse create claims held past the lease"
+    description="Steps a request claimed on a trashed object or a table's name and never finished, and warehouse creates' holds kept past the lease"
     " (step warehouse_claim), settled by the catalog.",
 )
 _failed = _meter.create_counter(
     "catalog.owed_steps.failed",
     unit="{step}",
-    description="Owed steps, a withdrawal of lapsed warehouse create claims among them (step warehouse_claim), a tick could not settle; each stays"
+    description="Owed steps, a withdrawal of lapsed warehouse create holds among them (step warehouse_claim), a tick could not settle; each stays"
     " owed for the next tick.",
 )
 
 
 class OwedStepsTick(BaseModel):
-    """What one tick did: the trash's steps, the owed changes of a table's name and the lapsed warehouse create claims
+    """What one tick did: the trash's steps, the owed changes of a table's name and the lapsed warehouse create holds
     withdrawn (step ``warehouse_claim``), counted together."""
 
     settled: int = 0
@@ -120,10 +120,10 @@ async def tick(ctx: Tick) -> OwedStepsTick:
 
 
 async def _withdraw_lapsed_claims(database: Database) -> OwedStepsTick:
-    """Withdraw each warehouse create's claim its create has held past :data:`LEASE`: a create that stopped after filing
-    it (its pod ended, or it was cancelled before its own withdrawal ran) leaves the id and the bucket held by nothing,
-    and its project undeletable. The bucket is not touched: a bucket the create made stays, marked or not, and the next
-    create of the warehouse judges it by its mark."""
+    """Withdraw each warehouse create's hold its create has kept past :data:`LEASE`: a create that stopped after taking
+    it (its pod ended, or it was cancelled before its own withdrawal ran) leaves a claim holding the id and the bucket for
+    nothing, and its project undeletable, or a warehouse's row its delete cannot mark. The bucket is not touched: a bucket
+    the create made stays, marked or not, and the next create of the warehouse judges it by its mark."""
     step = {"lance.catalog.step": "warehouse_claim"}
     try:
         async with database.writing() as session:

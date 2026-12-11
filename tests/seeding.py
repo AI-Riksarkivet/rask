@@ -42,6 +42,8 @@ _WAREHOUSE_DEFAULTS: Final[Mapping[str, Any]] = {
     "deleting_by": None,
     "claim_attempt": None,
     "claim_since": None,
+    "held_by": None,
+    "held_since": None,
 }
 
 

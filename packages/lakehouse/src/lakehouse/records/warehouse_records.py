@@ -9,10 +9,10 @@ policy may govern a table, which roots the purge and the trash release read.
 A bucket is one warehouse's by the table's unique constraint (:data:`WAREHOUSE_BUCKET`), and a warehouse names its
 project by a foreign key (:data:`WAREHOUSE_PROJECT`). A warehouse deleted with its bytes kept keeps its row, marked
 ``deleted_at``, as the claim that keeps its bucket its project's until a delete with purge removes the bytes and the row.
-A create files the same kind of row before it touches the store, its claim on the id and the bucket, held by its attempt
-for a request's lease (``claim_attempt``, ``claim_since``). Every read here answers only the
-warehouses that stand; a reader of rows that do not stand tells a claim (:attr:`WarehouseRecord.is_claim`) from a
-warehouse deleted with its bytes kept.
+A create holds the row it acts on for its attempt and a request's lease before it touches the store: a claim it files
+where no row holds the id (``claim_attempt``, ``claim_since``), or the warehouse's own row, standing or kept deleted
+(``held_by``, ``held_since``). Every read here answers only the warehouses that stand; a reader of rows that do not
+stand tells a claim (:attr:`WarehouseRecord.is_claim`) from a warehouse deleted with its bytes kept.
 """
 
 from datetime import datetime
@@ -68,7 +68,7 @@ class WarehouseStatus(StrEnum):
 
 
 class WarehouseRow(SQLModel, table=True):
-    """A warehouse as the catalog's database keeps it, shaped as revisions 0005, 0014 and 0030 create it."""
+    """A warehouse as the catalog's database keeps it, shaped as revisions 0005, 0014, 0030 and 0031 create it."""
 
     __tablename__ = "warehouses"
     __table_args__ = ({"schema": SCHEMA},)
@@ -100,6 +100,10 @@ class WarehouseRow(SQLModel, table=True):
     #: (a create takes it over, and the catalog's timer withdraws it, past a request's lease).
     claim_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     claim_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    #: Set only on a warehouse's own row, standing or kept deleted, while a create of it touches the store: the attempt
+    #: holding it and since when, on the database's clock (taken over, and withdrawn by the timer, past a request's lease).
+    held_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    held_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class WarehouseRecord(BaseModel):
@@ -123,11 +127,18 @@ class WarehouseRecord(BaseModel):
     deleting_by: str | None = None
     #: The attempt holding a create's claim; ``None`` on a warehouse, standing or deleted.
     claim_attempt: str | None = None
+    #: The attempt of a create holding the warehouse's own row; ``None`` on a claim, and while no create holds it.
+    held_by: str | None = None
 
     @property
     def is_claim(self) -> bool:
         """Whether the row is a create's claim on its id and bucket, which no door serves as a warehouse."""
         return self.claim_attempt is not None
+
+    @property
+    def holding_attempt(self) -> str | None:
+        """The attempt of the create holding the row, its claim or the warehouse's own row; ``None`` while none does."""
+        return self.claim_attempt or self.held_by
 
     @property
     def root_uri(self) -> str:

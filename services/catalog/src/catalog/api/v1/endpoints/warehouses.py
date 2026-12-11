@@ -32,6 +32,7 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     ConcurrentModificationError,
     DropNamespaceRequest,
+    InternalError,
     InvalidInputError,
     LanceNamespace,
     LanceNamespaceError,
@@ -164,10 +165,12 @@ async def create_warehouse(
     row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
     ``can_adopt_bucket`` on the estate root besides the create's own gate.
 
-    **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
-    create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
-    answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
-    after a request's lease, which judges the bucket by its mark.
+    **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
+    or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
+    store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
+    withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
+    call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
+    over by the next create after a request's lease, which judges the bucket by its mark.
     """
     wanted = wanted_warehouse(context.settings, body)
     await hierarchy.require_project_exists(database, wanted.project)
@@ -238,9 +241,17 @@ async def establish_warehouse(
     """Make the warehouse ``body`` names, or converge the one that stands onto it; the warehouse as written.
 
     What the create door does once its caller is authorized, and what the catalog does for a warehouse git declares
-    ([[XC-213]]): refuse an id or a bucket another warehouse holds, claim both where no row holds them, provision the
-    bucket under its mark and probe its store, then write the warehouse's row, give it its row in its own catalog and
-    seed its grants, in that one transaction (:func:`_write`), and announce it. The probe refuses a store that ignores
+    ([[XC-213]]): refuse an id or a bucket another warehouse holds, hold the warehouse's row (the one that stands or is
+    kept deleted, or a claim filed on the id and the bucket where no row holds them), provision the bucket under its
+    mark and probe its store, then write the warehouse's row, give it its row in its own catalog and seed its grants,
+    in that one transaction (:func:`_write`), and announce it.
+
+    Once the hold commits, every exit either converges (the write ends the hold with the row it writes) or withdraws
+    it: every refusal the row can decide is raised before the hold commits, and any failure from the filing on, its own
+    commit's included, withdraws whatever this create's attempt holds (:func:`_withdraw`, which changes nothing where it
+    holds nothing). Only a create that stops (its pod ended, or the request was cancelled) or whose withdrawal fails
+    leaves the hold, for a request's lease, past which the next create of the warehouse takes it over or the catalog's
+    timer withdraws it; meanwhile a delete of the warehouse is refused 409 code 14. The probe refuses a store that ignores
     credential scope, a conditional put or the write tier's policy (400) and one it cannot reach (503), so no such
     warehouse is ever written ([[LH-481]], [[LH-511]]). ``wanted`` is ``body``'s (:func:`wanted_warehouse`), in a project its caller found in the registry.
     ``context.token`` is the caller granted ``owner`` on it; a warehouse made as git's, by the declaration or by a create
@@ -254,21 +265,22 @@ async def establish_warehouse(
         NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
             deleted.
         InvalidInputError: The bucket is reserved, or its store failed the probe.
+        UnsupportedOperationError: A re-POST naming no endpoint keeps a standing row that names another store.
         ServiceUnavailableError: The store or its STS could not be probed.
-        ConcurrentModificationError: Another create of the warehouse holds its claim, its claim was taken over past the
-            lease, or another write held its row past the wait; retry.
+        ConcurrentModificationError: The warehouse is being deleted, another create of it holds its row, this create's
+            hold was taken over past the lease, or another write held its row past the wait; retry.
     """
     warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
     attempt = warehouses.new_claim_attempt()
-    taken = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, owner=context.token, attempt=attempt)
     try:
+        # The filing is inside: its commit can fail after it applied (the connection lost as it answered), and that hold
+        # is withdrawn by its attempt like any other.
+        taken = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, owner=context.token, attempt=attempt)
         record, owed = await _establish(request, context, body, wanted=wanted, taken=taken, database=database, control=control, vendor=vendor, author=author)
     except Exception:
-        # A create that fails withdraws its claim: one left would hold the id and the bucket for nothing. One whose
-        # create stopped before withdrawing it (its pod ended, or the request was cancelled, which no ``except
-        # Exception`` sees) is taken over by the next create past a request's lease, or withdrawn by the catalog's timer.
-        if taken.held.claim_attempt == attempt:
-            await _withdraw(database, taken.held)
+        # A claim left would hold the id and the bucket for nothing, and a warehouse's row left held would refuse its
+        # delete. A cancellation is no ``Exception``: its hold is left to the lease (above).
+        await _withdraw(database, warehouse_id, attempt)
         raise
     log.info("warehouse_created", extra={"warehouse": warehouse_id, "bucket": bucket, "project": project})
     await control.send(*owed)
@@ -290,7 +302,8 @@ async def _establish(  # noqa: PLR0913 — the request, the warehouse, what hold
     """Provision the bucket under what ``taken`` holds, probe its store, and write the warehouse; the warehouse as written
     and the events owed."""
     warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
-    # A warehouse's own row holding the bucket for this id is the authority, so it marks the bucket whatever it carries.
+    # A warehouse's own row holding the bucket for this id is the authority, so it marks the bucket whatever it carries;
+    # this create holds that row, so no delete ends it and frees the bucket for another warehouse before the mark.
     # Under this create's own claim the bucket is admitted on its mark, or as one this create made, or, when the create
     # adopts it, while it carries none.
     held = taken.held
@@ -320,20 +333,20 @@ async def _establish(  # noqa: PLR0913 — the request, the warehouse, what hold
     return await _write(request, context, wanted, database=database, author=author, judged=held, owe=owe)
 
 
-async def _withdraw(database: Database, claim: WarehouseRecord) -> None:
-    """Withdraw a failed create's ``claim``, best effort: the caller is answering the failure that brought it here, and a
-    claim left behind is taken over by the next create of the warehouse, or withdrawn by the catalog's timer, once a
-    request's lease has passed."""
+async def _withdraw(database: Database, warehouse_id: str, attempt: str) -> None:
+    """Withdraw a failed create's hold on the row of ``warehouse_id``, by its ``attempt``, best effort: the caller is
+    answering the failure that brought it here, and a hold left behind is taken over by the next create of the
+    warehouse, or withdrawn by the catalog's timer, once a request's lease has passed."""
     try:
         async with database.filing() as session:
-            withdrawn = await warehouses.withdraw_claim(session, claim)
+            withdrawn = await warehouses.withdraw_hold(session, warehouse_id, attempt)
     except Exception as exc:  # noqa: BLE001 — the create's own failure is what the caller is told
-        log.warning("warehouse_claim_not_withdrawn", extra={"warehouse": claim.id, "error": str(exc)[:300]})
+        log.warning("warehouse_claim_not_withdrawn", extra={"warehouse": warehouse_id, "error": str(exc)[:300]})
         return
     if not withdrawn:
-        # Read by an operator following a stuck create: its attempt no longer held the claim, so another create took it
-        # over past the lease, or the catalog's timer withdrew it.
-        log.info("warehouse_claim_already_gone", extra={"warehouse": claim.id, "attempt": claim.claim_attempt})
+        # The attempt held nothing: the create was refused before its hold committed, or another create took the hold
+        # over past the lease, or the catalog's timer withdrew it. Debug, since every refused create ends here.
+        log.debug("warehouse_claim_already_gone", extra={"warehouse": warehouse_id, "attempt": attempt})
 
 
 class _Taken(BaseModel):
@@ -356,10 +369,11 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
     the warehouse holding the id does not admit: one claiming nothing over a warehouse git declares, or one claiming
     for git, without adopting, a warehouse its doors manage or one deleted with its bytes kept.
 
-    Decided before the bucket is provisioned or probed, so a refusal touches no store. Where no row holds the id or the
-    bucket, the create first files its claim on both as ``attempt`` (``warehouses.file_claim``), so the table's
-    constraints decide a create racing this one here; another create of the same warehouse meeting the claim is told to
-    retry, and a claim whose attempt has held it past a request's lease is taken over. A warehouse deleted with its
+    Decided before the bucket is provisioned or probed, so a refusal touches no store. The create first holds the id's
+    row as ``attempt`` (``warehouses.file_claim``): the warehouse's own, or, where no row holds the id or the bucket, a
+    claim it files on both, so the table's constraints decide a create racing this one here. Another create of the same
+    warehouse meeting the hold is told to retry, and a hold its create kept past a request's lease is taken over. A
+    warehouse deleted with its
     bytes kept still holds its id and its bucket for its project: a create of the same id, project and bucket brings it
     back, and any other create naming either is refused, so no other project registers a bucket holding this project's
     data.
@@ -373,11 +387,13 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
         PermissionDeniedError: Git declares the warehouse, and the create does not claim it.
         NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
             deleted.
-        InvalidInputError: The bucket is reserved platform storage, or a re-POST naming no endpoint keeps a row that
-            names another store.
+        InvalidInputError: The bucket is reserved platform storage.
+        UnsupportedOperationError: A re-POST naming no endpoint keeps a standing row that names another store.
         TableNotFoundError: The project is gone, or its delete has started.
-        ConcurrentModificationError: The warehouse is being deleted, another create of it holds its claim, another write
+        ConcurrentModificationError: The warehouse is being deleted, another create of it holds its row, another write
             held its row past the wait, or the row the claim met went before it was read; retry.
+
+    Every refusal is raised inside the filing, so a refused create leaves no hold.
     """
     warehouse_id, bucket = wanted.id, wanted.bucket
     # Reserved-bucket guard: the shared catalog root/registry bucket and the platform's own buckets are PLATFORM storage;
@@ -403,12 +419,14 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
             # The insert met a row it took no lock on, which went before the read: a claim its create withdrew, or a
             # warehouse a purge ended. Nothing holds the id now, so the same create sent again files its claim.
             raise ConcurrentModificationError(f"warehouse {warehouse_id!r} was being created or deleted as this create claimed it; retry")
-        # Only the create whose attempt holds the claim touches the store: making the bucket and marking it are two store
+        # Only the create whose attempt holds the row touches the store: making the bucket and marking it are two store
         # calls, and another create reading the bucket between them could not tell it from one nobody marked. So another
         # create of the warehouse is told to retry before any store call, and withdraws nothing; once the holder has
-        # finished it converges on the warehouse that stands, and past the lease it takes the claim over.
-        if held.is_claim and held.claim_attempt != attempt:
+        # finished it converges on the warehouse that stands, and past the lease it takes the row over.
+        if held.holding_attempt != attempt:
             raise ConcurrentModificationError(f"a create of warehouse {warehouse_id!r} is in progress; retry")
+        # Every refusal the row can decide is raised here, inside the filing, so it rolls the hold back with it: once the
+        # hold commits, the create only converges or withdraws it (:func:`establish_warehouse`).
         # A create that claims nothing changes no warehouse git declares ([[XC-213]]), whoever makes it, a stack that
         # authenticates nobody included; one that claims it is judged before the bucket is provisioned or probed. A
         # warehouse deleted with its bytes kept is its project's own, so bringing it back as git's is an adoption; a
@@ -417,11 +435,11 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
         if wanted.claim is None:
             refuse_what_git_declares(held.managed_by, obj=obj, token=owner)
         judge_claim(held.managed_by, wanted.claim, obj=obj)
-    # [[LH-205]] A re-POST that names no endpoint carries the standing one forward, and `provision_bucket` always reaches
-    # the ESTATE's store, so a row naming another store is refused unless the re-POST re-points it.
-    taken_by = _Taken(held=held)
-    if taken_by.standing is not None and wanted.endpoint is None:
-        require_estate_store(taken_by.standing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
+        # [[LH-205]] A re-POST that names no endpoint carries the standing one forward, and `provision_bucket` always
+        # reaches the ESTATE's store, so a row naming another store is refused unless the re-POST re-points it.
+        taken_by = _Taken(held=held)
+        if taken_by.standing is not None and wanted.endpoint is None:
+            require_estate_store(taken_by.standing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
     return taken_by
 
 
@@ -475,8 +493,8 @@ async def _require_a_conforming_store(
     the session policy, and managed versioning on it refusing a writer the final manifest and every ref ([[LH-511]]); a
     store that accepts any of them and ignores it fails silently, with a 200 on every write.
     The probe `POST …/validate` runs is run here too, so such a warehouse is refused rather than found later by a
-    client. A `skip` (this deployment vends no direct credentials) proves nothing and refuses nothing. The bucket claim
-    stays: it names this project and id, so the same create retried converges.
+    client. A `skip` (this deployment vends no direct credentials) proves nothing and refuses nothing. A refusal here
+    withdraws the create's hold (:func:`establish_warehouse`), so the same create retried holds the row afresh.
 
     TWO ANSWERS, because the two failures need different things from the caller. A store that broke a guarantee is
     the request's problem, 400, and retrying changes nothing. A probe that could not reach the store or its STS learned
@@ -523,16 +541,14 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
     bucket the second waits on the first's row and is refused, having written no catalog row and no tuple (ADR 0230 §1,
     §6). The grants are written before the commit and taken back from a new warehouse whose create fails, as
     :func:`catalog.services.granted_creates.create_with_grants` orders it. ``judged`` is the id's row the create was
-    admitted on: a converging create writes only what it names onto the warehouse that stands, against the row as it
-    stands, so a deactivation or an arming landing beside it is kept. A create admitted on a warehouse deleted with its
-    bytes kept converges onto it where another create brought it back meanwhile, and is refused as whatever holds the
-    id or the bucket now where a purge marked or ended it.
+    admitted on, which the create holds: a converging create writes only what it names onto the warehouse that stands,
+    against the row as it stands, so a deactivation or an arming landing beside it is kept, and ends its hold in the
+    same write.
 
     Raises:
-        NamespaceAlreadyExistsError: A warehouse made since the create's reads holds the id or the bucket.
         TableNotFoundError: The project is gone, or its delete has started.
-        ConcurrentModificationError: Another write held the warehouse's row or bucket past the wait, or the warehouse
-            changed since the create's reads; retry.
+        ConcurrentModificationError: Another write held the warehouse's row or bucket past the wait, or the create's hold
+            lapsed and was taken over or withdrawn; retry.
     """
     obj = fga_ids.warehouse_object(wanted.id)
 
@@ -571,48 +587,39 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
 
 
 async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, judged: WarehouseRecord) -> tuple[WarehouseRecord | None, WarehouseRecord, bool]:
-    """A create's row: make the warehouse out of the row ``judged`` it was admitted on where that row does not stand (a
-    claim, or a warehouse deleted with its bytes kept), or converge the one that stands; the warehouse replaced, the
-    warehouse written, and whether it is new. The project's row is held first, so a delete of the project starting
+    """A create's row: make the warehouse out of the row ``judged`` it was admitted on and holds where that row does not
+    stand (a claim, or a warehouse deleted with its bytes kept), or converge the one that stands; the warehouse replaced,
+    the warehouse written, and whether it is new. The project's row is held first, so a delete of the project starting
     meanwhile waits for this transaction and then finds the warehouse.
 
     Raises:
         TableNotFoundError: The project is gone, or its delete has started.
-        NamespaceAlreadyExistsError: A warehouse made since the create's reads holds the id or the bucket.
         NotDeclaredByGitError: The create claims, without adopting it, a warehouse that stands unmarked or is kept deleted.
         PermissionDeniedError: The create claims nothing, and git has declared the warehouse since the create's reads.
-        ConcurrentModificationError: The warehouse changed since the create's reads, or this create's claim was taken
-            over or withdrawn past its lease; retry.
+        ConcurrentModificationError: This create's hold on the row lapsed and was taken over or withdrawn; retry.
     """
     if await project_registry.hold_project(session, wanted.project) is None:
         raise hierarchy.project_not_found(wanted.project)
-    new = judged.deleted_at is not None
-    removed = await warehouses.remove_deleted(session, wanted, judged=judged) if new else None
-    if judged.is_claim and removed is None:
-        # This create held its claim past the lease, and another create took it over or the timer withdrew it, so it
-        # writes nothing. That is sound: all it did meanwhile was make and mark the bucket for this warehouse id, which
-        # the taker admits by its mark, or leave it standing unmarked, which the taker judges as any bucket the catalog
-        # did not make; a mark the store refused removes a bucket this create made only while no create has marked it.
-        raise ConcurrentModificationError(f"warehouse {wanted.id!r} was taken over by another create while this one ran; retry")
-    if new:
-        # The row that does not stand becomes the warehouse, as git's only where the claim was git's or the create adopts
-        # it: a kept row is its project's own.
-        if removed is not None:
-            judge_claim(removed.managed_by, wanted.claim, obj=fga_ids.warehouse_object(wanted.id))
-        if (record := await warehouses.add(session, wanted)) is not None:
-            return None, record, True
-    # It stood when the create was admitted, or was brought back since: converge onto it.
-    if (converged := await warehouses.converge(session, wanted)) is None:
-        raise await _taken(session, wanted) if new else ConcurrentModificationError(f"warehouse {wanted.id!r} changed while it was created; retry")
-    replaced, record = converged
-    return replaced, record, False
-
-
-async def _taken(session: AsyncSession, wanted: WantedWarehouse) -> NamespaceAlreadyExistsError | ConcurrentModificationError:
-    """The refusal of a create whose row the database refused: what holds its id or its bucket now, read once the row that
-    took it committed, as each statement of the create's transaction reads what has committed."""
-    taken = _taken_by(await warehouses.warehouse_row(session, wanted.id), await warehouses.bucket_holder(session, wanted.bucket), wanted)
-    return taken or ConcurrentModificationError(f"warehouse {wanted.id!r} changed while it was created; retry")
+    # This create held the row past the lease where it no longer holds it, and another create took it over or the timer
+    # withdrew it, so it writes nothing. That is sound: all it did meanwhile was make and mark the bucket for this
+    # warehouse id, which the taker admits by its mark, or leave it standing unmarked, which the taker judges as any
+    # bucket the catalog did not make; a mark the store refused removes a bucket this create made only while no create
+    # has marked it.
+    lapsed = ConcurrentModificationError(f"warehouse {wanted.id!r} was taken over by another create while this one ran; retry")
+    if judged.deleted_at is None:
+        if (converged := await warehouses.converge(session, wanted, judged=judged)) is None:
+            raise lapsed
+        replaced, record = converged
+        return replaced, record, False
+    if (removed := await warehouses.remove_deleted(session, wanted, judged=judged)) is None:
+        raise lapsed
+    # The row that does not stand becomes the warehouse, as git's only where the claim was git's or the create adopts it:
+    # a kept row is its project's own. The row removed held the id and the bucket until now, under this transaction, so
+    # no other row can hold either.
+    judge_claim(removed.managed_by, wanted.claim, obj=fga_ids.warehouse_object(wanted.id))
+    if (record := await warehouses.add(session, wanted)) is None:
+        raise InternalError(f"warehouse {wanted.id!r} was held by this create and then found taken")
+    return None, record, True
 
 
 @management_router.get("", response_model_exclude_none=True)
@@ -1075,8 +1082,10 @@ async def delete_warehouse(
        yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
        so re-issuing the call finishes it.
     6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-       other, unchanged in its protection and in git's declaration of it since the checks above (409 code 14 otherwise,
-       with nothing changed), so no create, no door's change and no tick's adoption acts on the warehouse until the
+       other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
+       of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
+       and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
+       catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
        delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
        one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
        the warehouse marked for the re-issue that finishes it.
@@ -1169,13 +1178,15 @@ async def _start_delete(database: Database, record: WarehouseRecord, *, by: str,
 
     Raises:
         ConcurrentModificationError: The warehouse is no longer the one the delete read and judged (made again, ended by
-            another delete, protected, or declared in git since), another delete of it runs, or a create or a grant held
-            its row past the wait; retry.
+            another delete, protected, or declared in git since), another delete of it runs, a create of it holds its row
+            while it touches the store, or a create or a grant held its row past the wait; retry.
     """
     attempt = delete_runs.new_attempt()
     async with database.writing() as session, waiting_at_most(session, what=f"warehouse {record.id!r}"):
         if await warehouses.mark_deleting(session, record, by=by, purging=purging, attempt=attempt) is None:
-            raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted, or another delete of it runs; retry")
+            raise ConcurrentModificationError(
+                f"warehouse {record.id!r} changed while it was deleted, a create of it is under way, or another delete of it runs; retry"
+            )
     return DeleteRun(kind="warehouse", object_id=record.id, attempt=attempt, database=database)
 
 

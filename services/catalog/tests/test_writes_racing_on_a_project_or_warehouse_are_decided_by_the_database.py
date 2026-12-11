@@ -7,7 +7,7 @@ naming either: the second's insert waits on the first's row and meets it once it
 of, the first's tables. An id belongs to its project: another project's create under it would make that project's
 admins owners of the warehouse and every table beneath it. Either rival is refused and leaves nothing behind: no row, no
 tuple, and no row in the bucket's catalog. Two creates of one warehouse, its id, project and bucket, are one warehouse:
-only the create holding its claim touches the store, the other is told to retry, and sent again it converges onto the
+only the create holding its row touches the store, the other is told to retry, and sent again it converges onto the
 warehouse the first made.
 
 A warehouse names its project by a foreign key, and its create holds the project's row until it commits, while a
@@ -16,7 +16,8 @@ no warehouse is left standing in a project its delete removed.
 
 A warehouse's delete marks the row it read before its first destructive step, and ends its grants and that row in one
 transaction holding it, only while the row is still marked. A create of the warehouse meanwhile is refused until the
-delete has ended it, so no purge empties the bucket of a warehouse brought back while it ran. A delete runs alone: its
+delete has ended it, so no purge empties the bucket of a warehouse brought back while it ran; and a delete is refused
+while a create holds the row, so no create marks a bucket a purge freed for another project. A delete runs alone: its
 mark names its attempt, a second delete meanwhile is told to retry, and one that finds the attempt past its lease (its
 request died) takes it over; the attempt taken over is told to retry before its next step, so it changes nothing of a
 warehouse made again since.
@@ -56,6 +57,8 @@ import httpx2
 import psycopg
 import pytest
 from lance_namespace import ListNamespacesRequest, ServiceUnavailableError
+from moto.core.models import DEFAULT_ACCOUNT_ID
+from moto.s3.models import s3_backends
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from catalog.api import owed_steps
@@ -68,6 +71,7 @@ from catalog.services import request_lease, roles, warehouses
 from catalog.services.request_lease import LEASE
 from lakehouse.database import Database
 from lakehouse.governed import fga_writes
+from lakehouse.records.warehouse_records import WarehouseRecord
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
 from tests import seeding, served_warehouses
@@ -504,33 +508,79 @@ def test_a_project_made_again_while_its_delete_starts_leaves_no_grant_on_it(
     assert ((created.status_code, deleted.status_code), left) == ((200, 200), (set(), None)), (created.text, deleted.text)
 
 
-def test_a_warehouse_brought_back_while_its_purge_runs_is_refused_and_keeps_nothing(
-    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+def _held_in_the_store(monkeypatch: pytest.MonkeyPatch, gate: _Gate, *, first: str) -> None:
+    """Hold the ``first`` door, a purge or acme-wh's create, where it reaches the store, until the test lets it go. A
+    purged bucket's tags go with it, as S3 drops them; moto keeps them by the bucket's ARN past its delete
+    (`moto/s3/models.py`: `delete_bucket` pops the bucket, `put_bucket_tagging` keys the tagger by ARN)."""
+    purge, provision = warehouses.purge_bucket, warehouses.provision_bucket
+
+    def purged(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
+        if first == "purge":
+            gate.wait_once()
+        removed = purge(bucket, storage_options, before_each_delete=before_each_delete)
+        s3_backends[DEFAULT_ACCOUNT_ID]["aws"].tagger.delete_all_tags_for_resource(f"arn:aws:s3:::{bucket}")
+        return removed
+
+    def provisioned(bucket: str, storage_options: StorageOptions, *, warehouse_id: str, claim: warehouses.BucketClaim) -> None:
+        if first == "create" and warehouse_id == "acme-wh":
+            gate.wait_once()
+        provision(bucket, storage_options, warehouse_id=warehouse_id, claim=claim)
+
+    monkeypatch.setattr(warehouses, "purge_bucket", purged)
+    monkeypatch.setattr(warehouses, "provision_bucket", provisioned)
+
+
+def _stands(url: str, warehouse_id: str) -> bool | None:
+    """Whether the warehouse stands, ``False`` for one kept deleted, ``None`` where no row holds its id."""
+    record = seeding.read_warehouse(url, warehouse_id)
+    return None if record is None else record.deleted_at is None
+
+
+@pytest.mark.parametrize(
+    ("kept", "first", "expected"),
+    [
+        pytest.param(True, "purge", ({"purge": (200, None), "create": (409, 14), "rival": (409, 2)}, (None, None, False, None)), id="purge-then-revive"),
+        pytest.param(True, "create", ({"purge": (409, 14), "create": (200, None), "rival": (409, 2)}, (True, None, True, "acme-wh")), id="revive-then-purge"),
+        pytest.param(False, "create", ({"purge": (409, 14), "create": (200, None), "rival": (409, 2)}, (True, None, True, "acme-wh")), id="re-post-then-purge"),
+    ],
+)
+def test_a_create_and_a_purge_of_one_warehouse_at_once_leave_its_bucket_to_whichever_held_its_row_first(  # noqa: PLR0913 — the fixtures and the case
+    estate: GovernedCatalog,
+    two_connections: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    kept: bool,
+    first: str,
+    expected: tuple[dict[str, tuple[int, int | None]], tuple[object, ...]],
 ) -> None:
+    """A create of a warehouse that stands, or of one kept deleted, marks its bucket for it whatever the bucket carries,
+    because the warehouse's row holds the bucket; a purge ends that row and frees the bucket for another project's
+    warehouse. Whichever holds the row first decides: a purge marked first refuses the create until it has ended, and a
+    create holding the row refuses the purge, so its mark never lands on a bucket another project took meanwhile."""
+    admin = estate.bearer(ROOT)
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
-    assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
-    kept = estate.client.delete("/management/v1/warehouses/acme-wh", headers=estate.bearer(ROOT))
-    assert kept.status_code == 200, kept.text
-    reached, release = threading.Event(), threading.Event()
-    purge = warehouses.purge_bucket
+    assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
+    if kept:
+        assert estate.client.delete("/management/v1/warehouses/acme-wh", headers=admin).status_code == 200
+    gate = _Gate()
+    _held_in_the_store(monkeypatch, gate, first=first)
+    doors = {
+        "purge": lambda: estate.client.delete("/management/v1/warehouses/acme-wh", params={"purge_bucket": "true"}, headers=admin),
+        "create": lambda: estate.client.post("/management/v1/warehouses", json=body, headers=admin),
+    }
 
-    def held_at_the_purge(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
-        # The purge waits here, before the first byte goes, until the test has sent the create.
-        reached.set()
-        release.wait(30)
-        return purge(bucket, storage_options, before_each_delete=before_each_delete)
-
-    monkeypatch.setattr(warehouses, "purge_bucket", held_at_the_purge)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        purging = pool.submit(lambda: estate.client.delete("/management/v1/warehouses/acme-wh", params={"purge_bucket": "true"}, headers=estate.bearer(ROOT)))
-        assert reached.wait(30), "the purge never reached the bucket"
-        revived = estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT))
-        release.set()
-        purged = purging.result(timeout=60)
+        held = pool.submit(doors[first])
+        assert gate.reached.wait(30), f"the {first} never reached the store"
+        sent = {name: door() for name, door in doors.items() if name != first}
+        sent["rival"] = estate.client.post("/management/v1/warehouses", json={**body, "id": "mallory-wh", "project": "mallory"}, headers=admin)
+        gate.release.set()
+        sent[first] = held.result(timeout=60)
 
-    left = (seeding.read_warehouse(two_connections.url, "acme-wh"), {held for held in estate.store.tuples() if held[2] == "warehouse:acme-wh"})
-    answers = (purged.status_code, revived.status_code, revived.json().get("code"))
-    assert (answers, left) == ((200, 409, 14), (None, set())), (purged.text, revived.text)
+    answers = {name: (answer.status_code, answer.json().get("code")) for name, answer in sent.items()}
+    granted = any(grant[2] == "warehouse:acme-wh" for grant in estate.store.tuples())
+    left = (_stands(two_connections.url, "acme-wh"), _stands(two_connections.url, "mallory-wh"), granted, _bucket_mark(moto_url, body["bucket"]))
+    assert (answers, left) == expected, {name: answer.text for name, answer in sent.items()}
 
 
 def _execute(url: str, statement: LiteralString) -> None:
@@ -884,13 +934,24 @@ def _left_a_claim(url: str, warehouse_id: str, bucket: str, *, ago: timedelta, m
     seeding.put_warehouse(url, {"id": warehouse_id, "project": "acme", "bucket": bucket, **claim})
 
 
+def _left_holding(url: str, warehouse_id: str, *, ago: timedelta) -> WarehouseRecord:
+    """The standing warehouse ``warehouse_id`` in ``mallory`` on a bucket the store holds, its row held ``ago`` by a create
+    that never came back; the row as seeded."""
+    since = datetime.now(UTC) - ago
+    seeding.put_warehouse(url, {"id": warehouse_id, "project": "mallory", "bucket": f"lake-{token_hex(4)}", "held_by": token_hex(8), "held_since": since})
+    seeded = seeding.read_warehouse(url, warehouse_id)
+    assert seeded is not None
+    return seeded
+
+
 def test_a_claim_its_create_left_is_withdrawn_past_the_lease_or_taken_over_and_judged_afresh(
     estate: GovernedCatalog, catalog_database: PostgresDatabase, moto_url: str
 ) -> None:
-    """A create that stopped after filing its claim (its pod ended, or it was cancelled before its own withdrawal ran)
-    leaves the id and the bucket held by nothing. Past a request's lease the catalog's timer withdraws it, so its project
-    deletes and the bucket may back another warehouse; and a create of the warehouse meeting it takes it over as its own,
-    git's claim included, and judges the bucket by its mark alone."""
+    """A create that stopped after its hold committed (its pod ended, or it was cancelled before its own withdrawal ran)
+    leaves its claim holding the id and the bucket for nothing, or the warehouse's own row refusing its delete. Past a
+    request's lease the catalog's timer withdraws it: a claim goes, so its project deletes and the bucket may back another
+    warehouse, and a warehouse's row is left as it was, so it deletes. A create of the warehouse meeting either takes it
+    over as its own, git's claim included, and judges the bucket by its mark alone."""
     client, admin = estate.client, estate.bearer(ROOT)
     assert client.portal is not None
     # A bucket the stopped create may have made, standing unmarked: nothing shows the catalog made it.
@@ -901,16 +962,35 @@ def test_a_claim_its_create_left_is_withdrawn_past_the_lease_or_taken_over_and_j
     left = f"lake-{token_hex(4)}"
     _left_a_claim(catalog_database.url, "left-wh", left, ago=2 * LEASE)
     held = client.delete("/management/v1/projects/acme", headers=admin)
+    standing = _left_holding(catalog_database.url, "held-wh", ago=2 * LEASE)
+    _store(moto_url).create_bucket(Bucket=standing.bucket)
+    refused = client.delete("/management/v1/warehouses/held-wh", headers=admin)
+    re_posted = _left_holding(catalog_database.url, "re-posted-wh", ago=2 * LEASE)
+    _store(moto_url).create_bucket(Bucket=re_posted.bucket)
+    over_standing = client.post("/management/v1/warehouses", json={"id": "re-posted-wh", "project": "mallory", "bucket": re_posted.bucket}, headers=admin)
 
     ticked = client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings()))
+    released = seeding.read_warehouse(catalog_database.url, "held-wh")
+    with psycopg.connect(catalog_database.url) as connection:
+        hold = connection.execute("SELECT held_by, held_since FROM rask.warehouses WHERE id = 'held-wh'").fetchone()
     deleted = client.delete("/management/v1/projects/acme", headers=admin)
     taken = client.post("/management/v1/warehouses", json={"id": "mallory-wh", "project": "mallory", "bucket": left}, headers=admin)
+    retired = client.delete("/management/v1/warehouses/held-wh", headers=admin)
 
-    sent = (over, held, deleted, taken)
+    sent = (over, held, refused, over_standing, deleted, taken, retired)
     answers = [(answer.status_code, answer.json().get("code")) for answer in sent]
     rows = (seeding.read_warehouse(catalog_database.url, "acme-wh"), seeding.read_warehouse(catalog_database.url, "left-wh"))
-    expected = ([(409, 2), (409, 3), (200, None), (200, None)], None, 1, (None, None))
-    assert (answers, _bucket_mark(moto_url, unmarked), ticked.settled, rows) == expected, [answer.text for answer in sent]
+    marks = (_bucket_mark(moto_url, unmarked), _bucket_mark(moto_url, re_posted.bucket))
+    unheld = standing.model_copy(update={"held_by": None})
+    expected = (
+        [(409, 2), (409, 3), (409, 14), (200, None), (200, None), (200, None), (200, None)],
+        (None, "re-posted-wh"),
+        2,
+        (None, None),
+        unheld,
+        (None, None),
+    )
+    assert (answers, marks, ticked.settled, rows, released, hold) == expected, [answer.text for answer in sent]
 
 
 def test_a_claim_that_meets_a_row_gone_before_its_read_is_told_to_retry(
