@@ -103,12 +103,7 @@ func through(ctx context.Context, send accessDoor, doing string, a Access) (Outc
 	defer func() { _ = answer.Body.Close() }()
 
 	if answer.StatusCode != http.StatusOK {
-		var problem doors.ProblemDetails
-		if body, err := io.ReadAll(answer.Body); err == nil && json.Unmarshal(body, &problem) == nil && problem.Type != "" {
-			return Outcome{}, refusal(answer, &problem)
-		}
-
-		return Outcome{}, refusal(answer)
+		return Outcome{}, refusalIn(answer)
 	}
 
 	var granted doors.AccessGrantResponse
@@ -117,4 +112,64 @@ func through(ctx context.Context, send accessDoor, doing string, a Access) (Outc
 	}
 
 	return Outcome{Object: granted.Object, User: granted.User, Changed: granted.Changed}, nil
+}
+
+// refusalIn is what a door's answer other than its success amounts to, read from the problem document in its body
+// where it carries one (refusal).
+func refusalIn(answer *http.Response) error {
+	var problem doors.ProblemDetails
+	if body, err := io.ReadAll(answer.Body); err == nil && json.Unmarshal(body, &problem) == nil && problem.Type != "" {
+		return refusal(answer, &problem)
+	}
+
+	return refusal(answer)
+}
+
+// declaredDoor reads one kind's declared-grants door. Every such door answers the same document.
+type declaredDoor func(ctx context.Context, id string) (*http.Response, error)
+
+// generatedRead is a generated declared-grants door, whose parameters are its own type.
+type generatedRead[P any] func(ctx context.Context, id string, params *P, editors ...doors.RequestEditorFn) (*http.Response, error)
+
+// read sends through a generated declared-grants door with no parameters, so the catalog reads ids by its own
+// delimiter, as the access doors are sent.
+func read[P any](send generatedRead[P]) declaredDoor {
+	return func(ctx context.Context, id string) (*http.Response, error) {
+		return send(ctx, id, nil)
+	}
+}
+
+// DeclaredGrants are the rungs git granted on the object of kind and id and has not taken back, each with whether the
+// catalog holds it. The door only reads, so a grant read as held costs no write the catalog audits. ErrNotFound is
+// its answer for a namespace that does not stand.
+func (c *Client) DeclaredGrants(ctx context.Context, kind, id string) ([]doors.DeclaredGrant, error) {
+	raw := c.api.ClientInterface
+	byKind := map[string]declaredDoor{
+		KindProject:   read(raw.ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet),
+		KindWarehouse: read(raw.WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet),
+		KindNamespace: read(raw.NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet),
+	}
+
+	send, ok := byKind[kind]
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", errUnknownKind, kind)
+	}
+
+	answer, err := send(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading the grants git declared on %s %q: %w", kind, id, err)
+	}
+
+	defer func() { _ = answer.Body.Close() }()
+
+	if answer.StatusCode != http.StatusOK {
+		return nil, refusalIn(answer)
+	}
+
+	var listed doors.DeclaredGrantList
+	if err := json.NewDecoder(answer.Body).Decode(&listed); err != nil {
+		return nil, fmt.Errorf("%w: reading the grants git declared on %s %q: %w", ErrUnexpectedAnswer, kind, id, err)
+	}
+
+	return listed.Grants, nil
 }

@@ -34,3 +34,6 @@ output-options:
     - revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post
     - grant_namespace_access_management_v1_namespace__id__access_grant_post
     - revoke_namespace_access_management_v1_namespace__id__access_revoke_post
+    - project_declared_grants_management_v1_projects__id__access_declared_get
+    - warehouse_declared_grants_management_v1_warehouse__id__access_declared_get
+    - namespace_declared_grants_management_v1_namespace__id__access_declared_get

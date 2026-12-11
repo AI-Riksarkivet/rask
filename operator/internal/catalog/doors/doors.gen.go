@@ -334,6 +334,18 @@ type CreateWarehouseRequest struct {
 // CreateWarehouseRequestManagedBy defines model for CreateWarehouseRequest.ManagedBy.
 type CreateWarehouseRequestManagedBy string
 
+// DeclaredGrant One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8).
+type DeclaredGrant struct {
+	Grantee  string `json:"grantee"`
+	Held     bool   `json:"held"`
+	Relation string `json:"relation"`
+}
+
+// DeclaredGrantList The rungs the declaring identity granted on one object, ordered by grantee and relation.
+type DeclaredGrantList struct {
+	Grants []DeclaredGrant `json:"grants"`
+}
+
 // DeleteMode What a drop under a warehouse does (ADR 0146), as its row's “delete_mode“ keeps it.
 type DeleteMode string
 
@@ -605,6 +617,12 @@ type WarehouseResponseManagedBy string
 // refused and nothing rewrites its data.
 type WarehouseStatus string
 
+// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams defines parameters for NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet.
+type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams defines parameters for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost.
 type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams struct {
 	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
@@ -619,6 +637,12 @@ type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams struct {
 
 // CreateProjectManagementV1ProjectsPostParams defines parameters for CreateProjectManagementV1ProjectsPost.
 type CreateProjectManagementV1ProjectsPostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams defines parameters for ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet.
+type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams struct {
 	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
@@ -714,6 +738,12 @@ type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams struct
 
 // ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams defines parameters for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost.
 type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams struct {
+	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams defines parameters for WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet.
+type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams struct {
 	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
@@ -1064,6 +1094,14 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 // The interface specification for the client above.
 type ClientInterface interface {
 
+	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
+	//
+	// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+	// that identity, and anyone else holding ``can_read_assignments`` there.
+	//
+	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
+	NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
 	//
 	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
@@ -1139,6 +1177,14 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
 	CreateProjectManagementV1ProjectsPost(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
+	//
+	// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+	// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+	//
+	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
+	ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody Grant Project Access
 	//
@@ -1497,6 +1543,14 @@ type ClientInterface interface {
 	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
 	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
+	//
+	// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+	// identity and by whoever may manage the warehouse's grants.
+	//
+	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
+	WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
 	//
 	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
@@ -1699,7 +1753,8 @@ type ClientInterface interface {
 	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
 	//
 	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-	// its data, its grants, its status and its deletion protection.
+	// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+	// doors' from then on: its record of them is forgotten with the mark.
 	//
 	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -1707,6 +1762,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
 	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
+//
+// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+// that identity, and anyone else holding “can_read_assignments“ there.
+//
+// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
+func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
 }
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
@@ -1835,6 +1908,24 @@ func (c *Client) CreateProjectManagementV1ProjectsPostWithBody(ctx context.Conte
 // Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
 func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateProjectManagementV1ProjectsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
+//
+// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+//
+// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
+func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2432,6 +2523,24 @@ func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(
 	return c.Client.Do(req)
 }
 
+// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
+//
+// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+// identity and by whoever may manage the warehouse's grants.
+//
+// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
+func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
 //
 // Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
@@ -2754,7 +2863,8 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 // ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
 //
 // Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-// its data, its grants, its status and its deletion protection.
+// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+// doors' from then on: its record of them is forgotten with the mark.
 //
 // The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 // naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -2771,6 +2881,67 @@ func (c *Client) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ct
 		return nil, err
 	}
 	return c.Client.Do(req)
+}
+
+// NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest constructs an http.Request for the NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet method
+func NewNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetRequest(server string, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/namespace/" + pathParam0 + "/access/declared"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
 }
 
 // NewGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostRequest calls the generic GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost builder with application/json body
@@ -2984,6 +3155,67 @@ func NewCreateProjectManagementV1ProjectsPostRequestWithBody(server string, para
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest constructs an http.Request for the ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet method
+func NewProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetRequest(server string, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/projects/" + pathParam0 + "/access/declared"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -4069,6 +4301,67 @@ func NewReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostRequest(se
 	return req, nil
 }
 
+// NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest constructs an http.Request for the WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet method
+func NewWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetRequest(server string, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouse/" + pathParam0 + "/access/declared"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequest calls the generic GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost builder with application/json body
 func NewGrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostRequest(server string, id string, params *GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams, body GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -4758,6 +5051,16 @@ func WithBaseURL(baseURL string) ClientOption {
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
 
+	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
+	//
+	// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+	// that identity, and anyone else holding ``can_read_assignments`` there.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
+	NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error)
+
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
 	//
 	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
@@ -4833,6 +5136,16 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /management/v1/projects (the `CreateProjectManagementV1ProjectsPost` operationId).
 	CreateProjectManagementV1ProjectsPostWithResponse(ctx context.Context, params *CreateProjectManagementV1ProjectsPostParams, body CreateProjectManagementV1ProjectsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateProjectManagementV1ProjectsPostResponse, error)
+
+	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
+	//
+	// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+	// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
+	ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error)
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
 	//
@@ -5205,6 +5518,16 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
 	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse, error)
 
+	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
+	//
+	// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+	// identity and by whoever may manage the warehouse's grants.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
+	WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error)
+
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
 	//
 	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
@@ -5415,7 +5738,8 @@ type ClientWithResponsesInterface interface {
 	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
 	//
 	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-	// its data, its grants, its status and its deletion protection.
+	// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+	// doors' from then on: its record of them is forgotten with the mark.
 	//
 	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -5425,6 +5749,75 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
 	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse, error)
+}
+
+// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet
+type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeclaredGrantList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
 }
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse503Headers the declared response headers of an HTTP 503 response for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost
@@ -5628,6 +6021,75 @@ func (r CreateProjectManagementV1ProjectsPostResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CreateProjectManagementV1ProjectsPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet
+type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeclaredGrantList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6676,6 +7138,75 @@ func (r ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse) 
 	return ""
 }
 
+// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers the declared response headers of an HTTP 503 response for WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet
+type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeclaredGrantList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetJSON200() *DeclaredGrantList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers the declared response headers of an HTTP 503 response for GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost
 type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostResponse503Headers struct {
 	RetryAfter *int
@@ -7297,6 +7828,22 @@ func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) Co
 	return ""
 }
 
+// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
+//
+// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
+// that identity, and anyone else holding “can_read_assignments“ there.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
+func (c *ClientWithResponses) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error) {
+	rsp, err := c.NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse(rsp)
+}
+
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
 //
 // Grant a base rung on the namespace to a subject — gated per rung (“can_grant_<relation>“).
@@ -7407,6 +7954,22 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithResponse(
 		return nil, err
 	}
 	return ParseCreateProjectManagementV1ProjectsPostResponse(rsp)
+}
+
+// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
+//
+// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
+// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
+func (c *ClientWithResponses) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error) {
+	rsp, err := c.ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(rsp)
 }
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
@@ -7918,6 +8481,22 @@ func (c *ClientWithResponses) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleI
 	return ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse(rsp)
 }
 
+// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
+//
+// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
+// identity and by whoever may manage the warehouse's grants.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
+func (c *ClientWithResponses) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error) {
+	rsp, err := c.WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse(rsp)
+}
+
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
 //
 // Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
@@ -8200,7 +8779,8 @@ func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWareho
 // ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
 //
 // Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-// its data, its grants, its status and its deletion protection.
+// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
+// doors' from then on: its record of them is forgotten with the mark.
 //
 // The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
 // naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
@@ -8215,6 +8795,66 @@ func (c *ClientWithResponses) ReleaseWarehouseManagementV1WarehousesWarehouseIdR
 		return nil, err
 	}
 	return ParseReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse(rsp)
+}
+
+// ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse parses an HTTP response from a NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse call
+func ParseNamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse(rsp *http.Response) (*NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeclaredGrantList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
 }
 
 // ParseGrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostResponse parses an HTTP response from a GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse call
@@ -8384,6 +9024,66 @@ func ParseCreateProjectManagementV1ProjectsPostResponse(rsp *http.Response) (*Cr
 	switch {
 	case rsp.StatusCode == 503:
 		var headers CreateProjectManagementV1ProjectsPostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse parses an HTTP response from a ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse call
+func ParseProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse(rsp *http.Response) (*ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeclaredGrantList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -9291,6 +9991,66 @@ func ParseReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse
 	switch {
 	case rsp.StatusCode == 503:
 		var headers ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse parses an HTTP response from a WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse call
+func ParseWarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse(rsp *http.Response) (*WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeclaredGrantList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

@@ -1,9 +1,24 @@
-{{- /* The namespaces the operator watches: the release's own and every namespace `watchNamespaces` sets true. A map,
-because Helm merges maps across values files and replaces a list whole, so a client's file adds its namespace without
-restating the install's. */ -}}
+{{- /* What each namespace `watchNamespaces` maps to lists may declare, as the operator reads it (RASK_WATCH): every
+namespace mapped to a map, with its two lists, and none mapped to false. A map, because Helm merges maps across values
+files and replaces a list whole, so a client's file adds its namespace without restating the install's. Any other value,
+`true` among them, is refused: a namespace is admitted only to the ids it is given, never to every id by being named. */ -}}
+{{- define "rask-operator.watch" -}}
+{{- $watch := dict -}}
+{{- range $namespace, $lists := .Values.watchNamespaces -}}
+{{- if kindIs "map" $lists -}}
+{{- $unknown := without (keys $lists) "projects" "warehouses" -}}
+{{- if $unknown -}}{{- fail (printf "watchNamespaces.%s names %v: a namespace maps to its projects and warehouses only" $namespace $unknown) -}}{{- end -}}
+{{- $_ := set $watch $namespace (dict "projects" ($lists.projects | default list) "warehouses" ($lists.warehouses | default list)) -}}
+{{- else if $lists -}}
+{{- fail (printf "watchNamespaces.%s must map to {projects: [...], warehouses: [...]}, or be false" $namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $watch -}}
+{{- end -}}
+
+{{- /* The namespaces the operator watches: the release's own and every namespace "rask-operator.watch" names. */ -}}
 {{- define "rask-operator.watched" -}}
-{{- $watched := list .Release.Namespace -}}
-{{- range $namespace, $on := .Values.watchNamespaces -}}{{- if $on -}}{{- $watched = append $watched $namespace -}}{{- end -}}{{- end -}}
+{{- $watched := keys (include "rask-operator.watch" . | fromJson) | concat (list .Release.Namespace) -}}
 {{- toJson ($watched | uniq | sortAlpha) -}}
 {{- end -}}
 

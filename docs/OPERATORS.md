@@ -92,6 +92,10 @@ spec:
   deleteProfile: {mode: soft, graceDays: 7}
 ```
 
+The operator's release lists, per watched namespace, the ids its resources may declare (`watchNamespaces:
+{<namespace>: {projects: ["research", "team-a-*"], warehouses: [...]}}`, each an exact id or a prefix ending in `*`;
+the release's own namespace may declare any id unless it is listed). A resource naming an id outside its namespace's
+list reports `Ready=False` reason `Conflict` and the operator calls no door for it (ADR 0235, amendment of 2026-12-11).
 `kubectl wait --for=condition=Ready -f <file>` returns once both stand, marked `managed_by: git`. A project or warehouse
 that already stands is taken over only with `adopt: true` on its resource, and is otherwise refused and left as it
 stood. A grant to a pipeline's ServiceAccount is a `LakehouseGrant` (`target: {warehouseRef: {name: research}}`,

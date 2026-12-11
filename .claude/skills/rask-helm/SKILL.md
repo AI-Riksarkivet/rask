@@ -195,7 +195,8 @@ provisioned by its operator and attested by `signing.provisioned`).
 - Every helm call goes through `scripts/helm.sh`.
 - **The estate's tenants are NOT chart values** (ADR 0235). Projects, warehouses, roles and their grants are lakehouse
   resources (`rask.dev/v1alpha1`) the rask operator reconciles, its own two releases (`operator/charts/rask-operator-crds`,
-  `operator/charts/rask-operator`; `make k3s-operator`), and the development estate's are `deploy/tenants/*.yaml`
+  `operator/charts/rask-operator`; `make k3s-operator`; its `watchNamespaces` maps each watched namespace to the project
+  and warehouse ids it may declare, and refuses `true`), and the development estate's are `deploy/tenants/*.yaml`
   (`make k3s-tenants`, which waits each Ready). The chart declares only the estate itself: `auth.bootstrapAdmin` and
   `lance.fgaEstateRoles` (the operator's `operator` where `operator.enabled` names its ServiceAccount), built by
   `lance.declaration` in `_helpers.tpl` into the ConfigMap `<release>-catalog-declaration` (key `declaration.json`),

@@ -554,7 +554,7 @@ DEV_BUS_CA := rask-nats-ca
 # Each is a list of values files, absolute or relative to this directory, empty by default, appended after rask's own:
 # K3S_EXTRA_VALUES for the rask release, K3S_DEX_EXTRA_VALUES for the Dex fixture, K3S_OPENBAO_EXTRA_VALUES for the
 # secret store fixture (a client's `clients` entry, XC-230) and K3S_OPERATOR_EXTRA_VALUES for the operator's release (a
-# client's namespace in `watchNamespaces`, ADR 0235). Four lists, because the charts take different keys and the rask
+# client's namespace in `watchNamespaces`, with the ids it may declare, ADR 0235). Four lists, because the charts take different keys and the rask
 # chart refuses a top-level key it does not declare. A value k3s-up derives and passes
 # with `--set` (the issuer, the vended endpoint, the estate admin, the registry) wins over any file, these included.
 K3S_EXTRA_VALUES ?=

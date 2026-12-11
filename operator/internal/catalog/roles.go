@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -76,10 +75,6 @@ func (c *Client) ReadRole(ctx context.Context, project string, id openapi_types.
 
 	if read.JSON200 != nil {
 		return read.JSON200, nil
-	}
-
-	if read.StatusCode() == http.StatusNotFound {
-		return nil, ErrNotFound
 	}
 
 	return nil, refusal(read.HTTPResponse, read.ApplicationproblemJSON400, read.ApplicationproblemJSON503,

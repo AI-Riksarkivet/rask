@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
 	"github.com/AI-Riksarkivet/rask/operator/internal/identity"
@@ -43,8 +44,23 @@ var ErrUnexpectedAnswer = errors.New("the catalog answered outside its published
 var ErrUnavailable = errors.New("the catalog could not answer now")
 
 // ErrNotFound is a door's answer that it holds no object of the id the operator may act on: none stands, or the one
-// that stands is not git's, which every door but the declared create answers the operator as absent.
+// that stands is not git's, which every door but the declared create answers the operator as absent. Only the
+// catalog's own problem document is read so; a bare 404 from something between the operator and the catalog is not.
 var ErrNotFound = errors.New("no object of this id is git's")
+
+// ErrNotPermitted is the catalog's refusal of a door that answers the declaring identity for any well-formed id: the
+// operator's account no longer holds the estate role `operator`, so an absence it was answered proves nothing.
+var ErrNotPermitted = errors.New("the catalog does not take the operator as the declaring identity")
+
+// The bounds on a call to the catalog.
+const (
+	// requestTimeout ends a call the catalog does not answer, so one hung connection cannot hold a reconcile, and
+	// with it every resource of its kind, forever.
+	requestTimeout = 30 * time.Second
+	// idleTimeout closes a kept-alive connection before the catalog does: its server closes one idle for 5 s, and a
+	// request sent on a connection the server is closing fails with EOF, which a POST is not retried on.
+	idleTimeout = 3 * time.Second
+)
 
 // AdminRung is the project rung an administrator holds.
 const AdminRung = "admin"
@@ -62,20 +78,38 @@ type Client struct {
 	api *doors.ClientWithResponses
 }
 
-// New is a client of the catalog at baseURL whose every request presents the token in tokenFile. transport carries the
-// request, so telemetry can wrap it; nil is the default transport.
-func New(baseURL, tokenFile string, transport http.RoundTripper) (*Client, error) {
-	signed, err := identity.Transport(tokenFile, transport)
+// New is a client of the catalog at baseURL whose every request presents the token in tokenFile. wrap, where given,
+// wraps the transport that carries each request, so telemetry can observe it.
+func New(baseURL, tokenFile string, wrap func(http.RoundTripper) http.RoundTripper) (*Client, error) {
+	var carrier http.RoundTripper = transport()
+	if wrap != nil {
+		carrier = wrap(carrier)
+	}
+
+	signed, err := identity.Transport(tokenFile, carrier)
 	if err != nil {
 		return nil, fmt.Errorf("presenting the catalog's token: %w", err)
 	}
 
-	api, err := doors.NewClientWithResponses(baseURL, doors.WithHTTPClient(&http.Client{Transport: signed}))
+	api, err := doors.NewClientWithResponses(baseURL, doors.WithHTTPClient(&http.Client{Transport: signed, Timeout: requestTimeout}))
 	if err != nil {
 		return nil, fmt.Errorf("building the catalog client: %w", err)
 	}
 
 	return &Client{api: api}, nil
+}
+
+// transport is the default transport with idle connections closed before the catalog closes them.
+func transport() *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Transport{Proxy: http.ProxyFromEnvironment, IdleConnTimeout: idleTimeout}
+	}
+
+	carrier := base.Clone()
+	carrier.IdleConnTimeout = idleTimeout
+
+	return carrier
 }
 
 // ReadProject is the read door's record of project id, or ErrNotFound where the operator may read none.
@@ -137,6 +171,30 @@ func (c *Client) Members(ctx context.Context, id string, rung doors.Rung) ([]Mem
 	}
 
 	return members(listed.JSON200, rung), nil
+}
+
+// Authorized proves that the catalog still takes the operator as the declaring identity, through project's members
+// door: it answers that identity for any well-formed project id, standing or not, and refuses every caller without a
+// rung on the project, so its 200 is positive proof and its refusal ErrNotPermitted. An absence the operator is
+// answered elsewhere is read as one only once this holds.
+func (c *Client) Authorized(ctx context.Context, project string) error {
+	listed, err := c.api.ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse(ctx, project,
+		&doors.ListMembersManagementV1ProjectsProjectIdMembersGetParams{})
+	if err != nil {
+		return fmt.Errorf("proving the operator's role at the members of project %q: %w", project, err)
+	}
+
+	if listed.JSON200 != nil {
+		return nil
+	}
+
+	err = refusal(listed.HTTPResponse, listed.ApplicationproblemJSON400, listed.ApplicationproblemJSON503,
+		listed.ApplicationproblemJSONDefault)
+	if problem, ok := errors.AsType[*ProblemError](err); errors.Is(err, ErrNotFound) || ok && problem.Status == http.StatusForbidden {
+		return fmt.Errorf("%w: the members of project %q refused it", ErrNotPermitted, project)
+	}
+
+	return err
 }
 
 // GrantMember grants principal (dex~alice, or role:<id>#assignee) rung on project id, as git's grant.
@@ -213,25 +271,36 @@ func outcome(succeeded bool, answer *http.Response, problems ...*doors.ProblemDe
 	return refusal(answer, problems...)
 }
 
-// refusal is what the catalog's problem answer amounts to: ErrNotFound for a 404, ErrUnavailable for an answer that
-// says nothing about the request (a server failure, a shed request, a token it did not take), and otherwise the
-// refusal of the request itself.
+// refusal is what the catalog's problem answer amounts to: ErrNotFound for a 404 the catalog's problem document
+// answers, ErrUnavailable for an answer that says nothing about the request (a server failure, a shed request, a token
+// it did not take), and otherwise the refusal of the request itself.
 func refusal(answer *http.Response, problems ...*doors.ProblemDetails) error {
-	if answer.StatusCode == http.StatusNotFound {
-		return ErrNotFound
-	}
-
 	if transient(answer.StatusCode) {
 		return fmt.Errorf("%w: %s", ErrUnavailable, answer.Status)
 	}
 
+	problem := problemOf(problems)
+
+	switch {
+	case problem == nil:
+		return fmt.Errorf("%w: %s", ErrUnexpectedAnswer, answer.Status)
+	case answer.StatusCode == http.StatusNotFound:
+		return ErrNotFound
+	default:
+		return &ProblemError{Status: answer.StatusCode, Type: problem.Type, Title: problem.Title, Detail: problem.Detail}
+	}
+}
+
+// problemOf is the catalog's problem document among the answers a door parsed, or nil where none was one: every
+// problem the catalog answers names its type.
+func problemOf(problems []*doors.ProblemDetails) *doors.ProblemDetails {
 	for _, p := range problems {
-		if p != nil {
-			return &ProblemError{Status: p.Status, Type: p.Type, Title: p.Title, Detail: p.Detail}
+		if p != nil && p.Type != "" {
+			return p
 		}
 	}
 
-	return fmt.Errorf("%w: %s", ErrUnexpectedAnswer, answer.Status)
+	return nil
 }
 
 // transient says whether an answer of status is one the same request may not meet again: a server failure, a timeout,

@@ -24,7 +24,8 @@ type Warehouse struct {
 // ReadWarehouse is the read door's record of warehouse id, or ErrNotFound where the operator may read none. The door
 // answers the declaring identity 403, not 404, for a warehouse that does not stand as well as for one git does not
 // declare, since that identity holds no grant on any warehouse and is admitted only to those marked git's; so the 403 is
-// this identity's absence. A role the operator lacks would refuse its create too, which reports it.
+// this identity's absence, and is read so only where the operator has proved it holds its role (Client.Authorized). A
+// role the operator lacks would refuse its create too, which reports it.
 func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.WarehouseResponse, error) {
 	read, err := c.api.GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx, id,
 		&doors.GetWarehouseManagementV1WarehousesWarehouseIdGetParams{})
@@ -36,7 +37,7 @@ func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.Warehouse
 		return read.JSON200, nil
 	}
 
-	if read.StatusCode() == http.StatusForbidden {
+	if read.StatusCode() == http.StatusForbidden && problemOf([]*doors.ProblemDetails{read.ApplicationproblemJSONDefault}) != nil {
 		return nil, ErrNotFound
 	}
 

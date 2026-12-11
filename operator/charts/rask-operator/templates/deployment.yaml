@@ -42,7 +42,7 @@ spec:
             - { name: RASK_CATALOG_TOKEN_FILE, value: {{ $catalogToken }} }
             - name: POD_NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
-            - { name: WATCH_NAMESPACES, value: {{ include "rask-operator.watched" . | fromJsonArray | join "," | quote }} }
+            - { name: RASK_WATCH, value: {{ include "rask-operator.watch" . | quote }} }
             - { name: RASK_RECHECK_SECONDS, value: {{ .Values.recheckSeconds | quote }} }
             {{- with .Values.observability.endpoint }}
             - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }

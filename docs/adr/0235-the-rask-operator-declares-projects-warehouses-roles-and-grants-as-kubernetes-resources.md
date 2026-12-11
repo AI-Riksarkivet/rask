@@ -75,3 +75,24 @@ Read from source on 2026-12-07, for each decision below:
 - Go becomes a third product plane, with its own gates in `make check` and the Dagger lanes.
 - `docs/architecture/operator-findings.md` is corrected with the Terraform provider and the two Polaris operators it
   did not read.
+
+## Amendment (2026-12-11): each watched namespace declares only the ids it is listed for
+
+Source: the owner, 2026-12-11, on the final review of the operator (#889, finding 2). §5 and §6 left a gap: the operator
+is one identity at the catalog for every namespace it watches, so any watched namespace could declare, or adopt with
+`adopt: true`, any project or warehouse no live resource held, another team's included. Being watched is a position,
+and zero trust admits nothing by position.
+
+- The operator chart's `watchNamespaces` maps each namespace to what its resources may declare:
+  `<namespace>: {projects: [...], warehouses: [...]}`, every entry an exact id or a prefix ending in `*` (no other
+  pattern). A namespace mapped to `false` is not watched, and one mapped to anything but lists is refused at render.
+  The release's own namespace may declare any id unless it is listed with lists of its own.
+- A project or warehouse resource naming an id outside its namespace's list reports `Ready=False` reason `Conflict`
+  (the `Conflict` condition's reason `NotAllowed`, its message naming the id), on create and adopt alike, before any
+  catalog call and before the operator's finalizer is added. It never holds the id against a resource inside the list.
+- A role or grant is confined through what it references: it waits until the project or warehouse resource it names in
+  its own namespace is Ready and inside that namespace's list, which is read again at each reconcile, not trusted from
+  the referent's last status. A grant's revoke at deletion goes only to an object its spec still resolves to, or to one a
+  project or warehouse resource of its own namespace declares.
+- A resource that held an id before its namespace's list was narrowed changes nothing more; once deleted it releases the
+  object (never deletes it), unless a resource inside the list declares the same id.

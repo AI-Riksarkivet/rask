@@ -19,11 +19,11 @@ catalog:
   # -- The audience the catalog verifies a ServiceAccount token for (the lakehouse chart's RASK_SA_AUDIENCE for the catalog).
   audience: rask-catalog
 
-# -- Namespaces whose resources the operator reconciles besides the release's own, each `<namespace>: true` (a map, so several values files merge; `false` drops one a file before set). Each gets a Role and RoleBinding for the operator's kinds.
+# -- Namespaces whose resources the operator reconciles besides the release's own, each mapped to the ids its resources may declare: `<namespace>: {projects: [...], warehouses: [...]}`, every entry an exact id or a prefix ending in `*` (`team-a-*`; `*` alone is every id). A resource naming an id outside its namespace's list reports `Ready=False` reason `Conflict` and the operator calls no door for it; a role or grant reaches only the projects and warehouses its own namespace declares. The release's own namespace may declare any id unless it is listed here with lists of its own. A map, so several values files merge; `false` drops a namespace a file before set. Each watched namespace gets a Role and RoleBinding for the operator's kinds.
 watchNamespaces: {}
 
-# -- Seconds after a reconcile before a resource is read against the catalog again.
-recheckSeconds: 120
+# -- Seconds after a reconcile before a resource is read against the catalog again; each recheck is spread by up to a fifth more, so resources reconciled together are not read together after.
+recheckSeconds: 300
 
 observability:
   # -- The platform's OTLP/HTTP gateway; empty exports nothing and the operator logs to stdout only.

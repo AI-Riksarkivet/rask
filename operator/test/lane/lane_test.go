@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,8 +44,15 @@ import (
 // elsewhere is a namespace the operator does not watch.
 const elsewhere = "elsewhere"
 
-// neighbour is a second namespace the operator watches, where another team declares its own tenants.
+// neighbour is a second namespace the operator watches, where another team declares its own tenants: only the ids
+// its list names.
 const neighbour = "neighbour"
+
+// neighbours is what neighbour may declare: a prefix, and exact ids the tests that race a team for an id name.
+var neighbours = controller.Declarable{
+	Projects:   []string{"lane-wh-*", "lane-retained"},
+	Warehouses: []string{"lane-wh-retained"},
+}
 
 // operatorAccount is the operator's ServiceAccount, and the name of the Role and binding its chart renders for it.
 const operatorAccount = "rask-operator"
@@ -52,6 +60,10 @@ const operatorAccount = "rask-operator"
 // settle bounds how long a declared outcome may take: the catalog's estate converge grants the operator its role a few
 // seconds after the catalog boots, and the operator reads each resource again on a short recheck here.
 const settle = 3 * time.Minute
+
+// recheck is how long after a reconcile the operator reads a resource against the catalog again, short here so a test
+// sees several rechecks.
+const recheck = 3 * time.Second
 
 var (
 	admin        client.Client
@@ -130,8 +142,8 @@ func start(ctx context.Context) (<-chan error, error) {
 			CatalogURL:       catalogURL,
 			CatalogTokenFile: catalogTokenFile,
 			Namespace:        namespace,
-			WatchNamespaces:  []string{namespace, neighbour},
-			Recheck:          3 * time.Second,
+			Watch:            controller.Scope{neighbour: neighbours},
+			Recheck:          recheck,
 			LeaderElection:   true,
 			HealthAddr:       "0",
 		}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
@@ -453,6 +465,10 @@ func TestARefusedProjectShowsTheCatalogsProblemAndCreatesNothing(t *testing.T) {
 			t.Errorf("the catalog lists the refused project %q", refused)
 		}
 	}
+
+	// An id no project can have holds nothing, so the resource goes once deleted.
+	remove[raskv1alpha1.LakehouseProject](t, key)
+	gone[raskv1alpha1.LakehouseProject](t, key)
 }
 
 func TestTheOperatorsChangeIsAuditedUnderItsOwnIdentity(t *testing.T) {
@@ -462,7 +478,7 @@ func TestTheOperatorsChangeIsAuditedUnderItsOwnIdentity(t *testing.T) {
 
 	deadline := time.Now().Add(settle)
 	for time.Now().Before(deadline) {
-		if audited(t, "project_create", principal, "project:lane-audited") {
+		if audits(t, map[string]string{"audit.action": "project_create", "audit.subject": principal, "audit.resource": "project:lane-audited"}) > 0 {
 			return
 		}
 
@@ -472,11 +488,26 @@ func TestTheOperatorsChangeIsAuditedUnderItsOwnIdentity(t *testing.T) {
 	t.Fatalf("no audit record of project_create on project:lane-audited by %s reached the collector", principal)
 }
 
-func TestTheOperatorReconcilesOnlyTheNamespacesItWatches(t *testing.T) {
+func TestTheOperatorReconcilesOnlyTheNamespacesItWatchesAndOnlyTheIdsEachMayDeclare(t *testing.T) {
 	t.Parallel()
 	unwatched := declare(t, elsewhere, "unwatched", "lane-unwatched")
 	watched := declare(t, namespace, "watched", "lane-watched")
 	readyOf(t, watched, metav1.ConditionTrue)
+
+	// A watched namespace naming an id outside its list, to make or to adopt, changes nothing and holds nothing.
+	unlisted := declare(t, neighbour, "unlisted", "lane-unlisted")
+	adopting := apply(t, neighbour, "adopting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-watched", Admins: []string{bob}, Adopt: true})
+
+	for _, key := range []client.ObjectKey{unlisted, adopting} {
+		resource, ready := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonConflict)
+		if !strings.Contains(ready.Message, "not allowed to declare") || len(resource.Finalizers) != 0 {
+			t.Errorf("%s reports %q with finalizers %v, want the namespace's refusal and none", key, ready.Message, resource.Finalizers)
+		}
+	}
+
+	if held := projectOf(t, "lane-watched"); held == nil || held.ManagedBy != byGit || slices.Contains(held.Admins, bob) {
+		t.Errorf("the catalog holds %+v, want lane-watched git's and administered without bob", held)
+	}
 
 	var project raskv1alpha1.LakehouseProject
 	if err := admin.Get(t.Context(), unwatched, &project); err != nil {
@@ -488,20 +519,21 @@ func TestTheOperatorReconcilesOnlyTheNamespacesItWatches(t *testing.T) {
 	}
 
 	for _, id := range listedProjects(t) {
-		if id == "lane-unwatched" {
-			t.Errorf("the catalog holds lane-unwatched, declared in a namespace the operator does not watch")
+		if id == "lane-unwatched" || id == "lane-unlisted" {
+			t.Errorf("the catalog holds %s, declared in a namespace the operator may not declare it from", id)
 		}
 	}
 }
 
-// audited reports whether the collector's file holds an audit record of action by subject on resource.
-func audited(t *testing.T, action, subject, resource string) bool {
+// audits counts the audit records in the collector's file that carry every attribute of want (audit.action,
+// audit.subject, audit.resource, ...).
+func audits(t *testing.T, want map[string]string) int {
 	t.Helper()
 
 	// Opened within the collector's directory, so the name the lane passes cannot reach outside it.
 	file, err := os.OpenInRoot(filepath.Dir(auditFile), filepath.Base(auditFile))
 	if os.IsNotExist(err) {
-		return false
+		return 0
 	}
 
 	if err != nil {
@@ -513,6 +545,8 @@ func audited(t *testing.T, action, subject, resource string) bool {
 	lines := bufio.NewScanner(file)
 	lines.Buffer(make([]byte, 0, 1<<20), 16<<20)
 
+	count := 0
+
 	for lines.Scan() {
 		var export otlpLogs
 		if err := json.Unmarshal(lines.Bytes(), &export); err != nil {
@@ -520,8 +554,13 @@ func audited(t *testing.T, action, subject, resource string) bool {
 		}
 
 		for _, r := range export.records() {
-			if r["audit.action"] == action && r["audit.subject"] == subject && r["audit.resource"] == resource {
-				return true
+			matches := true
+			for key, value := range want {
+				matches = matches && r[key] == value
+			}
+
+			if matches {
+				count++
 			}
 		}
 	}
@@ -530,7 +569,7 @@ func audited(t *testing.T, action, subject, resource string) bool {
 		t.Fatal(err)
 	}
 
-	return false
+	return count
 }
 
 // closeBody closes what the test read to its end; an error closing a read stream changes no reading the test made.

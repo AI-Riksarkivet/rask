@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -31,6 +33,7 @@ type RoleCatalog interface {
 	UnassignRole(ctx context.Context, project string, id openapi_types.UUID, assignee string) error
 	ReleaseRole(ctx context.Context, project string, id openapi_types.UUID) error
 	DeleteRole(ctx context.Context, project string, id openapi_types.UUID) error
+	Authorized(ctx context.Context, project string) error
 }
 
 // LakehouseRoleReconciler makes the catalog hold each declared role as declared, managed by git, with exactly its
@@ -42,6 +45,8 @@ type LakehouseRoleReconciler struct {
 	Events events.EventRecorder
 	// Recheck is how long after a reconcile the resource is read against the catalog again.
 	Recheck time.Duration
+	// Scope is what each watched namespace may declare.
+	Scope Scope
 }
 
 // +kubebuilder:rbac:groups=rask.dev,resources=lakehouseroles,verbs=get;list;watch;update;patch
@@ -77,7 +82,7 @@ func (r *LakehouseRoleReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if project == nil {
-		return ctrl.Result{RequeueAfter: r.Recheck}, nil
+		return ctrl.Result{RequeueAfter: r.declarations().next()}, nil
 	}
 
 	if err := r.declarations().hold(ctx, &role, RoleFinalizer); err != nil {
@@ -89,7 +94,7 @@ func (r *LakehouseRoleReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 // declarations is the reconciler's share of what every declaring resource's reconcile does.
 func (r *LakehouseRoleReconciler) declarations() declarations {
-	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck}
+	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck, scope: r.Scope}
 }
 
 // roleObject names the role a resource declares in a status message.
@@ -120,7 +125,7 @@ func wantedRole(spec raskv1alpha1.LakehouseRoleSpec, project string, adopt bool)
 func (r *LakehouseRoleReconciler) converge(ctx context.Context, role *raskv1alpha1.LakehouseRole, project string) (ctrl.Result, error) {
 	object := roleObject(role.Spec)
 
-	declared, err := r.Catalog.DeclareRole(ctx, wantedRole(role.Spec, project, role.Spec.Adopt))
+	declared, err := r.declared(ctx, role, project)
 	// An adopting create is refused this way only for a reason its problem names (a role in it git does not declare),
 	// which the Ready condition carries.
 	if catalog.NotDeclaredByGit(err) && !role.Spec.Adopt {
@@ -148,6 +153,32 @@ func (r *LakehouseRoleReconciler) converge(ctx context.Context, role *raskv1alph
 	}
 
 	return r.declarations().answered(ctx, role, object, r.correct(ctx, project, id, differs), observed)
+}
+
+// declared is the role as the catalog holds it. A resource Ready for its generation reads it at the read door by the
+// id its status reports, which answers the role as it stands and writes nothing; the declared create answers it
+// otherwise, and where the read finds it gone or other than declared, making it where it is absent and setting its
+// description. The create is a write the catalog audits, so it is not sent on every recheck.
+func (r *LakehouseRoleReconciler) declared(ctx context.Context, role *raskv1alpha1.LakehouseRole, project string) (catalog.DeclaredRole, error) {
+	if id, err := uuid.Parse(role.Status.ID); err == nil && wasReady(role) {
+		record, err := r.Catalog.ReadRole(ctx, project, id)
+		if err != nil && !errors.Is(err, catalog.ErrNotFound) {
+			return catalog.DeclaredRole{}, err
+		}
+
+		if err == nil && asDeclared(record, role.Spec, project) {
+			return catalog.DeclaredRole{Role: record}, nil
+		}
+	}
+
+	return r.Catalog.DeclareRole(ctx, wantedRole(role.Spec, project, role.Spec.Adopt))
+}
+
+// asDeclared says whether the catalog holds record as git's role of the declared name and description, in project.
+func asDeclared(record *doors.Role, spec raskv1alpha1.LakehouseRoleSpec, project string) bool {
+	return record.Project == project && record.Name == spec.Name &&
+		record.ManagedBy != nil && *record.ManagedBy == doors.RoleManagedByGit &&
+		ptr.Equal(record.Description, spec.Description)
 }
 
 // correct puts every declared member missing from the role in it before it takes out anyone it holds that the
@@ -197,6 +228,7 @@ func (r *LakehouseRoleReconciler) ending(role *raskv1alpha1.LakehouseRole) endin
 
 			return false, err
 		},
+		authorized: func(ctx context.Context) error { return r.Catalog.Authorized(ctx, project) },
 		release: func(ctx context.Context) error {
 			if made {
 				return r.Catalog.DeleteRole(ctx, project, id)

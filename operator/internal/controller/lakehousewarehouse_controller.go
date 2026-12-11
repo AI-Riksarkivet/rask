@@ -31,6 +31,7 @@ type WarehouseCatalog interface {
 	SetWarehouseProtection(ctx context.Context, id string, protected bool) error
 	ReleaseWarehouse(ctx context.Context, id string) error
 	DeleteWarehouse(ctx context.Context, id string) error
+	Authorized(ctx context.Context, project string) error
 }
 
 // LakehouseWarehouseReconciler makes the catalog hold each declared warehouse as declared, managed by git, in the
@@ -42,6 +43,8 @@ type LakehouseWarehouseReconciler struct {
 	Events events.EventRecorder
 	// Recheck is how long after a reconcile the resource is read against the catalog again.
 	Recheck time.Duration
+	// Scope is what each watched namespace may declare.
+	Scope Scope
 }
 
 // +kubebuilder:rbac:groups=rask.dev,resources=lakehousewarehouses,verbs=get;list;watch;update;patch
@@ -57,13 +60,21 @@ func (r *LakehouseWarehouseReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	others, err := r.declaring(ctx, warehouse.Spec.ID)
+	id := warehouse.Spec.ID
+
+	others, err := r.declaring(ctx, id)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
+	// Checked before any door is called and before the finalizer is added, as a project's is.
+	others = inScope(&warehouse, others, func(namespace string) bool { return r.Scope.warehouse(namespace, id) })
+	if !r.Scope.warehouse(warehouse.Namespace, id) {
+		return r.declarations().outside(ctx, &warehouse, others, r.ending(&warehouse))
+	}
+
 	if holder := holderOf(&warehouse, others, WarehouseFinalizer); holder != nil {
-		return r.declarations().yield(ctx, &warehouse, holder, warehouseObject(warehouse.Spec.ID), WarehouseFinalizer)
+		return r.declarations().yield(ctx, &warehouse, holder, warehouseObject(id), WarehouseFinalizer)
 	}
 
 	if !warehouse.DeletionTimestamp.IsZero() {
@@ -76,7 +87,7 @@ func (r *LakehouseWarehouseReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	if project == nil {
-		return ctrl.Result{RequeueAfter: r.Recheck}, nil
+		return ctrl.Result{RequeueAfter: r.declarations().next()}, nil
 	}
 
 	if err := r.declarations().hold(ctx, &warehouse, WarehouseFinalizer); err != nil {
@@ -88,7 +99,7 @@ func (r *LakehouseWarehouseReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 // declarations is the reconciler's share of what every declaring resource's reconcile does.
 func (r *LakehouseWarehouseReconciler) declarations() declarations {
-	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck}
+	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck, scope: r.Scope}
 }
 
 // warehouseObject names warehouse id in a status message.
@@ -180,14 +191,17 @@ func successorOf(warehouse *raskv1alpha1.LakehouseWarehouse) func(client.Object)
 func (r *LakehouseWarehouseReconciler) ending(warehouse *raskv1alpha1.LakehouseWarehouse) ending {
 	id := warehouse.Spec.ID
 
+	// project is the one held found the warehouse in, at whose members door the operator proves its role.
+	var project string
+
 	return ending{
 		object:    warehouseObject(id),
 		finalizer: WarehouseFinalizer,
 		deleting:  warehouse.Spec.DeletionPolicy == raskv1alpha1.DeletionPolicyDelete,
 		protected: warehouse.Spec.Protected,
 		held: func(ctx context.Context) (bool, error) {
-			project, err := r.declarations().heldProject(ctx, warehouse.Namespace, warehouse.Spec.ProjectRef)
-			if err != nil {
+			var err error
+			if project, err = r.declarations().heldProject(ctx, warehouse.Namespace, warehouse.Spec.ProjectRef); err != nil {
 				return false, err
 			}
 
@@ -202,9 +216,10 @@ func (r *LakehouseWarehouseReconciler) ending(warehouse *raskv1alpha1.LakehouseW
 
 			return record.Protected != nil && *record.Protected, nil
 		},
-		release:   func(ctx context.Context) error { return r.Catalog.ReleaseWarehouse(ctx, id) },
-		unprotect: func(ctx context.Context) error { return r.Catalog.SetWarehouseProtection(ctx, id, false) },
-		remove:    func(ctx context.Context) error { return r.Catalog.DeleteWarehouse(ctx, id) },
+		authorized: func(ctx context.Context) error { return r.Catalog.Authorized(ctx, project) },
+		release:    func(ctx context.Context) error { return r.Catalog.ReleaseWarehouse(ctx, id) },
+		unprotect:  func(ctx context.Context) error { return r.Catalog.SetWarehouseProtection(ctx, id, false) },
+		remove:     func(ctx context.Context) error { return r.Catalog.DeleteWarehouse(ctx, id) },
 	}
 }
 

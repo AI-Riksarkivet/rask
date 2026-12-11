@@ -99,33 +99,35 @@ func TestAGrantOnAProjectAWarehouseAndANamespaceGivesAPersonAMachineOrARoleItsRu
 	changeNamespace(t, "lane-grant-wh$raw", "create")
 	roleID := roleReady(t, applyRole(t, namespace, "grant-readers", inProject("grant-home", "readers", carol)))
 
-	// user is the subject the grant names, and holder the account the catalog's check finds holding the rung through it.
+	// user is the subject the grant names, holder the account the catalog's check finds holding the rung through it, and
+	// action what the catalog audits the door the grant goes through under.
 	cases := []struct {
 		name   string
 		spec   raskv1alpha1.LakehouseGrantSpec
 		user   string
 		holder string
 		kind   string
+		action string
 	}{
 		{
 			"member-bob",
 			raskv1alpha1.LakehouseGrantSpec{Target: onProject("grant-home"), Relation: "member", Principal: bob},
-			catalog.UserOf(bob), catalog.UserOf(bob), "project:lane-grant",
+			catalog.UserOf(bob), catalog.UserOf(bob), "project:lane-grant", auditMemberGrant,
 		},
 		{
 			"describer-pipeline",
 			raskv1alpha1.LakehouseGrantSpec{Target: onProject("grant-home"), Relation: "describer", Principal: pipeline},
-			catalog.UserOf(pipeline), catalog.UserOf(pipeline), "project:lane-grant",
+			catalog.UserOf(pipeline), catalog.UserOf(pipeline), "project:lane-grant", auditAccessGrant,
 		},
 		{
 			"reader-pipeline",
 			raskv1alpha1.LakehouseGrantSpec{Target: onWarehouse("grant-home-wh"), Relation: rungReader, Principal: pipeline},
-			catalog.UserOf(pipeline), catalog.UserOf(pipeline), "warehouse:",
+			catalog.UserOf(pipeline), catalog.UserOf(pipeline), "warehouse:", auditAccessGrant,
 		},
 		{
 			"writer-readers",
 			raskv1alpha1.LakehouseGrantSpec{Target: onNamespace("grant-home-wh", "raw"), Relation: rungWriter, RoleRef: &raskv1alpha1.RoleReference{Name: "grant-readers"}},
-			"role:" + roleID + "#assignee", catalog.UserOf(carol), "namespace:",
+			"role:" + roleID + "#assignee", catalog.UserOf(carol), "namespace:", auditAccessGrant,
 		},
 	}
 
@@ -142,7 +144,43 @@ func TestAGrantOnAProjectAWarehouseAndANamespaceGivesAPersonAMachineOrARoleItsRu
 			if !allowed(t, c.holder, c.spec.Relation, granted.Object) {
 				t.Errorf("the catalog's access check finds %s without %s on %s", c.holder, c.spec.Relation, granted.Object)
 			}
+
+			rechecksAskNothing(t, map[string]string{
+				"audit.action": c.action, "audit.subject": principal, "audit.resource": granted.Object, "audit.relation": c.spec.Relation,
+			})
 		})
+	}
+}
+
+// The actions the catalog audits a grant under: at an access door, and at a project's members door.
+const (
+	auditAccessGrant = "access_grant"
+	auditMemberGrant = "project_member_grant"
+)
+
+// rechecksAskNothing fails where the operator's rechecks of a Ready grant add audit records of the grant to made: a
+// grant the catalog holds is read on each recheck, and not asked for again. The count is taken once the grant's first
+// record has reached the collector and the reconciles its own status write started have run, then again after several
+// rechecks.
+func rechecksAskNothing(t *testing.T, made map[string]string) {
+	t.Helper()
+
+	quiet := 5 * recheck
+
+	for deadline := time.Now().Add(settle); audits(t, made) == 0; time.Sleep(time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no audit record %v reached the collector", made)
+		}
+	}
+
+	time.Sleep(quiet)
+
+	before := audits(t, made)
+
+	time.Sleep(quiet)
+
+	if after := audits(t, made); after != before {
+		t.Errorf("%d rechecks of a held grant made %d more audited grants %v, want none", quiet/recheck, after-before, made)
 	}
 }
 

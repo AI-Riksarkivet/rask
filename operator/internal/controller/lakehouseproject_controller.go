@@ -36,6 +36,7 @@ type ProjectCatalog interface {
 	GrantMember(ctx context.Context, id, principal string, rung doors.Rung) error
 	RevokeMember(ctx context.Context, id, user string, rung doors.Rung) error
 	ReleaseProject(ctx context.Context, id string) error
+	Authorized(ctx context.Context, project string) error
 	DeleteProject(ctx context.Context, id string) error
 }
 
@@ -48,6 +49,8 @@ type LakehouseProjectReconciler struct {
 	// Recheck is how long after a reconcile the resource is read against the catalog again, so a refusal that a later
 	// grant would lift, and a change made behind the declaration, are seen without a change to the resource.
 	Recheck time.Duration
+	// Scope is what each watched namespace may declare.
+	Scope Scope
 }
 
 // +kubebuilder:rbac:groups=rask.dev,resources=lakehouseprojects,verbs=get;list;watch;update;patch
@@ -62,21 +65,36 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	others, err := r.declaring(ctx, project.Spec.ID)
+	id := project.Spec.ID
+
+	others, err := r.declaring(ctx, id)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if holder := holderOf(&project, others, ProjectFinalizer); holder != nil {
-		return r.declarations().yield(ctx, &project, holder, projectObject(project.Spec.ID), ProjectFinalizer)
+	// Checked before any door is called and before the finalizer is added: the operator acts for every namespace it
+	// watches, so a namespace is admitted only to the ids its list names.
+	allowed := r.Scope.project(project.Namespace, id)
+	others = inScope(&project, others, func(namespace string) bool { return r.Scope.project(namespace, id) })
+
+	if holder := holderOf(&project, others, ProjectFinalizer); allowed && holder != nil {
+		return r.declarations().yield(ctx, &project, holder, projectObject(id), ProjectFinalizer)
 	}
 
 	if !project.DeletionTimestamp.IsZero() {
 		if waiting, err := r.dependentsRemain(ctx, &project); err != nil || waiting {
-			return ctrl.Result{RequeueAfter: r.Recheck}, err
+			return ctrl.Result{RequeueAfter: r.declarations().next()}, err
+		}
+
+		if !allowed {
+			return r.declarations().outside(ctx, &project, others, r.ending(&project))
 		}
 
 		return r.declarations().finish(ctx, &project, others, inItsNamespace(&project), r.ending(&project))
+	}
+
+	if !allowed {
+		return r.declarations().outside(ctx, &project, others, r.ending(&project))
 	}
 
 	if err := r.declarations().hold(ctx, &project, ProjectFinalizer); err != nil {
@@ -88,7 +106,7 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 // declarations is the reconciler's share of what every declaring resource's reconcile does.
 func (r *LakehouseProjectReconciler) declarations() declarations {
-	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck}
+	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck, scope: r.Scope}
 }
 
 // dependentsRemain says whether a deleted resource still waits for the warehouse and role resources of its namespace
@@ -221,14 +239,15 @@ func (r *LakehouseProjectReconciler) ending(project *raskv1alpha1.LakehouseProje
 		held: func(ctx context.Context) (bool, error) {
 			record, err := r.Catalog.ReadProject(ctx, id)
 			if err != nil {
-				return false, err
+				return false, cannotExist(err)
 			}
 
 			return record.Protected != nil && *record.Protected, nil
 		},
-		release:   func(ctx context.Context) error { return r.Catalog.ReleaseProject(ctx, id) },
-		unprotect: func(ctx context.Context) error { return r.Catalog.SetProtection(ctx, id, false) },
-		remove:    func(ctx context.Context) error { return r.Catalog.DeleteProject(ctx, id) },
+		authorized: func(ctx context.Context) error { return r.Catalog.Authorized(ctx, id) },
+		release:    func(ctx context.Context) error { return r.Catalog.ReleaseProject(ctx, id) },
+		unprotect:  func(ctx context.Context) error { return r.Catalog.SetProtection(ctx, id, false) },
+		remove:     func(ctx context.Context) error { return r.Catalog.DeleteProject(ctx, id) },
 	}
 }
 
