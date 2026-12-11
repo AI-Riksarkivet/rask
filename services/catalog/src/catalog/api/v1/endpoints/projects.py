@@ -669,8 +669,14 @@ async def _start_delete(record: ProjectRecord, database: Database, *, token: Cur
 def _holds(project_id: str, held: list[WarehouseRecord]) -> hierarchy.ContainerHoldsError:
     """The refusal of a delete of ``project_id`` while ``held`` name it: what each is, and the door that removes it."""
     standing = [w.id for w in held if w.deleted_at is None]
-    kept = [w.id for w in held if w.deleted_at is not None]
+    kept = [w.id for w in held if w.deleted_at is not None and not w.is_claim]
+    claimed = [w.id for w in held if w.is_claim]
     parts = []
+    if claimed:
+        parts.append(
+            f"is creating {len(claimed)} warehouse(s): {', '.join(claimed)}. Let each create finish; a create that stopped "
+            "leaves a claim the catalog withdraws once a request's lease has passed"
+        )
     if standing:
         parts.append(
             f"still holds {len(standing)} warehouse(s): {', '.join(standing)}. Delete each one first — "

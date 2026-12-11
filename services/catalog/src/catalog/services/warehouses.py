@@ -10,7 +10,13 @@ with purge removes the bytes and then the row. A row marked deleted is no wareho
 on it: a create of the same id, project and bucket, which brings it back, and a delete with purge.
 
 A bucket the catalog makes carries its warehouse's mark, a bucket tag (:data:`BUCKET_MARK`), and a create over a bucket
-that stands is admitted only on that mark (:func:`provision_bucket`). The bucket's IO here is blocking, and its callers threadpool it; the registry's reads and writes take the request's session.
+that stands is admitted only on that mark (:func:`provision_bucket`). A create files its claim on the id and the bucket
+before it touches the store (:func:`file_claim`), a row that does not stand, so the database decides two creates naming
+either before the store is read. The claim is held by its create's attempt for a request's lease, and only that create
+touches the store: making a bucket and marking it are two store calls, and a create reading the bucket between them
+could not tell it from one nobody marked, so another create of the same warehouse is told to retry until the holder
+has finished, or its lease has passed (:func:`withdraw_lapsed`). The bucket's IO here is blocking, and its callers
+threadpool it; the registry's reads and writes take the request's session.
 """
 
 import logging
@@ -20,6 +26,7 @@ from datetime import datetime
 from enum import StrEnum
 from itertools import batched
 from typing import Any, Final
+from uuid import uuid4
 
 from lance_namespace import (
     ConcurrentModificationError,
@@ -38,7 +45,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.identifiers import with_minted_uuid
-from catalog.services import delete_runs
+from catalog.services import delete_runs, request_lease
 from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim, protection_values
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import trash
@@ -68,6 +75,7 @@ _COLUMNS: Final = (
     col(WarehouseRow.created_at),
     col(WarehouseRow.deleted_at),
     col(WarehouseRow.deleting_by),
+    col(WarehouseRow.claim_attempt),
 )
 
 
@@ -118,14 +126,15 @@ async def grace_days_under(session: AsyncSession, segments: list[str], *, estate
 
 
 async def warehouse_row(session: AsyncSession, warehouse_id: str) -> WarehouseRecord | None:
-    """The row holding the id ``warehouse_id``, a deleted warehouse's included, or ``None``."""
+    """The row holding the id ``warehouse_id``: a warehouse that stands, one deleted with its bytes kept, or a create's
+    claim; ``None`` while no row holds it."""
     row = (await session.exec(select(WarehouseRow).where(col(WarehouseRow.id) == warehouse_id))).first()
     return None if row is None else warehouse_record(row)
 
 
 async def bucket_holder(session: AsyncSession, bucket: str) -> WarehouseRecord | None:
-    """The warehouse holding ``bucket``, a deleted one whose bucket keeps its bytes included, or ``None`` while no row
-    holds it."""
+    """The row holding ``bucket``: a warehouse that stands, one deleted with its bucket's bytes kept, or a create's
+    claim; ``None`` while no row holds it."""
     row = (await session.exec(select(WarehouseRow).where(col(WarehouseRow.bucket) == bucket))).first()
     return None if row is None else warehouse_record(row)
 
@@ -177,7 +186,8 @@ async def warehouses_of(session: AsyncSession, projects: list[str]) -> dict[str,
 
 
 async def named_by(session: AsyncSession, project: str) -> list[WarehouseRecord]:
-    """Every row naming ``project``, by id: the warehouses that stand and those deleted with their bytes kept."""
+    """Every row naming ``project``, by id: the warehouses that stand, those deleted with their bytes kept, and the claims
+    of creates under way (a claim past its lease until the catalog's timer withdraws it)."""
     rows = await session.exec(select(WarehouseRow).where(col(WarehouseRow.project) == project).order_by(col(WarehouseRow.id)))
     return [warehouse_record(row) for row in rows]
 
@@ -413,27 +423,96 @@ async def stands(session: AsyncSession, warehouse_id: str) -> bool:
     return row is not None and row.deleted_at is None
 
 
-async def remove_deleted(session: AsyncSession, wanted: WantedWarehouse) -> bool:
-    """Delete the row of the warehouse ``wanted`` names while it is deleted with its bytes kept on the same project and
-    bucket, the one create that brings it back; whether it was. A deleted row of the id under another project or
-    bucket stays, holding its bucket, and the create meets it."""
+async def remove_deleted(session: AsyncSession, wanted: WantedWarehouse, *, judged: WarehouseRecord) -> WarehouseRecord | None:
+    """Delete the row ``judged`` of the warehouse ``wanted`` names while it does not stand on the same project and bucket,
+    a warehouse deleted with its bytes kept or a create's claim: the one create that brings it back. The row as it
+    stood, or ``None`` when it is no longer that row: brought back by another create of the warehouse, withdrawn, or
+    being deleted. A row of the id under another project or bucket stays, holding its bucket, and the create meets it."""
     removed = await session.exec(
         delete(WarehouseRow)
         .where(
             col(WarehouseRow.id) == wanted.id,
             col(WarehouseRow.project) == wanted.project,
             col(WarehouseRow.bucket) == wanted.bucket,
+            col(WarehouseRow.created_at) == judged.created_at,
+            col(WarehouseRow.claim_attempt).is_not_distinct_from(judged.claim_attempt),
             col(WarehouseRow.deleted_at).is_not(None),
             col(WarehouseRow.deleting_by).is_(None),
         )
-        .returning(col(WarehouseRow.id))
+        .returning(*_COLUMNS)
     )
-    return removed.first() is not None
+    return _written(removed.mappings().first())
+
+
+def new_claim_attempt() -> str:
+    """A token naming one create's attempt at a claim."""
+    return uuid4().hex
+
+
+def _lapsed() -> ColumnElement[bool]:
+    """Whether a claim's attempt has held it past a request's lease, on the database's clock."""
+    return col(WarehouseRow.claim_since) <= func.clock_timestamp() - request_lease.LEASE
+
+
+async def file_claim(session: AsyncSession, wanted: WantedWarehouse, *, attempt: str) -> None:
+    """File the claim of the create ``attempt`` on the id and the bucket ``wanted`` names, as git's where it claims the
+    warehouse for git, unless a row holds either; a claim of the same warehouse whose attempt has held it past a
+    request's lease is taken over as this create's own, its endpoint and git's claim the taker's, and the bucket is then
+    judged by its mark alone. Only the create whose attempt holds the claim touches the store; any other create of the
+    warehouse is told to retry while it does. The claim does not stand, so no door serves it as a warehouse. Its
+    project's row must stand: the caller holds it (``catalog.services.projects.hold_project``).
+
+    The insert takes no lock on a row it conflicts with, so the caller reads the row that holds the id afterwards and
+    meets whatever stands then, a claim withdrawn meanwhile included."""
+    mine: dict[str, Any] = {"endpoint": wanted.endpoint or None, "managed_by": GIT if wanted.claim is not None else None}
+    values: dict[str, Any] = {
+        "id": wanted.id,
+        "project": wanted.project,
+        "bucket": wanted.bucket,
+        **mine,
+        "deleted_at": func.now(),
+        "claim_attempt": attempt,
+        "claim_since": func.clock_timestamp(),
+    }
+    await session.exec(insert(WarehouseRow).values(**values).on_conflict_do_nothing())
+    await session.exec(
+        update(WarehouseRow)
+        .where(
+            col(WarehouseRow.id) == wanted.id,
+            col(WarehouseRow.project) == wanted.project,
+            col(WarehouseRow.bucket) == wanted.bucket,
+            col(WarehouseRow.claim_attempt).is_not(None),
+            _lapsed(),
+        )
+        .values(claim_attempt=attempt, claim_since=func.clock_timestamp(), **mine)
+    )
+
+
+def _this_claim(claim: WarehouseRecord) -> tuple[ColumnElement[bool], ...]:
+    """The conditions under which the row is still ``claim``, held by the same attempt."""
+    return (col(WarehouseRow.id) == claim.id, col(WarehouseRow.claim_attempt) == claim.claim_attempt)
+
+
+async def withdraw_claim(session: AsyncSession, claim: WarehouseRecord) -> bool:
+    """Delete ``claim`` while its attempt still holds it, so a refused create leaves no row; whether it did."""
+    withdrawn = await session.exec(delete(WarehouseRow).where(*_this_claim(claim)).returning(col(WarehouseRow.id)))
+    return withdrawn.first() is not None
+
+
+async def withdraw_lapsed(session: AsyncSession, *, limit: int) -> list[str]:
+    """Withdraw up to ``limit`` claims whose attempt has held them past a request's lease: a create that stopped after its
+    claim committed (its pod ended, or its own withdrawal failed) left them. The ids withdrawn, sorted."""
+    held_past = (col(WarehouseRow.claim_attempt).is_not(None), _lapsed())
+    lapsed = select(col(WarehouseRow.id)).where(*held_past).limit(limit).with_for_update(skip_locked=True).scalar_subquery()
+    withdrawn = await session.exec(delete(WarehouseRow).where(col(WarehouseRow.id).in_(lapsed), *held_past).returning(col(WarehouseRow.id)))
+    return sorted(withdrawn.scalars())
 
 
 async def release_marked(session: AsyncSession) -> list[str]:
-    """Hand back to their own doors every warehouse git marked; their ids, sorted."""
-    statement = update(WarehouseRow).where(col(WarehouseRow.managed_by).is_not(None)).values(managed_by=None)
+    """Hand back to their own doors every warehouse git marked; their ids, sorted. A create's claim is no warehouse, and
+    keeps what its create asked."""
+    marked = (col(WarehouseRow.managed_by).is_not(None), col(WarehouseRow.claim_attempt).is_(None))
+    statement = update(WarehouseRow).where(*marked).values(managed_by=None)
     released = await session.exec(statement.returning(col(WarehouseRow.id)))
     return sorted(released.scalars())
 
@@ -461,7 +540,9 @@ def provision_bucket(bucket: str, storage_options: StorageOptions, *, warehouse_
     where it carries the warehouse's mark, and mark it where ``claim`` allows; refuse it otherwise, changing nothing.
 
     A bucket that stands may hold another tenant's bytes, or be an operator's, so a create over it is admitted only on
-    the mark the catalog wrote when it made the bucket for this id, never on the bucket's existence alone.
+    the mark the catalog wrote when it made the bucket for this id, never on the bucket's existence alone. Of the creates
+    of one warehouse only the one whose attempt holds its claim calls this (:func:`file_claim`), so no other create of
+    it reads the bucket between this call's CreateBucket and its mark.
 
     Existence is read with HeadBucket, and the mark is read again after a CreateBucket: a create racing this one may
     have made and marked the bucket between the two, and the store does not always say so (RustFS 1.0.3 answers
@@ -502,7 +583,10 @@ def provision_bucket(bucket: str, storage_options: StorageOptions, *, warehouse_
 
 def _mark_or_remove(client: S3Client, bucket: str, tags: Mapping[str, str], *, made: bool) -> None:
     """Write ``tags``, the mark among them, as the bucket's; where the store refuses it, remove the bucket this call
-    made, so no unmarked bucket is left for every later create to refuse.
+    made while it still carries no mark, so no unmarked bucket is left for every later create to refuse.
+
+    The bucket is read again before it is removed: a create that took this one's claim over past the lease may have
+    admitted the bucket meanwhile, adopting it with its mark, and a bucket any create marked is that create's to keep.
 
     Raises:
         OSError: The store refused the mark, or did not answer.
@@ -512,9 +596,21 @@ def _mark_or_remove(client: S3Client, bucket: str, tags: Mapping[str, str], *, m
             _mark(client, bucket, tags)
     except OSError:
         if made:
-            with suppress(OSError), store_call(f"removing unmarked bucket {bucket}"):
-                client.delete_bucket(Bucket=bucket)
+            with suppress(OSError):
+                _remove_unmarked(client, bucket)
         raise
+
+
+def _remove_unmarked(client: S3Client, bucket: str) -> None:
+    """Delete ``bucket`` while it carries no mark.
+
+    Raises:
+        OSError: The store refused the read or the delete, or did not answer.
+    """
+    if BUCKET_MARK in _bucket_tags(client, bucket):
+        return
+    with store_call(f"removing unmarked bucket {bucket}"):
+        client.delete_bucket(Bucket=bucket)
 
 
 def _create(client: S3Client, bucket: str, *, region: str) -> bool:

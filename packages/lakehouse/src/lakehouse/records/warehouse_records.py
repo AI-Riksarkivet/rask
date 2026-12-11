@@ -9,7 +9,10 @@ policy may govern a table, which roots the purge and the trash release read.
 A bucket is one warehouse's by the table's unique constraint (:data:`WAREHOUSE_BUCKET`), and a warehouse names its
 project by a foreign key (:data:`WAREHOUSE_PROJECT`). A warehouse deleted with its bytes kept keeps its row, marked
 ``deleted_at``, as the claim that keeps its bucket its project's until a delete with purge removes the bytes and the row.
-Every read here answers only the warehouses that stand.
+A create files the same kind of row before it touches the store, its claim on the id and the bucket, held by its attempt
+for a request's lease (``claim_attempt``, ``claim_since``). Every read here answers only the
+warehouses that stand; a reader of rows that do not stand tells a claim (:attr:`WarehouseRecord.is_claim`) from a
+warehouse deleted with its bytes kept.
 """
 
 from datetime import datetime
@@ -65,7 +68,7 @@ class WarehouseStatus(StrEnum):
 
 
 class WarehouseRow(SQLModel, table=True):
-    """A warehouse as the catalog's database keeps it, shaped as revision 0005 creates it."""
+    """A warehouse as the catalog's database keeps it, shaped as revisions 0005, 0014 and 0030 create it."""
 
     __tablename__ = "warehouses"
     __table_args__ = ({"schema": SCHEMA},)
@@ -93,6 +96,10 @@ class WarehouseRow(SQLModel, table=True):
     #: The one attempt running the delete, and since when: another delete takes it over only past the lease.
     deleting_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     deleting_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    #: Set only on a create's claim, which does not stand: the attempt holding it and since when, on the database's clock
+    #: (a create takes it over, and the catalog's timer withdraws it, past a request's lease).
+    claim_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
+    claim_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class WarehouseRecord(BaseModel):
@@ -114,6 +121,13 @@ class WarehouseRecord(BaseModel):
     created_at: datetime
     deleted_at: datetime | None = None
     deleting_by: str | None = None
+    #: The attempt holding a create's claim; ``None`` on a warehouse, standing or deleted.
+    claim_attempt: str | None = None
+
+    @property
+    def is_claim(self) -> bool:
+        """Whether the row is a create's claim on its id and bucket, which no door serves as a warehouse."""
+        return self.claim_attempt is not None
 
     @property
     def root_uri(self) -> str:

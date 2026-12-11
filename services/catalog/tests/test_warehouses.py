@@ -123,6 +123,36 @@ def test_a_bucket_another_create_made_and_marked_after_the_read_is_refused_and_l
     assert [held["Key"] for held in client.list_objects_v2(Bucket="bkt-a")["Contents"]] == ["theirs"]
 
 
+@pytest.mark.parametrize(
+    ("marked_meanwhile", "left"),
+    [
+        # Left, it would be a bucket standing unmarked that every later create refuses.
+        pytest.param(None, ([], None), id="unmarked-it-is-removed"),
+        # A create that took this one's claim over past its lease adopted it meanwhile: the bucket is that create's.
+        pytest.param("wh-a", (["bkt-a"], "wh-a"), id="marked-meanwhile-it-is-left"),
+    ],
+)
+@mock_aws
+def test_a_bucket_whose_mark_the_store_refuses_is_removed_only_while_no_create_has_marked_it(
+    marked_meanwhile: str | None, left: tuple[list[str], str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = boto3.client("s3", region_name="eu-west-1")
+
+    def refused(_client: Any, bucket: str, _tags: Any) -> None:  # noqa: ANN401 — boto3's client is typed by stubs this suite does not install
+        if marked_meanwhile is not None:
+            client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": [{"Key": warehouses.BUCKET_MARK, "Value": marked_meanwhile}]})
+        raise StoreRefusedError("the store refused the bucket's tags")
+
+    monkeypatch.setattr(warehouses, "_mark", refused)
+
+    with pytest.raises(StoreRefusedError):
+        warehouses.provision_bucket("bkt-a", _WEST, warehouse_id="wh-a", claim=warehouses.BucketClaim.MARKED)
+
+    standing = [held["Name"] for held in client.list_buckets()["Buckets"]]
+    mark = {tag["Key"]: tag["Value"] for tag in client.get_bucket_tagging(Bucket="bkt-a")["TagSet"]}.get(warehouses.BUCKET_MARK) if standing else None
+    assert (standing, mark) == left
+
+
 @mock_aws
 def test_a_create_the_store_refuses_is_the_stores_refusal() -> None:
     """S3 refuses a bucket name of fewer than three characters, which the warehouse door never sends."""

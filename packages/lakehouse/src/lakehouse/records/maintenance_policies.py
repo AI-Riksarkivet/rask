@@ -189,7 +189,8 @@ async def governing_policy(session: AsyncSession, *, table_uuid: str, namespace_
     if namespace_uuids:
         wanted.append(and_(col(PolicyRow.kind) == "namespace", col(PolicyRow.key).in_(list(namespace_uuids))))
     if bucket:
-        holder = select(WarehouseRow.project).where(col(WarehouseRow.bucket) == bucket).scalar_subquery()
+        # A create's claim holds the bucket for no warehouse yet, so it names no project whose policy governs it.
+        holder = select(WarehouseRow.project).where(col(WarehouseRow.bucket) == bucket, col(WarehouseRow.claim_attempt).is_(None)).scalar_subquery()
         wanted.append(and_(col(PolicyRow.kind) == "project", col(PolicyRow.key) == holder, literal(bucket) == any_(col(PolicyRow.buckets))))
     rows = {(row.kind, row.key): row for row in await session.exec(select(PolicyRow).where(or_(*wanted)))}
     if (own := rows.get(("table", table_uuid))) is not None:

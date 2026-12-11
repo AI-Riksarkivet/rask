@@ -40,6 +40,8 @@ _WAREHOUSE_DEFAULTS: Final[Mapping[str, Any]] = {
     "primary": False,
     "deleted_at": None,
     "deleting_by": None,
+    "claim_attempt": None,
+    "claim_since": None,
 }
 
 

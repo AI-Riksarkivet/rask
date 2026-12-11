@@ -312,12 +312,13 @@ def governed_storage(settings: Settings, database: Database) -> GovernedStorage:
 
 def _bucket_held(database: Database, bucket: str) -> bool:
     """Whether a warehouse holds ``bucket``, a deleted one whose bucket keeps its bytes included, asked from the thread a
-    judge runs on."""
+    judge runs on. A create's claim holds it for no warehouse yet, so it governs nothing beneath it."""
     return database.read_blocking(partial(_holds, bucket=bucket))
 
 
 async def _holds(session: AsyncSession, *, bucket: str) -> bool:
-    return await warehouses.bucket_holder(session, bucket) is not None
+    holder = await warehouses.bucket_holder(session, bucket)
+    return holder is not None and not holder.is_claim
 
 
 def warehouse_object(settings: FgaSettings, warehouse_id: str) -> str | None:

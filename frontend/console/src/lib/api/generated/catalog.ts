@@ -3012,6 +3012,11 @@ export interface paths {
          *     it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
          *     row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
          *     ``can_adopt_bucket`` on the estate root besides the create's own gate.
+         *
+         *     **A create first claims the id and the bucket**, and only the create holding the claim touches the store. Another
+         *     create of the same warehouse while it runs is answered 409 code 14 before any store call: send it again, and it
+         *     answers the warehouse once the first has made it. A claim whose create stopped is taken over by the next create
+         *     after a request's lease, which judges the bucket by its mark.
          */
         post: operations["create_warehouse_management_v1_warehouses_post"];
         delete?: never;

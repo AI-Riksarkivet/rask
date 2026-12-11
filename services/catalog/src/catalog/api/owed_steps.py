@@ -16,8 +16,8 @@ object. Past the lease a request can run for, this tick settles it on what the s
 - a **release** is withdrawn: the grants it revoked stay revoked, and the next release revokes the rest and stamps it.
 
 A create, a register, a rename or a deregister a request left owed on a table's row is settled in the same tick
-(:mod:`catalog.api.name_steps`). It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the
-replica count.
+(:mod:`catalog.api.name_steps`), and a warehouse create's claim its create left is withdrawn. It runs on the catalog's
+own timer (`catalog.api.timers`), once a window whatever the replica count.
 """
 
 import logging
@@ -44,7 +44,7 @@ from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier
-from catalog.services import object_endings, request_lease, trashing
+from catalog.services import object_endings, request_lease, trashing, warehouses
 from catalog.services.namespace_subtrees import collect_descendants
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.tables import destroy
@@ -66,15 +66,22 @@ BATCH_LIMIT: Final = 200
 
 _meter = metrics.get_meter("lance.catalog")
 _settled = _meter.create_counter(
-    "catalog.owed_steps.settled", unit="{step}", description="Steps a request claimed on a trashed object and never finished, settled by the catalog."
+    "catalog.owed_steps.settled",
+    unit="{step}",
+    description="Steps a request claimed on a trashed object or a table's name and never finished, and warehouse create claims held past the lease"
+    " (step warehouse_claim), settled by the catalog.",
 )
 _failed = _meter.create_counter(
-    "catalog.owed_steps.failed", unit="{step}", description="Owed steps a tick could not settle; each stays owed for the next tick."
+    "catalog.owed_steps.failed",
+    unit="{step}",
+    description="Owed steps, a withdrawal of lapsed warehouse create claims among them (step warehouse_claim), a tick could not settle; each stays"
+    " owed for the next tick.",
 )
 
 
 class OwedStepsTick(BaseModel):
-    """What one tick did, the owed changes of a table's name it settled counted with the trash's steps."""
+    """What one tick did: the trash's steps, the owed changes of a table's name and the lapsed warehouse create claims
+    withdrawn (step ``warehouse_claim``), counted together."""
 
     settled: int = 0
     failed: int = 0
@@ -83,6 +90,9 @@ class OwedStepsTick(BaseModel):
 async def tick(ctx: Tick) -> OwedStepsTick:
     """Settle every step left owed for longer than :data:`LEASE`."""
     database = app_wire(ctx.request, "database", Database)
+    # First, and on its own guard: a read the steps below make raises out of the tick, and a lapsed claim left by it
+    # would keep its project undeletable for as long as that read fails.
+    claims = await _withdraw_lapsed_claims(database)
     async with database.reading() as session:
         left = await trashing.left_owed(session, older_than=LEASE, limit=BATCH_LIMIT)
     done = OwedStepsTick()
@@ -106,7 +116,27 @@ async def tick(ctx: Tick) -> OwedStepsTick:
             _settled.add(1, step)
             done.settled += 1
     names = await name_steps.tick(ctx, lease=LEASE)
-    return OwedStepsTick(settled=done.settled + names.settled, failed=done.failed + names.failed)
+    return OwedStepsTick(settled=done.settled + names.settled + claims.settled, failed=done.failed + names.failed + claims.failed)
+
+
+async def _withdraw_lapsed_claims(database: Database) -> OwedStepsTick:
+    """Withdraw each warehouse create's claim its create has held past :data:`LEASE`: a create that stopped after filing
+    it (its pod ended, or it was cancelled before its own withdrawal ran) leaves the id and the bucket held by nothing,
+    and its project undeletable. The bucket is not touched: a bucket the create made stays, marked or not, and the next
+    create of the warehouse judges it by its mark."""
+    step = {"lance.catalog.step": "warehouse_claim"}
+    try:
+        async with database.writing() as session:
+            withdrawn = await warehouses.withdraw_lapsed(session, limit=BATCH_LIMIT)
+    except Exception as exc:  # noqa: BLE001 — the tick's other steps run whatever this one meets; the next tick tries it again
+        log.error("owed_step_not_settled", extra={"step": "warehouse_claim", "error": f"{type(exc).__name__}: {exc}"[:300]})
+        _failed.add(1, step)
+        return OwedStepsTick(failed=1)
+    for warehouse_id in withdrawn:
+        log.warning("owed_step_settled", extra={"warehouse": warehouse_id, "kind": "warehouse", "step": "warehouse_claim"})
+    if withdrawn:
+        _settled.add(len(withdrawn), step)
+    return OwedStepsTick(settled=len(withdrawn))
 
 
 async def _settle_on_the_row(settings: Settings, database: Database, record: TrashRecord, *, restored: bool) -> bool:
