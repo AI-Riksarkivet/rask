@@ -100,10 +100,40 @@ test('the gallery: an ADMIN gets the same button, live', async ({ page }) => {
 	await page.screenshot({ path: `${SHOTS}/143-gallery-admin.png` });
 });
 
-test('the route: a non-admin is refused /settings WITH the reason, not a 404', async ({ page }) => {
+test('the route: a non-admin is refused /settings/access WITH the reason, not a 404', async ({
+	page,
+}) => {
+	// The sidebar is presentation: anyone can type the URL, so the route's own layout load refuses, and
+	// every child of `/settings` inherits it. 403 naming the relation, never 404 (#143): the reader
+	// learns which relation to ask for.
 	await seed(page, { 'GET /management/v1/me': NON_ADMIN });
-	await page.goto('/settings');
+	await page.goto('/settings/access');
 	await expect(page.getByText('HTTP 403', { exact: true })).toBeVisible();
 	await expect(page.getByText('owner on the estate root', { exact: false })).toBeVisible();
 	await page.screenshot({ path: `${SHOTS}/143-settings-403.png` });
+	// The refusal is its own page: one h1 in words and its own title, worded as every estate-admin
+	// area's refusal is, with the code small beneath.
+	for (const [path, area] of [
+		['/settings/access', 'Users & roles'],
+		['/admin/events', 'Events'],
+	] as const) {
+		await page.goto(path);
+		const heading = `You don’t have access to ${area}`;
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading);
+		await expect(page).toHaveTitle(`${heading} · rask`);
+	}
+});
+
+test('an UNRESOLVED identity is refused /settings/access for a different reason than a non-admin', async ({
+	page,
+}) => {
+	// Both are 403 (#143), so the MESSAGE is what tells a session or catalog problem from a missing
+	// grant: conflating them sends someone hunting for a grant they do not need.
+	await seed(page, {
+		'GET /management/v1/me': { status: 503, body: { detail: 'catalog unavailable' } },
+	});
+	await page.goto('/settings/access');
+	await expect(page.getByText('HTTP 403', { exact: true })).toBeVisible();
+	await expect(page.getByText('could not be confirmed', { exact: false })).toBeVisible();
+	await expect(page.getByText('owner on the estate root', { exact: false })).toHaveCount(0);
 });

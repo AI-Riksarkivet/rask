@@ -1,6 +1,7 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
 import { signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { cellUnder } from '../table-cell';
 
 // The hierarchy drill-down (goal cond 3): project → warehouse → namespace → table, driven with an
 // alice-shaped /management/v1/me (`page.route`d). The warehouse and registry reads are seeded on the
@@ -112,6 +113,7 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 	});
 	await page.goto('/projects/acme/warehouses/acme-wh');
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
+	await access.getByRole('button', { name: /^Who can do each action/ }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:alice',
 	);
@@ -257,10 +259,12 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	const silverRow = page.locator('a.row', { hasText: /^silver/ });
 	await expect(silverRow).toBeVisible();
 	await expect(page.locator('a.row', { hasText: /^gold/ })).toBeVisible();
-	// A namespace's count holds the tables beneath it too, and says so.
-	await expect(silverRow).toContainText('2 tables, nested namespaces included');
+	// A namespace's count holds the tables beneath it too: its column's heading says so once, and each
+	// row prints the number alone.
+	await expect(await cellUnder(page, 'silver', 'tables, nested included')).toHaveText('2');
+	await expect(page.getByText('nested namespaces included')).toHaveCount(0);
 	// An empty namespace is listed with no tables, not left out.
-	await expect(page.locator('a.row', { hasText: /^raw/ })).toContainText('0 tables');
+	await expect(await cellUnder(page, 'raw', 'tables, nested included')).toHaveText('0');
 	await expect(page.locator('a.row', { hasText: 'bronze' })).toHaveCount(0);
 	await silverRow.click();
 

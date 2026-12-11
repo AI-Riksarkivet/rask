@@ -63,7 +63,9 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('the drawer Preview action lands on the detail preview tab with rows', async ({ page }) => {
 	await page.goto('/projects/acme?tab=tables');
 	// open the row drawer via the labels cell (the id/namespace cells are links of their own)
-	await (await cellUnder(page, 'bronze › events', 'labels')).click();
+	await (
+		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
+	).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer.getByRole('link', { name: 'Preview' })).toHaveAttribute(
 		'href',

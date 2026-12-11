@@ -516,7 +516,7 @@ test('a table visited again seeds its properties editor from the answer read on 
 		.getByRole('link', { name: 'acme', exact: true })
 		.click();
 	await page.getByRole('tab', { name: 'tables' }).click();
-	await page.getByRole('link', { name: 'db1 › t2', exact: true }).click();
+	await page.getByRole('link', { name: 't2', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'db1 › t2' })).toBeVisible();
 
 	// The catalog's answer changes while the reader is elsewhere, and the return's re-read is held so the
@@ -539,7 +539,7 @@ test('a table visited again seeds its properties editor from the answer read on 
 		.getByRole('link', { name: 'acme', exact: true })
 		.click();
 	await page.getByRole('tab', { name: 'tables' }).click();
-	await page.getByRole('link', { name: 'db1 › t', exact: true }).click();
+	await page.getByRole('link', { name: 't', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'db1 › t', exact: true })).toBeVisible();
 	await asked;
 	await expect(properties.getByLabel('Property value 1')).toHaveCount(0);
@@ -909,8 +909,8 @@ test('danger-zone drop confirms via the AlertDialog, closes it, and the registry
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 	// The id no longer names a table — back to the registry, where the dropped row is gone.
 	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
-	await expect(page.getByRole('link', { name: 'db1 › other' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'db1 › t', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'other', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
 });
 
 test('a table dropped from its danger zone leaves the sidebar’s tree, which listed it', async ({

@@ -4,8 +4,9 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 // rather than by seeding the shared mock catalog, whose auth-off bucket another spec seeds.
 
 const TABLES = ['db1$t', 'db1$u'];
-/** A table as the registry names it: its path (ADR 0210). */
-const shown = (id: string | undefined): string => (id ?? '').replaceAll('$', ' › ');
+/** A table as the Tables panel's table column names it: its own name, the namespace column beside it
+ *  holding the path. */
+const leaf = (id: string | undefined): string => (id ?? '').slice((id ?? '').lastIndexOf('$') + 1);
 /** A page of the catalog's commit feed holding one run's announcement, as the catalog publishes it. */
 const EVENTS = {
 	events: [
@@ -76,7 +77,7 @@ const focusedListOwns = (page: Page): Promise<string[]> =>
 async function open(page: Page): Promise<{ hold: () => void }> {
 	const reads = await answerReads(page);
 	await page.goto('/workbench');
-	await expect(page.getByRole('link', { name: shown(TABLES[0]) })).toBeVisible();
+	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	await expect(page.getByText('bronze.ingest')).toBeVisible();
 	return reads;
 }
@@ -106,7 +107,7 @@ test('a panel maximizes over the dock and restores to where it was', async ({ pa
 	await open(page);
 	await page.getByRole('button', { name: 'Maximize Tables' }).click();
 	await expect(page.getByRole('tablist')).toHaveCount(0);
-	await expect(page.getByRole('link', { name: shown(TABLES[0]) })).toBeVisible();
+	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	await expect(page.getByText('bronze.ingest')).toHaveCount(0);
 
 	await page.getByRole('button', { name: 'Restore' }).click();
@@ -235,11 +236,11 @@ test("a panel's data is there again after its tab was switched away and back", a
 	reads.hold();
 	await page.waitForTimeout(1_100);
 	await tab(page, 'Tables').click();
-	await expect(page.getByRole('link', { name: shown(TABLES[0]) })).toBeVisible();
+	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	await tab(page, 'Events').click();
 	await expect(page.getByText('bronze.ingest')).toBeVisible();
 	await tab(page, 'Tables').click();
-	await expect(page.getByRole('link', { name: shown(TABLES[1]) })).toBeVisible();
+	await expect(page.getByRole('link', { name: leaf(TABLES[1]), exact: true })).toBeVisible();
 });
 
 test('the tables panel lists every table with its project, each linked under its own project', async ({
@@ -276,11 +277,11 @@ test('the tables panel lists every table with its project, each linked under its
 		json(route, { tables: ['acme-wh$db1$t', 'globex-wh$db2$u'] }),
 	);
 	await page.goto('/workbench');
-	await expect(page.getByRole('link', { name: 'globex-wh › db2 › u' })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'u', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/globex/tables/globex-wh%24db2%24u',
 	);
-	await expect(page.getByRole('link', { name: 'acme-wh › db1 › t' })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/acme-wh%24db1%24t',
 	);
@@ -292,7 +293,7 @@ test('at phone width the views rail sits above the dock, which keeps the full wi
 	await page.setViewportSize({ width: 390, height: 844 });
 	await answerReads(page);
 	await page.goto('/workbench');
-	await expect(page.getByRole('link', { name: shown(TABLES[0]) })).toBeVisible();
+	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	const rail = await page.locator('aside').filter({ hasText: 'Views' }).boundingBox();
 	const dock = await page.locator('.horizon-layout').first().boundingBox();
 	if (!rail || !dock) throw new Error('the rail and the dock are both on the page');

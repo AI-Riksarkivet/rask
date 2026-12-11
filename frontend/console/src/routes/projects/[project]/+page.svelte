@@ -3,9 +3,11 @@
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	// `/projects/<p>` — ONE project's Overview (ADR 0236): the place a reader is in. Its summary (a
-	// search over its namespaces and tables, its warehouses, admins, hierarchy, labels, latest commits,
-	// policies and lifecycle), and its warehouses, namespaces and tables as tabs, each a list of the
-	// project's own with the writes it offers. Every rung below links to its page under this project.
+	// search over its namespaces and tables, its admins, hierarchy, labels, latest commits, policies and
+	// lifecycle), and its warehouses, namespaces and tables as tabs, each a list of the project's own
+	// with the writes it offers. The summary lists no warehouses of its own: the Warehouses tab lists
+	// them with their controls, and the hierarchy and the sidebar's tree draw them. Every rung below
+	// links to its page under this project.
 	//
 	// Gated by the catalog; every degrade state is named honestly rather than collapsed into "empty".
 	import { FolderKanban, RefreshCw, ShieldAlert } from '@lucide/svelte';
@@ -139,34 +141,6 @@
 			{/key}
 
 			<section>
-				<h2>Warehouses</h2>
-				{#if detail.warehouses.length === 0}
-					<p class="mut">No warehouses provisioned for this project.</p>
-				{:else}
-					<table>
-						<thead><tr><th>warehouse</th><th>bucket</th><th>status</th></tr></thead>
-						<tbody>
-							{#each detail.warehouses as w (w.id)}
-								<tr>
-									<td>
-										<!-- DOWN a rung: the warehouse's own catalog page. -->
-										<Link class="mono whlink" href={objectHref(project, 'warehouse', w.id)}
-											>{w.id}</Link
-										>
-									</td>
-									<td class="mono">{w.bucket}</td>
-									<td
-										><span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span
-										></td
-									>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				{/if}
-			</section>
-
-			<section>
 				<h2>Admins</h2>
 				{#if detail.admins.length === 0}
 					<p class="mut">(none listed — FGA off or unavailable)</p>
@@ -256,38 +230,6 @@
 		color: var(--muted-foreground);
 		font-size: 12px;
 		margin: 4px 0;
-	}
-	table {
-		border-collapse: collapse;
-		font-size: 12px;
-		width: 100%;
-	}
-	th {
-		text-align: left;
-		color: var(--muted-foreground);
-		font-weight: 500;
-		padding: 3px 14px 3px 0;
-		border-bottom: 1px solid var(--border);
-	}
-	td {
-		padding: 5px 14px 5px 0;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-	}
-	td :global(.whlink) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	td :global(.whlink:hover) {
-		text-decoration: underline;
-	}
-	.chip {
-		background: var(--muted);
-		border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		padding: 0 7px;
-	}
-	.chip.off {
-		border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
 	}
 	.refs {
 		display: flex;

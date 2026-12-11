@@ -76,7 +76,7 @@ test('declare-table posts a JSON body (no Arrow) and the registry re-lists the n
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=tables');
-	await expect(page.getByRole('link', { name: 'db1 › existing' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	// The post-declare world: the catalog answers the create, and the registry it re-lists now carries
 	// the reserved id. Seeded before the click because the page re-lists in the same flight.
 	await seed(page, {
@@ -96,14 +96,14 @@ test('declare-table posts a JSON body (no Arrow) and the registry re-lists the n
 		'declared db1$fresh @ s3://lance-catalog/db1$fresh',
 	);
 	// the success re-load renders the post-declare registry: the reserved row is listed
-	await expect(page.getByRole('link', { name: 'db1 › fresh' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
 });
 
 test('declare with a location carries it on the wire (#85)', async ({ page }) => {
 	await page.goto('/projects/acme?tab=tables');
 	// Hydration guard (same as the first declare test): clicking the toggle before Svelte attaches the
 	// handler is a silent no-op and the form never opens.
-	await expect(page.getByRole('link', { name: 'db1 › existing' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, { 'POST /v1/table/db1%24pinned/declare': { location: 's3://elsewhere' } });
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	await page.getByLabel('Namespace').fill('db1');
@@ -126,7 +126,7 @@ test('a 403 declare renders the create-denied state and adds no row (#85)', asyn
 	});
 	await page.goto('/projects/acme?tab=tables');
 	// Hydration guard — see the location test above.
-	await expect(page.getByRole('link', { name: 'db1 › existing' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	await page.getByLabel('Namespace').fill('db1');
 	await page.getByLabel('Table name').fill('fresh');
@@ -134,7 +134,7 @@ test('a 403 declare renders the create-denied state and adds no row (#85)', asyn
 	await expect(page.locator('.banner.fail')).toContainText(
 		'Denied: declaring in db1 needs create access (can_create_table).',
 	);
-	await expect(page.getByRole('link', { name: 'db1 › fresh' })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toHaveCount(0);
 });
 
 // --- the other half of the form: create WITH data (the dead end's exit) ---
@@ -150,7 +150,7 @@ test('rows in the form send the CREATE door an Arrow body, not the declare door'
 }) => {
 	await page.goto('/projects/acme?tab=tables');
 	// Hydration guard — see the location test above.
-	await expect(page.getByRole('link', { name: 'db1 › existing' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, {
 		'GET /v1/table': { tables: ['db1$existing', 'db1$fresh'] },
 		'POST /v1/table/db1%24fresh/create': { version: 1 },
@@ -181,14 +181,14 @@ test('rows in the form send the CREATE door an Arrow body, not the declare door'
 	// nothing refreshes the `fetchTables` query the way the declare COMMAND does. Without the explicit
 	// refresh in the component this assertion fails until the live cursor happens to tick, which reads
 	// as a flake rather than a failure.
-	await expect(page.getByRole('link', { name: 'db1 › fresh' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toBeVisible();
 });
 
 test('a bare declare says the reserved id holds no data yet', async ({ page }) => {
 	// The dead end was not only missing a door — it was silent about being a dead end, and "declared
 	// db1$fresh" read as "the table is ready" right before its detail page 404'd.
 	await page.goto('/projects/acme?tab=tables');
-	await expect(page.getByRole('link', { name: 'db1 › existing' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, { 'POST /v1/table/db1%24fresh/declare': { location: 's3://x' } });
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	await page.getByLabel('Namespace').fill('db1');
@@ -206,7 +206,7 @@ test('a namespace named like a route group links to its own page, not the list',
 	// like a route group: the row's links must still name the namespace and the table.
 	await seed(page, { 'GET /v1/table': { tables: ['(staging)$pages'] } });
 	await page.goto('/projects/acme?tab=tables');
-	await expect(page.getByRole('link', { name: '(staging) › pages' })).toHaveAttribute(
+	await expect(page.getByRole('link', { name: 'pages', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/(staging)%24pages',
 	);
@@ -289,24 +289,27 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 		{ id: 'acme$curated$c', labels: { owner: 'research' } },
 	]);
 	await page.goto('/projects/acme?tab=tables');
+	const row = (name: string) => page.getByRole('link', { name, exact: true });
+	// Each cell says its thing once: the table column the table's own name, the namespace column its
+	// path.
+	await expect(await cellUnder(page, row('a'), 'table')).not.toContainText('›');
+	await expect(await cellUnder(page, row('a'), 'namespace')).toHaveText('acme › raw');
 	// Each row's labels, as chips: a marker by its name, a valued label as name=value.
-	await expect(await cellUnder(page, 'acme › raw › a', 'labels')).toHaveText(
-		/owner=data-eng\s*pii/,
-	);
-	await expect(await cellUnder(page, 'acme › curated › c', 'labels')).toHaveText('owner=research');
+	await expect(await cellUnder(page, row('a'), 'labels')).toHaveText(/owner=data-eng\s*pii/);
+	await expect(await cellUnder(page, row('c'), 'labels')).toHaveText('owner=research');
 
 	await page.getByLabel('Label filter').click();
 	await page.getByRole('option', { name: 'pii' }).click();
 	await expect(page).toHaveURL(/[?&]label=pii(&|$)/);
-	await expect(page.getByRole('link', { name: 'acme › raw › a' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'acme › raw › b' })).toHaveCount(0);
-	await expect(page.getByRole('link', { name: 'acme › curated › c' })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'a', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'c', exact: true })).toHaveCount(0);
 
 	// The filter survives a reload, with the project filter beside it.
 	await page.goto('/projects/acme?tab=tables&label=owner');
-	await expect(page.getByRole('link', { name: 'acme › curated › c' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'acme › raw › a' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'acme › raw › b' })).toHaveCount(0);
+	await expect(page.getByRole('link', { name: 'c', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'a', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
 
 	// A label nothing the caller can see carries is said in plain words, not an empty table.
 	await page.goto('/projects/acme?tab=tables&label=gdpr');
@@ -314,7 +317,7 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 	await page.getByLabel('Label filter').click();
 	await page.getByRole('option', { name: 'any label' }).click();
 	await expect(page).not.toHaveURL(/label=/);
-	await expect(page.getByRole('link', { name: 'acme › raw › b' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'b', exact: true })).toBeVisible();
 });
 
 test('the declare form takes the focus it was opened for, and Escape closes it back to its toggle', async ({

@@ -165,8 +165,8 @@ test('provisioning a warehouse shows it in the sidebar’s tree and the Overview
 	await expect(tree.getByRole('link', { name: 'acme-new', exact: true })).toBeVisible();
 	await page.getByRole('tab', { name: 'overview' }).click();
 	await expect(
-		page.locator('#main-content').getByRole('link', { name: 'acme-new', exact: true }),
-	).toBeVisible();
+		page.locator('[data-slot="hierarchy-node"]', { hasText: 'acme-new' }),
+	).toHaveAttribute('href', '/projects/acme/warehouses/acme-new');
 });
 
 test('the sidebar is the open project’s: its switcher, and its warehouses read one level per expand', async ({

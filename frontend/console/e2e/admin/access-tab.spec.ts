@@ -215,8 +215,17 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	}
 	await expect(held).toContainText('Grants held on namespace acme-wh › gold: not visible to you.');
 
-	// Who can act, inheritance included, from the table's own listing alone.
+	// Who can act, inheritance included, from the table's own listing alone: closed under a summary
+	// that says what it is and how many actions it lists, opened from the keyboard.
 	const effective = page.getByTestId('grants-effective');
+	const summary = effective.getByRole('button', {
+		name: 'Who can do each action, inherited access included (1 action)',
+	});
+	await expect(summary).toHaveAttribute('aria-expanded', 'false');
+	await expect(effective.getByRole('row')).toHaveCount(0);
+	await summary.focus();
+	await page.keyboard.press('Enter');
+	await expect(summary).toHaveAttribute('aria-expanded', 'true');
 	await expect(effective).toContainText('including access inherited');
 	await expect(effective.getByRole('row').filter({ hasText: 'can_read_data' })).toContainText(
 		'user:dex~dana',

@@ -27,6 +27,12 @@ export function catalogPath(id: string): string {
 	return id.split(DELIMITER).join(PATH_SEPARATOR);
 }
 
+/** A namespace's path inside its warehouse, for a list that prints the warehouse in a column of its
+ *  own: `acme$workbench_demo$corpus` reads `workbench_demo › corpus`. */
+export function pathInWarehouse(id: string): string {
+	return catalogPath(id.split(DELIMITER).slice(1).join(DELIMITER));
+}
+
 /** The route parameter that names the object on each catalog object page, and whether it is a table. */
 const OBJECT_PAGES: Readonly<Record<string, { param: string; table: boolean }>> = {
 	'/projects/[project]/warehouses/[warehouse]': { param: 'warehouse', table: false },

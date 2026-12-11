@@ -40,7 +40,7 @@
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
 	import { Button } from '@riksarkivet/ui/button';
-	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
 	import { CopyButton } from '@riksarkivet/ui/copy-button';
 
 	let tables = $state<string[] | null>(null);
@@ -270,7 +270,9 @@
 </script>
 
 {#snippet nsCell(row: Row)}
-	<Link class="ns-name mono" href={namespaceHref(project, row.ns)}>{catalogPath(row.ns)}</Link>
+	<!-- The path inside the warehouse: the warehouse column names the warehouse, so each cell says its
+	     thing once. Search and sort read the full id (`accessorKey: 'ns'`). -->
+	<Link class="ns-name mono" href={namespaceHref(project, row.ns)}>{pathInWarehouse(row.ns)}</Link>
 {/snippet}
 {#snippet labelsCell(row: Row)}
 	<LabelChips labels={row.labels} />

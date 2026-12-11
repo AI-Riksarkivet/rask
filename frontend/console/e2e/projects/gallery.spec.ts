@@ -168,7 +168,7 @@ test('a slow estate listing does not hold the navigation: the page shows, its ca
 		await answered;
 		await route.continue();
 	});
-	await page.goto('/settings');
+	await page.goto('/settings/access');
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 	await page.getByTestId('project-switcher').click();
 	await page.getByRole('menuitem', { name: 'All projects' }).click();

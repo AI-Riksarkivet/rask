@@ -8,8 +8,8 @@ import { contrastRatios } from '../contrast';
 // TOP of the hierarchy and every page below it is under its path. Its read is a `query` running in the browser, so the catalog answer is seeded
 // on the mock rather than `page.route`d.
 //
-// The drill-down goes DOWN a rung at the project→warehouse step: every warehouse row links to its
-// `/projects/acme/warehouses/<id>` page, which this file pins.
+// The drill-down goes DOWN a rung at the project→warehouse step: every warehouse the hierarchy draws
+// links to its `/projects/acme/warehouses/<id>` page, which this file pins.
 
 const DETAIL = {
 	project: 'acme',
@@ -31,19 +31,17 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await seed(page, { 'GET /management/v1/me': ME_ADMIN });
 });
 
-test('renders the project’s warehouse rows and effective admins', async ({ page }) => {
+test('the summary lists its effective admins and no warehouse table of its own', async ({
+	page,
+}) => {
 	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
 	await page.goto('/projects/acme');
 	await expect(page.getByRole('heading', { name: 'acme', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeVisible();
 
-	// Every registry fact the row carries — id, bucket and the status chip, whose non-active value is
-	// the only thing separating a warehouse that serves from one its project quarantined.
-	const work = page.getByRole('row').filter({ hasText: 'acme-wh' });
-	await expect(work).toContainText('acme-bucket');
-	await expect(work).toContainText('active');
-	const gold = page.getByRole('row').filter({ hasText: 'acme-gold' });
-	await expect(gold).toContainText('gold-bucket');
-	await expect(gold).toContainText('deactivated');
+	// The Warehouses tab lists the warehouses with their controls, and the hierarchy and the sidebar's
+	// tree draw them: the summary prints no second list of the same rows.
+	await expect(page.getByRole('heading', { name: 'Warehouses', exact: true })).toHaveCount(0);
 
 	// The effective admins: a person by their principal key, what a grant names, and a userset
 	// (`role:<id>#assignee`) whole — a real grant that must not be flattened into a plain user.
@@ -86,7 +84,7 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 	expect(new Set(modes).size).toBe(2);
 });
 
-test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the warehouses and admins, at a desktop and a phone width', async ({
+test('the hierarchy graph is drawn whole inside its box at a readable zoom, under the admins, at a desktop and a phone width', async ({
 	page,
 }) => {
 	const namespaces = ['bronze', 'cleaned', 'gold', 'raw', 'served', 'silver', 'demo', 'notes'];
@@ -110,7 +108,7 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 			1,
 		);
 		// The project's summary is on the first screen.
-		for (const heading of ['Warehouses', 'Admins']) {
+		for (const heading of ['Admins']) {
 			const box = await page.getByRole('heading', { name: heading, exact: true }).boundingBox();
 			expect(box, `${heading} at ${viewport.width}px`).not.toBeNull();
 			expect(box!.y + box!.height, `${heading} at ${viewport.width}px`).toBeLessThanOrEqual(
@@ -151,12 +149,12 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 	}
 });
 
-test('each warehouse row links to its catalog page', async ({ page }) => {
+test('each warehouse the hierarchy draws links to its catalog page', async ({ page }) => {
 	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
 	await page.goto('/projects/acme');
 	for (const id of ['acme-wh', 'acme-gold']) {
-		const link = page.locator('#main-content').getByRole('link', { name: id, exact: true });
-		await expect(link).toHaveAttribute('href', `/projects/acme/warehouses/${id}`);
+		const node = page.locator('[data-slot="hierarchy-node"]', { hasText: id });
+		await expect(node).toHaveAttribute('href', `/projects/acme/warehouses/${id}`);
 	}
 	// The trail starts at the project: the project IS this page.
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
@@ -185,7 +183,7 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	expect(sent.filter((p) => p.endsWith('/management/v1/events'))).toEqual([]);
 	await expect(page.locator('.empty code', { hasText: 'secret' })).toBeVisible();
 	// An honest answer, not a project that looks like it has nothing in it.
-	await expect(page.getByRole('heading', { name: 'Warehouses' })).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
 });
 
 test('a visit to a project reads the project once', async ({ page }) => {
@@ -294,6 +292,7 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 	await page.goto('/projects/acme/access');
 	await expect(page.getByRole('heading', { name: 'Access', level: 1 })).toBeVisible();
 	const access = page.locator('#main-content');
+	await access.getByRole('button', { name: /^Who can do each action/ }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
 		'user:e2e',
 	);

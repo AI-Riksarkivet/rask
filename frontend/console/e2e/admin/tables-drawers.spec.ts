@@ -44,7 +44,9 @@ test('a table row opens the record drawer with its labels, namespace and the two
 }) => {
 	await page.goto('/projects/acme?tab=tables');
 	// click the row's LABELS cell (the id/namespace cells are links with their own navigation)
-	await (await cellUnder(page, 'bronze › events', 'labels')).click();
+	await (
+		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
+	).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('bronze › events');
 	await expect(drawer).toContainText('The registry record for this table.');
@@ -64,7 +66,9 @@ test('the access jump link lands on the detail page with the Access tab selected
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=tables');
-	await (await cellUnder(page, 'bronze › events', 'labels')).click();
+	await (
+		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
+	).click();
 	await page.getByRole('dialog').getByRole('link', { name: 'Access tab' }).click();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/bronze%24events\?tab=access$/);
 	await expect(page.getByRole('tab', { name: 'access' })).toHaveAttribute('aria-selected', 'true');
@@ -75,7 +79,7 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 }) => {
 	await page.goto('/projects/acme?tab=tables');
 	// The list renders once the first visit's sign-in round trip is over, so loads count from here.
-	const link = page.getByRole('link', { name: 'db1 › t', exact: true });
+	const link = page.getByRole('link', { name: 't', exact: true });
 	await expect(link).toBeVisible();
 	// A page load drops the in-memory sign-in, so the router must be the one to follow the link. The mock
 	// issuer signs a reloaded page straight back in, which is why the URL alone cannot tell the two apart.

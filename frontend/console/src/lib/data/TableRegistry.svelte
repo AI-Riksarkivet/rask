@@ -31,7 +31,7 @@
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
-	import { parentNamespace } from '#lib/api/identifiers.ts';
+	import { leafSegment, parentNamespace } from '#lib/api/identifiers.ts';
 	import { LabelIndexRead } from './label-index.svelte.ts';
 	import LabelChips from './LabelChips.svelte';
 	import LabelFilter from './LabelFilter.svelte';
@@ -226,7 +226,9 @@
 </script>
 
 {#snippet tableCell(row: Row)}
-	<Link class="rowlink mono" href={tableHref(rowScope(row), row.id)}>{catalogPath(row.id)}</Link>
+	<!-- The table's own name: the namespace column beside it prints the path, so each cell says its
+	     thing once. Search and sort read the full id (`accessorKey: 'id'`). -->
+	<Link class="rowlink mono" href={tableHref(rowScope(row), row.id)}>{leafSegment(row.id)}</Link>
 {/snippet}
 {#snippet projectCell(row: Row)}
 	<!-- A monospace em dash, as the labels column draws one: a monospace em dash reads as an en dash. -->

@@ -162,14 +162,14 @@ export function consoleSidebar(
  * is no page, so its crumb is plain text. The same for every reader: naming a page discloses nothing
  * the sidebar does not. A project's pages are named by `#lib/catalog-trail.ts`.
  */
-export const PAGE_NAMES: ReadonlyMap<string, string> = new Map([
-	...[PROJECTS, ...ESTATE, WORKBENCH].map((leaf): [string, string] => [leaf.href, leaf.title]),
-	['/settings', 'Settings'],
-]);
+export const PAGE_NAMES: ReadonlyMap<string, string> = new Map(
+	[PROJECTS, ...ESTATE, WORKBENCH].map((leaf): [string, string] => [leaf.href, leaf.title]),
+);
 
 /** The paths that name a group of pages, with the sidebar group's name, for the breadcrumb's plain
- *  crumb: `/admin` and `/estate` are of the Estate group, as the sidebar groups them. */
+ *  crumb: `/admin`, `/estate` and `/settings` are of the Estate group, as the sidebar groups them. */
 export const GROUP_NAMES: ReadonlyMap<string, string> = new Map([
 	['/admin', 'Estate'],
 	['/estate', 'Estate'],
+	['/settings', 'Estate'],
 ]);

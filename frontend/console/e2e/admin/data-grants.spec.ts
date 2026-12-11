@@ -132,6 +132,7 @@ test('a principal is shown by its full id, and its copy control puts the id on t
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
+	await page.getByRole('button', { name: /^Who can do each action/ }).click();
 	const holders = page.getByRole('row', { name: /can_read_data/ });
 	await expect(holders).toContainText(BOB);
 	await holders.getByRole('button', { name: `Copy ${BOB}` }).click();

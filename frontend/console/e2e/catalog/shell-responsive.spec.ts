@@ -29,8 +29,8 @@ const ME_ADMIN = {
 // Deliberately long ids: a registry row wider than a 600px viewport is exactly what used to push
 // the document sideways, so the overflow assertion has something real to contain.
 const TABLES = [
-	'acme-bronze$very-long-table-identifier-for-overflow-checking',
-	'acme-silver$another-extremely-long-table-identifier-here',
+	'acme-bronze$a-very-long-table-identifier-for-overflow-checking-at-every-width',
+	'acme-silver$another-extremely-long-table-identifier-that-a-narrow-list-must-scroll',
 	'acme-gold$catalog',
 ] as const;
 
@@ -44,8 +44,9 @@ const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => ({
 	created_at: '2026-07-01T00:00:00Z',
 }));
 
-/** A catalog object as the console names it: its path (ADR 0210). */
-const shown = (id: string): string => id.replaceAll('$', ' › ');
+/** A table as a list's table column names it: its own name, the namespace column beside it holding
+ *  the path. */
+const leaf = (id: string): string => id.slice(id.lastIndexOf('$') + 1);
 
 const WIDTHS = [1440, 1024, 900, 768, 600];
 
@@ -84,7 +85,7 @@ async function openShell(page: Page, path = '/projects/acme?tab=tables'): Promis
 	await page.goto(path);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 	if (path === '/projects/acme?tab=tables')
-		await expect(page.getByRole('link', { name: shown(TABLES[2]) })).toBeVisible();
+		await expect(page.getByRole('link', { name: leaf(TABLES[2]), exact: true })).toBeVisible();
 }
 
 for (const width of WIDTHS) {
@@ -214,9 +215,13 @@ test('the breadcrumb is the path alone, and writes identifiers as they are', asy
 	await expect(crumbs.first().locator('svg')).toHaveCount(0);
 	await expect(crumbs.nth(1).locator('svg')).toHaveCount(1);
 
+	// Users & roles is of the Estate group, so its first crumb is the group's plain text, as the
+	// sidebar groups it; `/settings` is no page of its own.
 	await page.goto('/settings/access');
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
-	await expect(crumbs).toHaveText(['Settings', 'Users & roles'], seen);
+	await expect(crumbs).toHaveText(['Estate', 'Users & roles'], seen);
+	await page.goto('/settings');
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Page not found');
 	await page.goto('/projects');
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 	await expect(crumbs).toHaveText(['Projects'], seen);

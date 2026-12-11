@@ -52,11 +52,11 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 |---|---|
 | `/` | no page of its own for most readers (`+page.svelte`, ADR 0236): once every listing answered, the reader's one project, the picker (`/projects`) when they reach several or may create one, and otherwise "No project yet" with their principal key to copy; a pending state while the listings are out, and which listing failed and why, with a retry, when one did not |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
-| `/projects/[project]` | the project's Overview: its search, warehouses, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
+| `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`) |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
-| `/settings`, `/settings/access` | estate configuration, estate-admin only (`settings/+layout.ts`): Users & roles (the FGA explorer, `#lib/access/Explorer.svelte`: it starts from one node, the reader or a person, role or object named in `?from=`, with its first hop, `fetchHop`, the tuples stored on it and those naming it in each form the model's brackets let a tuple name it, `subjectForms`; each node clicked adds its own hop, a question's object joins the graph, and the store is never read whole) and a link to Projects |
+| `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text): the FGA explorer (`#lib/access/Explorer.svelte`: it starts from one node, the reader or a person, role or object named in `?from=`, with its first hop, `fetchHop`, the tuples stored on it and those naming it in each form the model's brackets let a tuple name it, `subjectForms`; each node clicked adds its own hop, a question's object joins the graph, and the store is never read whole) |
 | `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`) |
 | `/workbench` | the dock (events, tables) |
 | `/auth/{login,callback}` | the sign-in round trip, client pages |
@@ -77,13 +77,15 @@ nav config it is handed, so the rule is off under `console/src/lib/shell/**`; it
 in the console.
 
 **One name per page.** A page's sidebar row, breadcrumb crumb, `h1` and `<title>` say the same name (`#lib/nav.ts`'s
-`PAGE_NAMES` feeds the crumbs outside a project, `GROUP_NAMES` the plain crumbs of `/admin` and `/estate`, "Estate";
+`PAGE_NAMES` feeds the crumbs outside a project, `GROUP_NAMES` the plain crumbs of `/admin`, `/estate` and `/settings`, "Estate";
 `/` has the one crumb "No project yet"), and a longer description is the subtitle under the `h1`. A project's Overview
 is the exception the sidebar forces: its row says "Overview" while its crumb, `h1` and title name the project. Every `<title>` is that name
 followed by ` · rask` (`Events · rask`). A catalog object is named by its PATH, never by its `$` identifier
 (`#lib/catalog-trail.ts`, ADR 0210): `catalogPath('acme$bronze$t')` is `acme › bronze › t`, which is its `h1`
-(`#lib/data/CatalogName.svelte`), its title before its collection (`acme › bronze › t · tables · rask`) and its name in
-the project's lists, while a child listed on its parent's page shows its own segment. The `$` id appears only where it
+(`#lib/data/CatalogName.svelte`), its title before its collection (`acme › bronze › t · tables · rask`), while a child listed on its parent's page shows
+its own segment, and a list cell says its thing once: the Tables list's table column is the table's own name beside a
+namespace column holding the path, and the Namespaces list's namespace column is the path inside the warehouse beside
+a warehouse column (search and sort still read the full id). The `$` id appears only where it
 is something to copy: beneath the `h1` with a `CopyButton` (`@riksarkivet/ui/copy-button`), in the connect snippets, and in a
 door's URL. A catalog object's breadcrumb is its path too: the root layout passes `catalogTrail(route.id, params)` as
 `AppShell`'s `trail`, so a table's crumbs are project › warehouse › namespace(s) › table, each ancestor linking to its
@@ -119,8 +121,10 @@ segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor 
 OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
 above it and "this table" would name people who hold nothing on the table. A level whose read is refused or fails is
 one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. **Who
-can do each action** is that effective view, labelled as including inherited access, read from the object's own
-`access/list` alone. Under them, **Why**: a principal and an action the reader picks, answered by the
+can do each action** is that effective view, read from the object's own `access/list` alone, and drawn CLOSED under a
+one-line summary (`@riksarkivet/ui/collapsible`: "Who can do each action, inherited access included (N actions)", or
+the listing's refusal in words), since it repeats the same principals across every action; its read is made as the
+panel renders all the same, because Why offers its actions and is gated on it. Under them, **Why**: a principal and an action the reader picks, answered by the
 object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
 over `access/graph`), read one hop at a time: each container's grants and each role's assignees
 (`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask, drawing the same graph reads the grants table made; the check clears the listing's bar, so a

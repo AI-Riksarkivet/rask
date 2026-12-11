@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { cellUnder } from '../table-cell';
 
 // Hermetic /namespaces coverage (#64 + the #85 drop lifecycle + the create): the page lists each
 // warehouse's namespaces through the spec's ListNamespaces (the root's children are the warehouses,
@@ -84,9 +85,12 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	});
 });
 
-/** A namespace's row link, by its whole id, which the list names by its path (ADR 0210). */
+/** A namespace's row link, by its whole id, which the list names by its path inside its warehouse:
+ *  the warehouse column beside it names the warehouse. */
 const nsLink = (page: Page, id: string) =>
-	page.locator('a.ns-name', { hasText: new RegExp(`^${id.replaceAll('$', ' › ')}$`) });
+	page.locator('a.ns-name', {
+		hasText: new RegExp(`^${id.split('$').slice(1).join(' › ')}$`),
+	});
 
 test('lists one sortable row per namespace with table counts and the labels each carries', async ({
 	page,
@@ -96,6 +100,11 @@ test('lists one sortable row per namespace with table counts and the labels each
 	// One DataTable row per namespace (goal cond 4), derived from the registry ids the browser
 	// read from the catalog with this test's own bearer.
 	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
+	// Each cell says its thing once: the namespace column the path inside the warehouse, the warehouse
+	// column the warehouse.
+	await expect(
+		await cellUnder(page, nsLink(page, 'acme-wh$bronze'), 'namespace'),
+	).not.toContainText('acme-wh ›');
 	await expect(bronze).toContainText('1');
 	await expect(bronze.locator('[data-slot="label-chips"]')).toHaveText('raw'); // a marker: its name
 	await expect(bronze).toContainText('acme-wh'); // its warehouse, read off its id

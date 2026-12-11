@@ -5,7 +5,7 @@
 	// level's `access/graph`, which answers the object's own tuples and no inherited holder. Then who can
 	// do each action here, inheritance included, from the object's own `access/list` (OpenFGA's ListUsers
 	// over every `can_*`): the effective view, which names the same people at every level it is read on,
-	// so it is read on the object alone. Then why a picked person or role may act, and grant and revoke.
+	// so it is read on the object alone, and drawn closed under a one-line summary. Then why a picked person or role may act, and grant and revoke.
 	// A level whose read the catalog refuses, or that fails, is one line naming that level and why.
 	import { page } from '$app/state';
 	import { objectHref, projectHref, scopeOf } from '#lib/scope.ts';
@@ -24,6 +24,8 @@
 	import { levelName, levelsOf, refusalReason, type Level } from '../levels.ts';
 	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import WhyAccess from './why-access.svelte';
+	import * as Collapsible from '@riksarkivet/ui/collapsible';
+	import { ChevronRight } from '@lucide/svelte';
 
 	let { kind, id }: { kind: GrantKind; id: string } = $props();
 
@@ -107,6 +109,13 @@
 	const held = $derived(
 		effective?.ok ? effective.data.grants.filter((g) => g.users.length > 0) : [],
 	);
+	/** The closed section's one line: what it is and, once answered, how many actions it lists. */
+	const effectiveSummary = $derived.by(() => {
+		const what = 'Who can do each action, inherited access included';
+		if (effective === undefined) return `${what} (reading…)`;
+		if (!effective.ok) return `${what}: ${refusalReason(effective.status, effective.detail)}`;
+		return `${what} (${held.length} ${held.length === 1 ? 'action' : 'actions'})`;
+	});
 	// Every can_* action the model defines on this object, held or not: what may be checked.
 	const relations = $derived(effective?.ok ? effective.data.grants.map((g) => g.relation) : []);
 
@@ -174,43 +183,51 @@
 		{/if}
 	</section>
 
+	<!-- Closed by default: it repeats the principals the grants above already name across every action,
+	     and would push Why and Grant or revoke far down. Its read is made as the panel renders all the
+	     same, since Why offers these actions and is gated on the same listing. -->
 	<section class="sub" data-testid="grants-effective">
-		<h3>Who can do each action</h3>
-		<p class="mut">
-			On this {kind}, including access inherited from what contains it and through roles.
-		</p>
-		{#if effective === undefined}
-			<p class="mut">Reading who can act here…</p>
-		{:else if !effective.ok}
-			<p class="mut">
-				Who can act on this {kind}: {refusalReason(effective.status, effective.detail)}.
-			</p>
-		{:else}
-			{#if held.length > 0}
-				<table class="acl">
-					<thead><tr><th>action</th><th>who</th></tr></thead>
-					<tbody>
-						{#each held as grant (grant.relation)}
-							<tr>
-								<td class="mono rel">{grant.relation}</td>
-								<td
-									><div class="whos">
-										{#each grant.users as user (user)}{@render who(user)}{/each}
-									</div></td
-								>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			{:else}
-				<p class="mut">No one you can see can act on this {kind}.</p>
-			{/if}
-			{#if effective.data.truncated}
+		<Collapsible.Root>
+			<h3>
+				<Collapsible.Trigger class="summary">
+					<ChevronRight size={12} class="chev" aria-hidden="true" />
+					{effectiveSummary}
+				</Collapsible.Trigger>
+			</h3>
+			<Collapsible.Content>
 				<p class="mut">
-					The catalog cut these lists at its ceiling, so more can act than are shown.
+					On this {kind}, including access inherited from what contains it and through roles.
 				</p>
-			{/if}
-		{/if}
+				<!-- A listing still out or refused is said in the summary line, so the closed section never
+				     hides it. -->
+				{#if effective?.ok}
+					{#if held.length > 0}
+						<table class="acl">
+							<thead><tr><th>action</th><th>who</th></tr></thead>
+							<tbody>
+								{#each held as grant (grant.relation)}
+									<tr>
+										<td class="mono rel">{grant.relation}</td>
+										<td
+											><div class="whos">
+												{#each grant.users as user (user)}{@render who(user)}{/each}
+											</div></td
+										>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					{:else}
+						<p class="mut">No one you can see can act on this {kind}.</p>
+					{/if}
+					{#if effective.data.truncated}
+						<p class="mut">
+							The catalog cut these lists at its ceiling, so more can act than are shown.
+						</p>
+					{/if}
+				{/if}
+			</Collapsible.Content>
+		</Collapsible.Root>
 	</section>
 
 	<section class="sub">
@@ -247,6 +264,30 @@
 	.sub.first {
 		border-top: none;
 		padding-top: 0;
+	}
+	h3 :global(.summary) {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		color: inherit;
+		background: none;
+		border: none;
+		padding: 0;
+		cursor: pointer;
+		text-align: left;
+	}
+	h3 :global(.summary:hover) {
+		color: var(--foreground);
+	}
+	h3 :global(.summary:focus-visible) {
+		outline: 2px solid var(--ring);
+		outline-offset: 2px;
+	}
+	h3 :global(.summary[data-state='open'] .chev) {
+		transform: rotate(90deg);
 	}
 	.role {
 		font-size: 12px;

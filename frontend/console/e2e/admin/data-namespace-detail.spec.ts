@@ -193,7 +193,12 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.getByText('Who can act on this namespace: not visible to you.')).toBeVisible();
+	// The refusal is said in the closed section's summary line, so the closed section never hides it.
+	await expect(
+		page.getByRole('button', {
+			name: 'Who can do each action, inherited access included: not visible to you',
+		}),
+	).toBeVisible();
 	await expect(page.locator('table.acl')).toHaveCount(0);
 });
 

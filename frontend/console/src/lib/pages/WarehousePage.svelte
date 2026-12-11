@@ -110,18 +110,20 @@
 		{:else if namespaces.length === 0}
 			<p class="mut">No namespaces in this warehouse that you can see.</p>
 		{:else}
-			<ul class="list">
-				{#each namespaces as { ns, count } (ns)}
-					<li>
-						<Link class="row" href={namespaceHref(scope, ns)}>
-							<span class="mono">{leafSegment(ns)}</span>
-							<span class="count"
-								>{count} table{count === 1 ? '' : 's'}, nested namespaces included</span
+			<!-- What the count holds is said once, in its column's heading, and each row prints the number. -->
+			<table class="list">
+				<thead><tr><th>namespace</th><th class="count">tables, nested included</th></tr></thead>
+				<tbody>
+					{#each namespaces as { ns, count } (ns)}
+						<tr>
+							<td
+								><Link class="row mono" href={namespaceHref(scope, ns)}>{leafSegment(ns)}</Link></td
 							>
-						</Link>
-					</li>
-				{/each}
-			</ul>
+							<td class="count">{count}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
 		{/if}
 	</section>
 {/snippet}
@@ -256,27 +258,37 @@
 		border-color: color-mix(in srgb, var(--warning, #d18b28) 55%, var(--border));
 	}
 	.list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-	}
-	.list :global(.row) {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 7px 10px;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-		color: var(--foreground);
-		text-decoration: none;
+		border-collapse: collapse;
+		width: 100%;
 		font-size: 13px;
 	}
-	.list :global(.row:hover) {
-		background: var(--muted);
-	}
-	.count {
-		margin-left: auto;
+	.list th {
+		text-align: left;
 		color: var(--muted-foreground);
 		font-size: 12px;
+		font-weight: 500;
+		padding: 3px 10px;
+		border-bottom: 1px solid var(--border);
+	}
+	.list td {
+		padding: 7px 10px;
+		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+	}
+	.list tbody tr:hover {
+		background: var(--muted);
+	}
+	.list :global(.row) {
+		color: var(--foreground);
+		text-decoration: none;
+	}
+	.list :global(.row:hover) {
+		text-decoration: underline;
+	}
+	.list .count {
+		text-align: right;
+		color: var(--muted-foreground);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
 	}
 	.empty {
 		display: flex;
