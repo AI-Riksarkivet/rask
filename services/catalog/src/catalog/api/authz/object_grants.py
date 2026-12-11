@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Coroutine, Sequence
 from functools import partial
 from typing import Any, Literal
 
@@ -10,6 +10,7 @@ import anyio.from_thread
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ConcurrentModificationError, InvalidInputError, LanceNamespace, ServiceUnavailableError
 from openfga_sdk import OpenFgaClient
+from pydantic import BaseModel, Field
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization, authorization, wired
@@ -18,7 +19,8 @@ from catalog.api.authz.rungs import moves_namespace
 from catalog.api.dependencies import Resolver, app_wire
 from catalog.api.security import Caller
 from catalog.core.config import Settings
-from catalog.services import cascade_fences, object_endings, object_uuids
+from catalog.services import cascade_fences, namespace_judgements, object_endings, object_uuids
+from catalog.services.grant_reconcile import Judgement
 from catalog.services.tables import creation, rename
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
@@ -30,6 +32,8 @@ from lakehouse.problems.ns_errors import PartiallyAppliedError
 
 
 __all__ = [
+    "GhostEnding",
+    "GhostTrees",
     "GrantsBeforeWrite",
     "ParentChangedError",
     "complete_namespace_arrival",
@@ -38,10 +42,10 @@ __all__ = [
     "orphaned_children",
     "parent_edge_mover",
     "project_admin_for",
+    "read_ghost_trees",
     "require_no_cascade_above",
     "require_parent_as_authorized",
     "revoke_expired_object",
-    "revoke_ghost_object",
     "revoke_ownership",
     "revoke_removed_object",
     "seed_before_write",
@@ -258,9 +262,9 @@ async def take_back_seed(
 ) -> None:
     """Revoke what :func:`seed_before_write` wrote for the ``resource`` ``uuid``, whose door wrote no object under it.
 
-    Best effort, and never raised: the caller is answering the failure that brought it here. A table's grants left
-    behind are a ghost's, which the drift repair revokes; a namespace's name a uuid no object holds and no ``child``
-    edge, so they grant nothing.
+    Best effort, and never raised: the caller is answering the failure that brought it here. Grants left behind are a
+    ghost's, which the drift repair revokes once nothing keeps them (``grant_reconcile.judging``); a namespace's
+    name a uuid no object holds and no ``child`` edge, so they grant nothing meanwhile.
     """
     try:
         await revoke_ownership(context, obj=owned_object(resource, uuid), origin="create")
@@ -606,8 +610,10 @@ async def revoke_ownership(context: AuthzContext, *, obj: str, origin: fga_write
     who.
 
     Revoke runs AFTER the (irreversible) native mutation, so on an OpenFGA outage it fails closed (503)
-    with the tuples left stale until reconciled — the mutation itself already committed. The object is a uuid no
-    other object will hold, so a stale tuple grants nothing on anything created later.
+    with the tuples left stale until the drift repair revokes them — the mutation itself already committed. A stale tuple
+    grants nothing: the object is a uuid no other object will hold, so it reaches nothing created later, and the revoke
+    takes the object's ``child`` edge first (``fga_writes.revoke_object_tuples``), so it lends no sight of the parent
+    either.
     """
     if (client := wired(context.settings, context.client)) is None:
         return
@@ -618,39 +624,231 @@ async def revoke_ownership(context: AuthzContext, *, obj: str, origin: fga_write
         log.info("fga_tuples_revoked", extra={"object": obj, "removed": len(removed)})
 
 
-async def revoke_removed_object(
-    context: AuthzContext,
-    obj: str,
-) -> int:
+async def revoke_removed_object(context: AuthzContext, obj: str, *, ending: Collection[str] = ()) -> int:
     """Delete every tuple on ``obj``, an object a lifecycle delete removed, and return how many the server removed.
 
     Distinct from :func:`revoke_ownership` in two ways that matter to a cascade: the audit origin is
     ``lifecycle_delete`` (a deletion of the hierarchy, not one object's drop), and the count comes back for the door to
     report. 0 when FGA is off; a 503 when it is on with no client wired. An outage part-way raises :class:`fga_writes.RevokeInterruptedError` naming what went.
+    ``ending`` names the containers the same walk is ending (``fga_writes.revoke_object_tuples``).
     """
     if (client := wired(context.settings, context.client)) is None:
         return 0
     actor = caller_subject(context.token)
-    removed = await fga_writes.revoke_object_tuples(client, obj, actor=actor, origin="lifecycle_delete")  # noqa: TID251
+    removed = await fga_writes.revoke_object_tuples(client, obj, actor=actor, origin="lifecycle_delete", ending=ending)  # noqa: TID251
     if removed:
         log.info("fga_tuples_revoked", extra={"object": obj, "removed": len(removed)})
     return len(removed)
 
 
-async def revoke_ghost_object(
-    context: AuthzContext,
-    obj: str,
-) -> int:
-    """Delete every tuple on ``obj``, an object no registry names ([[LH-061]]'s repair half), and return how many went.
+class GhostTrees(BaseModel):
+    """What the ghost door read of the namespaces it was asked to end, before it judged anything: each one's parent, the
+    objects each namespace at or beneath it names by its ``child`` edges, and the namespaces the read's bound left
+    unread, whose ``child`` edges are not known."""
 
-    The origin is ``drift_repair``: nothing was destroyed, the object was already gone, and the revoke is justified only
-    by the drift finding the catalog judged again on its own reads. 0 when FGA is off; a 503 when it is on with no
-    client wired.
+    parents: dict[str, str | None] = Field(default_factory=dict)
+    children: dict[str, list[str]] = Field(default_factory=dict)
+    unread: set[str] = Field(default_factory=set)
+
+    def named(self) -> list[str]:
+        """Every object the reading names, each once: the namespaces walked, what they name, their roots' parents and the
+        namespaces left unread."""
+        found = [*self.children, *(child for named in self.children.values() for child in named), *self.parents.values(), *sorted(self.unread)]
+        return list(dict.fromkeys(each for each in found if each is not None))
+
+
+async def read_ghost_trees(context: AuthzContext, roots: Sequence[str], *, limit: int) -> GhostTrees:
+    """Read the parent of each namespace of ``roots`` and the ``child`` edges of every namespace at or beneath it, each
+    namespace once, so a cycle of edges or a namespace two edges name is read once. Empty when FGA is off.
+
+    BOUNDED BY THE REQUEST'S LIMIT: at most ``limit`` namespaces are read, one OpenFGA read of a namespace's tuples each,
+    since a request ends at most ``limit`` objects and every namespace it ends is read first. The namespaces asked for are
+    read first, in the order asked, then what they name, depth first. A namespace past the bound is left in
+    :attr:`GhostTrees.unread`; it, and every namespace above it, waits for a later request, which a drift report asks
+    for again: every ghost namespace holds grants, so each is a finding of its own, and one asked for itself is read.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer a read.
     """
+    trees = GhostTrees()
     if (client := wired(context.settings, context.client)) is None:
-        return 0
-    actor = caller_subject(context.token)
-    return len(await fga_writes.revoke_object_tuples(client, obj, actor=actor, origin="drift_repair"))  # noqa: TID251
+        return trees
+    left = limit
+
+    async def read(node: str) -> list[fga_writes.ClientTuple]:
+        nonlocal left
+        left -= 1
+        edges = await fga_reads.read_object_tuples(client, node)
+        trees.children[node] = [each.user for each in edges if each.relation == "child" and each.user]
+        return edges
+
+    for root in dict.fromkeys(roots):
+        if left <= 0:
+            trees.unread.add(root)
+            continue
+        edges = await read(root)
+        trees.parents[root] = next((each.user for each in edges if each.relation == "parent" and each.user), None)
+    for root in trees.parents:
+        waiting = [child for child in trees.children[root] if child.startswith("namespace:")]
+        while waiting:
+            node = waiting.pop()
+            if node in trees.children:
+                continue
+            if left <= 0:
+                trees.unread.add(node)
+                continue
+            await read(node)
+            waiting += [child for child in trees.children[node] if child.startswith("namespace:") and child not in trees.children]
+    trees.unread -= trees.children.keys()
+    return trees
+
+
+class GhostEnding:
+    """One ghost door request's ending of the objects it judged ghosts, against one judgement of every object read.
+
+    A ghost is what an ending an outage stopped left behind: an object no registry or index names, holding grants. Its
+    ending is the one a door gives an object it removes (:func:`end_removed_subtree`): what the catalog keeps under its
+    uuid first (``object_endings.end_what_it_keeps``: its row, with its protection and its labels, its maintenance policy,
+    a table's data contract and history fence, its records on the control root), then its grants, which are what finds
+    it again if the ending stops. Each ending is idempotent, so a re-issue of the removal that left the ghost, ending the
+    same uuid at the same time, deletes what this one has not and finds nothing of what it has. A ghost namespace is
+    ended with every ghost its ``child`` edges name, depth first, and kept while one of them stands (a table whose row
+    stands, a namespace an index records), with the reason: a repair never ends what stands by inference. A namespace is
+    ended only while the request's claim still holds its row, and the row decides it: its ending begins by deleting the
+    row where the claim holds it (``object_endings.end_judged_namespace``), and its edge on a standing parent is cut
+    holding the claimed row locked, so a claim the catalog's timer withdrew, after which a door may have moved the
+    namespace, ends nothing and leaves the rest of the plan to a later request. The request also stops acting once
+    ``grant_reconcile.Judgement.still_held`` is past, a margin short of that withdrawal.
+
+    Args:
+        context: The request's authorization context.
+        database: The catalog's database.
+        trees: What :func:`read_ghost_trees` read of the namespaces asked for.
+        judgement: Why each object read keeps its grants, ``None`` for a ghost, judged once the trees were read and held
+            for as long as its claims (``grant_reconcile.judging``).
+        limit: How many objects the request may end, those beneath a namespace asked for included.
+    """
+
+    def __init__(self, context: AuthzContext, database: Database, *, trees: GhostTrees, judgement: Judgement, limit: int) -> None:
+        self._context = context
+        self._database = database
+        self._trees = trees
+        self._judgement = judgement
+        self._left = limit
+        #: Each object ended, with how many tuples its ending deleted, its reach's cut included.
+        self.revoked: dict[str, int] = {}
+        #: Every object the request left for the next one: past its limit, beneath a namespace its read left unread, above
+        #: one of those, or past the time its claims hold.
+        self.deferred: set[str] = set()
+        #: Why each ghost the request was asked for is kept: it names an object that stands.
+        self.kept: dict[str, str] = {}
+        self._planned: dict[str, list[tuple[str, frozenset[str]]]] = {}
+        self._verdicts: dict[str, str | _Waits | None] = {}
+
+    async def end(self, asked: Sequence[str]) -> None:
+        """End each object of ``asked`` judged a ghost, with what it names, within the limit: first planned whole, with
+        no write, then ended as planned. 0 tuples when FGA is off; a 503 when it is on with no client wired.
+
+        An object asked for that the plan ends whole has its own ``child`` edge on a parent that stands cut first
+        (``fga_writes.cut_reach``), since while it stands a rung anywhere beneath lends sight of that parent; its edge on a
+        parent judged a ghost too stays, since it lends sight of nothing standing and is what the parent's ending finds it
+        by. One the plan does not end whole keeps its edge, and the endings beneath it are the next request's to finish.
+        """
+        ghosts = [obj for obj in asked if self._judgement.refusals.get(obj, "it was not judged") is None]
+        if (client := wired(self._context.settings, self._context.client)) is None:
+            self.revoked |= dict.fromkeys(ghosts, 0)
+            return
+        for obj in ghosts:
+            self._planned[obj] = []
+            self._plan(obj, frozenset(), into=self._planned[obj])
+        for obj in ghosts:
+            match self._verdicts[obj]:
+                case str() as why:
+                    self.kept[obj] = why
+                case _Waits():
+                    self.deferred.add(obj)
+                case None:
+                    pass
+        for obj in ghosts:
+            await self._end_planned(client, obj)
+
+    def _plan(self, node: str, above: frozenset[str], *, into: list[tuple[str, frozenset[str]]]) -> str | _Waits | None:
+        """Plan the ending of ``node`` and what it names beneath, children first, onto ``into``: ``None`` where it ends,
+        why where it is kept, or :class:`_Waits` where it is left for a later request."""
+        if node in self._verdicts:
+            return self._verdicts[node]
+        if node in self._trees.unread:
+            self._verdicts[node] = _Waits()
+            self.deferred.add(node)
+            return self._verdicts[node]
+        kept: dict[str, str] = {}
+        waiting = False
+        for child in self._trees.children.get(node, []):
+            if child in above or child == node:
+                continue
+            why = self._judgement.refusals.get(child, "it was not judged")
+            if why is None:
+                why = self._plan(child, above | {node}, into=into)
+            if isinstance(why, _Waits):
+                waiting = True
+            elif why is not None:
+                kept[child] = why
+        if kept:
+            child, why = min(kept.items())
+            more = f"; {len(kept) - 1} more beneath it are kept too" if len(kept) > 1 else ""
+            self._verdicts[node] = f"it still names {child}, which is kept: {why}{more}"
+        elif waiting or self._left <= 0:
+            self._verdicts[node] = _Waits()
+        else:
+            self._left -= 1
+            into.append((node, above))
+            self._verdicts[node] = None
+        if isinstance(self._verdicts[node], _Waits):
+            self.deferred.add(node)
+        return self._verdicts[node]
+
+    async def _end_planned(self, client: OpenFgaClient, obj: str) -> None:
+        """End what the plan of ``obj`` holds, in its order, stopping where the request's claims no longer hold."""
+        planned = self._planned[obj]
+        whole = self._verdicts[obj] is None
+        cut: int | None = 0
+        if whole and obj in self._trees.parents and self._judgement.still_held():
+            cut = await self._cut_reach(client, obj)
+        for at, (node, above) in enumerate(planned):
+            kind, _, uuid = node.partition(":")
+            if cut is None or not self._judgement.still_held() or (kind == "namespace" and not await self._ended_under_claim(uuid)):
+                self.deferred |= {each for each, _ in planned[at:]}
+                if whole:
+                    self.deferred.add(obj)
+                return
+            if kind == "table":
+                await object_endings.end_what_it_keeps(self._context.settings, self._database, "table", uuid=uuid)
+            removed = await fga_writes.revoke_object_tuples(client, node, actor=caller_subject(self._context.token), origin="drift_repair", ending=above)  # noqa: TID251
+            self.revoked[node] = len(removed) + ((cut or 0) if node == obj else 0)
+
+    async def _cut_reach(self, client: OpenFgaClient, obj: str) -> int | None:
+        """Cut the namespace ``obj``'s ``child`` edge on its parent, keeping its edge on a parent judged a ghost too: the
+        tuples cut, or ``None`` where the request's claim no longer holds its row. Only a namespace asked for has a parent
+        read (:func:`read_ghost_trees`). The cut is made holding its claimed row locked, so no withdrawal and no door
+        moves the namespace while its edge goes."""
+        parent = self._trees.parents[obj]
+        dead_parent = parent is not None and parent.startswith("namespace:") and self._judgement.refusals.get(parent, "") is None
+        ending = {parent} if dead_parent and parent is not None else set()
+        actor = caller_subject(self._context.token)
+        async with self._database.writing() as session:
+            if not await namespace_judgements.hold_claimed(session, obj.partition(":")[2], by=self._judgement.by):
+                return None
+            return len(await fga_writes.cut_reach(client, obj, actor=actor, origin="drift_repair", ending=ending))  # noqa: TID251
+
+    async def _ended_under_claim(self, uuid: str) -> bool:
+        """End what the catalog keeps for the ghost namespace ``uuid`` while the request's claim still holds its row:
+        whether it did. The row is the arbiter, so a claim the catalog's timer withdrew ends nothing, and the namespace,
+        what the plan names after it and the grants of all of them wait for a later request."""
+        return await object_endings.end_judged_namespace(self._context.settings, self._database, uuid=uuid, by=self._judgement.by)
+
+
+class _Waits(BaseModel):
+    """A plan's verdict on an object it leaves for a later request."""
 
 
 async def write_registry_edges(
@@ -705,7 +903,15 @@ async def end_removed_subtree(
     re-issue lists only what still stands, so an edge still standing is what names an object a failure stopped before
     its end, and this walk ends it then. The edge names the object by its uuid ([[LH-524]]), which is the key its
     records are kept under, so an object found only by its edge loses its records as well as its grants. Each edge is
-    followed before the object holding it is revoked. ``removed`` (the catalog's own listing) covers an object created
+    followed before the object holding it is revoked, and beneath a container the walk is ending an object's own edge goes
+    after its rungs (``fga_writes.revoke_object_tuples``, ``ending``).
+
+    THE ROOT'S EDGE ON ITS PARENT GOES FIRST, before anything else is ended: while it stands, a rung held anywhere in the
+    removed subtree lends sight of the parent, which stands. Every caller runs the walk once the root is removed and names
+    it by its uuid (``root_uuid``), never by that edge, so cutting it first strands nothing, and a walk an outage stops
+    anywhere after the cut leaves tuples that lend no sight of anything standing; what they hold is a re-issue's to end
+    where one finds the root (a warehouse delete's, by the root's ``parent`` edge on the warehouse, :func:`orphaned_children`)
+    and the drift repair's otherwise. ``removed`` (the catalog's own listing) covers an object created
     before the edges existed; with FGA off nothing names an object once it is gone, and only the listed ones are ended.
     Every ending is idempotent, so an object's row is deleted without asking whether one exists: an object a forced
     attempt left unfinished may be re-issued without ``force``. A root whose uuid nothing records any more
@@ -723,6 +929,12 @@ async def end_removed_subtree(
     listed = [item.fga_object() for item in removed]
     seen: set[str] = await trashed_among(database, listed) if listed else set()
     roots = [fga_ids.namespace_object(root_uuid)] if root_uuid is not None else []
+    # The containers this walk ends, each a dead object's: an object beneath one keeps its `child` edge on it until its
+    # rungs are gone, since that edge is what a re-issue finds it by. The root's edge on a parent no walk ends is cut
+    # before anything else.
+    ending = {*listed, *roots}
+    if roots and (client := wired(context.settings, context.client)) is not None:
+        yield len(await fga_writes.cut_reach(client, roots[0], actor=caller_subject(context.token), origin="lifecycle_delete", ending=ending))  # noqa: TID251
 
     async def end_children(obj: str) -> AsyncIterator[int]:
         # The objects a namespace's `child` edges name, each ended before the namespace holding the edge. Read from the
@@ -739,6 +951,7 @@ async def end_removed_subtree(
 
     async def end(obj: str) -> AsyncIterator[int]:
         seen.add(obj)
+        ending.add(obj)
         async for count in end_children(obj):
             yield count
         kind, _, uuid = obj.partition(":")
@@ -749,7 +962,7 @@ async def end_removed_subtree(
                 # A view a namespace's `child` edge names (the model admits one, and no door makes one) is kept nothing
                 # under its uuid: its grants are all it holds.
                 pass
-        yield await revoke_removed_object(context, obj)
+        yield await revoke_removed_object(context, obj, ending=ending)
 
     children_first = sorted(removed, key=lambda item: (item.kind == "namespace", -len(item.segments)))
     for obj in [*(item.fga_object() for item in children_first), *roots]:
@@ -759,17 +972,21 @@ async def end_removed_subtree(
 
 
 async def orphaned_children(context: AuthzContext, database: Database, container: str, *, ended: set[str]) -> list[str]:
-    """The uuids of the namespaces ``container``'s ``child`` edges name that ``ended`` does not, outside the trash.
+    """The uuids of the namespaces whose ``parent`` edge names ``container`` that ``ended`` does not, outside the trash.
 
-    A lifecycle delete re-issued after a failure finds a namespace an earlier attempt removed by nothing but its
-    container's edge: no listing names it and its uuid is recorded nowhere else ([[LH-524]]).
+    A lifecycle delete re-issued after a failure finds a namespace an earlier attempt removed by nothing but that edge:
+    no listing names it and its uuid is recorded nowhere else ([[LH-524]]). The ``parent`` edge is the last tuple a
+    revoke deletes (``fga_writes.revoke_object_tuples``), so a namespace whose ending stopped with any tuple left is
+    found by it, though the walk cut its ``child`` edge on the container first (:func:`end_removed_subtree`). Read by the
+    edge's user, the container, every page of it.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer a page.
     """
     if (client := wired(context.settings, context.client)) is None:
         return []
     named = [
-        held.user
-        for held in await fga_reads.read_object_tuples(client, container)
-        if held.relation == "child" and held.user and held.user.startswith("namespace:") and held.user not in ended
+        held.object for held in await fga_reads.read_subject_tuples(client, container, "namespace") if held.relation == "parent" and held.object not in ended
     ]
     in_trash = await trashed_among(database, named) if named else set()
     return sorted(child.removeprefix("namespace:") for child in named if child not in in_trash)

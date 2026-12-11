@@ -480,6 +480,7 @@ async def revoke_object_tuples(
     actor: str,
     origin: TupleOrigin,
     retry: RetryPolicy = DEFAULT_RETRY,
+    ending: Collection[str] = (),
 ) -> list[ClientTuple]:
     """Delete EVERY tuple on ``obj`` — the revoke-on-delete cleanup. Returns WHAT the server removed.
 
@@ -499,6 +500,18 @@ async def revoke_object_tuples(
     Scope: revokes the object's OWN tuples and its inverse ``child`` edge. A cascade that removes a subtree
     revokes each object in it through the catalog's ``object_grants.end_removed_subtree``, which finds them by
     those ``child`` edges. An outage part-way raises :class:`RevokeInterruptedError` naming the tuples removed.
+
+    THE ``child`` EDGE GOES FIRST AND THE ``parent`` EDGE LAST, so a revoke an outage stops leaves tuples that grant
+    nothing. The ``child`` edge is the one tuple through which the object lends anything to a live object: its parent's
+    ``visible_below from child`` reads the object's own rungs through it, so with the edge standing, every grant still on
+    the object lends its holder sight of the parent (``auth/model.fga``, warehouse and namespace). Once it is gone, what
+    remains is held on a uuid no live object reaches, which the drift repair revokes. The ``parent`` edge is what the
+    ``child`` edge is found again by on a retry, so it outlives every other tuple of the object.
+
+    UNDER A CONTAINER IN ``ending`` THE ``child`` EDGE GOES AFTER THE RUNGS, still before the ``parent`` edge: a subtree
+    walk ending ``obj``'s parent too re-finds an object a failure stopped by that edge (``object_grants.end_removed_subtree``),
+    and the edge lends sight only of a container the walk is ending, whose own revoke deletes it with every other tuple on
+    the container. The walk cuts its root's edge on a parent it is not ending before anything else (:func:`cut_reach`).
     """
     tuples = await fga_reads.read_object_tuples(client, obj, retry=retry)
     if not tuples:
@@ -510,17 +523,46 @@ async def revoke_object_tuples(
     # The parent is recoverable from what was just read: the `parent` edge is `<parent> parent <obj>`,
     # so its USER is the parent object. Deleting an absent tuple is swallowed by `delete_tuples`, so
     # this is safe for objects created before the edge existed and for types that never take one.
-    doomed = list(tuples)
-    parent = next((t.user for t in tuples if t.relation == "parent" and t.user), None)
-    if parent and parent.split(":", 1)[0] in CHILD_EDGE_PARENT_TYPES:
-        doomed.append(ClientTuple(user=obj, relation="child", object=parent))
+    parents = [t for t in tuples if t.relation == "parent"]
+    parent, reach = _reach_of(obj, parents)
+    rungs = [t for t in tuples if t.relation != "parent"]
     return await delete_tuples(
         client,
-        doomed,
+        [*rungs, *reach, *parents] if parent in ending else [*reach, *rungs, *parents],
         actor=actor,
         origin=origin,
         retry=retry,
     )
+
+
+async def cut_reach(
+    client: OpenFgaClient,
+    obj: str,
+    *,
+    actor: str,
+    origin: TupleOrigin,
+    ending: Collection[str] = (),
+    retry: RetryPolicy = DEFAULT_RETRY,
+) -> list[ClientTuple]:
+    """Delete ``obj``'s ``child`` edge on its parent, unless that parent is in ``ending``; what the server removed.
+
+    The first step of ending a removed subtree whose root's parent stands: with the edge gone, no grant anywhere beneath
+    ``obj`` lends sight of that parent, however far the rest of the ending gets (:func:`revoke_object_tuples`). The
+    ``parent`` edge stays, so the parent is still known to whatever ends ``obj`` next.
+
+    Raises:
+        RevokeInterruptedError: OpenFGA stopped answering; the edge may stand.
+    """
+    parent, reach = _reach_of(obj, [t for t in await fga_reads.read_object_tuples(client, obj, retry=retry) if t.relation == "parent"])
+    if parent in ending:
+        return []
+    return await delete_tuples(client, reach, actor=actor, origin=origin, retry=retry)
+
+
+def _reach_of(obj: str, parents: list[ClientTuple]) -> tuple[str | None, list[ClientTuple]]:
+    """The parent ``obj``'s ``parent`` edges name, and the inverse ``child`` edge naming ``obj`` on it, where its type takes one."""
+    parent = next((t.user for t in parents if t.user), None)
+    return parent, [ClientTuple(user=obj, relation="child", object=parent)] if parent and parent.split(":", 1)[0] in CHILD_EDGE_PARENT_TYPES else []
 
 
 __all__ = [
@@ -530,6 +572,7 @@ __all__ = [
     "TupleOrigin",
     "TupleStore",
     "commit_unless_changed",
+    "cut_reach",
     "delete_tuples",
     "grant_before_arrival",
     "grant_on_create",

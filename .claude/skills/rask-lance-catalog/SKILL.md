@@ -92,7 +92,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   (`object_grants.seed_before_write`). Every refusal and failed write takes them back (`object_grants.take_back_seed`), unless
   a table stands under the uuid. A door killed between its grants and its backend write leaves grants alone, which the
   drift repair revokes: the ghost door keeps a table's grants while its row stands, from the door that makes the table
-  until its end, its time in the trash included (`grant_reconcile.ghost_refusal`); a create or register that stopped
+  until its end, its time in the trash included (`grant_reconcile.judging`); a create or register that stopped
   owing its step is undone by the catalog's timer, its grants revoked with its row. Residual: a registration
   killed between its native register and its row leaves a table no row identifies ([[LH-534]]). Pinned by
   `tests/integration/test_a_table_is_granted_before_it_is_written.py`, and on a real OpenFGA by
@@ -414,12 +414,53 @@ the missing project's 404. Pinned by `services/catalog/tests/test_a_project_is_r
 
 Check order at every create door: **identity (401) → shape (`InvalidInput` 400, the warehouse rule above
 included) → parent exists (404) → authz (403) → conflict (409) → tuples → native write → events** for a table
-([[LH-588]]), and a namespace's create door writes its owner and `parent` edge before the namespace, under the uuid it
-minted ([[LH-585]], `object_grants.seed_namespace_before_write`): a seed that fails has written no namespace, a create the
-backend refuses or an ExistOk that keeps one takes the grants back (`take_back_unless_namespace_stands`), and a door
-killed between the two leaves an owner and a `parent` edge on a uuid no object holds. The inverse `child` edge, the one
-tuple that shows the parent to whoever holds a rung beneath it, is written only once the namespace stands
-(`name_namespace_child`), so those leftovers grant nothing; no drift repair revokes them (it judges tables).
+([[LH-588]]), and a namespace's create door files its `namespace_created` announcement, then writes its owner and
+`parent` edge, then the namespace, under the uuid it minted ([[LH-585]], `object_grants.seed_namespace_before_write`): a
+seed that fails has written no namespace, a create the backend refuses or an ExistOk that keeps one takes the grants back
+(`take_back_unless_namespace_stands`), and a door killed after its seed and before the namespace leaves an owner and a
+`parent` edge on a uuid no object holds, with its filing still `intended`. The inverse `child` edge, the one tuple that
+shows the parent to whoever holds a rung beneath it, is written only once the namespace stands (`name_namespace_child`).
+A revoke deletes it FIRST and the `parent` edge last (`fga_writes.revoke_object_tuples`); an object under a container the
+same subtree walk is ending keeps it until its rungs are gone instead, since that edge is what a re-issue finds it by and
+it lends sight only of the dying container. A removed subtree's walk cuts its root's edge on a parent it is not ending
+before anything else (`object_grants.end_removed_subtree`, `fga_writes.cut_reach`), the warehouse delete's included: a
+re-issue of that delete finds a root an outage stopped by the root's `parent` edge on the warehouse, the last tuple a
+revoke deletes (`object_grants.orphaned_children`, an OpenFGA read by that user). So an outage that stops a create or a
+revoke after its first delete leaves tuples that lend no sight of anything standing; one that refuses the very first
+delete leaves the edge and the grants as they were, and the door answers 503. What is left is a `ghost_namespaces`
+finding ([[LH-635]]), which the drift repair ends only where `maintenance.driftRepair` is true and
+`maintenance.driftRepairDryRun` false; otherwise it is reported each audit, and a dry run lists the objects the audit
+found, unjudged. The ghost door first CLAIMS every namespace in the trees it judges, in one transaction in uuid order
+(`catalog.services.namespace_judgements.claim`, step `judge` on its `rask.governed_objects` row, a bare row inserted
+where none stands, revision 0032): the claim lands only on a row that is live and owes nothing, and a namespace it does
+not land on is kept, with the reason. Then it reads the evidence: the create filings on every candidate in one query
+(`events_owed.filed_on_each`; one `intended` keeps the namespace) and the index at every root the catalog serves on a
+fresh session (`lakehouse.records.namespace_index`, read whole or the revoke is refused); a uuid an index records is
+kept. No door can take a namespace out of an index and put it back while the claim stands, because each door that could
+refuses or waits on a claimed row (the module docstring of `namespace_judgements` argues it door by door): a drop's mark
+requires the row to owe nothing (`trashing.mark_dropped`, 409 code 14), an undrop and the trash's release and expiry
+need a dropped row, which a claimed one is not, and a label's attach or detach refuses a claimed namespace (409 code 14).
+So a drop or a label write on a namespace answers 409, retryable, while a ghost request judges it: for at most one
+request, which acts only within `namespace_judgements.HELD` (a minute short of the lease) and withdraws its claims in
+one statement as it returns (`grant_reconcile.judging`), deleting a row its claim inserted that still holds nothing and
+clearing the step otherwise. A claim its request left (a pod that ended mid-request) is withdrawn the same way by the
+catalog's timer `catalog-owed-steps` once it is past `request_lease.LEASE`, and it ends nothing: the row is the
+arbiter, since a ghost namespace's ending deletes its row only where the request's claim still holds it
+(`namespace_judgements.end_claimed`, `object_endings.end_judged_namespace`) and its cut is made with that row locked
+(`hold_claimed`); the clock (`HELD`, taken as the claim commits) only stops the request early, and evidence read past it
+judges no namespace gone. A `table:`/`namespace:` id that is not a uuid's canonical spelling is kept, never ended
+(`grant_reconcile.minted_uuid`, `UNMINTED`): every row is keyed by the canonical spelling, so another reads as no row.
+Tables keep their own judge: a table's grants are kept while its row stands. Maintenance's report only finds candidates
+(`reconcile._standing_namespaces`: one read of the rows, one of the indexes); the door decides. The door reads the trees of the
+namespaces asked for, at most `limit` namespaces of them (`object_grants.read_ghost_trees`; one past the bound waits,
+with every namespace above it), and judges every object in them once (`GhostEnding`): a ghost is
+ended as the door that removed it would have ended it, what the catalog keeps under its uuid first
+(`object_endings.end_what_it_keeps`), then its grants; a ghost namespace with every ghost its `child` edges name, depth
+first, each object once, and kept, with the reason among `kept_by_the_catalog`, while one of them stands. Every object
+ended counts against the request's `limit` (maintenance sends `driftRepairMaxPerTick`), and every object it leaves is
+answered `deferred`. A table in the trash, or one a destroying drop left to the purge, keeps a ghost namespace above it until the
+trash's release or the purge ends the table. A table whose namespace is gone and whose row stands is not the repair's: an
+operator reads it in that reason.
 **A create lands only in the namespace it was authorized on** ([[LH-585]]): the router authorizes on the parent's uuid
 and the backend records the object by name, so once the row stands each door reads the parent's uuid again
 (`object_grants.require_parent_as_authorized`: create and declare as `tables.creation.declare_table`'s `after_register`, register
@@ -1113,6 +1154,11 @@ governing their data. The project-scoped surface is the console's project page, 
   deadline (`MAINTENANCE_CATALOG_REQUEST_DEADLINE_S`, from `catalog.requestDeadlineSeconds`), and only then reads the rows
   the evidence is subtracted from. Past the bound, the row-derived categories are unavailable. `ghost_tables` subtracts from
   every table row's uuid (trashed and mid-create included), as the catalog's revoke judges (`grant_reconcile.row_refusal`);
+  `ghost_namespaces` subtracts from every uuid the indexes of the roots read after the census record and from every
+  namespace row that keeps its grants (in the trash, or owing a step), the rows read once and then the indexes, a
+  candidate list the catalog's door judges again under its claim (`reconcile._standing_namespaces`;
+  an unreadable root or a namespace carrying no uuid makes it unavailable, which does not gate the purge,
+  `purge.UNREAD_BY_THE_PURGE`), and a namespace whose create is still being settled is kept by the catalog, which reads its filing;
   `unreferenced_projects` counts only projects standing both before the census and after. A bucket younger than the
   deadline and claimed by no row is left to the next sweep as an `incomplete` note, since a warehouse create provisions
   its bucket before its row's transaction begins. Every warehouse create is a request to that door, the rask operator's

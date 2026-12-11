@@ -15,18 +15,27 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 import psycopg
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, Uuid, exists, false
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.dml import ReturningInsert
 from sqlalchemy.sql.elements import ColumnElement
-from sqlmodel import Field, SQLModel, col
+from sqlmodel import Field, SQLModel, col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from lakehouse.database import SCHEMA
 
 
-__all__ = ["GovernedObjectRow", "ObjectKind", "OwedStep", "standing", "written_while_it_stands"]
+__all__ = [
+    "GovernedObjectRow",
+    "NamespaceRow",
+    "ObjectKind",
+    "OwedStep",
+    "namespace_rows",
+    "standing",
+    "written_while_it_stands",
+]
 
 #: The server's answer to a row naming an object whose row is gone.
 _NO_OBJECT_ROW: Final = "23503"
@@ -35,13 +44,14 @@ _NO_OBJECT_ROW: Final = "23503"
 type ObjectKind = Literal["table", "namespace"]
 
 
-#: The step a request owes: a change of a live table's name (``create``, ``register``, ``rename``, ``deregister``), or a
-#: drop's, an undrop's or a release's on a dropped object.
-type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "undrop", "release"]
+#: The step a request owes: a change of a live table's name (``create``, ``register``, ``rename``, ``deregister``), a
+#: drop's, an undrop's or a release's on a dropped object, or the drift repair's judgement of a live namespace
+#: (``judge``, revision 0032).
+type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "undrop", "release", "judge"]
 
 
 class GovernedObjectRow(SQLModel, table=True):
-    """One governed table or namespace, shaped as revisions 0011, 0012, 0015 and 0029 create it; its CHECKs hold each group of
+    """One governed table or namespace, shaped as revisions 0011, 0012, 0015, 0029 and 0032 create it; its CHECKs hold each group of
     columns together (an armed protection names who armed it, a dropped object has a deadline and a name, a table's row
     holds its claim and a namespace's none)."""
 
@@ -73,8 +83,8 @@ class GovernedObjectRow(SQLModel, table=True):
     #: The id of the drop that trashed it, which that drop's announcements and its keyed resend are found by.
     drop_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     #: The step a request claimed the row for and has not confirmed: a change of a table's name in ``__manifest``, a drop's
-    #: detach, an undrop's registration, or a release's revoke. While one is owed no other request acts on the object, and
-    #: the catalog settles one left owed.
+    #: detach, an undrop's registration, a release's revoke, or the drift repair's judgement of a namespace. While one is
+    #: owed no other request acts on the object, and the catalog settles one left owed.
     owed_step: OwedStep | None = Field(default=None, sa_column=Column(Text, nullable=True))
     #: The request that owes the step, and since when.
     owed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -100,6 +110,29 @@ class GovernedObjectRow(SQLModel, table=True):
     #: a create under it is refused while it holds, for a request's lease.
     cascade_fence: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     cascade_fenced_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
+class NamespaceRow(BaseModel):
+    """A namespace's row as a read found it: whether it is in the trash, and the step a request owes on it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    dropped: bool
+    owed_step: OwedStep | None
+
+    @property
+    def keeps_its_grants(self) -> bool:
+        """Whether the row keeps the namespace's grants once no index records the namespace, as a drift report reads it.
+
+        A recoverable drop keeps them for its undrop, and a step owed on the row (a drop's, an undrop's, a release's, or
+        the drift repair's judgement) is its request's or the catalog's timer's to finish, the grants with it."""
+        return self.dropped or self.owed_step is not None
+
+
+async def namespace_rows(session: AsyncSession) -> dict[str, NamespaceRow]:
+    """The row of every namespace that has one, by uuid; one statement."""
+    found = await session.exec(select(GovernedObjectRow).where(col(GovernedObjectRow.kind) == "namespace"))
+    return {str(row.object_uuid): NamespaceRow(dropped=row.dropped_at is not None, owed_step=row.owed_step) for row in found.all()}
 
 
 def standing(object_uuid: uuid.UUID) -> ColumnElement[bool]:

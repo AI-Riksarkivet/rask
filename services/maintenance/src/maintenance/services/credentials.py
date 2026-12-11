@@ -594,8 +594,9 @@ def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | No
     return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type) if answer.enabled else None
 
 
-def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str]) -> GhostRevokeResponse:
-    """Have the catalog revoke every grant on each of ``objects``, which the drift report found no registry naming.
+def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit: int) -> GhostRevokeResponse:
+    """Have the catalog revoke every grant on each of ``objects``, which the drift report found no registry naming, ending
+    at most ``limit`` objects in all, those beneath a ghost namespace included.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
@@ -606,7 +607,7 @@ def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str]) -> Ghost
     """
     answer = "a ghost's revoke"
     try:
-        body = GhostRevokeRequest(objects=objects)
+        body = GhostRevokeRequest(objects=objects, limit=limit)
     except ValidationError as exc:
         raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
     door = _grants_door(settings, act="/ghosts/revoke", answer=answer, body=body)

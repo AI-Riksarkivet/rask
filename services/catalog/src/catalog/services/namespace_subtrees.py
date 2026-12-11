@@ -321,7 +321,8 @@ async def _mark_the_subtree(session: AsyncSession, objects: list[trashing.Droppe
     Raises:
         ProtectedTableError: A table among them is protected and the cascade does not override it.
         ProtectedContainerError: A namespace among them is.
-        ConcurrentModificationError: One of them is in the trash already: another drop marked it first.
+        ConcurrentModificationError: One of them is in the trash already (another drop marked it first), or its row owes a
+            step: the drift repair's judgement holds a namespace's for at most a request's lease, so a retry lands.
     """
     marked = await trashing.mark_dropped(session, objects, drop=cascade.drop, grace_days=cascade.grace_days, force=cascade.force)
     left = [each for each in objects if each.uuid not in marked]
@@ -331,8 +332,8 @@ async def _mark_the_subtree(session: AsyncSession, objects: list[trashing.Droppe
     for each in left:
         protections.require_not_protected(each.uuid in protected, kind=each.kind, obj_id=each.dropped_as, force=False)
     raise ConcurrentModificationError(
-        f"cannot drop namespace {fga_ids.canonical_object_id(cascade.segments)}: {left[0].kind} {left[0].dropped_as} was dropped while this request "
-        "was being served; list the namespace and retry"
+        f"cannot drop namespace {fga_ids.canonical_object_id(cascade.segments)}: {left[0].kind} {left[0].dropped_as} was dropped, or is held by "
+        "another request, while this request was being served; retry"
     )
 
 

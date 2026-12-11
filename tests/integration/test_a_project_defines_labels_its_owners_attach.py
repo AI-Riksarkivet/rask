@@ -7,8 +7,11 @@ carol is a member who reads one table.
 """
 
 from collections.abc import Mapping
+from functools import partial
+from typing import Any
 from uuid import uuid4
 
+import anyio.to_thread
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -270,8 +273,9 @@ def test_a_label_attached_as_its_namespace_ended_is_taken_back_and_a_tables_is_k
     """The name read after an attach's write no longer holds its object, as when a drop lands between the door's resolve
     and its write (staged by answering that read with no object). A namespace's attach then answers 404 (4) and leaves
     neither its label nor the row it wrote, unless a drop marked the namespace meanwhile: it is then in the trash, where
-    it keeps its labels for an undrop. A table's row was held for the write and a rename or a drop to the trash keeps it,
-    so a table's label is set and the value it carried replaced, never taken back."""
+    it keeps its labels for an undrop. A namespace dropped and undropped between the write and the read carries the
+    label its undrop restored, so the attach answers it set. A table's row was held for the write and a rename or a drop
+    to the trash keeps it, so a table's label is set and the value it carried replaced, never taken back."""
     client = estate.client
     estate.act_as("alice")
     assert _define(client, DOMAIN).status_code == 200
@@ -280,6 +284,21 @@ def test_a_label_attached_as_its_namespace_ended_is_taken_back_and_a_tables_is_k
     sales = client.post(f"/management/v1/namespace/{SALES}/labels/describe", json={}).json()["uuid"]
     assert client.post(f"/v1/namespace/{HR}/create", json={}).status_code == 200
     hr = client.post(f"/management/v1/namespace/{HR}/labels/describe", json={}).json()["uuid"]
+    restored = f"{WAREHOUSE}$restored"
+    assert client.post(f"/v1/namespace/{restored}/create", json={}).status_code == 200
+    real = label_doors._uuid_now
+    moved: list[int] = []
+
+    async def dropped_and_undropped_first(*args: Any, **kwargs: Any) -> str | None:  # noqa: ANN401 — the read's own arguments
+        if moved:
+            return await real(*args, **kwargs)
+        for path, body in ((f"/v1/namespace/{restored}/drop", {"behavior": "Cascade"}), (f"/management/v1/namespace/{restored}/undrop", {})):
+            moved.append((await anyio.to_thread.run_sync(partial(client.post, path, json=body))).status_code)
+        return None
+
+    monkeypatch.setattr(label_doors, "_uuid_now", dropped_and_undropped_first)
+    kept = _set(client, "namespace", restored, "pii")
+    assert (moved, kept.status_code, kept.json().get("labels")) == ([200, 200], 200, {"pii": None}), kept.text
     seeding.put_trash(catalog_database.url, hr, name=HR, kind="namespace")
 
     async def name_holds_nothing(*_: object, **__: object) -> None:

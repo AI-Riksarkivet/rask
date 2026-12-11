@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from catalog.services import warehouses as wh_svc
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.governed import fga_reads
+from lakehouse.naming import UUID_PROPERTY
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import reconcile as mod
 from maintenance.services.purge import report_is_clean
@@ -55,6 +56,7 @@ _FGA_DERIVED_CATEGORIES = {
     "ghost_projects",
     "ghost_warehouses",
     "ghost_tables",
+    "ghost_namespaces",
     "unreferenced_projects",
     "ungoverned_tables",
 }
@@ -156,7 +158,7 @@ class _Estate:
         wh_svc.ensure_catalog_row(self.catalog(str(self.data)), ESTATE)
         warehouse = self.catalog(self.warehouse_root)
         wh_svc.ensure_catalog_row(warehouse, "wh-a")
-        warehouse.create_namespace(CreateNamespaceRequest(id=["wh-a", "team_ns"]))
+        warehouse.create_namespace(CreateNamespaceRequest(id=["wh-a", "team_ns"], properties={UUID_PROPERTY: str(uuid4())}))
         self.fga = _FakeGrants(
             {
                 "project:acme": [("user:alice", "admin")],
@@ -183,7 +185,7 @@ class _Estate:
         """
         ns = self.catalog(root)
         if not dataset:
-            ns.create_namespace(CreateNamespaceRequest(id=[name]))
+            ns.create_namespace(CreateNamespaceRequest(id=[name], properties={UUID_PROPERTY: str(uuid4())}))
             return
         ns.create_table(CreateTableRequest(id=[name]), encode_arrow_stream(pa.table({"a": pa.array([1])})))
 
@@ -352,9 +354,10 @@ def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp
 
 def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores: _Stores, tmp_path: Path) -> None:
     """A table's row, the trash among them, is what tells its grants apart from a ghost's ([[LH-516]], [[LH-524]]), and
-    what maps a table the manifest names to the uuid its grants are on. With the rows unreadable (here maintenance's grant
-    on their table revoked), `ghost_tables` and `ungoverned_tables` report UNAVAILABLE beside `orphaned_trash` rather than
-    naming every grant a ghost for drift repair to revoke, or every table ungoverned."""
+    what maps a table the manifest names to the uuid its grants are on; a namespace's row keeps a trashed namespace's
+    grants ([[LH-635]]). With the rows unreadable (here maintenance's grant on their table revoked), `ghost_tables`,
+    `ghost_namespaces` and `ungoverned_tables` report UNAVAILABLE beside `orphaned_trash` rather than naming every grant a
+    ghost for drift repair to revoke, or every table ungoverned."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["table:wh-a$team_ns$dropped"] = [("user:alice", "owner")]
     with psycopg.connect(stores.database_url, autocommit=True) as superuser:
@@ -362,7 +365,7 @@ def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores
 
     report = estate.run()
 
-    assert {u.category for u in report.unavailable} == {"ghost_tables", "orphaned_trash", "ungoverned_tables"}
+    assert {u.category for u in report.unavailable} == {"ghost_namespaces", "ghost_tables", "orphaned_trash", "ungoverned_tables"}
     assert all("governed_objects" in u.reason for u in report.unavailable)
     assert (report.ghost_tables, "ghost_tables" in report.counts) == ([], False)
 
@@ -569,8 +572,11 @@ def test_the_doorless_category_is_reported_but_does_not_gate_the_purge(stores: _
     """
     estate = _Estate(tmp_path, stores)
     estate.top_level_row(str(estate.data), "legacy_ns")
+    # A namespace whose properties carry no uuid leaves `ghost_namespaces` unread, which judges grants alone.
+    estate.catalog(str(estate.data)).create_namespace(CreateNamespaceRequest(id=["legacy_ns", "unnamed"]))
     report = estate.run()
 
+    assert [u.category for u in report.unavailable] == ["ghost_namespaces"], report.unavailable
     assert report.counts["unreachable_namespaces"] == 1, "the category must still be COUNTED"
     assert [n.namespace for n in report.unreachable_namespaces] == ["legacy_ns"], "…and still NAMED"
     assert report.total == 0, f"a doorless category still gates the purge: counts={report.counts} total={report.total}"
@@ -759,6 +765,7 @@ _NOTHING: dict[str, list[str]] = {
             {
                 **_NOTHING,
                 "unavailable": [
+                    "ghost_namespaces",
                     "ghost_projects",
                     "ghost_tables",
                     "ghost_warehouses",

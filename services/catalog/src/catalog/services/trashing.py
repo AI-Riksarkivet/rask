@@ -171,9 +171,11 @@ async def mark_dropped(session: AsyncSession, objects: Sequence[Dropped], *, dro
     on each; the uuids it marked.
 
     One statement judges each object, and its condition is the drop's whole judgement: the object is not in the trash
-    already, and is unprotected unless ``force`` overrides its protection. So a protection armed before the statement
-    refuses the drop and one armed after finds the object dropped; a protection ``force`` overrode stays armed on a
-    recoverable drop's row, so an undrop restores it, and ends with a residue's. A table's
+    already, its row owes no step, and it is unprotected unless ``force`` overrides its protection. So a protection armed
+    before the statement refuses the drop and one armed after finds the object dropped; a protection ``force`` overrode
+    stays armed on a recoverable drop's row, so an undrop restores it, and ends with a residue's. A namespace's row owing
+    a step is held by the drift repair's judgement (``namespace_judgements``), which a mark must not change under it, for
+    at most a request's lease. A table's
     row stands from the door that made it, and its mark lands only where the row still holds the name the drop read, owes
     no change of it, and holds the revision the door read where it names one, so a rename landed since refuses the drop.
     A caller that needs all or nothing compares the answer with what it asked and raises inside its transaction. A
@@ -181,12 +183,15 @@ async def mark_dropped(session: AsyncSession, objects: Sequence[Dropped], *, dro
     """
     marked: set[str] = set()
     tables = [each for each in objects if each.kind == "table"]
-    namespaces = [each for each in objects if each.kind != "table"]
+    # In uuid order, the order the drift repair's claim takes namespace rows in, so the two never wait on each other in
+    # opposite orders.
+    namespaces = sorted((each for each in objects if each.kind != "table"), key=lambda each: _key(each.uuid))
     allowed = col(Row.dropped_at).is_(None) if force else and_(col(Row.dropped_at).is_(None), col(Row.protected).is_(False))
     for batch in batched(namespaces, _MARKED_AT_ONCE, strict=False):
         statement = insert(Row).values([_values(dropped, drop=drop, grace_days=grace_days) for dropped in batch])
         kept = {column.name: column for column in statement.excluded if column.name in _MARKED_COLUMNS}
-        done = await session.exec(statement.on_conflict_do_update(index_elements=["object_uuid"], set_=kept, where=allowed).returning(col(Row.object_uuid)))
+        unowed = and_(allowed, col(Row.owed_step).is_(None))
+        done = await session.exec(statement.on_conflict_do_update(index_elements=["object_uuid"], set_=kept, where=unowed).returning(col(Row.object_uuid)))
         marked.update(str(each) for each in done.scalars().all())
     for batch in batched(tables, _MARKED_AT_ONCE, strict=False):
         marked |= await _mark_tables(session, batch, drop=drop, grace_days=grace_days, allowed=allowed)

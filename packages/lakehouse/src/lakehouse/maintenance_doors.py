@@ -41,6 +41,9 @@ class GhostRevokeRequest(_DoorRequest):
     """The objects a drift report found holding grants that no registry names, each an OpenFGA object (``kind:id``)."""
 
     objects: list[str] = Field(min_length=1, max_length=MAX_OBJECTS_PER_REQUEST)
+    #: How many objects the catalog may end in all, those it ends beneath a ghost namespace included: a drift repair's
+    #: share of its tick. It also bounds how many namespaces the catalog reads the ``child`` edges of.
+    limit: int = Field(default=MAX_OBJECTS_PER_REQUEST, ge=1, le=MAX_OBJECTS_PER_REQUEST)
 
 
 class TenancyRebuildRequest(_DoorRequest):
@@ -129,10 +132,13 @@ class GrantCensusResponse(BaseModel):
 
 
 class GhostRevokeResponse(BaseModel):
-    """What the catalog revoked, each object's tuple count, and what it refused to, with why."""
+    """What the catalog revoked, each object's tuple count, what it refused to, with why, and what the request's limit left
+    for the next one."""
 
     revoked: dict[str, int] = Field(default_factory=dict)
     refused: dict[str, str] = Field(default_factory=dict)
+    #: Every object the request left for the next one, asked for or beneath a namespace asked for, sorted.
+    deferred: list[str] = Field(default_factory=list)
 
 
 class TenancyRebuildResponse(BaseModel):

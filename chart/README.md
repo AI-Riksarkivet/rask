@@ -124,7 +124,7 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | maintenance.arrivalEnabled | bool | `true` | Run the write-event lane: queue the written table's pass on each announced commit. |
 | maintenance.controlEmit | bool | `false` | Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default. |
 | maintenance.discoveryMaxDepth | int | `3` | How deep the bucket walk descends looking for a dataset's `_versions/`; a subtree it stops inside is an IncompleteScan that blocks the purge. |
-| maintenance.driftRepair | bool | `false` | Revoke OpenFGA tuples whose object no registry names (ghost projects/warehouses/tables); deletes tuples only. Off by default. |
+| maintenance.driftRepair | bool | `false` | Revoke OpenFGA tuples whose object no registry or index names (ghost projects/warehouses/tables/namespaces), and for a ghost table or namespace end the records, row, policy, contract and fence the catalog keeps under its uuid; never a table's bytes. Off by default. |
 | maintenance.driftRepairDryRun | bool | `true` | Plan and report drift repair without deleting any tuple. Defaults true. |
 | maintenance.driftRepairMaxPerTick | int | `50` | Maximum objects drift repair revokes per reconcile tick; the remainder is reported as capped and taken next tick. |
 | maintenance.enabled | bool | `true` | Deploy the maintenance service (its worker, the hourly audit and the write-event lane). |

@@ -219,6 +219,12 @@ def due_records(database: Database, *, limit: int) -> tuple[list[TrashRecord], i
     return database.read_blocking(read)
 
 
+#: The categories whose availability does not gate the purge. ``ghost_namespaces`` is read from the namespace indexes and
+#: rows and judges only grants; it is unavailable whenever one namespace carries no uuid or one root's index cannot be
+#: read, and neither changes which bytes the purge deletes or which live tables it checks them against.
+UNREAD_BY_THE_PURGE: Final = frozenset({"ghost_namespaces"})
+
+
 def report_is_clean(report: ReconcileReport) -> str | None:
     """The gate: ``None`` when this scan's drift report certifies the estate, else the blocking reason.
 
@@ -233,7 +239,9 @@ def report_is_clean(report: ReconcileReport) -> str | None:
       it. ``ghost_projects``, ``ghost_warehouses`` and ``unreferenced_projects`` say authorization and the registries
       disagree, which leaves the registries the purge reads in a state nobody has accounted for. The categories in
       ``NON_GATING_CATEGORIES`` are registration and authorization facts that cannot change which bytes go.
-    * **No category unavailable.** A store the report could not read is one whose disagreement it cannot rule out.
+    * **No category unavailable.** A store the report could not read is one whose disagreement it cannot rule out. Those
+      of :data:`UNREAD_BY_THE_PURGE` excepted: they judge namespace grants, which nothing the purge reads or deletes
+      depends on.
     * **No source incomplete.** A registry, the grant census, the bucket listing or a catalog listing read in part, or a
       bucket the storage walk could not list (``storage:<bucket>``, a depth limit, ``catalog:tables`` outside every
       walked bucket, ``registry:warehouses``), is storage or a registry the report did not see whole.
@@ -255,8 +263,8 @@ def report_is_clean(report: ReconcileReport) -> str | None:
         # reported "across" four categories and two of them contributed zero.
         drifting = sorted(name for name, count in report.counts.items() if count and name not in NON_GATING_CATEGORIES)
         return f"the drift report is NOT clean: {report.total} finding(s) across {drifting}"
-    if report.unavailable:
-        return f"the drift report could not check {sorted(u.category for u in report.unavailable)} — a category nobody looked at is not a clean one"
+    if unchecked := sorted(u.category for u in report.unavailable if u.category not in UNREAD_BY_THE_PURGE):
+        return f"the drift report could not check {unchecked} — a category nobody looked at is not a clean one"
     if report.incomplete:
         return f"the drift report is INCOMPLETE ({sorted({i.source for i in report.incomplete})}) — a partial scan cannot certify the estate"
     if unwalked := sorted(s.category for s in report.skipped if s.category in WALK_CATEGORIES):

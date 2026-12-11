@@ -144,15 +144,18 @@ async def create_namespace(
     req.properties = with_minted_uuid(req.properties)
     minted = req.properties[UUID_PROPERTY]
     await _judge_run_rule_declaration(ns, context, resolver=resolver, segments=segments, declared=declared, mode=create_mode)
-    # The namespace's owner and its `parent` edge are written under the uuid minted above BEFORE the backend records it
-    # ([[LH-585]], `object_grants.seed_namespace_before_write`), so a seed that fails has nothing to undo and no namespace
-    # stands without them. They name the minted uuid, so they reach no namespace the request only finds standing: an
-    # ExistOk that keeps one, or a create the backend refuses, takes them back.
-    await object_grants.seed_namespace_before_write(context, resolver=resolver, segments=segments, uuid=minted)
     create = _NamespaceCreate(ns=ns, context=context, database=database, resolver=resolver, segments=segments, minted=minted)
     created_event = await _namespace_created(context, resolver=resolver, segments=segments, minted=minted, req=req)
     await converge.intend([created_event.evidence], CreateNamespaceResponse(properties=req.properties))
+    # FILED BEFORE THE GRANTS: the drift repair keeps the grants on a uuid no index records while a create's filing on it
+    # stands, its door or the catalog's relay still settling it ([[LH-635]], `grant_reconcile.namespace_refusals`), so
+    # the filing is what tells a create at work from a ghost, from the first grant it writes.
     async with announcer.announcing(door="create_namespace", target=fga_ids.namespace_object(minted), announcements=[created_event]) as filing:
+        # The namespace's owner and its `parent` edge are written under the uuid minted above BEFORE the backend records it
+        # ([[LH-585]], `object_grants.seed_namespace_before_write`), so a seed that fails has nothing to undo and no
+        # namespace stands without them. They name the minted uuid, so they reach no namespace the request only finds
+        # standing: an ExistOk that keeps one, or a create the backend refuses, takes them back.
+        await object_grants.seed_namespace_before_write(context, resolver=resolver, segments=segments, uuid=minted)
         created = await _create_in_its_mode(create, req, create_mode)
         response = created.response
         if created.kept_existing:

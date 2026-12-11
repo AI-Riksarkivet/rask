@@ -7806,6 +7806,13 @@
         "additionalProperties": false,
         "description": "The objects a drift report found holding grants that no registry names, each an OpenFGA object (``kind:id``).",
         "properties": {
+          "limit": {
+            "default": 500,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
           "objects": {
             "items": {
               "type": "string"
@@ -7823,8 +7830,15 @@
         "type": "object"
       },
       "GhostRevokeResponse": {
-        "description": "What the catalog revoked, each object's tuple count, and what it refused to, with why.",
+        "description": "What the catalog revoked, each object's tuple count, what it refused to, with why, and what the request's limit left\nfor the next one.",
         "properties": {
+          "deferred": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Deferred",
+            "type": "array"
+          },
           "refused": {
             "additionalProperties": {
               "type": "string"
@@ -16221,7 +16235,7 @@
     },
     "/management/v1/grants/ghosts/revoke": {
       "post": {
-        "description": "Revoke every grant on each object no registry names, as a drift report found them.\n\nEach object is judged again on the catalog's own reads (a project or warehouse row, a table's row) and one any of them\nnames is refused, not revoked: a table's row keeps its grants from the door that brings it into being until the table\nends, its time in the trash included ([[LH-588]]).",
+        "description": "Revoke every grant on each object no registry or index names, as a drift report found them.\n\nEach object is judged again on the catalog's own reads and one any of them names is refused, not revoked: a project's\nor warehouse's row; a table's row, which keeps its grants from the door that brings it into being until the table\nends, its time in the trash included ([[LH-588]]); and a namespace under a claim on its row ([[LH-635]],\n``grant_reconcile.namespace_refusals``): the claim lands only on a row neither in the trash nor owing a step, then a\ncreate's filing not yet settled and the index of every root the catalog serves are read. While the claim stands, a\nrecoverable drop of the namespace and a label's attach or removal on it answer 409 (code 14), and a retry lands once\nthe claim is withdrawn: by this request as it answers, or, for a request that stopped first, by the catalog's timer\nonce the claim is older than the request lease (15 minutes). A table or namespace whose id is not a uuid spelled as the catalog\nmints them (lower-case, hyphenated) is refused with that reason and never ended: it names no object the catalog\ngoverns, while its canonical spelling may name a live one.\n\nA ghost table or namespace is ended as a door ends what it removes (``object_grants.GhostEnding``): what the catalog\nkeeps under its uuid (its row, with its protection and labels, its maintenance policy, its records), then its grants.\nA ghost namespace's ending begins by deleting its row only where this request's claim still holds it, and its edge\non a standing parent is cut with that row locked: a claim the catalog's timer withdrew past the lease ends nothing,\nand what it would have ended is answered in ``deferred``.\nA ghost namespace is ended with every ghost its ``child`` edges name, each answered among ``revoked``, and kept while\none of them stands: a table beneath it whose row stands until the trash's release or the purge ends it keeps the\nnamespace, refused with that reason, until an audit after that finds nothing standing below.\n\nThe namespaces asked for are walked by their ``child`` edges first, reading at most ``limit`` namespaces, and every\nobject asked for or walked is then judged on one claim and one reading of the filings and the indexes. ``limit``\nbounds how many objects the request ends, those beneath a namespace asked for included; every object it leaves, asked\nfor or beneath one, is answered in ``deferred``, for the next request.",
         "operationId": "revoke_ghost_grants_management_v1_grants_ghosts_revoke_post",
         "parameters": [
           {

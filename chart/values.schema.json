@@ -602,7 +602,7 @@
                     "type": "integer"
                 },
                 "driftRepair": {
-                    "description": "Revoke OpenFGA tuples whose object no registry names (ghost projects/warehouses/tables); deletes tuples only. Off by default.",
+                    "description": "Revoke OpenFGA tuples whose object no registry or index names (ghost projects/warehouses/tables/namespaces), and for a ghost table or namespace end the records, row, policy, contract and fence the catalog keeps under its uuid; never a table's bytes. Off by default.",
                     "type": "boolean"
                 },
                 "driftRepairDryRun": {

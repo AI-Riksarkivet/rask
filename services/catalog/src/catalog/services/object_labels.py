@@ -22,6 +22,8 @@ no row until something is kept for it, so the attach writes a bare one, and a na
 being attached would leave that row behind its end. Its door takes the label back when the name no longer holds the
 namespace after the write (:func:`take_back`), and a definition's delete takes back the label of every carrying
 namespace its name no longer holds, the trace of an attach that stopped before it could (:func:`delete_definition`).
+Either takes back only what was written at the row's revision it read, so a namespace dropped and undropped meanwhile
+keeps its label. While the drift repair judges a namespace, its label doors answer 409 (:func:`_require_unjudged`).
 
 Every function runs in the session its caller's one transaction holds.
 """
@@ -31,7 +33,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Final
 
-from lance_namespace import InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
+from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import ColumnElement, and_, exists, func, tuple_
 from sqlalchemy.dialects.postgresql import insert
@@ -40,6 +42,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.rows import LabelDefinitionRow, LabelRow
 from catalog.schemas import LabelDefinition, LabelKind, LabelScope, ObjectLabelsResponse
+from catalog.services import namespace_judgements
 from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.records.governed_objects import GovernedObjectRow
 
@@ -47,6 +50,8 @@ from lakehouse.records.governed_objects import GovernedObjectRow
 __all__ = [
     "NAME_RE",
     "VALUE_MAX",
+    "Attached",
+    "Carrier",
     "LabelledObject",
     "carrying_namespaces",
     "define",
@@ -79,6 +84,27 @@ class LabelledObject(BaseModel):
 
     key: str
     labels: ObjectLabelsResponse
+
+
+class Attached(BaseModel):
+    """What an attach wrote: the definition it was judged against, the value the object carries, and the revision of the
+    object's row it was written at, which a take-back of it names."""
+
+    model_config = ConfigDict(frozen=True)
+
+    defined: LabelDefinition
+    value: str | None
+    revision: int
+
+
+class Carrier(BaseModel):
+    """A standing namespace carrying a label: its uuid, the name its label recorded, and its row's revision when read."""
+
+    model_config = ConfigDict(frozen=True)
+
+    uuid: str
+    name: str
+    revision: int
 
 
 def label_object(definition_uuid: str) -> str:
@@ -235,9 +261,9 @@ async def set_label(
     object_name: str,
     value: str | None,
     actor: str | None,
-) -> tuple[LabelDefinition, str | None]:
+) -> Attached:
     """Attach the label ``name`` of ``project`` with ``value`` to the object, replacing the value it carried; the
-    definition it was judged against and the value it carries.
+    definition it was judged against, the value it carries, and the revision of the object's row it was written at.
 
     The definition is read under a key-share lock, so a delete of it waits for this transaction and then deletes the
     label with it. A table's row is read under the same lock, so its end waits too; a namespace's row is written if it
@@ -246,6 +272,7 @@ async def set_label(
     Raises:
         InvalidInputError: The project defines no such label, or the value does not suit it (:func:`judged_value`).
         TableNotFoundError: The table's row is gone: the table ended.
+        ConcurrentModificationError: The drift repair is judging the namespace (:func:`_require_unjudged`).
     """
     held = await session.exec(
         select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name).with_for_update(key_share=True)
@@ -258,12 +285,14 @@ async def set_label(
     if kind == "namespace":
         await session.exec(insert(GovernedObjectRow).values(object_uuid=key, kind="namespace").on_conflict_do_nothing())
     standing = await session.exec(
-        select(GovernedObjectRow.object_uuid)
+        select(GovernedObjectRow.revision, GovernedObjectRow.owed_step)
         .where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == kind)
         .with_for_update(key_share=True)
     )
-    if standing.first() is None:
+    if (row := standing.first()) is None:
         raise TableNotFoundError(f"{kind} not found: {object_name}")
+    revision, owed = row
+    _require_unjudged(kind, owed, object_name=object_name)
     values = {
         "object_uuid": key,
         "definition": defined_row.id,
@@ -276,31 +305,59 @@ async def set_label(
     written = insert(LabelRow).values(**values)
     replaced = {column: written.excluded[column] for column in ("value", "object_name", "set_by")} | {"set_at": func.clock_timestamp()}
     await session.exec(written.on_conflict_do_update(index_elements=["object_uuid", "definition"], set_=replaced))
-    return defined, judged
+    return Attached(defined=defined, value=judged, revision=revision)
 
 
-async def take_back(session: AsyncSession, *, object_uuid: str, definition_uuid: str) -> None:
+def _require_unjudged(kind: LabelScope, owed: str | None, *, object_name: str) -> None:
+    """Refuse a label's write on a namespace whose row the drift repair's judgement holds: no label lands on a row its claim
+    wrote, which the claim's withdrawal deletes (``namespace_judgements``). It holds for one request, at most a request's
+    lease, so a retry lands.
+
+    Raises:
+        ConcurrentModificationError: It holds it.
+    """
+    if kind == "namespace" and owed == namespace_judgements.STEP:
+        raise ConcurrentModificationError(f"namespace {object_name} is being judged by the drift repair; retry shortly")
+
+
+async def take_back(session: AsyncSession, *, object_uuid: str, definition_uuid: str, revision: int) -> bool:
     """Take back the label of the definition ``definition_uuid`` from the namespace ``object_uuid``, which its name no
     longer holds, and the bare row the attach wrote for it, which holds nothing else: no protection, no drop and no step
-    owed. A namespace a drop has marked is in the trash, where it keeps its labels for an undrop, so its label stays."""
+    owed; whether the label was taken back. Only while the row is at ``revision``, the one the attach wrote the label at:
+    a namespace a drop has marked is in the trash, where it keeps its labels for an undrop, and one its undrop restored
+    since is at a later revision and carries its label as a standing namespace does, so its label stays in both."""
     key = uuid.UUID(object_uuid)
-    standing = exists().where(
-        col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == "namespace", col(GovernedObjectRow.dropped_at).is_(None)
-    )
-    await session.exec(delete(LabelRow).where(col(LabelRow.object_uuid) == key, col(LabelRow.definition) == uuid.UUID(definition_uuid), standing))
-    bare = and_(
+    as_attached = and_(
         col(GovernedObjectRow.object_uuid) == key,
         col(GovernedObjectRow.kind) == "namespace",
-        ~col(GovernedObjectRow.protected),
         col(GovernedObjectRow.dropped_at).is_(None),
+        col(GovernedObjectRow.revision) == revision,
+    )
+    taken = await session.exec(
+        delete(LabelRow)
+        .where(col(LabelRow.object_uuid) == key, col(LabelRow.definition) == uuid.UUID(definition_uuid), exists().where(as_attached))
+        .returning(col(LabelRow.definition))
+    )
+    if taken.first() is None:
+        return False
+    bare = and_(
+        as_attached,
+        ~col(GovernedObjectRow.protected),
         col(GovernedObjectRow.owed_step).is_(None),
         ~exists().where(col(LabelRow.object_uuid) == key),
     )
     await session.exec(delete(GovernedObjectRow).where(bare))
+    return True
 
 
-async def detach(session: AsyncSession, *, project: str, object_uuid: str, name: str) -> bool:
-    """Remove the label ``name`` of ``project`` from the object; whether it carried it."""
+async def detach(session: AsyncSession, *, project: str, kind: LabelScope, object_uuid: str, object_name: str, name: str) -> bool:
+    """Remove the label ``name`` of ``project`` from the object; whether it carried it.
+
+    Raises:
+        ConcurrentModificationError: The drift repair is judging the namespace (:func:`_require_unjudged`).
+    """
+    held = select(GovernedObjectRow.owed_step).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid)).with_for_update(key_share=True)
+    _require_unjudged(kind, (await session.exec(held)).first(), object_name=object_name)
     defined = select(LabelDefinitionRow.id).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name).scalar_subquery()
     removed = await session.exec(
         delete(LabelRow).where(col(LabelRow.object_uuid) == uuid.UUID(object_uuid), col(LabelRow.definition) == defined).returning(col(LabelRow.definition))
@@ -337,11 +394,11 @@ def _named_now() -> ColumnElement[str]:
     return func.coalesce(col(GovernedObjectRow.name), col(LabelRow.object_name))
 
 
-async def carrying_namespaces(session: AsyncSession, project: str, *, name: str) -> list[tuple[str, str]]:
-    """The uuid and name of each standing namespace that carries the label ``name`` of ``project``, for its definition's
-    delete to ask whether the name still holds it."""
+async def carrying_namespaces(session: AsyncSession, project: str, *, name: str) -> list[Carrier]:
+    """Each standing namespace that carries the label ``name`` of ``project``, with the name its label recorded and its
+    row's revision, for its definition's delete to ask whether the name still holds it."""
     found = await session.exec(
-        select(LabelRow.object_uuid, LabelRow.object_name)
+        select(LabelRow.object_uuid, LabelRow.object_name, GovernedObjectRow.revision)
         .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
         .join(GovernedObjectRow, col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid))
         .where(
@@ -352,7 +409,7 @@ async def carrying_namespaces(session: AsyncSession, project: str, *, name: str)
         )
         .order_by(col(LabelRow.object_uuid))
     )
-    return [(str(object_uuid), object_name) for object_uuid, object_name in found.all()]
+    return [Carrier(uuid=str(object_uuid), name=object_name, revision=revision) for object_uuid, object_name, revision in found.all()]
 
 
 async def _carriers(session: AsyncSession, defined: LabelDefinition) -> list[str]:
@@ -368,13 +425,14 @@ async def _carriers(session: AsyncSession, defined: LabelDefinition) -> list[str
     return [str(name) for name in found.all()]
 
 
-async def delete_definition(session: AsyncSession, project: str, *, name: str, ended: Sequence[str] = ()) -> LabelDefinition:
+async def delete_definition(session: AsyncSession, project: str, *, name: str, ended: Sequence[Carrier] = ()) -> LabelDefinition:
     """Delete the label ``name`` of ``project`` with every label attached under it, once no standing object carries it;
     the definition deleted. Its row is locked first, so a label attached at the same time is either counted or refused.
 
     ``ended`` names the namespaces among its carriers (:func:`carrying_namespaces`) that their names no longer hold: an
     attach that stopped before it could take its label back left it on a namespace that ended, which nobody can address to
-    remove it, so it is taken back here before the carriers are counted.
+    remove it, so it is taken back here before the carriers are counted, at the revision the carrier was read at
+    (:func:`take_back`).
 
     Raises:
         TableNotFoundError: The project defines no such label.
@@ -384,8 +442,8 @@ async def delete_definition(session: AsyncSession, project: str, *, name: str, e
     if row is None:
         raise TableNotFoundError(f"label not found: {name}")
     deleted = _shown(row)
-    for object_uuid in ended:
-        await take_back(session, object_uuid=object_uuid, definition_uuid=deleted.uuid)
+    for carrier in ended:
+        await take_back(session, object_uuid=carrier.uuid, definition_uuid=deleted.uuid, revision=carrier.revision)
     if carried := await _carriers(session, deleted):
         named = ", ".join(carried[:_CARRIERS_NAMED])
         raise NamespaceNotEmptyError(f"label {name!r} is attached to {len(carried)} object(s) ({named}); remove it from each first")

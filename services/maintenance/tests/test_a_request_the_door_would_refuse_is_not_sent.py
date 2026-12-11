@@ -29,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("catalog_calls_carry_no_identity")
             id="a-refusal-that-gives-no-reason",
         ),
         pytest.param(
-            lambda: credentials.revoke_ghosts(SETTINGS, []),
+            lambda: credentials.revoke_ghosts(SETTINGS, [], limit=1),
             r"a ghost's revoke for the estate's grants \(objects: List should have at least 1 item",
             id="a-revoke-of-no-object",
         ),

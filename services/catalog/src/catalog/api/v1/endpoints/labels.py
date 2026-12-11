@@ -123,7 +123,9 @@ async def _set(
     trash keeps it, so a table's label is never one nothing ends. A namespace's attach may write its row after its end
     deleted it, so the name is resolved again after the write, and where it no longer holds this namespace the label is
     taken back with its announcement, which no one has published yet: the door publishes it only after that read, and the
-    relay only past its grace. Where the relay published it all the same, the take-back is announced too.
+    relay only past its grace. Where the relay published it all the same, the take-back is announced too. Only the label
+    this attach wrote, at the row's revision it wrote it at, is taken back: a namespace a drop put in the trash keeps it
+    for its undrop, and one an undrop restored since carries it, answered as an attach that landed once its name holds it.
     """
     project = await _project_of(resolver, segments)
     canonical = fga_ids.canonical_object_id(list(segments))
@@ -133,7 +135,7 @@ async def _set(
         CatalogControlEvent(action=labelled, object_type=kind, object_id=_object(kind, uuid), object_name=canonical, actor=actor_of(token))
     )
     async with database.writing() as session:
-        defined, value = await object_labels.set_label(
+        attached = await object_labels.set_label(
             session,
             project=project,
             name=object_labels.require_name(body.name),
@@ -143,14 +145,20 @@ async def _set(
             value=body.value,
             actor=actor_of(token),
         )
+        defined, value = attached.defined, attached.value
         owed = await control.owe(session, announced.model_copy(update={"extra": {"label": defined.name, **({"value": value} if value is not None else {})}}))
     if kind == "namespace" and await _uuid_now(ns, resolver, kind, segments=segments) != uuid:
         taken_back = announced.model_copy(update={"action": unlabelled, "event_id": uuid7().hex, "extra": {"label": defined.name}})
         async with database.writing() as session:
-            await object_labels.take_back(session, object_uuid=uuid, definition_uuid=defined.uuid)
-            published = owed is not None and not await events_owed.withdraw(session, owed.event_id)
+            taken = await object_labels.take_back(session, object_uuid=uuid, definition_uuid=defined.uuid, revision=attached.revision)
+            published = taken and owed is not None and not await events_owed.withdraw(session, owed.event_id)
             undone = await control.owe(session, taken_back) if published else None
         await control.send(undone)
+        if not taken:
+            # The row moved on since the attach (a drop to the trash, or an undrop after it), and the label stays on it.
+            await control.send(owed)
+            if await _uuid_now(ns, resolver, kind, segments=segments) == uuid:
+                return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
         raise TableNotFoundError(f"namespace not found: {canonical}")
     await control.send(owed)
     return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
@@ -177,7 +185,7 @@ async def _remove(
         )
     )
     async with database.writing() as session:
-        removed = await object_labels.detach(session, project=project, object_uuid=uuid, name=body.name)
+        removed = await object_labels.detach(session, project=project, kind=kind, object_uuid=uuid, object_name=canonical, name=body.name)
         owed = await control.owe(session, announced) if removed else None
     await control.send(owed)
     return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
@@ -354,7 +362,7 @@ async def delete_label_definition(
     label = object_labels.require_name(name)
     async with database.reading() as session:
         carrying = await object_labels.carrying_namespaces(session, project, name=label)
-    ended = [key for key, held_as in carrying if await resolver.namespace_uuid(parse_identifier(held_as)) != key]
+    ended = [carrier for carrier in carrying if await resolver.namespace_uuid(parse_identifier(carrier.name)) != carrier.uuid]
     async with database.writing() as session:
         deleted = await object_labels.delete_definition(session, project, name=label, ended=ended)
         owed = await owe_control(

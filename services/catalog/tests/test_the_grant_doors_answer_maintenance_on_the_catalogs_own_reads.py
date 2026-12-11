@@ -6,7 +6,7 @@ Its drift report reads the store's grant census at `GET /management/v1/grants/ce
 deployment keeps for itself (the estate root and the default warehouse, which no registry names), and its rebuild asks
 `POST /management/v1/grants/tenancy/rebuild`, which writes the edge a warehouse's own registry record names and nothing
 for a warehouse no record names. The revoke of a ghost's grants is driven end to end by
-`tests/integration/test_drift_repair_keeps_the_grants_of_a_table_in_the_trash.py`.
+`tests/integration/test_drift_repair_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs.py`.
 
 On a real OpenFGA, each caller a person holding the `reconciler` estate role as the catalog's declaration grants it to
 maintenance's ServiceAccount.

@@ -16,16 +16,13 @@ import logging
 from datetime import timedelta
 from typing import Final
 
-import pyarrow.fs as pafs
 from pydantic import BaseModel
 
 from catalog.core.config import CatalogStore, shared_lance_session
 from lakehouse.database import Database
-from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.records import control_prefixes
+from lakehouse.records import control_prefixes, namespace_index
 from lakehouse.records.warehouse_records import standing_warehouses
 from lakehouse.storage import stored_objects
-from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
 
 
@@ -63,10 +60,8 @@ def reclaim(root: str, storage_options: StorageOptions, *, older_than: timedelta
         ValueError: Lance refused the open or the cleanup.
         RuntimeError: Lance failed otherwise.
     """
-    fs, base = fs_and_base(root, storage_options)
-    if fs.get_file_info(f"{base}/{MANIFEST_TABLE}/_versions").type != pafs.FileType.Directory:
+    if (index := namespace_index.open_index(root, storage_options, session=shared_lance_session())) is None:
         return None
-    index = open_dataset(f"{root}/{MANIFEST_TABLE}", storage_options=storage_options.in_clear(), session=shared_lance_session())
     with stored_objects.recording_removed_transactions(f"{root}/{MANIFEST_TABLE}", storage_options):
         stats = index.cleanup_old_versions(older_than=older_than, error_if_tagged_old_versions=False)
     return RootReclaim(root=root, versions_removed=stats.old_versions, bytes_removed=stats.bytes_removed, versions_kept=len(index.versions()))

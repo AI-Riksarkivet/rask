@@ -128,9 +128,23 @@ it on to SEE what it would write does not write it.
 
 [[LH-061]]'s REPAIR half: maintenance asks the catalog to revoke the grants of each object the drift report found no
 registry naming (`POST /management/v1/grants/ghosts/revoke`), and the catalog judges each one again on its own reads,
-refusing one a project or warehouse record, a table's row or a trash record names. Rendered unconditionally
+refusing one a project or warehouse record, a table's row or a trash record names. A namespace it first claims, holding
+its row for the request (step `judge`), then keeps where the claim cannot land (its row in the trash or owing a step),
+where a create's filing on it is unsettled, or where an index records it; while the claim stands a drop or a label's
+write on that namespace answers 409 (code 14, retryable), for at most one request's lease, and a claim a stopped request
+left is withdrawn by the catalog's timer, ending nothing. Maintenance's report finds only candidates: the catalog
+decides. A ghost table or namespace loses what the catalog kept under its uuid (its row, policy, labels and records)
+before its grants, as the door that removed it would have ended them. A ghost namespace is ended with the ghosts beneath
+it and kept while anything beneath it stands, its reason among `kept_by_the_catalog` ([[LH-635]]). Every object ended,
+and every namespace read, counts against `maintenance.driftRepairMaxPerTick`, those beneath a namespace asked for
+included: what the limit leaves is reported as capped and ended by a later audit. Rendered unconditionally
 beside the rebuild, and DRY-RUN defaults TRUE here while the trash purge's defaults false: a wrong revoke is felt by a
 person holding a grant rather than by a reclaimer, so seeing what it would do must never be the same act as doing it.
+Only with `maintenance.driftRepair` true and `maintenance.driftRepairDryRun` false is a ghost revoked; otherwise each
+audit reports it (`drift_repair_result`, the `maintenance_drift_items` gauge), and a dry run lists the objects the audit
+found, unjudged: the catalog may keep one of them when the repair is armed, and ends ghosts beneath a namespace that no
+dry run lists.
+A namespace an outage left behind lends no sight of what stands meanwhile, since its edge on its parent goes first.
 
 ## `- { name: MAINTENANCE_TOMBSTONE_SWEEP_ENABLED, value: {{ hasKey .Values.maintenance "tombstoneSweep" | tern...`
 

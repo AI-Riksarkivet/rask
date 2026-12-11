@@ -834,13 +834,18 @@ maintenance:
   tupleRebuildMaxPerTick: 50 # @schema type: integer; minimum: 1; maximum: 500
   # [[LH-061]] — revoke authorization tuples whose OBJECT no longer exists.
   #
-  # The destructive counterpart to `tupleRebuild` above, and the bound is what makes it safe: it
-  # deletes TUPLES and nothing else — never a byte, a registry record or a catalog table. It acts only
-  # on `ghost_projects`/`ghost_warehouses`/`ghost_tables`, which are one fact under three names (a
-  # tuple on an object no registry record names), so a revoke removes nobody's access to anything:
-  # there is no door to open and no bytes behind it. `ungoverned_tables` is the INVERSE shape — a real
-  # table carrying no tuples — and is refused BY NAME, because a pass that "repaired drift" by acting
-  # on it would destroy live data to close an authorization gap.
+  # The destructive counterpart to `tupleRebuild` above, and the bound is what makes it safe: it ends
+  # what governs a GHOST and nothing else — never a byte of a table, a registry record or an index entry.
+  # It acts only on `ghost_projects`/`ghost_warehouses`/`ghost_tables`/`ghost_namespaces`, which are one fact under
+  # four names (a tuple on an object no registry record or index names), so a revoke removes nobody's access to
+  # anything: there is no door to open and no bytes behind it. For a ghost project or warehouse it deletes the
+  # tuples; for a ghost table or namespace the catalog first ends what it still keeps under the object's uuid (its
+  # records on the control root, its row of `rask.governed_objects` with its protection, its maintenance policy,
+  # a table's data contract and history fence), then deletes the tuples. Maintenance only finds the candidates:
+  # the catalog judges each again at its door, and holds a namespace's row while it judges it, so a drop or a
+  # label's write on that namespace answers 409 (code 14, retryable) for at most one request's lease.
+  # `ungoverned_tables` is the INVERSE shape — a real table carrying no tuples — and is refused BY NAME,
+  # because a pass that "repaired drift" by acting on it would destroy live data to close an authorization gap.
   #
   # IT REFUSES A CATEGORY WHOSE LISTING WAS READ ONLY IN PART. The inference is a subtraction, so it
   # holds only against a complete record set; an unreadable warehouse root is reported as an
@@ -849,7 +854,7 @@ maintenance:
   #
   # Measured on this estate 2026-09-20: 1,041 ghost tables, residue of the warehouse-delete cascade
   # [[LH-148]] fixed at source — a producer already closed, leaving a backlog nothing else can clear.
-  # -- Revoke OpenFGA tuples whose object no registry names (ghost projects/warehouses/tables); deletes tuples only. Off by default.
+  # -- Revoke OpenFGA tuples whose object no registry or index names (ghost projects/warehouses/tables/namespaces), and for a ghost table or namespace end the records, row, policy, contract and fence the catalog keeps under its uuid; never a table's bytes. Off by default.
   driftRepair: false
   # Plan and report, delete nothing. Defaults TRUE — stricter than `trashPurgeDryRun` above, and
   # deliberately: the purge's targets are already-expired records on a maintained root, while this

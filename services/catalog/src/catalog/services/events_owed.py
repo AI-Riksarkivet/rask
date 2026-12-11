@@ -21,14 +21,14 @@ Every function runs in the session its caller's one transaction holds, and none 
 across a publish.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, Interval, RowMapping, delete, func, literal, literal_column, tuple_, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import ColumnElement, Interval, RowMapping, Text, any_, delete, func, literal, literal_column, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -48,6 +48,7 @@ __all__ = [
     "delete_filing",
     "end_refused",
     "filed_on",
+    "filed_on_each",
     "filings_past_lease",
     "hold",
     "intend",
@@ -386,12 +387,24 @@ async def filings_past_lease(session: AsyncSession, *, lease_seconds: float, lim
 
 async def filed_on(session: AsyncSession, target: str) -> list[FiledEvent]:
     """The ``intended`` events filed on the object ``target`` (their evidence's ``target``), oldest written first."""
+    return (await filed_on_each(session, [target])).get(target, [])
+
+
+async def filed_on_each(session: AsyncSession, targets: Collection[str]) -> dict[str, list[FiledEvent]]:
+    """The ``intended`` events filed on each object of ``targets`` (their evidence's ``target``), by target, each oldest
+    written first; one statement."""
+    if not targets:
+        return {}
     rows = await session.exec(
         select(*_filed_columns())
-        .where(col(EventOwedRow.state) == "intended", col(EventOwedRow.evidence)["target"].astext == target)
+        .where(col(EventOwedRow.state) == "intended", col(EventOwedRow.evidence)["target"].astext == any_(literal(sorted(set(targets)), ARRAY(Text))))
         .order_by(col(EventOwedRow.owed_at), col(EventOwedRow.seq))
     )
-    return [_filed(row) for row in rows.mappings()]
+    filed: dict[str, list[FiledEvent]] = {}
+    for row in rows.mappings():
+        each = _filed(row)
+        filed.setdefault(str(each.evidence.get("target")), []).append(each)
+    return filed
 
 
 async def backlog(session: AsyncSession) -> Backlog:

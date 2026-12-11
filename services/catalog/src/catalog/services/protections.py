@@ -161,6 +161,8 @@ async def clear(session: AsyncSession, object_uuids: Collection[str]) -> None:
     await session.exec(armed.values(protected=False, protected_by=None))
 
 
-async def forget(session: AsyncSession, object_uuid: str) -> None:
-    """Delete the row of the object ``object_uuid`` names, at that object's ending."""
-    await session.exec(delete(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid)))
+async def forget(session: AsyncSession, object_uuid: str, *, kind: str) -> None:
+    """Delete the row of the ``kind`` object ``object_uuid`` names, at that object's ending. Bound to the kind, so an
+    ending handed the uuid of an object of another kind (a tuple written on ``table:<a namespace's uuid>``) deletes
+    nothing of that object."""
+    await session.exec(delete(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid), col(GovernedObjectRow.kind) == kind))

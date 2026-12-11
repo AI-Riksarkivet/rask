@@ -32,6 +32,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Final
 
@@ -44,10 +45,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from lakehouse.database import Database
 from lakehouse.governed import fga_reads
 from lakehouse.lancekit.base_refs import decoded_path, normalise
-from lakehouse.lancekit.lance_session import open_dataset
+from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.lancekit.manifest_ids import catalog_id
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import control_prefixes, table_rows, trash
+from lakehouse.records import control_prefixes, governed_objects, namespace_index, table_rows, trash
 from lakehouse.records.project_records import ProjectRecord, standing_projects
 from lakehouse.records.trash import TrashKind, TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, standing_warehouses
@@ -87,6 +88,7 @@ CATEGORIES: tuple[str, ...] = (
     "orphan_buckets",
     "orphaned_trash",
     "ghost_tables",
+    "ghost_namespaces",
     "ungoverned_tables",
     "unregistered_datasets",
     "absent_datasets",
@@ -117,6 +119,7 @@ NON_GATING_CATEGORIES: frozenset[str] = frozenset(
         "ungoverned_tables",
         "orphaned_trash",
         "ghost_tables",
+        "ghost_namespaces",
         "unregistered_datasets",
         "absent_datasets",
     }
@@ -283,6 +286,9 @@ class ReconcileReport(BaseModel):
     #: The INVERSE of `ungoverned_tables`: tuples on a table neither the catalog nor the trash names.
     #: Reported, never gating.
     ghost_tables: list[GhostObject] = Field(default_factory=list)
+    #: Tuples on a namespace no index records and no row keeps: one a drop removed and whose revoke an outage cut short.
+    #: Reported, never gating, as `ghost_tables`.
+    ghost_namespaces: list[GhostObject] = Field(default_factory=list)
     orphan_buckets: list[OrphanBucket] = Field(default_factory=list)
     #: Trash naming a root nothing maintains. Reported, never gating — see `NON_GATING_CATEGORIES`.
     orphaned_trash: list[OrphanedTrash] = Field(default_factory=list)
@@ -670,6 +676,11 @@ class Sources(BaseModel):
     #: stands, as the catalog's revoke judges them (`catalog.services.grant_reconcile.row_refusal`).
     row_uuids: set[str] | None = None
     uuids_error: str | None = None
+    #: The uuid of every namespace the indexes record and of every namespace whose row keeps its grants, read after the
+    #: census: a namespace either names is no candidate ghost, and the catalog's revoke judges every candidate again
+    #: (`catalog.services.grant_reconcile.namespace_refusals`).
+    namespace_uuids: set[str] | None = None
+    namespace_uuids_error: str | None = None
     buckets: list[str] | None = None
     buckets_error: str | None = None
     incomplete: list[IncompleteScan] = Field(default_factory=list)
@@ -828,7 +839,9 @@ async def load_sources(
        catalog's request deadline, is left to the next sweep (:func:`_list_bucket_names`).
     4. **The cutoff** (:func:`_settled`): every transaction open when the census was read has ended, so a grant counted in
        it whose row's transaction was open reads with its row.
-    5. **The rows the evidence is subtracted from**: projects, warehouses, the trash and every table's row, together.
+    5. **The rows the evidence is subtracted from**: projects, warehouses, the trash and every table's row, together, then
+       the namespaces' rows and the namespaces the indexes of those warehouses' roots record (:func:`_standing_namespaces`),
+       whose complement is a candidate the catalog judges again.
        Past the cutoff's bound they are not read, and the categories subtracted from them are unavailable.
     """
     sources = Sources()
@@ -847,7 +860,7 @@ async def load_sources(
         _fga_source(sources, grants), _bucket_source(sources, bucket_client, settle_seconds=settle_seconds)
     )
     if (unsettled := await _settled(database, within=settle_seconds)) is not None:
-        sources.project_records_error = sources.warehouse_records_error = sources.trash_error = sources.uuids_error = unsettled
+        sources.project_records_error = sources.warehouse_records_error = sources.trash_error = sources.uuids_error = sources.namespace_uuids_error = unsettled
         return sources
     (
         (sources.project_records, sources.project_records_error),
@@ -864,11 +877,43 @@ async def load_sources(
         sources.row_uuids = {row.uuid for row in rows}
         if sources.table_locations is not None:
             sources.table_uuids = _uuids_of(sources.table_locations, rows)
+    sources.namespace_uuids, sources.namespace_uuids_error = await _standing_namespaces(
+        sources, database, namespace_root=namespace_root, storage_options=storage_options
+    )
     claimed = {record.bucket for record in sources.warehouse_records or []}
     if unclaimed := [bucket for bucket in sources.young_buckets if bucket not in claimed]:
         reason = f"made within the catalog's request deadline and claimed by no warehouse yet, so a create may still be writing the row that claims them; the next sweep judges them: {', '.join(unclaimed)}"
         sources.incomplete.append(IncompleteScan(source="storage:buckets", reason=reason))
     return sources
+
+
+async def _standing_namespaces(
+    sources: Sources, database: Database, *, namespace_root: str, storage_options: StorageOptions
+) -> tuple[set[str] | None, str | None]:
+    """The uuids of the namespaces that stand, read after the census: those the indexes record and those whose row keeps
+    their grants (``governed_objects.NamespaceRow.keeps_its_grants``); or ``None`` and why they could not be read whole.
+
+    One read of the rows and one of the indexes. What is left out of both is a CANDIDATE ghost, never a verdict: a door may
+    move a namespace between the two reads, and the catalog's ghost door judges each candidate again under a claim on its
+    row that no such door can move it around (``catalog.services.namespace_judgements``), so a candidate this reading
+    misjudges is kept there. Every root the warehouses read after the census name is read, and one that cannot be, or a
+    namespace recording no uuid, makes the reading unavailable rather than short. The index is opened on an evidence
+    session (``lance_session.fresh_session``).
+    """
+    if sources.warehouse_records is None:
+        return None, sources.warehouse_records_error
+    rows, error = await _registry_rows("rows:namespaces", database, governed_objects.namespace_rows)
+    if rows is None:
+        return None, error
+    roots = list(dict.fromkeys(root.rstrip("/") for root in [namespace_root, *(record.root_uri for record in sources.warehouse_records)]))
+    recorded, error = await _read_blocking(
+        "catalog:namespace_index", partial(namespace_index.recorded_namespaces, session=fresh_session()), roots, storage_options
+    )
+    if recorded is None:
+        return None, error
+    if recorded.unidentified:
+        return None, f"catalog:namespace_index: namespaces carrying no uuid, whose grants cannot be told apart: {', '.join(recorded.unidentified)}"
+    return set(recorded.by_uuid) | {uuid for uuid, row in rows.items() if row.keeps_its_grants}, None
 
 
 def _uuids_of(registered: dict[str, tuple[str, str | None]], rows: list[table_rows.TableRow]) -> dict[str, str]:
@@ -991,6 +1036,15 @@ def build_report(
         # without the rows every grant does.
         inputs=(sources.tuples_error, sources.uuids_error),
         detect=lambda: _ghosts("table", _by_type(sources, "table"), record_ids=sources.row_uuids or set()),
+    )
+    report.ghost_namespaces = _run_category(
+        report,
+        "ghost_namespaces",
+        # A namespace is the uuid its index row carries, and its grants are written before that row: a census-counted uuid
+        # no index records and no row keeps is a ghost's, as the catalog's revoke judges it, and one a create is still
+        # writing is kept by the catalog's judgement of its filing, which this report does not read.
+        inputs=(sources.tuples_error, sources.namespace_uuids_error),
+        detect=lambda: _ghosts("namespace", _by_type(sources, "namespace"), record_ids=sources.namespace_uuids or set()),
     )
     report.ungoverned_tables = _run_category(
         report,

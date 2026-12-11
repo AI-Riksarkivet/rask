@@ -256,6 +256,11 @@ ignore_imports =
     lakehouse.records.maintenance_policies -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.storage.options
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri
+    lakehouse.records.namespace_index -> lakehouse.lancekit.lance_session
+    lakehouse.records.namespace_index -> lakehouse.lancekit.manifest_ids
+    lakehouse.records.namespace_index -> lakehouse.naming
+    lakehouse.records.namespace_index -> lakehouse.storage.objectfs
+    lakehouse.records.namespace_index -> lakehouse.storage.options
     lakehouse.records.object_records -> lakehouse.storage.options
     lakehouse.records.project_records -> lakehouse.database
     lakehouse.records.record_store -> lakehouse.storage.errors

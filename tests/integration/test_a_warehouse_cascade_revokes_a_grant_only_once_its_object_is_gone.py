@@ -43,6 +43,7 @@ from catalog.services.owed_publisher import OwedPublisher
 from catalog.services.request_lease import LEASE
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
+from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from lakehouse.records import base_registry, clone_sources, data_directories, object_records
@@ -53,6 +54,7 @@ from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
+from tests.integration.openfga_grants import principal_key
 from tests.postgres_server import PostgresDatabase
 
 
@@ -61,8 +63,9 @@ WAREHOUSE = "acme-wh"
 
 
 class _Outage:
-    """The catalog's OpenFGA client, refusing the revokes of ``down`` after the first ``spared`` as an OpenFGA that stopped
-    answering does; every other call reaches the real store, which :attr:`tuples` reads back as an auditor does."""
+    """The catalog's OpenFGA client, refusing the revokes of ``down`` after the first ``spared``, as an OpenFGA that
+    stopped answering does; every other call reaches the real store, which :attr:`tuples` reads back as an auditor
+    does."""
 
     def __init__(self, client: OpenFgaClient, store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
         self._held = StoreTuples(store)
@@ -101,9 +104,19 @@ class _Tenant:
     """Project ``acme`` and its warehouse on a bucket of its own, driven by the project's admin."""
 
     def __init__(  # noqa: PLR0913 — the catalog's collaborators this tenant drives and reads
-        self, client: TestClient, store: _Outage, bus: BusDouble, s3: S3Client, bucket: str, monkeypatch: pytest.MonkeyPatch, *, database: PostgresDatabase
+        self,
+        client: TestClient,
+        store: _Outage,
+        bus: BusDouble,
+        s3: S3Client,
+        bucket: str,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        database: PostgresDatabase,
+        dex: Any,  # noqa: ANN401 — the root conftest's DexIssuer
     ) -> None:
         self.client = client
+        self._dex = dex
         self.database = database
         self.store = store
         self.bus = bus
@@ -193,6 +206,13 @@ class _Tenant:
                 served.append(obj)
         return served
 
+    def sees_the_warehouse(self, person: str) -> bool:
+        """Whether ``person`` is answered the warehouse's own describe, the read `can_get_metadata` on it opens."""
+        bearer = f"Bearer {self._dex.mint(person, connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"
+        answer = self.client.post(f"/v1/namespace/{self.warehouse}/describe", json={}, headers={"Authorization": bearer})
+        assert answer.status_code in {200, 403, 404}, answer.text
+        return answer.status_code == 200
+
     def announced_drops(self) -> list[str]:
         """The tables lineage was told stopped existing, in the order it was told."""
         return [str(event["dataset"]["name"]) for event in self.bus.events if _lifecycle(event) == "DROP"]
@@ -260,7 +280,7 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
         ):
             answer = client.post(path, json=body)
             assert answer.status_code == 200, f"{path}: {answer.text}"
-        yield _Tenant(client, store, bus, s3, bucket, monkeypatch, database=catalog_database)
+        yield _Tenant(client, store, bus, s3, bucket, monkeypatch, database=catalog_database, dex=dex_issuer)
     app.dependency_overrides.clear()
     get_settings.cache_clear()
 
@@ -347,20 +367,33 @@ def _the_backend_does_not_answer_one_detach(tenant: _Tenant) -> None:
         pytest.param(lambda tenant: tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$inner$d"]), id="openfga-stops-in-its-trash"),
         pytest.param(lambda tenant: tenant.break_record_store_once(), id="the-control-root-fails-after-a-revoke"),
         pytest.param(_the_backend_does_not_answer_one_detach, id="the-backend-does-not-answer-one-detach"),
+        pytest.param(
+            lambda tenant: tenant.store.stop_after_one(tenant.objects["namespace:acme-wh$cleaned"]),
+            id="openfga-stops-after-a-namespaces-cut-from-the-warehouse",
+        ),
     ],
 )
 def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_and_a_reissue_finishes_it(
-    tenant: _Tenant, fail: Callable[[_Tenant], None]
+    tenant: _Tenant,
+    fail: Callable[[_Tenant], None],
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
 ) -> None:
     """OpenFGA stops answering part-way through one object's grants, among a namespace's objects or among the
-    trash the warehouse ends, the control root fails once the first trashed object's grants are gone, or the backend
-    does not answer one table's detach, which leaves its row and the claim the cascade held it by: the 503 names
-    exactly what is gone and counts what the store lost, every object the catalog still serves keeps every grant but the
-    edges to what is gone, and the same call issued again finishes the delete. The trash holds a nested
-    namespace a recoverable cascade detached, which names no location: its name, which begins with the warehouse's, is
-    what ties it to this warehouse, so the re-issue finds it by name."""
+    trash the warehouse ends, or after the cascade's first delete, the cut of a removed namespace's edge on the
+    warehouse; the control root fails once the first trashed object's grants are gone, or the backend does not answer one
+    table's detach, which leaves its row and the claim the cascade held it by: the 503 names exactly what is gone and
+    counts what the store lost, every object the catalog still serves keeps every grant but the edges to what is gone, a
+    grant on a removed namespace lends no sight of the warehouse, and the same call issued again finishes the delete,
+    ending the records the catalog kept for what it removed. The trash holds a nested namespace a recoverable cascade
+    detached, which names no location: its name, which begins with the warehouse's, is what ties it to this warehouse, so
+    the re-issue finds it by name; a namespace the first attempt removed is found by its ``parent`` edge on the
+    warehouse, the last tuple a revoke deletes."""
     for namespace in ("acme-wh$raw", "acme-wh$cleaned"):
         tenant.create_namespace(namespace)
+    assert tenant.client.post("/management/v1/namespace/acme-wh$raw/policy/set", json={"retention_days": 7}).status_code == 200
+    raw = tenant.objects["namespace:acme-wh$raw"].partition(":")[2]
+    openfga_store.write((user_object(principal_key("bob")), "reader", tenant.objects["namespace:acme-wh$cleaned"]))
+    assert tenant.sees_the_warehouse("bob"), "bob's grant lends no sight of the warehouse, so losing it would pass vacuously"
     tables = ["acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$cleaned$c"]
     for table in tables:
         tenant.create_table(table)
@@ -396,6 +429,10 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert report["tuples_revoked"] == held - len(tenant.store.tuples), "the 503 reported a count the store did not lose"
     # The row is what the door is addressed by, so it stands until the delete that ends it has removed everything else.
     assert seeding.read_warehouse(tenant.database.url, tenant.warehouse) is not None, "the partial delete ended the warehouse's row"
+    # The cascade cuts a namespace's edge on the warehouse first, so a grant on one it has begun to remove lends no sight
+    # of the warehouse while that grant waits for the re-issue's revoke (the cut-then-stop case leaves bob's grant held).
+    edge = (tenant.objects["namespace:acme-wh$cleaned"], "child", f"warehouse:{tenant.warehouse}")
+    assert tenant.sees_the_warehouse("bob") == (edge in tenant.store.tuples), "a grant on a namespace the cascade began to remove lends sight of its warehouse"
     tenant.store.down = None
 
     finished = tenant.delete_warehouse()
@@ -404,6 +441,7 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert tenant.trashed(trash_held) == [], "the re-issue left the warehouse's trash behind"
     assert tenant.store.naming(tenant.fga([*governed, *kept])) == {}, "the re-issue left a grant on an object it removed"
     assert (tenant.bucket_exists(), seeding.read_warehouse(tenant.database.url, tenant.warehouse)) == (False, None), "the re-issue left the bucket or its row"
+    assert seeding.read_policy(tenant.database.url, "namespace", raw) is None, "the re-issue left a record the catalog kept for a namespace it removed"
 
 
 def test_a_cascade_refused_before_anything_landed_answers_its_refusal(tenant: _Tenant) -> None:

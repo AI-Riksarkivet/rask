@@ -1520,7 +1520,7 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
         await delete.run.require_running()
         with suppress(NamespaceNotFoundError):
             await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=[delete.warehouse_id]))
-    # A namespace an earlier attempt removed is named by nothing but this warehouse's `child` edge, so its subtree
+    # A namespace an earlier attempt removed is named by nothing but its `parent` edge on this warehouse, so its subtree
     # is ended from there before the warehouse's own grants go.
     ended = {fga_ids.namespace_object(subtree.uuid) for subtree in delete.subtrees if subtree.uuid is not None}
     for orphan in await object_grants.orphaned_children(context, delete.database, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
